@@ -3,14 +3,30 @@ module(
     version = "0.1.0",
 )
 
-bazel_dep(name = "rules_cc", version = "0.2.22")
+bazel_dep(name = "rules_cc", version = "0.2.28")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "magic_enum", version = "0.9.8")
 bazel_dep(name = "aws-lc", version = "5.1.0.bcr.3")
 bazel_dep(name = "highway", version = "1.4.0.bcr.1")
+bazel_dep(name = "vulkan_headers", version = "1.4.349")
+bazel_dep(name = "vulkan_memory_allocator", version = "3.3.0")
+bazel_dep(name = "spirv_tools", version = "2026.3")
+bazel_dep(name = "spirv_headers", version = "1.4.357.0")
 
 bazel_dep(name = "googletest", version = "1.18.0", dev_dependency = True)
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = True)
+
+# The Vulkan SDK's glslc and slangc compile the shaders of the gpu::vk tests and testbed, and its Slang
+# library runs the shader compiler's tests.
+bazel_dep(name = "bazel_skylib", version = "1.9.0", dev_dependency = True)
+bazel_dep(name = "rules_vulkan", version = "0.9.0", dev_dependency = True)
+
+vulkan_sdk = use_extension("@rules_vulkan//vulkan:extensions.bzl", "vulkan_sdk", dev_dependency = True)
+
+vulkan_sdk.toolchain(version = "1.4.350.0")
+use_repo(vulkan_sdk, "vulkan_sdk_1.4.350.0")
+
+register_toolchains("@vulkan_sdk_1.4.350.0//:all", dev_dependency = True)
 
 # Unicode data for IDNA in core::url.
 idna_tables = use_repo_rule("//rei/core:url/idna_tables.bzl", "idna_tables")
@@ -26,6 +42,26 @@ idna_tables(
         "ucd/extracted/DerivedCombiningClass.txt": "ef6b2611cfb660dba3f6b458b9eb4b05f44ed2417302ee7749d7f0f348793121",
         "ucd/extracted/DerivedGeneralCategory.txt": "d6b151d2d40ee9b1876d26f417980f45ffae47b6055ccf7203cb31f07a030f94",
         "ucd/extracted/DerivedJoiningType.txt": "e2408ff2c92b175b0f7bf62c989bbb54c7b077528fe31f8d69b96fa09e7d61ed",
+    },
+)
+
+# Vulkan's formats and feature bits for gpu::vk.
+vk_vocabulary = use_repo_rule("//rei/gpu:vk/vocabulary.bzl", "vk_vocabulary")
+
+vk_vocabulary(name = "rei_vk_vocabulary")
+
+# Slang's API headers for gpu::vk's shader compiler, which loads the Slang library at run time.
+slang_headers = use_repo_rule("//rei/gpu:vk/slang.bzl", "slang_headers")
+
+slang_headers(
+    name = "slang_headers",
+    version = "2026.8",
+    sha256 = {
+        "slang.h": "80ca5b8dbfc6061aaf9d28d376fd4625fefe3b36272597ba97ff1384ec84c94d",
+        "slang-com-helper.h": "8c4936e5bad6e61222cde9ae266dc5931cdcd5989d01495cef6dff2aef9b9276",
+        "slang-com-ptr.h": "0bb72f8f4135ab01ab5c6c27f8da478bfbcf1a6132cf33d153b2357303664905",
+        "slang-deprecated.h": "a764d633fea9ff3dbcc30da1e9551e671b2d684bbb1caffc3903853b78580c60",
+        "slang-image-format-defs.h": "35ad9b68cfa889157b2bf4a4ef39263b4ad5f0f760ffee66aca03438e8363bcd",
     },
 )
 
@@ -47,6 +83,25 @@ http_archive(
     sha256 = "13e11c9309fab358d5b6f656050e4f3efa1d20ecf15958ae9055382d07b0268f",
     strip_prefix = "zmij-1.2",
     build_file = "//third_party:zmij.bzl"
+)
+
+http_archive(
+    name = "volk",
+    url = "https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-1.4.350.1.tar.gz",
+    sha256 = "078a9411298e4e0f60f5f5398c890783427c25a414619294ca8e69587bbd5eae",
+    strip_prefix = "volk-vulkan-sdk-1.4.350.1",
+    build_file = "//third_party:volk.bzl",
+)
+
+# Shader reflection for gpu::vk.
+http_archive(
+    name = "spirv_reflect",
+    url = "https://github.com/KhronosGroup/SPIRV-Reflect/archive/refs/tags/vulkan-sdk-1.4.350.1.tar.gz",
+    sha256 = "e045cdd7598211cdbaf39791151bc526a9844401d615579e4959966d2317bdd7",
+    strip_prefix = "SPIRV-Reflect-vulkan-sdk-1.4.350.1",
+    build_file = "//third_party:spirv_reflect.bzl",
+    patches = ["//third_party/patches:spirv_reflect.patch"],
+    patch_strip = 1,
 )
 
 # Conformance cases for formats::toml.
