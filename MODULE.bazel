@@ -16,7 +16,8 @@ bazel_dep(name = "spirv_headers", version = "1.4.357.0")
 bazel_dep(name = "googletest", version = "1.18.0", dev_dependency = True)
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = True)
 
-# The Vulkan SDK's glslc compiles the shaders of the gpu::vk tests and testbed.
+# The Vulkan SDK's glslc and slangc compile the shaders of the gpu::vk tests and testbed, and its Slang
+# library runs the shader compiler's tests.
 bazel_dep(name = "bazel_skylib", version = "1.9.0", dev_dependency = True)
 bazel_dep(name = "rules_vulkan", version = "0.9.0", dev_dependency = True)
 

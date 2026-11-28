@@ -65,6 +65,7 @@ cc_library(
         "vk/queue.cpp",
         "vk/render_pass.cpp",
         "vk/shader.cpp",
+        "vk/shader_compiler.cpp",
         "vk/swapchain.cpp",
 
         "@rei_vk_vocabulary//:capability_table.cpp",
@@ -93,6 +94,7 @@ cc_library(
         ":vk_allocator",
         ":vk_error",
         "//rei/core:error",
+        "@slang_headers",
         "@spirv_reflect",
         "@spirv_tools",
         "@volk",

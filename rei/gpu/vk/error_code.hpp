@@ -20,6 +20,8 @@ namespace rei::gpu::vk {
         surface_unavailable,
         timed_out,
         driver_error,
+        compiler_not_found,
+        compile_failed,
     };
 
     namespace detail {
@@ -58,6 +60,10 @@ namespace rei::gpu::vk {
                     return "timed out";
                 case vk::error_code::driver_error:
                     return "driver error";
+                case vk::error_code::compiler_not_found:
+                    return "Slang compiler not found";
+                case vk::error_code::compile_failed:
+                    return "shader failed to compile";
                 }
 
                 return "unknown Vulkan error";
