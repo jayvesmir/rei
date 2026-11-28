@@ -24,6 +24,7 @@
 #include "spirv_reflect/spirv_reflect.h"
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk/detail/spirv.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/shader.hpp"
@@ -54,34 +55,56 @@ namespace rei::gpu::vk {
             "invalid execution mode",
             "maximum recursion exceeded",
         });
+
+        auto validate(std::span<const std::uint32_t> spirv) -> std::expected<void, rei::error> {
+            auto problem = std::string{};
+            auto validator = spvtools::SpirvTools{SPV_ENV_VULKAN_1_4};
+            validator.SetMessageConsumer([&](spv_message_level_t level, [[maybe_unused]] const char* source,
+                                             [[maybe_unused]] const spv_position_t& position,
+                                             const char* message) -> void {
+                if (level <= SPV_MSG_ERROR && problem.empty()) {
+                    const auto text = std::string_view{message};
+                    problem = text.substr(0, text.find('\n'));
+                }
+            });
+
+            auto rules = spvtools::ValidatorOptions{};
+            rules.SetScalarBlockLayout(true);
+            rules.SetWorkgroupScalarBlockLayout(true);
+            rules.SetAllowLocalSizeId(true);
+            rules.SetAllowOffsetTextureOperand(true);
+            rules.SetAllowVulkan32BitBitwise(true);
+            if (!validator.Validate(spirv.data(), spirv.size(), rules)) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_spirv,
+                    std::format("the module is not valid SPIR-V: {}", problem),
+                });
+            }
+
+            return {};
+        }
+
+        auto reflect_error(SpvReflectResult result) -> rei::error {
+            const auto index = static_cast<std::size_t>(result);
+
+            return rei::error{
+                vk::error_code::invalid_spirv,
+                std::format("SPIRV-Reflect refused the module: {}",
+                            index < reflect_results.size() ? reflect_results[index] : "unknown result"),
+            };
+        }
+
+        auto name_of(const SpvReflectEntryPoint& entry) -> std::string_view {
+            return entry.name != nullptr ? entry.name : "";
+        }
     } // namespace
 
     shader::shader(std::shared_ptr<const shader::state> state) noexcept : m_state(std::move(state)) {}
 
     auto shader::make(std::span<const std::uint32_t> spirv, std::string_view entry_point)
         -> std::expected<vk::shader, rei::error> {
-        auto problem = std::string{};
-        auto validator = spvtools::SpirvTools{SPV_ENV_VULKAN_1_4};
-        validator.SetMessageConsumer([&](spv_message_level_t level, [[maybe_unused]] const char* source,
-                                         [[maybe_unused]] const spv_position_t& position,
-                                         const char* message) -> void {
-            if (level <= SPV_MSG_ERROR && problem.empty()) {
-                const auto text = std::string_view{message};
-                problem = text.substr(0, text.find('\n'));
-            }
-        });
-
-        auto rules = spvtools::ValidatorOptions{};
-        rules.SetScalarBlockLayout(true);
-        rules.SetWorkgroupScalarBlockLayout(true);
-        rules.SetAllowLocalSizeId(true);
-        rules.SetAllowOffsetTextureOperand(true);
-        rules.SetAllowVulkan32BitBitwise(true);
-        if (!validator.Validate(spirv.data(), spirv.size(), rules)) {
-            return std::unexpected(rei::error{
-                vk::error_code::invalid_spirv,
-                std::format("the module is not valid SPIR-V: {}", problem),
-            });
+        if (const auto valid = validate(spirv); !valid) {
+            return std::unexpected(valid.error());
         }
 
         auto state = std::make_shared<shader::state>();
@@ -93,18 +116,10 @@ namespace rei::gpu::vk {
         const auto module = std::unique_ptr<SpvReflectShaderModule, decltype(&spvReflectDestroyShaderModule)>{
             &reflected, spvReflectDestroyShaderModule};
         if (result != SPV_REFLECT_RESULT_SUCCESS) {
-            const auto index = static_cast<std::size_t>(result);
-            return std::unexpected(rei::error{
-                vk::error_code::invalid_spirv,
-                std::format("SPIRV-Reflect refused the module: {}",
-                            index < reflect_results.size() ? reflect_results[index] : "unknown result"),
-            });
+            return std::unexpected(reflect_error(result));
         }
 
         const auto entry_points = std::span{reflected.entry_points, reflected.entry_point_count};
-        const auto name_of = [](const SpvReflectEntryPoint& entry) -> std::string_view {
-            return entry.name != nullptr ? entry.name : "";
-        };
         const auto names = entry_points | std::views::transform(name_of) |
                            std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>();
 
@@ -214,29 +229,24 @@ namespace rei::gpu::vk {
 
     auto shader::load(const std::filesystem::path& file, std::string_view entry_point)
         -> std::expected<vk::shader, rei::error> {
-        errno = 0;
-        auto source = std::ifstream{file, std::ios::binary};
-        const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{source}, {}};
+        return detail::read_file(file).and_then([&](const std::vector<std::byte>& data)
+                                                    -> std::expected<vk::shader, rei::error> {
+            if (detail::content_of(data) == detail::shader_content::source) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_spirv,
+                    std::format("{} is Slang source, load it through a vk::shader_compiler", file.string()),
+                });
+            }
 
-        if (!source.is_open() || source.bad()) {
-            return std::unexpected(rei::error{
-                {errno != 0 ? errno : EIO, std::generic_category()},
-                "failed to read " + file.string(),
-            });
-        }
-        if (bytes.size() % sizeof(std::uint32_t) != 0) {
-            return std::unexpected(rei::error{
-                vk::error_code::invalid_spirv,
-                std::format("{}: {} bytes isn't a whole number of SPIR-V words", file.string(), bytes.size()),
-            });
-        }
-
-        auto words = std::vector<std::uint32_t>(bytes.size() / sizeof(std::uint32_t));
-        std::memcpy(words.data(), bytes.data(), bytes.size());
-
-        return shader::make(words, entry_point).transform_error([&](const rei::error& error) -> rei::error {
-            return rei::error{error.code(), std::format("{}: {}", file.string(), error.detail()),
-                              error.location()};
+            return detail::spirv_words(data)
+                .and_then(
+                    [&](const std::vector<std::uint32_t>& words) -> std::expected<vk::shader, rei::error> {
+                        return shader::make(words, entry_point);
+                    })
+                .transform_error([&](const rei::error& error) -> rei::error {
+                    return rei::error{error.code(), std::format("{}: {}", file.string(), error.detail()),
+                                      error.location()};
+                });
         });
     }
 
@@ -250,5 +260,71 @@ namespace rei::gpu::vk {
 
     auto shader::local_size() const noexcept -> vk::extent {
         return m_state->local_size;
+    }
+
+    auto detail::read_file(const std::filesystem::path& file)
+        -> std::expected<std::vector<std::byte>, rei::error> {
+        errno = 0;
+        auto source = std::ifstream{file, std::ios::binary};
+        const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{source}, {}};
+
+        if (!source.is_open() || source.bad()) {
+            return std::unexpected(rei::error{
+                {errno != 0 ? errno : EIO, std::generic_category()},
+                "failed to read " + file.string(),
+            });
+        }
+
+        return std::as_bytes(std::span{bytes}) | std::ranges::to<std::vector>();
+    }
+
+    auto detail::content_of(std::span<const std::byte> data) noexcept -> detail::shader_content {
+        auto first = std::uint32_t{};
+        if (data.size() >= sizeof(first)) {
+            std::memcpy(&first, data.data(), sizeof(first));
+        }
+
+        if (first == SpvMagicNumber) {
+            return detail::shader_content::spirv;
+        }
+        if (!data.empty() && !std::ranges::contains(data, std::byte{0})) {
+            return detail::shader_content::source;
+        }
+
+        return detail::shader_content::neither;
+    }
+
+    auto detail::spirv_words(std::span<const std::byte> data)
+        -> std::expected<std::vector<std::uint32_t>, rei::error> {
+        if (data.size() % sizeof(std::uint32_t) != 0) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_spirv,
+                std::format("{} bytes isn't a whole number of SPIR-V words", data.size()),
+            });
+        }
+
+        auto words = std::vector<std::uint32_t>(data.size() / sizeof(std::uint32_t));
+        std::memcpy(words.data(), data.data(), data.size());
+
+        return words;
+    }
+
+    auto detail::entry_points(std::span<const std::uint32_t> spirv)
+        -> std::expected<std::vector<std::string>, rei::error> {
+        if (const auto valid = validate(spirv); !valid) {
+            return std::unexpected(valid.error());
+        }
+
+        auto reflected = SpvReflectShaderModule{};
+        const auto result = spvReflectCreateShaderModule2(SPV_REFLECT_MODULE_FLAG_NO_COPY, spirv.size_bytes(),
+                                                          spirv.data(), &reflected);
+        const auto module = std::unique_ptr<SpvReflectShaderModule, decltype(&spvReflectDestroyShaderModule)>{
+            &reflected, spvReflectDestroyShaderModule};
+        if (result != SPV_REFLECT_RESULT_SUCCESS) {
+            return std::unexpected(reflect_error(result));
+        }
+
+        return std::span{reflected.entry_points, reflected.entry_point_count} |
+               std::views::transform(name_of) | std::ranges::to<std::vector<std::string>>();
     }
 } // namespace rei::gpu::vk

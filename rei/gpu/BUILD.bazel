@@ -48,6 +48,7 @@ cc_library(
         "vk/detail/formats.hpp",
         "vk/detail/loader.cpp",
         "vk/detail/loader.hpp",
+        "vk/detail/spirv.hpp",
         "vk/detail/state.hpp",
 
         "vk/blit.cpp",
