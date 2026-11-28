@@ -68,6 +68,10 @@ namespace rei::gpu::tests {
     TEST(vulkan_compiler, slang_compiled_at_run_time_is_what_the_build_compiled) {
         const auto compiler = sdk_compiler();
 
+        const auto version = compiler.version();
+        ASSERT_TRUE(version) << version.error();
+        EXPECT_EQ(*version, "2026.8");
+
         const auto surface = compiler.compile(source("surface.slang"));
         ASSERT_TRUE(surface) << surface.error();
         EXPECT_TRUE(std::ranges::equal(*surface, shaders::surface::spirv));
@@ -151,6 +155,7 @@ namespace rei::gpu::tests {
                               "doubling.slang: Slang couldn't be loaded: "));
         EXPECT_TRUE(has_error(missing.load(source("doubling.slang")), vk::error_code::compiler_not_found,
                               "libslang-compiler.so"));
+        EXPECT_TRUE(has_error(missing.version(), vk::error_code::compiler_not_found, "libslang-compiler.so"));
         EXPECT_TRUE(has_error(missing.load(std::as_bytes(std::span{junk})), vk::error_code::invalid_spirv,
                               "neither SPIR-V nor Slang source"));
         EXPECT_TRUE(has_error(vk::shader::load(source("doubling.slang")), vk::error_code::invalid_spirv,

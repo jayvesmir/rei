@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -61,6 +62,8 @@ namespace rei::gpu::vk {
 
       public:
         explicit shader_compiler(std::filesystem::path library = {});
+
+        [[nodiscard]] auto version() const -> std::expected<std::string, rei::error>;
 
         [[nodiscard]] auto compile(const std::filesystem::path& file, std::string_view entry_point = {}) const
             -> std::expected<std::vector<std::uint32_t>, rei::error>;

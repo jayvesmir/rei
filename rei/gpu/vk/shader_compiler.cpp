@@ -7,6 +7,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -33,6 +34,7 @@ namespace rei::gpu::vk {
     namespace {
         using create_function = decltype(&slang_createGlobalSession2);
         using name_function = decltype(&spReflectionFunction_GetName);
+        using tag_function = decltype(&spGetBuildTagString);
 
 #if defined(_WIN32)
         constexpr auto library_name = std::string_view{"slang-compiler.dll"};
@@ -45,6 +47,7 @@ namespace rei::gpu::vk {
         struct slang_library {
             create_function create;
             name_function name_of;
+            tag_function tag;
         };
 
         auto library_path(const std::filesystem::path& library) -> std::filesystem::path {
@@ -76,6 +79,7 @@ namespace rei::gpu::vk {
 
             auto* const create = GetProcAddress(handle, "slang_createGlobalSession2");
             auto* const name_of = GetProcAddress(handle, "spReflectionFunction_GetName");
+            auto* const tag = GetProcAddress(handle, "spGetBuildTagString");
 #else
             auto* const handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
             if (handle == nullptr) {
@@ -86,16 +90,19 @@ namespace rei::gpu::vk {
 
             auto* const create = dlsym(handle, "slang_createGlobalSession2");
             auto* const name_of = dlsym(handle, "spReflectionFunction_GetName");
+            auto* const tag = dlsym(handle, "spGetBuildTagString");
 #endif
-            if (create == nullptr || name_of == nullptr) {
-                return std::unexpected(std::format("{}: no slang_createGlobalSession2 or "
-                                                   "spReflectionFunction_GetName, so not a Slang library",
+            if (create == nullptr || name_of == nullptr || tag == nullptr) {
+                return std::unexpected(std::format("{}: no slang_createGlobalSession2, "
+                                                   "spReflectionFunction_GetName or spGetBuildTagString, so "
+                                                   "not a Slang library",
                                                    path.string()));
             }
 
             return slang_library{
                 .create = reinterpret_cast<create_function>(create),
                 .name_of = reinterpret_cast<name_function>(name_of),
+                .tag = reinterpret_cast<tag_function>(tag),
             };
         }
 
@@ -246,9 +253,10 @@ namespace rei::gpu::vk {
     struct shader_compiler::state {
         std::filesystem::path library;
         std::mutex mutex;
+        std::optional<slang_library> functions;
         Slang::ComPtr<slang::IGlobalSession> global;
-        name_function name_of{};
 
+        auto opened() -> std::expected<slang_library, rei::error>;
         auto compile(std::span<const std::byte> data, const std::filesystem::path& file,
                      std::span<const std::string_view> entry_points)
             -> std::expected<std::vector<std::uint32_t>, rei::error>;
@@ -256,6 +264,19 @@ namespace rei::gpu::vk {
                   std::span<const std::string_view> entry_points)
             -> std::expected<std::vector<vk::shader>, rei::error>;
     };
+
+    auto shader_compiler::state::opened() -> std::expected<slang_library, rei::error> {
+        if (!functions) {
+            auto loaded = open_slang(library);
+            if (!loaded) {
+                return std::unexpected(std::move(loaded.error()));
+            }
+
+            functions = *loaded;
+        }
+
+        return *functions;
+    }
 
     auto shader_compiler::state::compile(std::span<const std::byte> data, const std::filesystem::path& file,
                                          std::span<const std::string_view> entry_points)
@@ -276,23 +297,20 @@ namespace rei::gpu::vk {
         }
 
         const auto lock = std::scoped_lock{mutex};
-        if (!global) {
-            const auto opened = open_slang(library);
-            if (!opened) {
-                return std::unexpected(opened.error());
-            }
-
-            auto description = SlangGlobalSessionDesc{};
-            if (SLANG_FAILED(opened->create(&description, global.writeRef()))) {
-                return std::unexpected(rei::error{
-                    vk::error_code::compiler_not_found,
-                    "Slang was loaded but couldn't create its global session",
-                });
-            }
-            name_of = opened->name_of;
+        const auto loaded = opened();
+        if (!loaded) {
+            return std::unexpected(loaded.error());
         }
 
-        return compile_source(*global, name_of, data, file, entry_points);
+        auto description = SlangGlobalSessionDesc{};
+        if (!global && SLANG_FAILED(loaded->create(&description, global.writeRef()))) {
+            return std::unexpected(rei::error{
+                vk::error_code::compiler_not_found,
+                "Slang was loaded but couldn't create its global session",
+            });
+        }
+
+        return compile_source(*global, loaded->name_of, data, file, entry_points);
     }
 
     auto shader_compiler::state::load(std::span<const std::byte> data, const std::filesystem::path& file,
@@ -325,6 +343,15 @@ namespace rei::gpu::vk {
     shader_compiler::shader_compiler(std::filesystem::path library)
         : m_state(std::make_shared<shader_compiler::state>()) {
         m_state->library = std::move(library);
+    }
+
+    auto shader_compiler::version() const -> std::expected<std::string, rei::error> {
+        const auto lock = std::scoped_lock{m_state->mutex};
+
+        return m_state->opened().transform([](const slang_library& functions) -> std::string {
+            const auto* const tag = functions.tag();
+            return tag != nullptr ? tag : "";
+        });
     }
 
     auto shader_compiler::compile(const std::filesystem::path& file, std::string_view entry_point) const
