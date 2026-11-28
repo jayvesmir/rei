@@ -48,6 +48,7 @@ namespace rei::gpu::vk {
             create_function create;
             name_function name_of;
             tag_function tag;
+            std::filesystem::path directory;
         };
 
         auto library_path(const std::filesystem::path& library) -> std::filesystem::path {
@@ -103,6 +104,7 @@ namespace rei::gpu::vk {
                 .create = reinterpret_cast<create_function>(create),
                 .name_of = reinterpret_cast<name_function>(name_of),
                 .tag = reinterpret_cast<tag_function>(tag),
+                .directory = path.parent_path(),
             };
         }
 
@@ -302,12 +304,19 @@ namespace rei::gpu::vk {
             return std::unexpected(loaded.error());
         }
 
-        auto description = SlangGlobalSessionDesc{};
-        if (!global && SLANG_FAILED(loaded->create(&description, global.writeRef()))) {
-            return std::unexpected(rei::error{
-                vk::error_code::compiler_not_found,
-                "Slang was loaded but couldn't create its global session",
-            });
+        if (!global) {
+            auto description = SlangGlobalSessionDesc{};
+            if (SLANG_FAILED(loaded->create(&description, global.writeRef()))) {
+                return std::unexpected(rei::error{
+                    vk::error_code::compiler_not_found,
+                    "Slang was loaded but couldn't create its global session",
+                });
+            }
+
+            if (!loaded->directory.empty()) {
+                global->setDownstreamCompilerPath(SLANG_PASS_THROUGH_SPIRV_OPT,
+                                                  loaded->directory.string().c_str());
+            }
         }
 
         return compile_source(*global, loaded->name_of, data, file, entry_points);
