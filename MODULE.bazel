@@ -49,6 +49,21 @@ vk_vocabulary = use_repo_rule("//rei/gpu:vk/vocabulary.bzl", "vk_vocabulary")
 
 vk_vocabulary(name = "rei_vk_vocabulary")
 
+# Slang's API headers for gpu::vk's shader compiler, which loads the Slang library at run time.
+slang_headers = use_repo_rule("//rei/gpu:vk/slang.bzl", "slang_headers")
+
+slang_headers(
+    name = "slang_headers",
+    version = "2026.8",
+    sha256 = {
+        "slang.h": "80ca5b8dbfc6061aaf9d28d376fd4625fefe3b36272597ba97ff1384ec84c94d",
+        "slang-com-helper.h": "8c4936e5bad6e61222cde9ae266dc5931cdcd5989d01495cef6dff2aef9b9276",
+        "slang-com-ptr.h": "0bb72f8f4135ab01ab5c6c27f8da478bfbcf1a6132cf33d153b2357303664905",
+        "slang-deprecated.h": "a764d633fea9ff3dbcc30da1e9551e671b2d684bbb1caffc3903853b78580c60",
+        "slang-image-format-defs.h": "35ad9b68cfa889157b2bf4a4ef39263b4ad5f0f760ffee66aca03438e8363bcd",
+    },
+)
+
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 http_file(
