@@ -10,3 +10,24 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "image_core",
+    include_prefix = "media",
+
+    srcs = [
+        "image/detail.hpp",
+
+        "image/pixels.cpp",
+    ],
+
+    hdrs = ["image/core.hpp"],
+
+    deps = [
+        ":error",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
