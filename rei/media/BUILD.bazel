@@ -54,3 +54,22 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "jpeg",
+    include_prefix = "media",
+
+    srcs = ["image/jpeg.cpp"],
+
+    hdrs = ["image/jpeg.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        "//rei/core:error",
+        "@libjpeg_turbo//:jpeg",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
