@@ -73,3 +73,20 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "yuv",
+    include_prefix = "media",
+
+    srcs = ["image/yuv.cpp"],
+
+    hdrs = ["image/yuv.hpp"],
+
+    deps = [
+        ":image_core",
+        "@highway//:hwy",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
