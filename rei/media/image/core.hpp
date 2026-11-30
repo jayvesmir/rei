@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -363,4 +364,96 @@ namespace rei::media {
 
         return *std::move(saved);
     }
+
+    class image {
+      private:
+        media::image_info m_info;
+        std::vector<std::byte> m_data;
+        std::vector<std::byte> m_icc;
+
+        image(const media::image_info& info, std::vector<std::byte> data) noexcept;
+
+        template <typename DecoderType>
+        static auto _read(DecoderType& decoder, const media::decode_options& options)
+            -> std::expected<media::image, rei::error> {
+            auto info = decoder.info();
+            info.format = options.storage.value_or(info.format);
+            info.alpha = options.alpha;
+
+            auto made = image::make(info);
+            if (!made) {
+                return made;
+            }
+
+            made->icc(decoder.metadata().icc | std::ranges::to<std::vector>());
+            return decoder.read(made->pixels()).transform([&] -> media::image { return std::move(*made); });
+        }
+
+      public:
+        static auto make(const media::image_info& info) -> std::expected<media::image, rei::error>;
+
+        image(const image& other) = default;
+        image(image&& other) noexcept;
+        auto operator=(const image& other) -> image& = default;
+        auto operator=(image&& other) noexcept -> image&;
+        ~image() = default;
+
+        template <media::readable_image_format... FormatTypes>
+            requires(sizeof...(FormatTypes) > 0)
+        static auto load(const std::filesystem::path& file, const media::decode_options& options = {})
+            -> std::expected<media::image, rei::error> {
+            return detail::read_file(file).and_then(
+                [&](const std::vector<std::byte>& bytes) -> std::expected<media::image, rei::error> {
+                    return image::decode<FormatTypes...>(bytes, options)
+                        .transform_error([&](const rei::error& error) -> rei::error {
+                            return detail::in_file(error, file);
+                        });
+                });
+        }
+
+        template <media::readable_image_format... FormatTypes>
+            requires(sizeof...(FormatTypes) > 0)
+        static auto decode(std::span<const std::byte> data, const media::decode_options& options = {})
+            -> std::expected<media::image, rei::error> {
+            return media::basic_image_decoder<FormatTypes...>::make(data, options)
+                .and_then([&](media::basic_image_decoder<FormatTypes...> decoder)
+                              -> std::expected<media::image, rei::error> { return _read(decoder, options); });
+        }
+
+        template <media::writable_image_format... FormatTypes>
+            requires(sizeof...(FormatTypes) > 0)
+        auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error> {
+            return media::save<FormatTypes...>(*this, file);
+        }
+
+        template <media::image_encoding EncodingType>
+        auto save(const std::filesystem::path& file, const EncodingType& encoding) const
+            -> std::expected<void, rei::error> {
+            return media::save(*this, file, encoding);
+        }
+
+        template <media::image_encoding EncodingType>
+        [[nodiscard]] auto encode(const EncodingType& encoding) const
+            -> std::expected<std::vector<std::byte>, rei::error> {
+            return media::encode(*this, encoding);
+        }
+
+        [[nodiscard]] auto convert(media::pixel_format format) const -> media::image;
+
+        operator media::const_pixels() const noexcept;
+
+        [[nodiscard]] auto pixels() noexcept -> media::pixels;
+        [[nodiscard]] auto pixels() const noexcept -> media::const_pixels;
+        [[nodiscard]] auto info() const noexcept -> const media::image_info&;
+        [[nodiscard]] auto width() const noexcept -> std::uint32_t;
+        [[nodiscard]] auto height() const noexcept -> std::uint32_t;
+        [[nodiscard]] auto format() const noexcept -> media::pixel_format;
+        [[nodiscard]] auto bytes() noexcept -> std::span<std::byte>;
+        [[nodiscard]] auto bytes() const noexcept -> std::span<const std::byte>;
+
+        [[nodiscard]] auto color() const noexcept -> media::color_space;
+        auto color(media::color_space color) noexcept -> void;
+        [[nodiscard]] auto icc() const noexcept -> std::span<const std::byte>;
+        auto icc(std::vector<std::byte> profile) noexcept -> void;
+    };
 } // namespace rei::media

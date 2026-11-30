@@ -20,6 +20,7 @@ cc_library(
 
         "image/decoder.cpp",
         "image/files.cpp",
+        "image/image.cpp",
         "image/pixels.cpp",
     ],
 
