@@ -342,6 +342,9 @@ namespace rei::media {
         return detail::write_file(file, *encoded);
     }
 
+    auto save(media::const_pixels source, const std::filesystem::path& file)
+        -> std::expected<void, rei::error>;
+
     template <media::writable_image_format... FormatTypes>
         requires(sizeof...(FormatTypes) > 0)
     auto save(media::const_pixels source, const std::filesystem::path& file)
@@ -398,6 +401,11 @@ namespace rei::media {
         auto operator=(image&& other) noexcept -> image&;
         ~image() = default;
 
+        static auto load(const std::filesystem::path& file, const media::decode_options& options = {})
+            -> std::expected<media::image, rei::error>;
+        static auto decode(std::span<const std::byte> data, const media::decode_options& options = {})
+            -> std::expected<media::image, rei::error>;
+
         template <media::readable_image_format... FormatTypes>
             requires(sizeof...(FormatTypes) > 0)
         static auto load(const std::filesystem::path& file, const media::decode_options& options = {})
@@ -419,6 +427,8 @@ namespace rei::media {
                 .and_then([&](media::basic_image_decoder<FormatTypes...> decoder)
                               -> std::expected<media::image, rei::error> { return _read(decoder, options); });
         }
+
+        auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error>;
 
         template <media::writable_image_format... FormatTypes>
             requires(sizeof...(FormatTypes) > 0)
