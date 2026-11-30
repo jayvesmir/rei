@@ -9,6 +9,7 @@ bazel_dep(name = "magic_enum", version = "0.9.8")
 bazel_dep(name = "aws-lc", version = "5.1.0.bcr.3")
 bazel_dep(name = "highway", version = "1.4.0.bcr.1")
 bazel_dep(name = "libpng", version = "1.6.59.bcr.1")
+bazel_dep(name = "libjpeg_turbo", version = "3.2.1")
 bazel_dep(name = "vulkan_headers", version = "1.4.349")
 bazel_dep(name = "vulkan_memory_allocator", version = "3.3.0")
 bazel_dep(name = "spirv_tools", version = "2026.3")
@@ -19,7 +20,7 @@ bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = Tru
 
 # The Vulkan SDK's glslc and slangc compile the shaders of the gpu::vk tests and testbed, and its Slang
 # library runs the shader compiler's tests.
-bazel_dep(name = "bazel_skylib", version = "1.9.0", dev_dependency = True)
+bazel_dep(name = "bazel_skylib", version = "1.9.2", dev_dependency = True)
 bazel_dep(name = "rules_vulkan", version = "0.9.0", dev_dependency = True)
 
 vulkan_sdk = use_extension("@rules_vulkan//vulkan:extensions.bzl", "vulkan_sdk", dev_dependency = True)
