@@ -18,6 +18,8 @@ cc_library(
     srcs = [
         "image/detail.hpp",
 
+        "image/decoder.cpp",
+        "image/files.cpp",
         "image/pixels.cpp",
     ],
 
@@ -25,6 +27,7 @@ cc_library(
 
     deps = [
         ":error",
+        "//rei/core:ascii",
         "//rei/core:error",
     ],
 

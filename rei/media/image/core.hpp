@@ -1,11 +1,19 @@
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
+#include <initializer_list>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
 
 #include "rei/core/error.hpp"
 
@@ -96,7 +104,58 @@ namespace rei::media {
         }
     };
 
+    struct decode_options {
+        std::optional<media::pixel_format> storage{};
+        media::alpha_mode alpha{media::alpha_mode::straight};
+        bool orient{true};
+        std::optional<std::uint64_t> max_pixels{std::uint64_t{1} << 28};
+    };
+
+    struct image_metadata {
+        std::uint8_t depth{8};
+        media::orientation orientation{media::orientation::upright};
+        std::span<const std::byte> icc{};
+        std::span<const std::byte> exif{};
+    };
+
+    template <typename DecoderType>
+    concept format_decoder =
+        std::movable<DecoderType> &&
+        requires(DecoderType& decoder, const DecoderType& described, media::pixels destination) {
+            { described.info() } noexcept -> std::same_as<const media::image_info&>;
+            { decoder.read(destination) } -> std::same_as<std::expected<void, rei::error>>;
+        };
+
+    template <typename FormatType>
+    concept readable_image_format =
+        std::default_initializable<FormatType> && media::format_decoder<typename FormatType::decoder> &&
+        requires(const FormatType& format, std::span<const std::byte> data,
+                 const media::decode_options& options) {
+            { format.name() } noexcept -> std::convertible_to<std::string_view>;
+            { format.matches(data) } noexcept -> std::same_as<bool>;
+            {
+                format.open(data, options)
+            } -> std::same_as<std::expected<typename FormatType::decoder, rei::error>>;
+        };
+
+    template <typename FormatType>
+    concept writable_image_format = std::default_initializable<FormatType> &&
+                                    requires(const FormatType& format, media::const_pixels source) {
+                                        { format.name() } noexcept -> std::convertible_to<std::string_view>;
+                                        {
+                                            format.extensions()
+                                        } noexcept -> std::convertible_to<std::span<const std::string_view>>;
+                                        {
+                                            format.encode(source)
+                                        } -> std::same_as<std::expected<std::vector<std::byte>, rei::error>>;
+                                    };
+
     namespace detail {
+        template <typename EncodingType> inline constexpr bool is_format_choice = false;
+
+        template <media::writable_image_format... FormatTypes>
+        inline constexpr bool is_format_choice<std::variant<FormatTypes...>> = true;
+
         struct layout {
             std::uint8_t channels;
             std::uint8_t sample_bytes;
@@ -105,10 +164,203 @@ namespace rei::media {
             bool bgr;
         };
 
+        struct read_plan {
+            media::pixels target;
+            std::optional<std::vector<std::byte>> temporary;
+        };
+
         [[nodiscard]] auto layout_of(media::pixel_format format) noexcept -> detail::layout;
         [[nodiscard]] auto check(const media::const_pixels& view, std::string_view role)
             -> std::expected<void, rei::error>;
+
+        [[nodiscard]] auto read_file(const std::filesystem::path& file)
+            -> std::expected<std::vector<std::byte>, rei::error>;
+        [[nodiscard]] auto write_file(const std::filesystem::path& file, std::span<const std::byte> data)
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto has_extension(const std::filesystem::path& file,
+                                         std::span<const std::string_view> extensions) -> bool;
+        [[nodiscard]] auto in_file(const rei::error& error, const std::filesystem::path& file) -> rei::error;
+        [[nodiscard]] auto unrecognized(std::initializer_list<std::string_view> formats) -> rei::error;
+        [[nodiscard]] auto unknown_extension(const std::filesystem::path& file,
+                                             std::initializer_list<std::string_view> formats) -> rei::error;
+
+        [[nodiscard]] auto described(const media::image_info& stored, media::orientation orientation,
+                                     std::optional<std::uint64_t> max_pixels)
+            -> std::expected<media::image_info, rei::error>;
+        [[nodiscard]] auto plan(const media::image_info& stored, media::orientation orientation,
+                                const media::pixels& destination, bool accepted)
+            -> std::expected<detail::read_plan, rei::error>;
+        auto finish(const detail::read_plan& plan, media::orientation orientation,
+                    const media::pixels& destination) noexcept -> void;
     } // namespace detail
 
+    template <typename EncodingType>
+    concept image_encoding =
+        media::writable_image_format<EncodingType> || detail::is_format_choice<EncodingType>;
+
+    template <media::readable_image_format... FormatTypes>
+        requires(sizeof...(FormatTypes) > 0)
+    class basic_image_decoder {
+      private:
+        using decoders = std::variant<typename FormatTypes::decoder...>;
+
+        std::vector<std::byte> m_file;
+        decoders m_decoder;
+        std::string m_format;
+        media::image_info m_info;
+        media::orientation m_orientation;
+
+        basic_image_decoder(std::vector<std::byte> file, decoders decoder, std::string_view format,
+                            const media::image_info& info, media::orientation orientation)
+            : m_file(std::move(file)), m_decoder(std::move(decoder)), m_format(format), m_info(info),
+              m_orientation(orientation) {}
+
+        template <typename DecoderType>
+        static auto _metadata(const DecoderType& decoder) noexcept -> media::image_metadata {
+            if constexpr (requires(const DecoderType& described) { described.metadata(); }) {
+                return decoder.metadata();
+            } else {
+                return {};
+            }
+        }
+
+        template <typename DecoderType>
+        static auto _accepts(const DecoderType& decoder, const media::image_info& wanted) noexcept -> bool {
+            if constexpr (requires(const DecoderType& described, media::pixel_format format,
+                                   media::alpha_mode alpha) { described.accepts(format, alpha); }) {
+                return decoder.accepts(wanted.format, wanted.alpha);
+            } else {
+                return false;
+            }
+        }
+
+        template <std::size_t index>
+        static auto _open(std::vector<std::byte> file, std::span<const std::byte> data,
+                          const media::decode_options& options)
+            -> std::expected<basic_image_decoder, rei::error> {
+            using format_type = std::tuple_element_t<index, std::tuple<FormatTypes...>>;
+
+            const auto format = format_type{};
+            if (!format.matches(data)) {
+                if constexpr (index + 1 < sizeof...(FormatTypes)) {
+                    return _open<index + 1>(std::move(file), data, options);
+                } else {
+                    return std::unexpected(detail::unrecognized({std::string_view{FormatTypes{}.name()}...}));
+                }
+            }
+
+            auto decoder = format.open(data, options);
+            if (!decoder) {
+                return std::unexpected(std::move(decoder).error());
+            }
+
+            const auto orientation =
+                options.orient ? _metadata(*decoder).orientation : media::orientation::upright;
+            return detail::described(decoder->info(), orientation, options.max_pixels)
+                .transform([&](const media::image_info& info) -> basic_image_decoder {
+                    auto held = decoders{std::in_place_index<index>, std::move(*decoder)};
+                    return {std::move(file), std::move(held), format.name(), info, orientation};
+                });
+        }
+
+      public:
+        static auto open(const std::filesystem::path& file, const media::decode_options& options = {})
+            -> std::expected<basic_image_decoder, rei::error> {
+            return detail::read_file(file).and_then(
+                [&](std::vector<std::byte> bytes) -> std::expected<basic_image_decoder, rei::error> {
+                    const auto data = std::span<const std::byte>{bytes};
+                    return _open<0>(std::move(bytes), data, options)
+                        .transform_error([&](const rei::error& error) -> rei::error {
+                            return detail::in_file(error, file);
+                        });
+                });
+        }
+
+        static auto make(std::span<const std::byte> data, const media::decode_options& options = {})
+            -> std::expected<basic_image_decoder, rei::error> {
+            return _open<0>({}, data, options);
+        }
+
+        basic_image_decoder(const basic_image_decoder& other) = delete;
+        basic_image_decoder(basic_image_decoder&& other) noexcept = default;
+        auto operator=(const basic_image_decoder& other) -> basic_image_decoder& = delete;
+        auto operator=(basic_image_decoder&& other) noexcept -> basic_image_decoder& = default;
+        ~basic_image_decoder() = default;
+
+        [[nodiscard]] auto format() const noexcept -> std::string_view { return m_format; }
+        [[nodiscard]] auto info() const noexcept -> const media::image_info& { return m_info; }
+
+        [[nodiscard]] auto metadata() const noexcept -> media::image_metadata {
+            return std::visit([](const auto& decoder) -> media::image_metadata { return _metadata(decoder); },
+                              m_decoder);
+        }
+
+        auto read(media::pixels destination) -> std::expected<void, rei::error> {
+            return std::visit(
+                [&](auto& decoder) -> std::expected<void, rei::error> {
+                    const auto plan = detail::plan(decoder.info(), m_orientation, destination,
+                                                   _accepts(decoder, destination.info));
+                    if (!plan) {
+                        return std::unexpected(plan.error());
+                    }
+                    if (auto read = decoder.read(plan->target); !read) {
+                        return read;
+                    }
+
+                    detail::finish(*plan, m_orientation, destination);
+                    return {};
+                },
+                m_decoder);
+        }
+    };
+
     auto convert(media::const_pixels source, media::pixels destination) -> std::expected<void, rei::error>;
+
+    template <media::image_encoding EncodingType>
+    [[nodiscard]] auto encode(media::const_pixels source, const EncodingType& encoding)
+        -> std::expected<std::vector<std::byte>, rei::error> {
+        if constexpr (media::writable_image_format<EncodingType>) {
+            return encoding.encode(source);
+        } else {
+            return std::visit(
+                [&](const auto& format) -> std::expected<std::vector<std::byte>, rei::error> {
+                    return format.encode(source);
+                },
+                encoding);
+        }
+    }
+
+    template <media::image_encoding EncodingType>
+    auto save(media::const_pixels source, const std::filesystem::path& file, const EncodingType& encoding)
+        -> std::expected<void, rei::error> {
+        const auto encoded = media::encode(source, encoding);
+        if (!encoded) {
+            return std::unexpected(detail::in_file(encoded.error(), file));
+        }
+
+        return detail::write_file(file, *encoded);
+    }
+
+    template <media::writable_image_format... FormatTypes>
+        requires(sizeof...(FormatTypes) > 0)
+    auto save(media::const_pixels source, const std::filesystem::path& file)
+        -> std::expected<void, rei::error> {
+        auto saved = std::optional<std::expected<void, rei::error>>{};
+
+        const auto attempt = [&](const auto& format) -> bool {
+            if (!detail::has_extension(file, format.extensions())) {
+                return false;
+            }
+
+            saved = media::save(source, file, format);
+            return true;
+        };
+
+        if (!(attempt(FormatTypes{}) || ...)) {
+            return std::unexpected(
+                detail::unknown_extension(file, {std::string_view{FormatTypes{}.name()}...}));
+        }
+
+        return *std::move(saved);
+    }
 } // namespace rei::media
