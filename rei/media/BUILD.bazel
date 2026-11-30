@@ -90,3 +90,23 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//rei/media:__subpackages__"],
 )
+
+cc_library(
+    name = "avif",
+    include_prefix = "media",
+
+    srcs = ["image/avif.cpp"],
+
+    hdrs = ["image/avif.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":yuv",
+        "//rei/core:error",
+        "@libavif//:avif",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
