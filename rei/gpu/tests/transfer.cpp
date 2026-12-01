@@ -186,6 +186,9 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(image) << image.error();
         ASSERT_TRUE(readback) << readback.error();
         EXPECT_EQ(image->home(), vk::access::shader_read);
+        EXPECT_EQ(image->mip_levels(), 2U);
+        EXPECT_EQ(image->array_layers(), 1U);
+        EXPECT_EQ(image->samples(), 1U);
 
         auto commands = device().queue().record("image");
         commands.upload(*image, std::as_bytes(std::span{pixels}), {.mip = 1});
