@@ -130,3 +130,22 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "vk_core",
+    include_prefix = "media",
+
+    srcs = ["vk/texture.cpp"],
+
+    hdrs = ["vk/texture.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
