@@ -1,0 +1,24 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_test(
+    name = "tests",
+    size = "small",
+
+    srcs = [
+        "png.cpp",
+        "support.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:image_core",
+        "//rei/media:png",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
