@@ -10,6 +10,7 @@ cc_test(
         "jpeg.cpp",
         "png.cpp",
         "support.hpp",
+        "yuv.cpp",
     ],
 
     deps = [
@@ -18,7 +19,9 @@ cc_test(
         "//rei/media:image_core",
         "//rei/media:jpeg",
         "//rei/media:png",
+        "//rei/media:yuv",
         "@googletest//:gtest_main",
+        "@libavif//:avif",
         "@libjpeg_turbo//:jpeg",
     ],
 
