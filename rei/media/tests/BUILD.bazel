@@ -1,6 +1,15 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//rei:copts.bzl", "CXXOPTS")
 
+config_setting(
+    name = "linux_arm64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
 cc_test(
     name = "tests",
     size = "small",
@@ -32,4 +41,33 @@ cc_test(
     linkstatic = True,
 
     cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "vk",
+    size = "small",
+
+    srcs = [
+        "support.hpp",
+        "texture.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/media:error",
+        "//rei/media:image",
+        "//rei/media:image_core",
+        "//rei/media:vk",
+        "//rei/media:vk_core",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
 )
