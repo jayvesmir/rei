@@ -295,6 +295,7 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(readback) << readback.error();
         ASSERT_TRUE(sampler) << sampler.error();
         EXPECT_EQ(scene->home(), vk::access::shader_read);
+        EXPECT_EQ(multisampled->samples(), 4U);
 
         auto corners = vk::buffer::make(device(), {
                                                       .size = 4 * 2 * sizeof(float),

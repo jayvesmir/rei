@@ -1,0 +1,170 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_library(
+    name = "error",
+    include_prefix = "media",
+
+    hdrs = ["error_code.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "image_core",
+    include_prefix = "media",
+
+    srcs = [
+        "image/detail.hpp",
+
+        "image/decoder.cpp",
+        "image/files.cpp",
+        "image/image.cpp",
+        "image/pixels.cpp",
+    ],
+
+    hdrs = ["image/core.hpp"],
+
+    deps = [
+        ":error",
+        "//rei/core:ascii",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "png",
+    include_prefix = "media",
+
+    srcs = ["image/png.cpp"],
+
+    hdrs = ["image/png.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        "//rei/core:error",
+        "@libpng//:png",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "jpeg",
+    include_prefix = "media",
+
+    srcs = ["image/jpeg.cpp"],
+
+    hdrs = ["image/jpeg.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        "//rei/core:error",
+        "@libjpeg_turbo//:jpeg",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "yuv",
+    include_prefix = "media",
+
+    srcs = ["image/yuv.cpp"],
+
+    hdrs = ["image/yuv.hpp"],
+
+    deps = [
+        ":image_core",
+        "@highway//:hwy",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "avif",
+    include_prefix = "media",
+
+    srcs = ["image/avif.cpp"],
+
+    hdrs = ["image/avif.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":yuv",
+        "//rei/core:error",
+        "@libavif//:avif",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "image",
+    include_prefix = "media",
+
+    srcs = ["image/builtin.cpp"],
+
+    hdrs = ["image.hpp"],
+
+    deps = [
+        ":avif",
+        ":image_core",
+        ":jpeg",
+        ":png",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "vk_core",
+    include_prefix = "media",
+
+    srcs = ["vk/texture.cpp"],
+
+    hdrs = ["vk/texture.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "vk",
+    include_prefix = "media",
+
+    srcs = ["vk/builtin.cpp"],
+
+    hdrs = ["vk.hpp"],
+
+    deps = [
+        ":image",
+        ":vk_core",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)

@@ -483,6 +483,18 @@ namespace rei::gpu::vk {
         return m_state->extent;
     }
 
+    auto image::mip_levels() const noexcept -> std::uint32_t {
+        return m_state->mip_levels;
+    }
+
+    auto image::array_layers() const noexcept -> std::uint32_t {
+        return m_state->array_layers;
+    }
+
+    auto image::samples() const noexcept -> std::uint32_t {
+        return m_state->samples;
+    }
+
     auto image::home() const noexcept -> vk::access {
         return m_state->home;
     }

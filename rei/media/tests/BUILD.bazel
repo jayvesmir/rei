@@ -1,0 +1,73 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+
+config_setting(
+    name = "linux_arm64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+cc_test(
+    name = "tests",
+    size = "small",
+
+    srcs = [
+        "avif.cpp",
+        "builtin.cpp",
+        "image.cpp",
+        "jpeg.cpp",
+        "png.cpp",
+        "support.hpp",
+        "yuv.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:avif",
+        "//rei/media:error",
+        "//rei/media:image",
+        "//rei/media:image_core",
+        "//rei/media:jpeg",
+        "//rei/media:png",
+        "//rei/media:yuv",
+        "@googletest//:gtest_main",
+        "@libavif//:avif",
+        "@libjpeg_turbo//:jpeg",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "vk",
+    size = "small",
+
+    srcs = [
+        "support.hpp",
+        "texture.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/media:error",
+        "//rei/media:image",
+        "//rei/media:image_core",
+        "//rei/media:vk",
+        "//rei/media:vk_core",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)

@@ -35,6 +35,9 @@ For a complete list of packages please look inside the [rei](rei/) directory.
 - [aws-lc](https://github.com/aws/aws-lc)
 - [highway](https://github.com/google/highway)
 - [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)
+- [libpng](https://github.com/pnggroup/libpng)
+- [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo)
+- [libavif](https://github.com/AOMediaCodec/libavif)
 
 ## Documentation
 

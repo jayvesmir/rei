@@ -92,6 +92,9 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto view() const noexcept -> const vk::image_view&;
         [[nodiscard]] auto format() const noexcept -> vk::format;
         [[nodiscard]] auto extent() const noexcept -> vk::extent;
+        [[nodiscard]] auto mip_levels() const noexcept -> std::uint32_t;
+        [[nodiscard]] auto array_layers() const noexcept -> std::uint32_t;
+        [[nodiscard]] auto samples() const noexcept -> std::uint32_t;
         [[nodiscard]] auto home() const noexcept -> vk::access;
         [[nodiscard]] auto handle() const noexcept -> VkImage;
     };
