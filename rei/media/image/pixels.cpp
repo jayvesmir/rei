@@ -45,6 +45,30 @@ namespace rei::media {
             return {x, y};
         }
 
+        template <std::size_t pixel_bytes>
+        auto turn(const media::const_pixels& source, const media::pixels& destination,
+                  media::orientation orientation) noexcept -> void {
+            const auto source_stride = source.stride.value_or(source.info.row_bytes());
+            const auto destination_stride = destination.stride.value_or(destination.info.row_bytes());
+            const auto stored_offset = [&](std::uint32_t x, std::uint32_t y) -> std::ptrdiff_t {
+                const auto [column, line] =
+                    stored_position(orientation, x, y, source.info.width, source.info.height);
+                return static_cast<std::ptrdiff_t>((line * source_stride) + (column * pixel_bytes));
+            };
+
+            for (auto y = std::uint32_t{}; y < destination.info.height; y++) {
+                const auto first = stored_offset(0, y);
+                const auto step = destination.info.width > 1 ? stored_offset(1, y) - first : 0;
+                const auto pixel = source.data.begin() + first;
+                const auto row = destination.data.subspan(y * destination_stride);
+
+                for (auto x = std::uint32_t{}; x < destination.info.width; x++) {
+                    std::copy_n(pixel + (std::ptrdiff_t{x} * step), pixel_bytes,
+                                row.subspan(x * pixel_bytes).begin());
+                }
+            }
+        }
+
         auto load(const detail::layout& layout, std::span<const std::byte> pixel, std::uint32_t top) noexcept
             -> samples {
             const auto sample = [&](std::size_t channel) -> std::uint32_t {
@@ -212,6 +236,31 @@ namespace rei::media {
         const auto top =
             from.sample_bytes == 2 || to.sample_bytes == 2 ? std::uint32_t{65535} : std::uint32_t{255};
 
+        if (copies && orientation != media::orientation::upright) {
+            switch (to_bytes) {
+            case 1:
+                turn<1>(source, destination, orientation);
+                return;
+            case 2:
+                turn<2>(source, destination, orientation);
+                return;
+            case 3:
+                turn<3>(source, destination, orientation);
+                return;
+            case 4:
+                turn<4>(source, destination, orientation);
+                return;
+            case 6:
+                turn<6>(source, destination, orientation);
+                return;
+            case 8:
+                turn<8>(source, destination, orientation);
+                return;
+            default:
+                break;
+            }
+        }
+
         for (auto y = std::uint32_t{}; y < destination.info.height; y++) {
             const auto row = destination.data.subspan(y * destination_stride, row_bytes);
             if (copies && orientation == media::orientation::upright) {
@@ -226,9 +275,7 @@ namespace rei::media {
                     source.data.subspan((line * source_stride) + (column * from_bytes), from_bytes);
                 const auto target = row.subspan(x * to_bytes, to_bytes);
 
-                if (copies) {
-                    std::ranges::copy(pixel, target.begin());
-                } else if (reweighs) {
+                if (reweighs) {
                     store(to, reweighed(load(from, pixel, top), destination.info.alpha, top), target, top);
                 } else {
                     store(to, load(from, pixel, top), target, top);
