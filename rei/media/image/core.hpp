@@ -110,6 +110,7 @@ namespace rei::media {
         media::alpha_mode alpha{media::alpha_mode::straight};
         bool orient{true};
         std::optional<std::uint64_t> max_pixels{std::uint64_t{1} << 28};
+        std::optional<std::uint32_t> max_scans{100};
     };
 
     struct image_metadata {

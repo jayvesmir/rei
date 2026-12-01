@@ -32,7 +32,8 @@ namespace rei::media::tests {
             return file.subspan(static_cast<std::size_t>(start.begin() - file.begin()));
         }
 
-        auto cmyk() -> std::vector<std::byte> {
+        auto libjpeg_file(J_COLOR_SPACE space, std::int32_t components,
+                          std::span<const jpeg_scan_info> scans = {}) -> std::vector<std::byte> {
             auto failed = jpeg_error_mgr{};
             auto info = jpeg_compress_struct{};
             info.err = jpeg_std_error(&failed);
@@ -43,9 +44,13 @@ namespace rei::media::tests {
             jpeg_mem_dest(&info, &buffer, &size);
             info.image_width = 8;
             info.image_height = 8;
-            info.input_components = 4;
-            info.in_color_space = JCS_CMYK;
+            info.input_components = components;
+            info.in_color_space = space;
             jpeg_set_defaults(&info);
+            if (!scans.empty()) {
+                info.scan_info = scans.data();
+                info.num_scans = static_cast<std::int32_t>(scans.size());
+            }
             jpeg_start_compress(&info, TRUE);
 
             auto row = std::array<JSAMPLE, 32>{};
@@ -231,7 +236,8 @@ namespace rei::media::tests {
         deep[frame + 4] = std::byte{12};
         EXPECT_TRUE(has_error(media::jpeg::open(deep, {}), media::error_code::not_supported,
                               "the jpeg has 12-bit samples, rei reads 8-bit ones"));
-        EXPECT_TRUE(has_error(media::jpeg::open(cmyk(), {}), media::error_code::not_supported,
+        EXPECT_TRUE(has_error(media::jpeg::open(libjpeg_file(JCS_CMYK, 4), {}),
+                              media::error_code::not_supported,
                               "4 components in a colour space rei doesn't read"));
         EXPECT_TRUE(
             has_error(media::jpeg::open(std::as_bytes(std::span{std::string_view{"not an image"}}), {}),
@@ -252,7 +258,8 @@ namespace rei::media::tests {
             std::ranges::equal(destination->bytes(), media::image::decode<media::jpeg>(whole)->bytes()));
     }
 
-    TEST(media_jpeg, refuses_more_pixels_than_max_pixels_before_decoding) {
+    TEST(media_jpeg,
+         refuses_more_pixels_than_max_pixels_when_opened_and_more_scans_than_max_scans_when_read) {
         const auto encoded = gradient(pixel_format::gray8).encode(media::jpeg{});
         ASSERT_TRUE(encoded) << encoded.error();
 
@@ -263,6 +270,32 @@ namespace rei::media::tests {
         EXPECT_TRUE(media::jpeg::open(*encoded, {.max_pixels = std::nullopt}));
         EXPECT_TRUE(has_error(media::image::decode<media::jpeg>(*encoded, {.max_pixels = 100}),
                               media::error_code::limit_exceeded));
+
+        auto scans = std::vector<jpeg_scan_info>{
+            {.comps_in_scan = 3, .component_index = {0, 1, 2}, .Ss = 0, .Se = 0, .Ah = 0, .Al = 0},
+        };
+        for (auto component = 0; component < 3; component++) {
+            for (auto coefficient = 1; coefficient < 64; coefficient++) {
+                scans.push_back({
+                    .comps_in_scan = 1,
+                    .component_index = {component},
+                    .Ss = coefficient,
+                    .Se = coefficient,
+                    .Ah = 0,
+                    .Al = 0,
+                });
+            }
+        }
+
+        const auto crowded = libjpeg_file(JCS_RGB, 3, scans);
+        EXPECT_TRUE(media::jpeg::open(crowded, {}));
+        EXPECT_TRUE(has_error(media::image::decode<media::jpeg>(crowded), media::error_code::limit_exceeded,
+                              "the jpeg has more scans than the limit of 100"));
+        EXPECT_TRUE(has_error(media::image::decode<media::jpeg>(crowded, {.max_scans = 189}),
+                              media::error_code::limit_exceeded));
+        EXPECT_TRUE(media::image::decode<media::jpeg>(crowded, {.max_scans = 190}));
+        EXPECT_TRUE(media::image::decode<media::jpeg>(crowded, {.max_scans = std::nullopt}));
+        EXPECT_TRUE(media::image::decode<media::jpeg>(*encoded, {.max_scans = 1}));
     }
 
     TEST(media_jpeg, turns_by_its_exif_orientation_and_carries_icc_and_exif) {

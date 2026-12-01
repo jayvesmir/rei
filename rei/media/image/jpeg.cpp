@@ -29,6 +29,7 @@ namespace rei::media {
         std::span<const std::byte> data;
         media::image_info info;
         media::orientation orientation;
+        std::optional<std::uint32_t> max_scans;
         std::vector<std::byte> icc;
         std::vector<std::byte> exif;
     };
@@ -43,7 +44,13 @@ namespace rei::media {
             jpeg_error_mgr manager;
             std::jmp_buf jump;
             bool truncated;
+            std::optional<std::uint32_t> scan_limit;
             std::array<char, JMSG_LENGTH_MAX> message;
+        };
+
+        struct scan_watch {
+            jpeg_progress_mgr manager;
+            std::uint32_t limit;
         };
 
         [[noreturn]] auto on_error(j_common_ptr common) -> void {
@@ -60,6 +67,15 @@ namespace rei::media {
             }
             if (level < 0 && std::ranges::contains(corrupt, code)) {
                 on_error(common);
+            }
+        }
+
+        auto on_progress(j_common_ptr common) -> void {
+            const auto limit = reinterpret_cast<scan_watch*>(common->progress)->limit;
+            if (std::cmp_greater(reinterpret_cast<j_decompress_ptr>(common)->input_scan_number, limit)) {
+                auto& failed = *reinterpret_cast<failure*>(common->err);
+                failed.scan_limit = limit;
+                std::longjmp(failed.jump, 1);
             }
         }
 
@@ -86,6 +102,7 @@ namespace rei::media {
 
         struct jpeg_reader {
             failure failed{};
+            scan_watch scans{};
             jpeg_decompress_struct info{};
 
             jpeg_reader() noexcept {
@@ -122,6 +139,12 @@ namespace rei::media {
         auto error_of(const failure& failed, media::error_code otherwise) -> rei::error {
             if (failed.truncated) {
                 return rei::error{media::error_code::truncated, "the jpeg ends early"};
+            }
+            if (failed.scan_limit) {
+                return rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the jpeg has more scans than the limit of {}", *failed.scan_limit),
+                };
             }
 
             return rei::error{otherwise, std::format("libjpeg: {}", failed.message.data())};
@@ -207,9 +230,16 @@ namespace rei::media {
             return true;
         }
 
-        auto read_rows(jpeg_reader& reader, J_COLOR_SPACE space, std::span<JSAMPROW> rows) -> bool {
+        auto read_rows(jpeg_reader& reader, J_COLOR_SPACE space, std::optional<std::uint32_t> max_scans,
+                       std::span<JSAMPROW> rows) -> bool {
             if (setjmp(reader.failed.jump) != 0) {
                 return false;
+            }
+
+            if (max_scans) {
+                reader.scans.manager.progress_monitor = on_progress;
+                reader.scans.limit = *max_scans;
+                reader.info.progress = &reader.scans.manager;
             }
 
             reader.info.out_color_space = space;
@@ -315,7 +345,7 @@ namespace rei::media {
 
         auto reader = jpeg_reader{};
         if (!read_header(reader, m_state->data) ||
-            !read_rows(reader, color_space_of(destination.info.format), rows)) {
+            !read_rows(reader, color_space_of(destination.info.format), m_state->max_scans, rows)) {
             return std::unexpected(error_of(reader.failed, media::error_code::invalid_data));
         }
 
@@ -381,6 +411,7 @@ namespace rei::media {
         const auto owned = std::unique_ptr<JOCTET, decltype(&std::free)>{profile, &std::free};
         auto state = std::make_unique<jpeg::decoder::state>();
         state->data = data;
+        state->max_scans = options.max_scans;
         state->info = {
             .width = header.image_width,
             .height = header.image_height,
