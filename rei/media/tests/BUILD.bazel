@@ -7,6 +7,7 @@ cc_test(
 
     srcs = [
         "image.cpp",
+        "jpeg.cpp",
         "png.cpp",
         "support.hpp",
     ],
@@ -15,8 +16,10 @@ cc_test(
         "//rei/core:error",
         "//rei/media:error",
         "//rei/media:image_core",
+        "//rei/media:jpeg",
         "//rei/media:png",
         "@googletest//:gtest_main",
+        "@libjpeg_turbo//:jpeg",
     ],
 
     linkstatic = True,
