@@ -68,7 +68,13 @@ namespace rei::media {
             return detail::read_plan{.target = destination, .temporary = std::nullopt};
         }
 
-        const auto size = detail::required_bytes(stored, std::nullopt);
+        auto held = stored;
+        if (accepted) {
+            held.format = destination.info.format;
+            held.alpha = destination.info.alpha;
+        }
+
+        const auto size = detail::required_bytes(held, std::nullopt);
         if (!size) {
             return std::unexpected(rei::error{
                 media::error_code::limit_exceeded,
@@ -77,7 +83,7 @@ namespace rei::media {
         }
 
         auto temporary = std::vector<std::byte>(*size);
-        const auto target = media::pixels{.info = stored, .data = temporary};
+        const auto target = media::pixels{.info = held, .data = temporary};
         return detail::read_plan{.target = target, .temporary = std::move(temporary)};
     }
 

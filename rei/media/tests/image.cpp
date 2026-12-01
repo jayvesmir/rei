@@ -370,7 +370,7 @@ namespace rei::media::tests {
                               media::error_code::invalid_argument, "the destination has 5 bytes"));
     }
 
-    TEST(media_decoder, turns_every_orientation_upright_and_reads_directly_only_when_it_can) {
+    TEST(media_decoder, turns_every_orientation_upright_and_has_the_decoder_write_the_layouts_it_accepts) {
         for (const auto& [orientation, width, values] : turns) {
             const auto file = stored_file(orientation);
             const auto turned = media::image::decode<elsewhere::raw>(file);
@@ -383,6 +383,12 @@ namespace rei::media::tests {
             ASSERT_TRUE(kept) << kept.error();
             EXPECT_EQ(kept->width(), 3U);
             EXPECT_TRUE(std::ranges::equal(samples<std::uint8_t>(kept->bytes()), stored));
+
+            const auto deep = media::image::decode<elsewhere::raw>(file, {.storage = pixel_format::gray16});
+            ASSERT_TRUE(deep) << deep.error();
+            EXPECT_TRUE(std::ranges::equal(samples<std::uint16_t>(deep->bytes()), values, {}, {},
+                                           [](std::uint8_t value) -> std::int32_t { return value << 8; }))
+                << static_cast<int>(orientation);
         }
 
         const auto turned = stored_file(media::orientation::rotated_90);
@@ -402,21 +408,13 @@ namespace rei::media::tests {
                                                      5, 5, 5, 255, 2, 2, 2, 255, 0xab, 0xab, 0xab, 0xab, 0xab,
                                                      6, 6, 6, 255, 3, 3, 3, 255}));
 
-        auto deep = std::vector<std::uint16_t>(6);
+        auto deep = std::vector<std::uint16_t>(8, 0xabab);
         ASSERT_TRUE(decoder->read({
             .info = {.width = 2, .height = 3, .format = pixel_format::gray16},
             .data = std::as_writable_bytes(std::span{deep}),
+            .stride = 6,
         }));
-        EXPECT_EQ(deep, (std::vector<std::uint16_t>{1028, 257, 1285, 514, 1542, 771}));
-
-        const auto upright = stored_file(media::orientation::upright);
-        auto direct = media::basic_image_decoder<elsewhere::raw>::make(upright);
-        ASSERT_TRUE(direct) << direct.error();
-        ASSERT_TRUE(direct->read({
-            .info = {.width = 3, .height = 2, .format = pixel_format::gray16},
-            .data = std::as_writable_bytes(std::span{deep}),
-        }));
-        EXPECT_EQ(deep, (std::vector<std::uint16_t>{256, 512, 768, 1024, 1280, 1536}));
+        EXPECT_EQ(deep, (std::vector<std::uint16_t>{1024, 256, 0xabab, 1280, 512, 0xabab, 1536, 768}));
     }
 
     TEST(media_save, picks_a_format_by_extension_or_writes_the_one_given) {
