@@ -24,6 +24,7 @@
 #include "rei/net/http/server.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/tests/support.hpp"
+#include "rei/net/tests/tls_support.hpp"
 #include "rei/net/websocket.hpp"
 #include "rei/net/websocket/client.hpp"
 #include "rei/net/websocket/connection.hpp"

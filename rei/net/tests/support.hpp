@@ -5,14 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <format>
-#include <future>
 #include <optional>
 #include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -21,12 +18,8 @@
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
 #include "rei/net/endpoint.hpp"
-#include "rei/net/http.hpp"
-#include "rei/net/http/server.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/stream.hpp"
-#include "rei/net/tests/certificates.hpp"
-#include "rei/net/tls.hpp"
 
 namespace rei::net {
     inline auto operator<<(std::ostream& out, const net::ip_endpoint& endpoint) -> std::ostream& {
@@ -39,11 +32,6 @@ namespace rei::net::tests {
         net::socket listener;
         net::socket client;
         net::socket accepted;
-    };
-
-    struct tls_pair {
-        tls::stream client;
-        tls::stream server;
     };
 
     struct websocket_frame {
@@ -133,39 +121,6 @@ namespace rei::net::tests {
         };
     }
 
-    class test_server {
-      private:
-        bool m_secure;
-        http::server m_server;
-        net::ip_endpoint m_local;
-        std::jthread m_thread;
-
-      public:
-        explicit test_server(http::handler handler, http::server_options options = {})
-            : m_secure(options.tls.has_value()), m_server(std::move(handler), std::move(options)),
-              m_local(m_server.listen({.address = "127.0.0.1", .port = 0}).value()),
-              m_thread([this] -> void { (void)m_server.run(); }) {}
-
-        test_server(const test_server&) = delete;
-        auto operator=(const test_server&) -> test_server& = delete;
-
-        ~test_server() { m_server.stop(); }
-
-        [[nodiscard]] auto port() const -> std::uint16_t { return m_local.port; }
-        [[nodiscard]] auto url(std::string_view path) const -> std::string {
-            return std::format("{}://127.0.0.1:{}{}", m_secure ? "https" : "http", m_local.port, path);
-        }
-    };
-
-    inline auto test_acceptor() -> tls::acceptor {
-        auto identity = tls::identity::make(tests::localhost_certificate, tests::localhost_key);
-        return tls::acceptor::make({.identity = identity.value()}).value();
-    }
-
-    inline auto test_connector() -> tls::connector {
-        return tls::connector::make({.roots = tls::roots::make(tests::test_ca_certificate).value()}).value();
-    }
-
     inline auto connect_to(std::uint16_t port) -> std::expected<net::socket, rei::error> {
         auto socket = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
         if (!socket) {
@@ -191,26 +146,6 @@ namespace rei::net::tests {
             })
             .and_then([&] -> std::expected<void, rei::error> { return listener->listen(); })
             .transform([&] -> net::socket { return std::move(*listener); });
-    }
-
-    inline auto make_tls_pair(const tls::connector& connector, const tls::acceptor& acceptor,
-                              std::string_view server_name = "localhost")
-        -> std::expected<tests::tls_pair, rei::error> {
-        auto sockets = tests::make_tcp_pair();
-        if (!sockets) {
-            return std::unexpected(sockets.error());
-        }
-
-        auto accepting = std::async(std::launch::async, [&] -> std::expected<tls::stream, rei::error> {
-            return acceptor.accept(std::move(sockets->accepted));
-        });
-        auto client = connector.connect(std::move(sockets->client), server_name);
-        auto server = accepting.get();
-        if (!client || !server) {
-            return std::unexpected(client ? server.error() : client.error());
-        }
-
-        return tests::tls_pair{.client = std::move(*client), .server = std::move(*server)};
     }
 
     inline auto encode_frame(std::uint8_t first, std::span<const std::byte> payload,

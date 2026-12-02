@@ -28,6 +28,7 @@
 #include "rei/net/socket.hpp"
 #include "rei/net/tests/certificates.hpp"
 #include "rei/net/tests/support.hpp"
+#include "rei/net/tests/tls_support.hpp"
 #include "rei/net/tls.hpp"
 #include "rei/net/tls/error_code.hpp"
 
