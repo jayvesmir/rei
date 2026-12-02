@@ -282,6 +282,25 @@ cc_library(
 )
 
 cc_library(
+    name = "websocket_connection",
+    include_prefix = "net",
+
+    srcs = ["websocket/connection.cpp"],
+    hdrs = ["websocket/connection.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        ":any_stream",
+        ":common",
+        ":websocket",
+        "@aws-lc//:crypto",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
     name = "net",
     include_prefix = "net",
 
@@ -297,6 +316,7 @@ cc_library(
         ":socket",
         ":tls",
         ":websocket",
+        ":websocket_connection",
     ],
 
     cxxopts = CXXOPTS,
