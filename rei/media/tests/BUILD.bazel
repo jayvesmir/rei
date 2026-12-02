@@ -44,6 +44,48 @@ cc_test(
 )
 
 cc_test(
+    name = "video",
+    size = "small",
+
+    srcs = [
+        "support.hpp",
+        "video.cpp",
+    ],
+
+    data = [
+        "clips/av1_10bit.config",
+        "clips/av1_10bit.mp4",
+        "clips/av1_10bit.packets",
+        "clips/av1_8bit.config",
+        "clips/av1_8bit.mp4",
+        "clips/av1_8bit.packets",
+        "clips/h264_bframes.config",
+        "clips/h264_bframes.mp4",
+        "clips/h264_bframes.packets",
+        "clips/h265_10bit.config",
+        "clips/h265_10bit.mp4",
+        "clips/h265_10bit.packets",
+    ],
+
+    env = {
+        "REI_MEDIA_VIDEO_FIXTURES": "$(rootpath clips/av1_8bit.mp4)",
+    },
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:image_core",
+        "//rei/media:mp4",
+        "//rei/media:video_core",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
     name = "vk",
     size = "small",
 
