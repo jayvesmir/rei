@@ -132,6 +132,23 @@ cc_library(
 )
 
 cc_library(
+    name = "video_core",
+    include_prefix = "media",
+
+    srcs = ["video/core.cpp"],
+
+    hdrs = ["video/core.hpp"],
+
+    deps = [
+        ":image_core",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "vk_core",
     include_prefix = "media",
 
