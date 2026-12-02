@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -33,7 +34,8 @@ namespace rei::net::tls {
     namespace detail {
         struct transport {
             net::socket socket;
-            std::optional<rei::error> error;
+            std::optional<rei::error> read_error;
+            std::optional<rei::error> write_error;
         };
 
         class session_cache {
@@ -130,11 +132,15 @@ namespace rei::net::tls {
         detail::transport transport;
         detail::resumption resumption;
         bssl::UniquePtr<SSL> ssl;
+        std::mutex mutex;
 
         static auto handshake(net::socket socket, bssl::UniquePtr<SSL> ssl,
                               detail::resumption resumption = {}) -> std::expected<tls::stream, rei::error>;
 
-        auto failure(int result, std::source_location location = std::source_location::current())
-            -> rei::error;
+        template <typename Call>
+        auto run(const std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>& until,
+                 Call call) -> std::expected<int, rei::error>;
+
+        auto failure(int kind, std::source_location location = std::source_location::current()) -> rei::error;
     };
 } // namespace rei::net::tls

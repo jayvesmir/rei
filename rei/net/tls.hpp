@@ -94,6 +94,8 @@ namespace rei::net::tls {
         auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error>;
 
         [[nodiscard]] auto readable() const noexcept -> bool;
+        auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+            -> std::expected<void, rei::error>;
 
         auto shutdown(net::shutdown_mode mode = net::shutdown_mode::both) -> std::expected<void, rei::error>;
 
