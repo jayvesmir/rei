@@ -1,0 +1,477 @@
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <openssl/rand.h>
+
+#include "rei/core/error.hpp"
+#include "rei/core/error_code.hpp"
+#include "rei/core/utf8.hpp"
+#include "rei/net/websocket.hpp"
+#include "rei/net/websocket/error_code.hpp"
+#include "rei/net/websocket/protocol.hpp"
+
+namespace rei::net::websocket {
+    namespace {
+        constexpr auto max_control_payload = 125uz;
+        constexpr auto max_reason_size = 123uz;
+        constexpr auto largest_short_length = 125u;
+        constexpr auto two_byte_length = std::uint8_t{126};
+        constexpr auto eight_byte_length = std::uint8_t{127};
+
+        auto as_text(std::span<const std::byte> bytes) -> std::string_view {
+            return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+        }
+
+        auto is_allowed(std::uint16_t code) -> bool {
+            return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
+                   (code >= 3000 && code <= 4999);
+        }
+
+        auto big_endian(std::span<const std::byte> bytes) -> std::uint64_t {
+            auto value = std::uint64_t{};
+            for (const auto byte : bytes) {
+                value = (value << 8u) | std::to_integer<std::uint64_t>(byte);
+            }
+
+            return value;
+        }
+    } // namespace
+
+    protocol::protocol(websocket::role role, std::optional<std::size_t> max_message_size) noexcept
+        : m_role(role), m_max_message_size(max_message_size) {}
+
+    auto protocol::_header_size() const noexcept -> std::size_t {
+        const auto second = std::to_integer<std::uint8_t>(m_header[1]);
+        const auto length = static_cast<std::uint8_t>(second & 0x7Fu);
+
+        auto size = 2uz;
+        if (length == two_byte_length) {
+            size += 2;
+        } else if (length == eight_byte_length) {
+            size += 8;
+        }
+        if ((second & 0x80u) != 0) {
+            size += 4;
+        }
+
+        return size;
+    }
+
+    auto protocol::_fail(websocket::error_code code, websocket::close_code close, std::string detail,
+                         std::vector<std::byte>& output) -> std::unexpected<rei::error> {
+        if (!m_close_sent) {
+            const auto value = std::to_underlying(close);
+            const std::array payload{
+                static_cast<std::byte>(value >> 8u),
+                static_cast<std::byte>(value & 0xFFu),
+            };
+
+            _append_frame(opcode::close, true, payload, output);
+            m_close_sent = true;
+        }
+
+        m_failure = rei::error{code, std::move(detail)};
+        return std::unexpected(*m_failure);
+    }
+
+    auto protocol::_append_frame(protocol::opcode code, bool fin, std::span<const std::byte> payload,
+                                 std::vector<std::byte>& output) const -> void {
+        const auto masked = m_role == websocket::role::client;
+        const auto mask_bit = masked ? 0x80u : 0x00u;
+        const auto size = payload.size();
+
+        output.push_back(static_cast<std::byte>((fin ? 0x80u : 0x00u) | std::to_underlying(code)));
+        if (size <= largest_short_length) {
+            output.push_back(static_cast<std::byte>(mask_bit | size));
+        } else if (size <= 0xFFFFu) {
+            output.push_back(static_cast<std::byte>(mask_bit | two_byte_length));
+            output.push_back(static_cast<std::byte>(size >> 8u));
+            output.push_back(static_cast<std::byte>(size & 0xFFu));
+        } else {
+            output.push_back(static_cast<std::byte>(mask_bit | eight_byte_length));
+            for (auto shift = 56; shift >= 0; shift -= 8) {
+                output.push_back(static_cast<std::byte>((static_cast<std::uint64_t>(size) >> shift) & 0xFFu));
+            }
+        }
+
+        if (!masked) {
+            output.insert(output.end(), payload.begin(), payload.end());
+            return;
+        }
+
+        std::array<std::byte, 4> key{};
+        RAND_bytes(reinterpret_cast<std::uint8_t*>(key.data()), key.size());
+        output.insert(output.end(), key.begin(), key.end());
+
+        const auto start = output.size();
+        output.resize(start + size);
+        for (auto i = 0uz; i < size; i++) {
+            output[start + i] = payload[i] ^ key[i % key.size()];
+        }
+    }
+
+    auto protocol::_check_start(std::vector<std::byte>& output) -> std::expected<void, rei::error> {
+        const auto first = std::to_integer<std::uint8_t>(m_header[0]);
+        const auto second = std::to_integer<std::uint8_t>(m_header[1]);
+        const auto code = static_cast<protocol::opcode>(first & 0x0Fu);
+        const auto control = (first & 0x08u) != 0;
+
+        m_fin = (first & 0x80u) != 0;
+        m_opcode = code;
+
+        if ((first & 0x70u) != 0) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "a reserved bit is set without a negotiated extension", output);
+        }
+
+        switch (code) {
+        case opcode::continuation:
+        case opcode::text:
+        case opcode::binary:
+        case opcode::close:
+        case opcode::ping:
+        case opcode::pong:
+            break;
+        default:
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "a frame with an unknown opcode", output);
+        }
+
+        if ((second & 0x80u) == 0 && m_role == websocket::role::server) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "an unmasked frame from a client", output);
+        }
+        if ((second & 0x80u) != 0 && m_role == websocket::role::client) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "a masked frame from a server", output);
+        }
+
+        if (control && !m_fin) {
+            return _fail(error_code::protocol_error, close_code::protocol_error, "a fragmented control frame",
+                         output);
+        }
+        if (control && (second & 0x7Fu) > max_control_payload) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "a control frame with a payload over 125 bytes", output);
+        }
+
+        if (code == opcode::continuation && !m_receiving) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "a continuation frame outside a message", output);
+        }
+        if ((code == opcode::text || code == opcode::binary) && m_receiving) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "a new message before the last one ended", output);
+        }
+
+        return {};
+    }
+
+    auto protocol::_check_header(std::vector<std::byte>& output) -> std::expected<void, rei::error> {
+        const auto header = std::span{m_header}.first(_header_size());
+        const auto short_length = static_cast<std::uint8_t>(std::to_integer<std::uint8_t>(header[1]) & 0x7Fu);
+
+        auto length = std::uint64_t{short_length};
+        auto rest = header.subspan(2);
+        if (short_length == two_byte_length) {
+            length = big_endian(rest.first(2));
+            rest = rest.subspan(2);
+
+            if (length <= largest_short_length) {
+                return _fail(error_code::protocol_error, close_code::protocol_error,
+                             "a length not in its shortest encoding", output);
+            }
+        } else if (short_length == eight_byte_length) {
+            length = big_endian(rest.first(8));
+            rest = rest.subspan(8);
+
+            if ((length >> 63u) != 0) {
+                return _fail(error_code::protocol_error, close_code::protocol_error,
+                             "a 64-bit length with its top bit set", output);
+            }
+            if (length <= 0xFFFFu) {
+                return _fail(error_code::protocol_error, close_code::protocol_error,
+                             "a length not in its shortest encoding", output);
+            }
+        }
+
+        m_mask.reset();
+        if (!rest.empty()) {
+            m_mask.emplace();
+            std::ranges::copy(rest, m_mask->begin());
+        }
+        m_mask_offset = 0;
+
+        if (m_opcode == opcode::text || m_opcode == opcode::binary) {
+            m_receiving = m_opcode == opcode::text ? websocket::kind::text : websocket::kind::binary;
+            m_received_size = 0;
+            m_received_text = {};
+        }
+
+        const auto data_frame =
+            m_opcode == opcode::continuation || m_opcode == opcode::text || m_opcode == opcode::binary;
+        if (data_frame && m_max_message_size && length > *m_max_message_size - m_received_size) {
+            return _fail(error_code::message_too_large, close_code::message_too_big,
+                         "a message exceeds max_message_size", output);
+        }
+
+        m_control.clear();
+        m_payload_left = length;
+        m_in_frame = true;
+        m_header_size = 0;
+
+        return {};
+    }
+
+    auto protocol::_read_header(std::span<const std::byte> input, std::vector<std::byte>& output)
+        -> std::expected<std::size_t, rei::error> {
+        auto taken = 0uz;
+
+        while (true) {
+            const auto wanted = m_header_size < 2 ? 2uz : _header_size();
+            const auto count = std::min(wanted - m_header_size, input.size() - taken);
+            std::ranges::copy(input.subspan(taken, count),
+                              std::span{m_header}.subspan(m_header_size).begin());
+            m_header_size += count;
+            taken += count;
+
+            if (m_header_size < wanted) {
+                return taken;
+            }
+
+            if (wanted == 2) {
+                if (auto checked = _check_start(output); !checked) {
+                    return std::unexpected(checked.error());
+                }
+                if (_header_size() > 2) {
+                    continue;
+                }
+            }
+
+            if (auto checked = _check_header(output); !checked) {
+                return std::unexpected(checked.error());
+            }
+
+            return taken;
+        }
+    }
+
+    auto protocol::_control(std::vector<std::byte>& output)
+        -> std::expected<std::optional<websocket::event>, rei::error> {
+        if (m_opcode == opcode::ping) {
+            _append_frame(opcode::pong, true, m_control, output);
+            return std::nullopt;
+        }
+        if (m_opcode == opcode::pong) {
+            return std::nullopt;
+        }
+
+        if (m_control.size() == 1) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "a close frame with a one-byte payload", output);
+        }
+
+        websocket::close_status status;
+        if (m_control.size() >= 2) {
+            const auto code = static_cast<std::uint16_t>(big_endian(std::span{m_control}.first(2)));
+            if (!is_allowed(code)) {
+                return _fail(error_code::protocol_error, close_code::protocol_error,
+                             "a close frame with a code that isn't allowed", output);
+            }
+
+            const auto reason = as_text(std::span{m_control}.subspan(2));
+            if (!core::utf8::is_valid(reason)) {
+                return _fail(error_code::invalid_utf8, close_code::invalid_payload,
+                             "a close reason that isn't UTF-8", output);
+            }
+
+            status.code = static_cast<websocket::close_code>(code);
+            status.reason = reason;
+        }
+
+        m_close_received = true;
+        if (!m_close_sent) {
+            _append_frame(opcode::close, true, std::span{m_control}.first(std::min(m_control.size(), 2uz)),
+                          output);
+            m_close_sent = true;
+        }
+
+        return websocket::event{std::move(status)};
+    }
+
+    auto protocol::read(std::span<std::byte> input, std::vector<std::byte>& output)
+        -> std::expected<websocket::read_result, rei::error> {
+        if (m_failure) {
+            return std::unexpected(*m_failure);
+        }
+
+        auto consumed = 0uz;
+        while (!m_close_received) {
+            if (!m_in_frame) {
+                const auto taken = _read_header(input.subspan(consumed), output);
+                if (!taken) {
+                    return std::unexpected(taken.error());
+                }
+
+                consumed += *taken;
+                if (!m_in_frame) {
+                    break;
+                }
+            }
+
+            const auto size =
+                static_cast<std::size_t>(std::min<std::uint64_t>(m_payload_left, input.size() - consumed));
+            if (size == 0 && m_payload_left > 0) {
+                break;
+            }
+
+            const auto payload = input.subspan(consumed, size);
+            if (m_mask) {
+                for (auto i = 0uz; i < size; i++) {
+                    payload[i] ^= (*m_mask)[(m_mask_offset + i) % m_mask->size()];
+                }
+                m_mask_offset = (m_mask_offset + size) % m_mask->size();
+            }
+
+            consumed += size;
+            m_payload_left -= size;
+            m_in_frame = m_payload_left > 0;
+
+            if (m_opcode == opcode::close || m_opcode == opcode::ping || m_opcode == opcode::pong) {
+                m_control.insert(m_control.end(), payload.begin(), payload.end());
+                if (m_in_frame) {
+                    continue;
+                }
+
+                auto event = _control(output);
+                if (!event) {
+                    return std::unexpected(event.error());
+                }
+                if (*event) {
+                    return websocket::read_result{.consumed = consumed, .event = std::move(*event)};
+                }
+
+                continue;
+            }
+
+            const auto kind = *m_receiving;
+            const auto last = m_fin && !m_in_frame;
+            if (kind == websocket::kind::text &&
+                (!m_received_text.feed(as_text(payload)) || (last && !m_received_text.complete()))) {
+                return _fail(error_code::invalid_utf8, close_code::invalid_payload,
+                             "a text message that isn't UTF-8", output);
+            }
+
+            m_received_size += size;
+            if (size == 0 && !last) {
+                continue;
+            }
+
+            if (last) {
+                m_receiving.reset();
+            }
+
+            return websocket::read_result{
+                .consumed = consumed,
+                .event = websocket::data{.kind = kind, .bytes = payload, .last = last},
+            };
+        }
+
+        return websocket::read_result{.consumed = m_close_received ? input.size() : consumed};
+    }
+
+    auto protocol::write(websocket::kind kind, std::span<const std::byte> bytes, bool last,
+                         std::vector<std::byte>& output) -> std::expected<void, rei::error> {
+        if (m_close_sent) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "data after a close frame"});
+        }
+        if (m_sending && *m_sending != kind) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a chunk of another kind than its message"});
+        }
+
+        if (kind == websocket::kind::text) {
+            auto text = m_sending ? m_sent_text : core::utf8::validator{};
+            if (!text.feed(as_text(bytes)) || (last && !text.complete())) {
+                return std::unexpected(
+                    rei::error{core::error_code::invalid_argument, "text that isn't UTF-8"});
+            }
+
+            m_sent_text = text;
+        }
+
+        auto code = opcode::continuation;
+        if (!m_sending) {
+            code = kind == websocket::kind::text ? opcode::text : opcode::binary;
+        }
+
+        _append_frame(code, last, bytes, output);
+        m_sending = last ? std::nullopt : std::optional{kind};
+
+        return {};
+    }
+
+    auto protocol::write_ping(std::span<const std::byte> payload, std::vector<std::byte>& output)
+        -> std::expected<void, rei::error> {
+        if (m_close_sent) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a ping after a close frame"});
+        }
+        if (payload.size() > max_control_payload) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a control payload over 125 bytes"});
+        }
+
+        _append_frame(opcode::ping, true, payload, output);
+        return {};
+    }
+
+    auto protocol::write_close(const websocket::close_status& status, std::vector<std::byte>& output)
+        -> std::expected<void, rei::error> {
+        if (m_close_sent) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a close frame was already sent"});
+        }
+        if (status.code && !is_allowed(std::to_underlying(*status.code))) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a close code that can't be sent"});
+        }
+        if (!status.code && !status.reason.empty()) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a close reason without a code"});
+        }
+        if (status.reason.size() > max_reason_size) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a close reason over 123 bytes"});
+        }
+        if (!core::utf8::is_valid(status.reason)) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument, "a close reason that isn't UTF-8"});
+        }
+
+        std::vector<std::byte> payload;
+        if (status.code) {
+            const auto value = std::to_underlying(*status.code);
+            payload.push_back(static_cast<std::byte>(value >> 8u));
+            payload.push_back(static_cast<std::byte>(value & 0xFFu));
+
+            const auto reason = std::as_bytes(std::span{status.reason});
+            payload.insert(payload.end(), reason.begin(), reason.end());
+        }
+
+        _append_frame(opcode::close, true, payload, output);
+        m_close_sent = true;
+
+        return {};
+    }
+} // namespace rei::net::websocket

@@ -141,8 +141,6 @@ cc_library(
     include_prefix = "net",
 
     srcs = [
-        "http/detail.hpp",
-
         "http/body.cpp",
         "http/framing.cpp",
         "http/header.cpp",
@@ -153,6 +151,7 @@ cc_library(
 
     hdrs = [
         "http.hpp",
+        "http/detail.hpp",
         "http/error_code.hpp",
         "http/h1.hpp",
     ],
@@ -256,6 +255,33 @@ cc_library(
 )
 
 cc_library(
+    name = "websocket",
+    include_prefix = "net",
+
+    srcs = [
+        "websocket/handshake.cpp",
+        "websocket/protocol.cpp",
+    ],
+
+    hdrs = [
+        "websocket.hpp",
+        "websocket/error_code.hpp",
+        "websocket/protocol.hpp",
+    ],
+
+    deps = [
+        "//rei/core:ascii",
+        "//rei/core:error",
+        "//rei/core:utf8",
+        ":http",
+        "@aws-lc//:crypto",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
     name = "net",
     include_prefix = "net",
 
@@ -270,6 +296,7 @@ cc_library(
         ":http_server",
         ":socket",
         ":tls",
+        ":websocket",
     ],
 
     cxxopts = CXXOPTS,
