@@ -857,6 +857,47 @@ namespace rei::net::tests {
         EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
     }
 
+    TEST(http_client_server, a_101_with_an_upgrade_handler_hands_over_the_connection) {
+        http::router router;
+        ASSERT_TRUE(router.route("GET /raw", [](http::request& request) -> http::response {
+            request.on_upgrade([](http::upgrade upgrade) -> std::expected<void, rei::error> {
+                const auto stoppable = upgrade.stop.stop_possible();
+                return send_text(upgrade.stream,
+                                 std::format("{} {}", tests::as_text(upgrade.buffered), stoppable));
+            });
+
+            return {
+                .status = http::status::switching_protocols,
+                .headers = {{.name = "Upgrade", .value = "x-test"},
+                            {.name = "Connection", .value = "Upgrade"}},
+            };
+        }));
+        ASSERT_TRUE(router.route("GET /dropped", [](http::request& request) -> http::response {
+            request.on_upgrade([](http::upgrade) -> std::expected<void, rei::error> { return {}; });
+            return {.body = "not upgraded"};
+        }));
+        ASSERT_TRUE(router.route("GET /interim", [](http::request&) -> http::response {
+            return {.status = http::status::switching_protocols};
+        }));
+
+        const test_server server{router};
+
+        const auto upgraded = exchange_raw(server.port(), "GET /raw HTTP/1.1\r\nHost: a\r\n\r\nearly");
+        ASSERT_TRUE(upgraded) << upgraded.error();
+        EXPECT_EQ(*upgraded,
+                  "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x-test\r\nConnection: Upgrade\r\n\r\n"
+                  "early true");
+
+        const auto cleared =
+            exchange_raw(server.port(), "GET /dropped HTTP/1.1\r\nHost: a\r\n\r\n"
+                                        "GET /interim HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+        ASSERT_TRUE(cleared) << cleared.error();
+        EXPECT_TRUE(cleared->starts_with("HTTP/1.1 200 OK\r\n"));
+        EXPECT_TRUE(cleared->contains("not upgraded"));
+        EXPECT_TRUE(cleared->contains("HTTP/1.1 500 Internal Server Error\r\n"));
+        EXPECT_FALSE(cleared->contains("101"));
+    }
+
     TEST(http_client_server, stop_wakes_an_idle_tls_connection_that_waits_for_readiness) {
         http::server server{[](http::request&) -> http::response { return {.body = "ok"}; },
                             {.tls = test_acceptor()}};
