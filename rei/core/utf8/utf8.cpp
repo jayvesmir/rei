@@ -57,6 +57,40 @@ namespace rei::core::utf8 {
         return text;
     }
 
+    auto validator::feed(std::string_view text) noexcept -> bool {
+        for (auto i = 0uz; i < text.size() && !m_failed; i++) {
+            const auto byte = static_cast<std::uint8_t>(text[i]);
+
+            if (m_needed > 0) {
+                m_failed = byte < m_lower || byte > m_upper;
+                m_lower = 0x80;
+                m_upper = 0xBF;
+                m_needed--;
+                continue;
+            }
+
+            if (byte < 0x80) {
+                continue;
+            }
+
+            if (byte >= 0xC2 && byte <= 0xDF) {
+                m_needed = 1;
+            } else if (byte >= 0xE0 && byte <= 0xEF) {
+                m_needed = 2;
+                m_lower = byte == 0xE0 ? 0xA0 : m_lower;
+                m_upper = byte == 0xED ? 0x9F : m_upper;
+            } else if (byte >= 0xF0 && byte <= 0xF4) {
+                m_needed = 3;
+                m_lower = byte == 0xF0 ? 0x90 : m_lower;
+                m_upper = byte == 0xF4 ? 0x8F : m_upper;
+            } else {
+                m_failed = true;
+            }
+        }
+
+        return !m_failed;
+    }
+
     auto append(std::string& out, char32_t code_point) -> bool {
         const auto scalar = static_cast<std::uint32_t>(code_point);
         if (scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF)) {
