@@ -38,6 +38,7 @@ namespace rei::net::http {
     struct server::session {
         std::optional<http::connection<net::any_stream>> connection;
         bool idle{};
+        bool upgraded{};
     };
 
     namespace {
@@ -166,8 +167,9 @@ namespace rei::net::http {
                             http::response& response, bool closing, http::response_head& head,
                             std::vector<std::byte>& buffer) -> std::expected<void, rei::error> {
             const auto is_head = request.method == http::to_string(http::method::head);
-            const auto bodiless =
-                response.status == http::status::no_content || response.status == http::status::not_modified;
+            const auto upgrading = response.status == http::status::switching_protocols;
+            const auto bodiless = upgrading || response.status == http::status::no_content ||
+                                  response.status == http::status::not_modified;
 
             head.version = http::version::http_1_1;
             head.status = response.status;
@@ -182,7 +184,7 @@ namespace rei::net::http {
                     core::ascii_iequals(name, "transfer-encoding")) {
                     continue;
                 }
-                if (core::ascii_iequals(name, "connection")) {
+                if (core::ascii_iequals(name, "connection") && !upgrading) {
                     closing = closing || !h1::keeps_alive(http::version::http_1_1, std::span{&field, 1});
                     continue;
                 }
@@ -190,7 +192,7 @@ namespace rei::net::http {
                 has_date = has_date || core::ascii_iequals(name, "date");
                 head.headers.push_back(field);
             }
-            if (!has_date) {
+            if (!has_date && !upgrading) {
                 head.headers.push_back({.name = "Date", .value = date_text()});
             }
 
@@ -208,9 +210,9 @@ namespace rei::net::http {
                 }
             }
 
-            if (closing) {
+            if (closing && !upgrading) {
                 head.headers.push_back({.name = "Connection", .value = "close"});
-            } else if (request.version == http::version::http_1_0) {
+            } else if (request.version == http::version::http_1_0 && !upgrading) {
                 head.headers.push_back({.name = "Connection", .value = "keep-alive"});
             }
 
@@ -292,6 +294,7 @@ namespace rei::net::http {
         m_body_error = {};
         m_body_received = 0;
         m_continue_pending = false;
+        m_upgrade = nullptr;
 
         if (m_head.method == http::to_string(http::method::connect)) {
             return http::status::not_implemented;
@@ -405,6 +408,10 @@ namespace rei::net::http {
         return body().transform([](std::span<const std::byte> bytes) -> std::string_view {
             return std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
         });
+    }
+
+    auto request::on_upgrade(http::upgrade_handler handler) -> void {
+        m_upgrade = std::move(handler);
     }
 
     // Reads what the handler left of the body, so the connection can carry the next request.
@@ -540,10 +547,11 @@ namespace rei::net::http {
         }
 
         (void)m_listener.close();
+        m_stop.request_stop();
 
         std::unique_lock lock{m_mutex};
         for (auto& session : m_sessions) {
-            if (session.idle) {
+            if (session.idle && !session.upgraded) {
                 (void)session.connection->stream().socket().shutdown(net::shutdown_mode::both);
             }
         }
@@ -619,7 +627,9 @@ namespace rei::net::http {
             auto closing = !h1::keeps_alive(request.m_head.version, request.m_head.headers);
 
             auto result = m_handler(request);
-            if (result && std::to_underlying(result->status) < 200) {
+            const auto upgrading =
+                result && result->status == http::status::switching_protocols && request.m_upgrade;
+            if (result && std::to_underlying(result->status) < 200 && !upgrading) {
                 result = std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
                                                     "a handler returned an interim status"});
             }
@@ -658,6 +668,27 @@ namespace rei::net::http {
                 }
 
                 break;
+            }
+
+            if (upgrading) {
+                auto handler = std::move(request.m_upgrade);
+                auto released = std::move(connection).release();
+                {
+                    const std::scoped_lock lock{m_mutex};
+                    session.upgraded = true;
+                    session.connection.reset();
+                }
+
+                auto ran = handler({
+                    .stream = std::move(released.stream),
+                    .buffered = std::move(released.buffered),
+                    .stop = m_stop.get_token(),
+                });
+                if (!ran && !is_peer_failure(ran.error().code())) {
+                    _report(ran.error());
+                }
+
+                return;
             }
 
             if (closing || !connection.reusable()) {

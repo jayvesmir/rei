@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -27,6 +28,14 @@
 #include "rei/net/tls.hpp"
 
 namespace rei::net::http {
+    struct upgrade {
+        net::any_stream stream;
+        std::vector<std::byte> buffered;
+        std::stop_token stop;
+    };
+
+    using upgrade_handler = std::function<auto(http::upgrade upgrade)->std::expected<void, rei::error>>;
+
     // A request as a handler sees it. The views point into the connection's buffer and are valid for
     // the handler's call.
     class request {
@@ -49,6 +58,7 @@ namespace rei::net::http {
         bool m_body_buffered{};
         std::error_code m_body_error;
         bool m_continue_pending{};
+        http::upgrade_handler m_upgrade;
 
         explicit request(http::connection<net::any_stream>& connection) noexcept;
 
@@ -78,6 +88,8 @@ namespace rei::net::http {
         // server_options::max_body_size.
         auto body() -> std::expected<std::span<const std::byte>, rei::error>;
         auto text() -> std::expected<std::string_view, rei::error>;
+
+        auto on_upgrade(http::upgrade_handler handler) -> void;
     };
 
     using handler = std::function<auto(http::request&)->std::expected<http::response, rei::error>>;
@@ -137,6 +149,7 @@ namespace rei::net::http {
         http::server_options m_options;
         net::socket m_listener;
         std::atomic<bool> m_stopping{false};
+        std::stop_source m_stop;
         std::mutex m_mutex;
         std::condition_variable m_changed;
         std::list<server::session> m_sessions;
