@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -54,6 +55,69 @@ namespace rei::core::tests {
              }) {
             EXPECT_EQ(core::utf8::valid_prefix(text), prefix) << testing::PrintToString(text);
         }
+    }
+
+    TEST(utf8, validator_accepts_valid_text_split_at_every_byte) {
+        for (std::string_view text : {
+                 "",
+                 "ascii\x7F",
+                 "\xC2\x80\xDF\xBF",
+                 "\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80\xEF\xBF\xBF",
+                 "\xF0\x90\x80\x80\xF4\x8F\xBF\xBF",
+                 "h\xC3\xA9llo \xE2\x82\xAC \xF0\x9F\x98\x80!",
+             }) {
+            for (auto split = 0uz; split <= text.size(); split++) {
+                core::utf8::validator validator;
+                EXPECT_TRUE(validator.feed(text.substr(0, split)));
+                EXPECT_TRUE(validator.feed(text.substr(split)));
+                EXPECT_TRUE(validator.complete()) << testing::PrintToString(text) << " split at " << split;
+            }
+
+            core::utf8::validator bytewise;
+            for (const auto unit : text) {
+                EXPECT_TRUE(bytewise.feed(std::string_view{&unit, 1}));
+            }
+            EXPECT_TRUE(bytewise.complete());
+        }
+    }
+
+    TEST(utf8, validator_fails_at_the_first_byte_that_cant_continue_and_stays_failed) {
+        for (const auto& [text, first_invalid] : {
+                 std::pair<std::string_view, std::size_t>{"\x80", 0},
+                 {"\xC0\x80", 0},
+                 {"\xE0\x9F\xBF", 1},
+                 {"\xF0\x8F\xBF\xBF", 1},
+                 {"\xED\xA0\x80", 1},
+                 {"\xED\xBF\xBF", 1},
+                 {"\xF4\x90\x80\x80", 1},
+                 {"\xF5\x80\x80\x80", 0},
+                 {"\xFF", 0},
+                 {"\xC3(", 1},
+                 {"ab\xE2\x82\xACz\xE2(", 7},
+             }) {
+            core::utf8::validator validator;
+            for (auto i = 0uz; i < text.size(); i++) {
+                EXPECT_EQ(validator.feed(text.substr(i, 1)), i < first_invalid)
+                    << testing::PrintToString(text) << " at " << i;
+            }
+
+            EXPECT_FALSE(validator.feed("a"));
+            EXPECT_FALSE(validator.complete());
+            EXPECT_FALSE(core::utf8::validator{}.feed(text)) << testing::PrintToString(text);
+        }
+    }
+
+    TEST(utf8, validator_is_incomplete_inside_a_sequence) {
+        core::utf8::validator validator;
+        EXPECT_TRUE(validator.complete());
+
+        for (std::string_view piece : {"a\xF0", "\x9F", "\x98"}) {
+            EXPECT_TRUE(validator.feed(piece));
+            EXPECT_FALSE(validator.complete());
+        }
+
+        EXPECT_TRUE(validator.feed("\x80"));
+        EXPECT_TRUE(validator.complete());
     }
 
     TEST(utf8, append_encodes_scalar_values_only) {
