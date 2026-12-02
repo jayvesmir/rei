@@ -102,6 +102,14 @@ namespace rei::media {
             } -> std::same_as<std::expected<typename ContainerType::reader, rei::error>>;
         };
 
+    template <typename CodecType>
+    concept video_codec = std::default_initializable<CodecType> &&
+                          requires(const CodecType& codec, const media::video_stream& stream) {
+                              { codec.name() } noexcept -> std::convertible_to<std::string_view>;
+                              { codec.matches(stream) } noexcept -> std::same_as<bool>;
+                              typename CodecType::decoder;
+                          };
+
     template <media::readable_container... ContainerTypes>
         requires(sizeof...(ContainerTypes) > 0)
     class basic_demuxer {
