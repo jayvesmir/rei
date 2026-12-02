@@ -21,10 +21,10 @@
 #include "rei/core/ascii.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
+#include "rei/net/any_stream.hpp"
 #include "rei/net/endpoint.hpp"
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
-#include "rei/net/http/any_stream.hpp"
 #include "rei/net/http/connection.hpp"
 #include "rei/net/http/error_code.hpp"
 #include "rei/net/http/h1.hpp"
@@ -36,7 +36,7 @@
 
 namespace rei::net::http {
     struct server::session {
-        std::optional<http::connection<detail::any_stream>> connection;
+        std::optional<http::connection<net::any_stream>> connection;
         bool idle{};
     };
 
@@ -162,10 +162,9 @@ namespace rei::net::http {
             };
         }
 
-        auto write_response(http::connection<detail::any_stream>& connection,
-                            const http::request_head& request, http::response& response, bool closing,
-                            http::response_head& head, std::vector<std::byte>& buffer)
-            -> std::expected<void, rei::error> {
+        auto write_response(http::connection<net::any_stream>& connection, const http::request_head& request,
+                            http::response& response, bool closing, http::response_head& head,
+                            std::vector<std::byte>& buffer) -> std::expected<void, rei::error> {
             const auto is_head = request.method == http::to_string(http::method::head);
             const auto bodiless =
                 response.status == http::status::no_content || response.status == http::status::not_modified;
@@ -245,7 +244,7 @@ namespace rei::net::http {
         }
 
         // Gives the peer a moment to read the response before unread input makes the close a reset.
-        auto linger(detail::any_stream& stream) -> void {
+        auto linger(net::any_stream& stream) -> void {
             stream.set_deadline(std::nullopt);
             if (!stream.shutdown(net::shutdown_mode::send) || !stream.set_timeout(linger_wait)) {
                 return;
@@ -263,9 +262,9 @@ namespace rei::net::http {
         }
 
         auto open_stream(const http::server_options& options, net::socket socket)
-            -> std::expected<detail::any_stream, rei::error> {
+            -> std::expected<net::any_stream, rei::error> {
             if (!options.tls) {
-                return detail::any_stream{std::move(socket)};
+                return net::any_stream{std::move(socket)};
             }
 
             socket.set_deadline(options.head_timeout.transform(http::deadline_after));
@@ -280,11 +279,11 @@ namespace rei::net::http {
                                                   "negotiated an application protocol other than http/1.1"});
             }
 
-            return detail::any_stream{std::move(*stream)};
+            return net::any_stream{std::move(*stream)};
         }
     } // namespace
 
-    request::request(http::connection<detail::any_stream>& connection) noexcept : m_connection(connection) {}
+    request::request(http::connection<net::any_stream>& connection) noexcept : m_connection(connection) {}
 
     auto request::_start() -> std::optional<http::status> {
         m_params.clear();

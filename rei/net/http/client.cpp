@@ -21,10 +21,10 @@
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
 #include "rei/core/url.hpp"
+#include "rei/net/any_stream.hpp"
 #include "rei/net/endpoint.hpp"
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
-#include "rei/net/http/any_stream.hpp"
 #include "rei/net/http/client.hpp"
 #include "rei/net/http/connection.hpp"
 #include "rei/net/http/error_code.hpp"
@@ -37,7 +37,7 @@
 namespace rei::net::http::detail {
     struct pool {
         struct idle_connection {
-            http::connection<detail::any_stream> connection;
+            http::connection<net::any_stream> connection;
             std::chrono::steady_clock::time_point since;
         };
 
@@ -183,17 +183,16 @@ namespace rei::net::http {
         }
 
         auto open_stream(const http::client_options& options, detail::pool& pool, const destination& where,
-                         deadline_type deadline) -> std::expected<detail::any_stream, rei::error> {
+                         deadline_type deadline) -> std::expected<net::any_stream, rei::error> {
             auto connect_deadline = options.connect_timeout.transform(http::deadline_after);
             if (deadline && (!connect_deadline || *deadline < *connect_deadline)) {
                 connect_deadline = deadline;
             }
 
             if (!where.secure) {
-                return connect(where, connect_deadline)
-                    .transform([](net::socket socket) -> detail::any_stream {
-                        return detail::any_stream{std::move(socket)};
-                    });
+                return connect(where, connect_deadline).transform([](net::socket socket) -> net::any_stream {
+                    return net::any_stream{std::move(socket)};
+                });
             }
 
             auto connector = connector_for(options, pool);
@@ -217,12 +216,12 @@ namespace rei::net::http {
                                "the server chose an application protocol other than http/1.1");
             }
 
-            return detail::any_stream{std::move(*stream)};
+            return net::any_stream{std::move(*stream)};
         }
 
         auto take_idle(detail::pool& pool, std::string_view origin,
                        std::optional<std::chrono::milliseconds> idle_timeout)
-            -> std::optional<http::connection<detail::any_stream>> {
+            -> std::optional<http::connection<net::any_stream>> {
             const std::scoped_lock lock{pool.mutex};
 
             // Every origin is swept, or connections to one that is never asked for again would stay open.
@@ -259,7 +258,7 @@ namespace rei::net::http {
             std::shared_ptr<detail::pool> pool;
             std::string origin;
             std::size_t max_idle{};
-            std::optional<http::connection<detail::any_stream>> connection;
+            std::optional<http::connection<net::any_stream>> connection;
 
             auto release() -> void {
                 if (connection && connection->reusable() && max_idle > 0) {
@@ -288,7 +287,7 @@ namespace rei::net::http {
                    core::ascii_iequals(name, "transfer-encoding");
         }
 
-        auto send_request(http::connection<detail::any_stream>& connection, const destination& where,
+        auto send_request(http::connection<net::any_stream>& connection, const destination& where,
                           http::client_request& request) -> std::expected<void, rei::error> {
             http::request_head head{.method = request.method, .target = where.target};
             auto has_host = false;
@@ -345,7 +344,7 @@ namespace rei::net::http {
             }
         }
 
-        auto receive_head(http::connection<detail::any_stream>& connection, http::response_head& head,
+        auto receive_head(http::connection<net::any_stream>& connection, http::response_head& head,
                           std::string_view method) -> std::expected<void, rei::error> {
             while (true) {
                 if (auto received = connection.read_head(head, method); !received) {

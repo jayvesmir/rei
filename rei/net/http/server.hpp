@@ -18,9 +18,9 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/net/any_stream.hpp"
 #include "rei/net/endpoint.hpp"
 #include "rei/net/http.hpp"
-#include "rei/net/http/any_stream.hpp"
 #include "rei/net/http/connection.hpp"
 #include "rei/net/http/h1.hpp"
 #include "rei/net/socket.hpp"
@@ -41,7 +41,7 @@ namespace rei::net::http {
         std::string m_decoded;
         net::ip_endpoint m_peer;
 
-        http::connection<detail::any_stream>& m_connection;
+        http::connection<net::any_stream>& m_connection;
         std::optional<std::uint64_t> m_max_body_size;
         std::optional<std::uint64_t> m_body_size;
         std::uint64_t m_body_received{};
@@ -50,7 +50,7 @@ namespace rei::net::http {
         std::error_code m_body_error;
         bool m_continue_pending{};
 
-        explicit request(http::connection<detail::any_stream>& connection) noexcept;
+        explicit request(http::connection<net::any_stream>& connection) noexcept;
 
         auto _start() -> std::optional<http::status>;
         auto _fail(rei::error error) -> std::unexpected<rei::error>;

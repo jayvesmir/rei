@@ -120,6 +120,23 @@ cc_library(
 )
 
 cc_library(
+    name = "any_stream",
+    include_prefix = "net",
+
+    hdrs = ["any_stream.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        ":common",
+        ":socket",
+        ":tls",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
     name = "http",
     include_prefix = "net",
 
@@ -154,13 +171,11 @@ cc_library(
     include_prefix = "net",
 
     srcs = ["http/connection.cpp"],
-    hdrs = [
-        "http/any_stream.hpp",
-        "http/connection.hpp",
-    ],
+    hdrs = ["http/connection.hpp"],
 
     deps = [
         "//rei/core:error",
+        ":any_stream",
         ":common",
         ":http",
         ":socket",
@@ -185,6 +200,7 @@ cc_library(
     deps = [
         "//rei/core:ascii",
         "//rei/core:error",
+        ":any_stream",
         ":common",
         ":http",
         ":http_connection",
@@ -207,6 +223,7 @@ cc_library(
         "//rei/core:ascii",
         "//rei/core:error",
         "//rei/core:url",
+        ":any_stream",
         ":common",
         ":http",
         ":http_connection",
@@ -226,6 +243,7 @@ cc_library(
     hdrs = [],
 
     deps = [
+        ":any_stream",
         ":http",
         ":http_client",
         ":http_connection",
