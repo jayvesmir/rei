@@ -125,6 +125,23 @@ namespace rei::net::tests {
         EXPECT_FALSE(pair->client.is_open());
     }
 
+    TEST(socket_tcp, shutdown_of_both_sides_after_the_peers_end_of_stream_still_ends_ours) {
+        auto pair = tests::make_tcp_pair();
+        ASSERT_TRUE(pair) << pair.error();
+        ASSERT_TRUE(pair->client.set_timeout(5s));
+        ASSERT_TRUE(pair->accepted.set_timeout(5s));
+
+        std::array<std::byte, 16> buffer{};
+        ASSERT_TRUE(pair->accepted.shutdown(net::shutdown_mode::send));
+        ASSERT_TRUE(tests::has_error(pair->client.receive(buffer), net::error_code::connection_closed));
+
+        EXPECT_TRUE(pair->client.shutdown(net::shutdown_mode::both));
+
+        const auto started = std::chrono::steady_clock::now();
+        EXPECT_TRUE(tests::has_error(pair->accepted.receive(buffer), net::error_code::connection_closed));
+        EXPECT_LT(std::chrono::steady_clock::now() - started, 1s);
+    }
+
     TEST(socket_tcp, connect_to_a_port_without_listener_is_refused) {
         // Closing a bound socket frees its port, so a connect there is reset. A bound socket that
         // never listens isn't enough: macOS silently drops the SYN instead of refusing it.

@@ -698,7 +698,11 @@ namespace rei::net::backend {
                 rei::error{std::make_error_code(std::errc::invalid_argument), "invalid shutdown mode"});
         }
 
-        if (::shutdown(m_socket, how) == -1) {
+        auto result = ::shutdown(m_socket, how);
+        if (result == -1 && how == SHUT_RDWR && errno == ENOTCONN) {
+            result = ::shutdown(m_socket, SHUT_WR);
+        }
+        if (result == -1) {
             return std::unexpected(rei::error{detail::errno_code(), "failed to shut down socket"});
         }
 
