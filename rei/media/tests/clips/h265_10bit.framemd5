@@ -1,0 +1,34 @@
+#format: frame checksums
+#version: 2
+#hash: MD5
+#software: Lavf63.16.100
+#tb 0: 1/25
+#media_type 0: video
+#codec_id 0: rawvideo
+#dimensions 0: 192x128
+#sar 0: 1/1
+#stream#, dts,        pts, duration,     size, hash
+0,          0,          0,        1,    73728, 3b9d0eb5ed1e0a3e8c84623e52bdd7d0
+0,          1,          1,        1,    73728, 3cafb04244e53aed5ca521058e0632c2
+0,          2,          2,        1,    73728, b744c3baceb68507604441409cd2d716
+0,          3,          3,        1,    73728, 1bc9ce6b3210c136426698a359f362f1
+0,          4,          4,        1,    73728, 02bb32093aad1c80f3eb8d28b7976b1d
+0,          5,          5,        1,    73728, abf093cf52e54f06c2b87d296dbf23ac
+0,          6,          6,        1,    73728, bf4b7837b99570a26117c1f109e5ea33
+0,          7,          7,        1,    73728, 1f242eae8bc86035d2206b313464d9ab
+0,          8,          8,        1,    73728, 025462f90b9aee03c0bbd9472e08799c
+0,          9,          9,        1,    73728, 4c32aa1ddf96e1577cda9f10b1acc59d
+0,         10,         10,        1,    73728, 1b3d8006dfc607ed73f6da6f9f18b245
+0,         11,         11,        1,    73728, 3f4b927a6c7d2b4bc9d35e188b8fd262
+0,         12,         12,        1,    73728, 177502743cc42037d82b91820cf2d715
+0,         13,         13,        1,    73728, 89aa3a20cc4ca055c19e052af94405ac
+0,         14,         14,        1,    73728, f9edd98e6c2115c0434eec719169576c
+0,         15,         15,        1,    73728, d3fb6161307a83decafcea0c3bd3d1b5
+0,         16,         16,        1,    73728, 8db43482ed042cb97fffd7be98fbc3b8
+0,         17,         17,        1,    73728, c6b32601c4aa1fac70e8e62263762e8c
+0,         18,         18,        1,    73728, cce8070f38e4b3fde08ccd524aed5e87
+0,         19,         19,        1,    73728, 68fe6667173f91ca8e48d5f5efadf7d7
+0,         20,         20,        1,    73728, 54a433764e65ca1a3d382c01afcc0d70
+0,         21,         21,        1,    73728, bd1256599a96571dfd5318f0541426de
+0,         22,         22,        1,    73728, 92ae1d835eafc989582c11a4e4903db8
+0,         23,         23,        1,    73728, 5c5aafdc559b94240e5377d15b31c8f4

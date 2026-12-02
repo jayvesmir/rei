@@ -1,0 +1,34 @@
+#format: frame checksums
+#version: 2
+#hash: MD5
+#software: Lavf63.16.100
+#tb 0: 1001/30000
+#media_type 0: video
+#codec_id 0: rawvideo
+#dimensions 0: 192x128
+#sar 0: 1/1
+#stream#, dts,        pts, duration,     size, hash
+0,          0,          0,        1,    36864, cbb4d6b55d16b7e92a60737f363cb5b5
+0,          1,          1,        1,    36864, 76c45deb1894b744d5d2f3a1994af42f
+0,          2,          2,        1,    36864, 13c8ead47d1c9c239f8bcd18629628a5
+0,          3,          3,        1,    36864, 19099bb374cb5d908e7c5b2edc8c2eaf
+0,          4,          4,        1,    36864, 35fe2406afed2df12a94202946827cab
+0,          5,          5,        1,    36864, 27d25e7d5ca48ab59135fea6bbc44e71
+0,          6,          6,        1,    36864, ab708841a2fbab0ab4940cc190f7ec4a
+0,          7,          7,        1,    36864, a8b2a185bb70c24331d317c70781f389
+0,          8,          8,        1,    36864, 659e637d1bc75679e6df579f5c73d53a
+0,          9,          9,        1,    36864, 74ec3a0f68f5b0d6bde50890e2bb4e08
+0,         10,         10,        1,    36864, d5192eb9ce3e04d90f4990c0b53a141c
+0,         11,         11,        1,    36864, 9ff89b146d9cc5d17faafa72218722ca
+0,         12,         12,        1,    36864, 1ee905fe62960d8cb1ccd41c7ae770ce
+0,         13,         13,        1,    36864, 2388a3c9ec23b4f0999733df4eda3fd8
+0,         14,         14,        1,    36864, 5a7c0536f24bb62a7a1f2af657c0bcc6
+0,         15,         15,        1,    36864, 3324c860572a894dbc241a91f08853c3
+0,         16,         16,        1,    36864, 248e77d7561d16d2424818c04fc8e5b9
+0,         17,         17,        1,    36864, 4c0336de0f4697c53970be47f04b8a24
+0,         18,         18,        1,    36864, 8d893fe7c52bd079ed35eb92dda99ffe
+0,         19,         19,        1,    36864, e08ae1e1e4c4d7103733e1b78d9412d5
+0,         20,         20,        1,    36864, 174d56583bc7486315a0e3e09ef8ccaa
+0,         21,         21,        1,    36864, 4654e88d88307b0e3facd381ba788774
+0,         22,         22,        1,    36864, e87eaedad9ca6589a72fc55fad90f59e
+0,         23,         23,        1,    36864, 06966efa4f32f0098ce33bf92eede30a
