@@ -7,45 +7,117 @@ trap 'rm -rf "$scratch"' EXIT
 
 encode="ffmpeg -hide_banner -loglevel error -y"
 
-$encode -f lavfi -i "testsrc2=size=176x144:rate=10:duration=2.4" \
-    -vf "format=yuv420p" \
-    -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
-    av1_8bit.mp4
+make_clip() {
+    case "$1" in
+    av1_8bit)
+        $encode -f lavfi -i "testsrc2=size=176x144:rate=10:duration=2.4" \
+            -vf "format=yuv420p" \
+            -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
+            av1_8bit.mp4
+        ;;
+    av1_10bit)
+        $encode -f lavfi -i "testsrc2=size=192x136:rate=10:duration=2.4" \
+            -vf "setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p10le" \
+            -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
+            -movflags +faststart+write_colr \
+            av1_10bit.mp4
+        ;;
+    av1_tools)
+        $encode -f lavfi -i "testsrc2=size=256x144:rate=10:duration=0.8" \
+            -vf "format=yuv420p" \
+            -c:v libaom-av1 -cpu-used 4 -crf 45 -g 8 -keyint_min 8 \
+            -tile-columns 1 -tile-rows 1 -aq-mode 1 -enable-restoration 1 \
+            -aom-params "sb-size=128:num-tile-groups=2:enable-qm=1:enable-chroma-deltaq=1:deltaq-mode=1:delta-lf-mode=1" \
+            "$scratch/tiles.mp4"
+        $encode -f lavfi -i "testsrc2=size=256x144:rate=10:duration=1.2" \
+            -vf "format=yuv420p" \
+            -c:v libsvtav1 -preset 8 -crf 50 -g 8 \
+            -svtav1-params "superres-mode=1:superres-denom=12:superres-kf-denom=10:irefresh-type=1:aq-mode=1:enable-restoration=1" \
+            "$scratch/superres.mp4" 2>/dev/null
+        $encode -f lavfi -i "testsrc2=size=512x144:rate=10:duration=0.8" \
+            -vf "crop=256:144:x=t*80:y=0,format=yuv420p" \
+            -c:v libaom-av1 -cpu-used 4 -crf 45 -g 8 -keyint_min 8 -enable-global-motion 1 \
+            -aom-params "error-resilient=1:tune-content=screen:timing-info=model" \
+            "$scratch/resilient.mp4"
+        printf "file '%s'\n" "$scratch/tiles.mp4" "$scratch/superres.mp4" "$scratch/resilient.mp4" > "$scratch/parts"
+        $encode -f concat -safe 0 -i "$scratch/parts" -c copy av1_tools.mp4
+        ;;
+    h264_bframes)
+        $encode -f lavfi -i "testsrc2=size=192x128:rate=30000/1001:duration=0.8" \
+            -f lavfi -i "sine=frequency=440:duration=0.8" \
+            -vf "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p" \
+            -c:v libx264 -preset veryfast -crf 40 -g 8 -keyint_min 8 -sc_threshold 0 -bf 2 \
+            -c:a aac -b:a 24k \
+            -movflags +write_colr \
+            "$scratch/h264.mp4"
+        $encode -display_rotation:v:0 90 -i "$scratch/h264.mp4" -map 0:a -map 0:v -c copy -movflags +write_colr \
+            h264_bframes.mp4
+        ;;
+    h265_10bit)
+        $encode -f lavfi -i "testsrc2=size=192x128:rate=25:duration=0.96" \
+            -vf "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le" \
+            -c:v libx265 -preset fast -crf 40 \
+            -x265-params "log-level=error:keyint=8:min-keyint=8:scenecut=0:bframes=3:open-gop=0" \
+            -tag:v hvc1 -movflags +negative_cts_offsets+write_colr \
+            h265_10bit.mp4
+        ;;
+    esac
+}
 
-$encode -f lavfi -i "testsrc2=size=192x136:rate=10:duration=2.4" \
-    -vf "setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p10le" \
-    -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
-    -movflags +faststart+write_colr \
-    av1_10bit.mp4
-
-$encode -f lavfi -i "testsrc2=size=192x128:rate=30000/1001:duration=0.8" \
-    -f lavfi -i "sine=frequency=440:duration=0.8" \
-    -vf "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p" \
-    -c:v libx264 -preset veryfast -crf 40 -g 8 -keyint_min 8 -sc_threshold 0 -bf 2 \
-    -c:a aac -b:a 24k \
-    -movflags +write_colr \
-    "$scratch/h264.mp4"
-$encode -display_rotation:v:0 90 -i "$scratch/h264.mp4" -map 0:a -map 0:v -c copy -movflags +write_colr h264_bframes.mp4
-
-$encode -f lavfi -i "testsrc2=size=192x128:rate=25:duration=0.96" \
-    -vf "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le" \
-    -c:v libx265 -preset fast -crf 40 \
-    -x265-params "log-level=error:keyint=8:min-keyint=8:scenecut=0:bframes=3:open-gop=0" \
-    -tag:v hvc1 -movflags +negative_cts_offsets+write_colr \
-    h265_10bit.mp4
-
-for name in av1_8bit av1_10bit h264_bframes h265_10bit; do
+describe() {
     ffprobe -v error -select_streams v:0 -show_entries packet=size,pts,dts,duration,flags \
-        -of compact=p=0 "$name.mp4" > "$scratch/probe"
-    ffmpeg -hide_banner -loglevel error -i "$name.mp4" -map 0:v:0 -c copy -f framecrc - > "$scratch/framecrc"
-    awk '/^#extradata/ { sub(/^0x/, "", $4); print $3 + 0, $4 }' "$scratch/framecrc" > "$name.config"
+        -of compact=p=0 "$1.mp4" > "$scratch/probe"
+    ffmpeg -hide_banner -loglevel error -i "$1.mp4" -map 0:v:0 -c copy -f framecrc - > "$scratch/framecrc"
+    awk '/^#extradata/ { sub(/^0x/, "", $4); print $3 + 0, $4 }' "$scratch/framecrc" > "$1.config"
     awk -F', *' '/^0,/ { sub(/^0x/, "", $6); print $6 }' "$scratch/framecrc" > "$scratch/checksums"
     paste -d '|' "$scratch/probe" "$scratch/checksums" |
         awk -F'|' '{
             for (i = 1; i < NF; i++) { split($i, field, "="); value[field[1]] = field[2] }
             printf "%s %s %s %s %d %s\n", value["size"], value["pts"], value["dts"], value["duration"],
                 substr(value["flags"], 1, 1) == "K", $NF
-        }' > "$name.packets"
-    $encode -noautorotate -i "$name.mp4" -map 0:v:0 -fps_mode passthrough \
-        -f framemd5 "$name.framemd5"
+        }' > "$1.packets"
+    $encode -noautorotate -i "$1.mp4" -map 0:v:0 -fps_mode passthrough \
+        -f framemd5 "$1.framemd5"
+}
+
+trace() {
+    ffmpeg -hide_banner -loglevel trace -i "$1.mp4" -map 0:v:0 -c copy -bsf:v trace_headers -f null - 2>&1 |
+        sed -n 's/^\[trace_headers @ 0x[0-9a-f]*\] //p' |
+        awk '
+            BEGIN {
+                split("sequence_header temporal_delimiter frame_header tile_group metadata frame " \
+                    "redundant_frame_header tile_list", types, " ")
+                types[15] = "padding"
+                split("obu_forbidden_bit obu_type obu_extension_flag obu_has_size_field obu_reserved_1bit " \
+                    "obu_size temporal_id spatial_id extension_header_reserved_3bits trailing_one_bit " \
+                    "trailing_zero_bit zero_bit", names, " ")
+                for (i in names) skipped[names[i]] = 1
+            }
+            /^Extradata$/ { print "extradata"; next }
+            /^Packet: / { print "packet", $2; next }
+            /^Frame [0-9]+: / {
+                split($14, tiles, /[x.]/)
+                print "size", $4, "upscaled", $6, "render", $8, "tile_rows", tiles[1], "tile_columns", tiles[2]
+                next
+            }
+            $1 ~ /^[0-9]+$/ && $(NF - 1) == "=" {
+                if ($2 == "obu_type") print "obu", ($NF in types) ? types[$NF] : "reserved"
+                if (!($2 in skipped)) print $2, $NF
+            }
+        ' > "$1.headers"
+}
+
+if [ $# -eq 0 ]; then
+    set -- av1_8bit av1_10bit av1_tools h264_bframes h265_10bit
+fi
+
+for name in "$@"; do
+    if [ ! -e "$name.mp4" ]; then
+        make_clip "$name"
+    fi
+
+    describe "$name"
+    case "$name" in
+    av1_*) trace "$name" ;;
+    esac
 done
