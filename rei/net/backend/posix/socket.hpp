@@ -54,6 +54,12 @@ namespace rei::net::backend {
             return m_deadline;
         }
         [[nodiscard]] auto readable() const noexcept -> bool;
+        [[nodiscard]] auto wait_end() const
+            -> std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>;
+        auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+            -> std::expected<void, rei::error>;
+        auto wait_writable(std::optional<std::chrono::steady_clock::time_point> until) const
+            -> std::expected<void, rei::error>;
 
         auto connect(const net::ip_endpoint& endpoint) -> std::expected<void, rei::error>;
 
