@@ -149,6 +149,25 @@ cc_library(
 )
 
 cc_library(
+    name = "mp4",
+    include_prefix = "media",
+
+    srcs = ["video/mp4.cpp"],
+
+    hdrs = ["video/mp4.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":video_core",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "vk_core",
     include_prefix = "media",
 
