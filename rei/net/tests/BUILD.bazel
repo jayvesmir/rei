@@ -39,6 +39,7 @@ cc_test(
 
     deps = [
         "//rei/net",
+        "@aws-lc//:ssl",
         "@googletest//:gtest_main",
     ] + select({
         "@platforms//os:windows": [":posix_compat"],

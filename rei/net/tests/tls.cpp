@@ -1,15 +1,25 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <future>
+#include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <openssl/bio.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include "gtest/gtest.h"
 
@@ -85,7 +95,262 @@ namespace rei::net::tests {
 
             return tests::receive_exactly(pair.client, 1);
         }
+
+        constexpr auto duplex_size = 8uz * 1024 * 1024;
+        constexpr auto raw_chunk_size = 16uz * 1024;
+
+        auto make_payload(std::size_t size, std::uint8_t seed) -> std::vector<std::byte> {
+            std::vector<std::byte> payload(size);
+            for (auto i = 0uz; i < size; i++) {
+                payload[i] = static_cast<std::byte>(((i * 7) + seed) % 251);
+            }
+
+            return payload;
+        }
+
+        auto send_all(tls::stream& stream, std::span<const std::byte> data)
+            -> std::expected<void, rei::error> {
+            while (!data.empty()) {
+                const auto sent = stream.send(data.first(std::min(data.size(), 64uz * 1024)));
+                if (!sent) {
+                    return std::unexpected(sent.error());
+                }
+
+                data = data.subspan(*sent);
+            }
+
+            return {};
+        }
+
+        auto receive_all(tls::stream& stream, std::span<const std::byte> expected)
+            -> std::expected<bool, rei::error> {
+            std::vector<std::byte> buffer(64uz * 1024);
+            auto matches = true;
+
+            for (auto received = 0uz; received < expected.size();) {
+                const auto read = stream.receive(buffer);
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+
+                matches =
+                    matches && *read <= expected.size() - received &&
+                    std::ranges::equal(std::span{buffer}.first(*read), expected.subspan(received, *read));
+                received += *read;
+            }
+
+            return matches;
+        }
+
+        struct duplex_result {
+            std::expected<void, rei::error> sent;
+            std::expected<bool, rei::error> received;
+        };
+
+        auto exchange_from_two_threads(tls::stream& stream, std::span<const std::byte> outgoing,
+                                       std::span<const std::byte> incoming) -> duplex_result {
+            duplex_result result{.sent = {}, .received = false};
+
+            {
+                std::jthread sender{[&] -> void { result.sent = send_all(stream, outgoing); }};
+                std::jthread receiver{[&] -> void { result.received = receive_all(stream, incoming); }};
+            }
+
+            return result;
+        }
+
+        auto read_pem(std::string_view pem) -> bssl::UniquePtr<BIO> {
+            return bssl::UniquePtr<BIO>{BIO_new_mem_buf(pem.data(), static_cast<ossl_ssize_t>(pem.size()))};
+        }
+
+        auto raw_server_context(std::uint16_t max_version) -> bssl::UniquePtr<SSL_CTX> {
+            bssl::UniquePtr<SSL_CTX> context{SSL_CTX_new(TLS_method())};
+            const bssl::UniquePtr<X509> certificate{
+                PEM_read_bio_X509(read_pem(tests::localhost_certificate).get(), nullptr, nullptr, nullptr)};
+            const bssl::UniquePtr<EVP_PKEY> key{
+                PEM_read_bio_PrivateKey(read_pem(tests::localhost_key).get(), nullptr, nullptr, nullptr)};
+
+            if (!context || !certificate || !key ||
+                SSL_CTX_use_certificate(context.get(), certificate.get()) != 1 ||
+                SSL_CTX_use_PrivateKey(context.get(), key.get()) != 1 ||
+                SSL_CTX_set_max_proto_version(context.get(), max_version) != 1) {
+                return nullptr;
+            }
+
+            return context;
+        }
+
+        struct raw_options {
+            std::uint16_t max_version{TLS1_3_VERSION};
+            bool key_updates{};
+        };
+
+        auto serve_raw(net::socket socket, const raw_options& options, std::span<const std::byte> outgoing,
+                       std::span<const std::byte> incoming) -> testing::AssertionResult {
+            const auto deadline = std::chrono::steady_clock::now() + 30s;
+            const auto context = raw_server_context(options.max_version);
+            const bssl::UniquePtr<SSL> ssl{context ? SSL_new(context.get()) : nullptr};
+            if (!ssl || !socket.set_non_blocking(true) ||
+                SSL_set_fd(ssl.get(), static_cast<int>(socket.native_handle())) != 1) {
+                return testing::AssertionFailure() << "failed to set up the raw server";
+            }
+
+            SSL_set_accept_state(ssl.get());
+
+            const auto wait_for = [&](int result) -> bool {
+                const auto kind = SSL_get_error(ssl.get(), result);
+                const auto until = std::min(deadline, std::chrono::steady_clock::now() + 1ms);
+                if (kind == SSL_ERROR_WANT_READ) {
+                    (void)socket.wait_readable(until);
+                } else if (kind == SSL_ERROR_WANT_WRITE) {
+                    (void)socket.wait_writable(until);
+                }
+
+                return (kind == SSL_ERROR_WANT_READ || kind == SSL_ERROR_WANT_WRITE) &&
+                       std::chrono::steady_clock::now() < deadline;
+            };
+
+            for (auto result = SSL_do_handshake(ssl.get()); result != 1;
+                 result = SSL_do_handshake(ssl.get())) {
+                if (!wait_for(result)) {
+                    return testing::AssertionFailure() << "the raw handshake failed";
+                }
+            }
+
+            std::vector<std::byte> buffer(raw_chunk_size);
+            auto sent = 0uz;
+            auto received = 0uz;
+            auto writes = 0uz;
+            while (sent < outgoing.size() || received < incoming.size()) {
+                auto progressed = false;
+
+                if (sent < outgoing.size()) {
+                    const auto size = static_cast<int>(std::min(raw_chunk_size, outgoing.size() - sent));
+                    const auto written = SSL_write(ssl.get(), outgoing.subspan(sent).data(), size);
+                    if (written > 0) {
+                        sent += static_cast<std::size_t>(written);
+                        progressed = true;
+                        writes++;
+
+                        if (options.key_updates && writes % 4 == 0 &&
+                            SSL_key_update(ssl.get(), SSL_KEY_UPDATE_REQUESTED) != 1) {
+                            return testing::AssertionFailure() << "SSL_key_update failed";
+                        }
+                    } else if (!wait_for(written)) {
+                        return testing::AssertionFailure()
+                               << "the raw write failed after " << sent << " bytes";
+                    }
+                }
+
+                if (received < incoming.size()) {
+                    const auto read = SSL_read(ssl.get(), buffer.data(), static_cast<int>(buffer.size()));
+                    if (read > 0) {
+                        const auto size = static_cast<std::size_t>(read);
+                        if (size > incoming.size() - received ||
+                            !std::ranges::equal(std::span{buffer}.first(size),
+                                                incoming.subspan(received, size))) {
+                            return testing::AssertionFailure() << "the raw server read other bytes";
+                        }
+
+                        received += size;
+                        progressed = true;
+                    } else if (!wait_for(read)) {
+                        return testing::AssertionFailure()
+                               << "the raw read failed after " << received << " bytes";
+                    }
+                }
+
+                if (!progressed && std::chrono::steady_clock::now() >= deadline) {
+                    return testing::AssertionFailure() << "the raw exchange stalled";
+                }
+            }
+
+            return testing::AssertionSuccess();
+        }
+
+        auto exchange_with_raw_server(const raw_options& options) -> void {
+            const auto to_server = make_payload(duplex_size, 1);
+            const auto to_client = make_payload(duplex_size, 2);
+
+            auto sockets = tests::make_tcp_pair();
+            ASSERT_TRUE(sockets) << sockets.error();
+            auto connector = make_connector(0);
+            ASSERT_TRUE(connector) << connector.error();
+
+            auto served = std::async(std::launch::async, [&] -> testing::AssertionResult {
+                return serve_raw(std::move(sockets->accepted), options, to_client, to_server);
+            });
+
+            auto client = connector->connect(std::move(sockets->client), "localhost");
+            if (!client) {
+                (void)sockets->listener.close();
+                ADD_FAILURE() << client.error();
+                return;
+            }
+            EXPECT_EQ(client->version(),
+                      options.max_version == TLS1_3_VERSION ? tls::version::tls_1_3 : tls::version::tls_1_2);
+
+            const auto result = exchange_from_two_threads(*client, to_server, to_client);
+            EXPECT_TRUE(result.sent) << result.sent.error();
+            ASSERT_TRUE(result.received) << result.received.error();
+            EXPECT_TRUE(*result.received);
+            EXPECT_TRUE(served.get());
+        }
     } // namespace
+
+    TEST(tls, one_thread_sends_while_another_receives_on_both_ends_of_tls_1_3) {
+        auto pair = handshake();
+        ASSERT_TRUE(pair) << pair.error();
+        ASSERT_EQ(pair->client.version(), tls::version::tls_1_3);
+
+        const auto to_server = make_payload(duplex_size, 1);
+        const auto to_client = make_payload(duplex_size, 2);
+
+        duplex_result client;
+        duplex_result server;
+        {
+            std::jthread client_side{
+                [&] -> void { client = exchange_from_two_threads(pair->client, to_server, to_client); }};
+            std::jthread server_side{
+                [&] -> void { server = exchange_from_two_threads(pair->server, to_client, to_server); }};
+        }
+
+        EXPECT_TRUE(client.sent) << client.sent.error();
+        EXPECT_TRUE(server.sent) << server.sent.error();
+        ASSERT_TRUE(client.received) << client.received.error();
+        ASSERT_TRUE(server.received) << server.received.error();
+        EXPECT_TRUE(*client.received);
+        EXPECT_TRUE(*server.received);
+    }
+
+    TEST(tls, one_thread_sends_while_another_receives_over_tls_1_2) {
+        exchange_with_raw_server({.max_version = TLS1_2_VERSION});
+    }
+
+    TEST(tls, a_peer_requesting_key_updates_between_writes_meets_a_concurrent_sender) {
+        exchange_with_raw_server({.max_version = TLS1_3_VERSION, .key_updates = true});
+    }
+
+    TEST(tls, wait_readable_skips_records_that_carry_no_application_data) {
+        auto pair = handshake();
+        ASSERT_TRUE(pair) << pair.error();
+
+        auto started = std::chrono::steady_clock::now();
+        EXPECT_TRUE(
+            tests::has_error(pair->client.wait_readable(started + 100ms), net::error_code::timed_out));
+        EXPECT_GE(std::chrono::steady_clock::now() - started, 100ms);
+
+        ASSERT_TRUE(pair->server.send(tests::as_bytes("data")));
+        ASSERT_TRUE(pair->client.wait_readable(std::nullopt));
+        auto received = tests::receive_exactly(pair->client, 4);
+        ASSERT_TRUE(received) << received.error();
+        EXPECT_EQ(*received, "data");
+
+        ASSERT_TRUE(pair->server.shutdown(net::shutdown_mode::send));
+        ASSERT_TRUE(pair->client.wait_readable(std::nullopt));
+        std::array<std::byte, 16> buffer{};
+        EXPECT_TRUE(tests::has_error(pair->client.receive(buffer), net::error_code::connection_closed));
+    }
 
     TEST(tls, a_handshake_settles_tls_1_3_and_the_servers_preferred_protocol) {
         auto pair =
@@ -197,6 +462,24 @@ namespace rei::net::tests {
         EXPECT_GE(std::chrono::steady_clock::now() - started, 50ms);
 
         ASSERT_TRUE(pair->client.send(tests::as_bytes("late")));
+        auto received = tests::receive_exactly(pair->server, 4);
+        ASSERT_TRUE(received) << received.error();
+        EXPECT_EQ(*received, "late");
+    }
+
+    TEST(tls, a_passed_deadline_fails_a_receive_even_with_bytes_waiting) {
+        auto pair = handshake();
+        ASSERT_TRUE(pair) << pair.error();
+
+        ASSERT_TRUE(pair->client.send(tests::as_bytes("late")));
+        ASSERT_TRUE(pair->server.wait_readable(std::nullopt));
+
+        std::array<std::byte, 16> buffer{};
+        pair->server.set_deadline(std::chrono::steady_clock::now() - 1ms);
+        EXPECT_TRUE(tests::has_error(pair->server.receive(buffer), net::error_code::timed_out));
+        EXPECT_TRUE(tests::has_error(pair->server.send(tests::as_bytes("x")), net::error_code::timed_out));
+
+        pair->server.set_deadline(std::nullopt);
         auto received = tests::receive_exactly(pair->server, 4);
         ASSERT_TRUE(received) << received.error();
         EXPECT_EQ(*received, "late");

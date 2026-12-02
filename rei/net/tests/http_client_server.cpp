@@ -856,4 +856,23 @@ namespace rei::net::tests {
         running.join();
         EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
     }
+
+    TEST(http_client_server, stop_wakes_an_idle_tls_connection_that_waits_for_readiness) {
+        http::server server{[](http::request&) -> http::response { return {.body = "ok"}; },
+                            {.tls = test_acceptor()}};
+        const auto local = server.listen({.address = "127.0.0.1", .port = 0});
+        ASSERT_TRUE(local) << local.error();
+        std::jthread running{[&] -> void { (void)server.run(); }};
+
+        auto socket = connect_to(local->port);
+        ASSERT_TRUE(socket) << socket.error();
+        const auto idle = test_connector().connect(std::move(*socket), "127.0.0.1");
+        ASSERT_TRUE(idle) << idle.error();
+        std::this_thread::sleep_for(50ms);
+
+        const auto start = std::chrono::steady_clock::now();
+        server.stop();
+        running.join();
+        EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+    }
 } // namespace rei::net::tests
