@@ -42,6 +42,9 @@ make_clip() {
         printf "file '%s'\n" "$scratch/tiles.mp4" "$scratch/superres.mp4" "$scratch/resilient.mp4" > "$scratch/parts"
         $encode -f concat -safe 0 -i "$scratch/parts" -c copy av1_tools.mp4
         ;;
+    av1_hidden_key | av1_lost_key)
+        python3 handwritten.py "$1"
+        ;;
     h264_bframes)
         $encode -f lavfi -i "testsrc2=size=192x128:rate=30000/1001:duration=0.8" \
             -f lavfi -i "sine=frequency=440:duration=0.8" \
@@ -108,7 +111,7 @@ trace() {
 }
 
 if [ $# -eq 0 ]; then
-    set -- av1_8bit av1_10bit av1_tools h264_bframes h265_10bit
+    set -- av1_8bit av1_10bit av1_tools av1_hidden_key av1_lost_key h264_bframes h265_10bit
 fi
 
 for name in "$@"; do
@@ -116,8 +119,16 @@ for name in "$@"; do
         make_clip "$name"
     fi
 
-    describe "$name"
     case "$name" in
-    av1_*) trace "$name" ;;
+    av1_hidden_key | av1_lost_key)
+        trace "$name"
+        ;;
+    av1_*)
+        describe "$name"
+        trace "$name"
+        ;;
+    *)
+        describe "$name"
+        ;;
     esac
 done
