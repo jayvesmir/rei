@@ -36,67 +36,6 @@ namespace rei::net::tests {
     using namespace std::chrono_literals;
 
     namespace {
-        class test_server {
-          private:
-            bool m_secure;
-            http::server m_server;
-            net::ip_endpoint m_local;
-            std::jthread m_thread;
-
-          public:
-            explicit test_server(http::handler handler, http::server_options options = {})
-                : m_secure(options.tls.has_value()), m_server(std::move(handler), std::move(options)),
-                  m_local(m_server.listen({.address = "127.0.0.1", .port = 0}).value()),
-                  m_thread([this] -> void { (void)m_server.run(); }) {}
-
-            test_server(const test_server&) = delete;
-            auto operator=(const test_server&) -> test_server& = delete;
-
-            ~test_server() { m_server.stop(); }
-
-            [[nodiscard]] auto port() const -> std::uint16_t { return m_local.port; }
-            [[nodiscard]] auto url(std::string_view path) const -> std::string {
-                return std::format("{}://127.0.0.1:{}{}", m_secure ? "https" : "http", m_local.port, path);
-            }
-        };
-
-        auto test_acceptor() -> tls::acceptor {
-            auto identity = tls::identity::make(tests::localhost_certificate, tests::localhost_key);
-            return tls::acceptor::make({.identity = identity.value()}).value();
-        }
-
-        auto test_connector() -> tls::connector {
-            return tls::connector::make({.roots = tls::roots::make(tests::test_ca_certificate).value()})
-                .value();
-        }
-
-        auto connect_to(std::uint16_t port) -> std::expected<net::socket, rei::error> {
-            auto socket = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
-            if (!socket) {
-                return socket;
-            }
-
-            return socket->set_timeout(5s)
-                .and_then([&] -> std::expected<void, rei::error> {
-                    return socket->connect({.address = "127.0.0.1", .port = port});
-                })
-                .transform([&] -> net::socket { return std::move(*socket); });
-        }
-
-        auto listen_locally() -> std::expected<net::socket, rei::error> {
-            auto listener = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
-            if (!listener) {
-                return listener;
-            }
-
-            return listener->set_timeout(5s)
-                .and_then([&] -> std::expected<void, rei::error> {
-                    return listener->bind(tests::loopback(net::communication_domain::ipv4));
-                })
-                .and_then([&] -> std::expected<void, rei::error> { return listener->listen(); })
-                .transform([&] -> net::socket { return std::move(*listener); });
-        }
-
         template <net::stream Stream>
         auto send_text(Stream& stream, std::string_view text) -> std::expected<void, rei::error> {
             while (!text.empty()) {

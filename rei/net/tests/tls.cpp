@@ -26,11 +26,6 @@ namespace rei::net::tests {
     using namespace std::string_view_literals;
 
     namespace {
-        struct tls_pair {
-            tls::stream client;
-            tls::stream server;
-        };
-
         struct handshake_options {
             std::vector<std::string_view> trusted{tests::test_ca_certificate};
             std::string_view server_name{"localhost"};
@@ -38,26 +33,7 @@ namespace rei::net::tests {
             std::vector<std::string> server_protocols;
         };
 
-        auto connect(const tls::connector& connector, const tls::acceptor& acceptor,
-                     std::string_view server_name = "localhost") -> std::expected<tls_pair, rei::error> {
-            auto sockets = tests::make_tcp_pair();
-            if (!sockets) {
-                return std::unexpected(sockets.error());
-            }
-
-            auto accepting = std::async(std::launch::async, [&] -> std::expected<tls::stream, rei::error> {
-                return acceptor.accept(std::move(sockets->accepted));
-            });
-            auto client = connector.connect(std::move(sockets->client), server_name);
-            auto server = accepting.get();
-            if (!client || !server) {
-                return std::unexpected(client ? server.error() : client.error());
-            }
-
-            return tls_pair{.client = std::move(*client), .server = std::move(*server)};
-        }
-
-        auto handshake(const handshake_options& options = {}) -> std::expected<tls_pair, rei::error> {
+        auto handshake(const handshake_options& options = {}) -> std::expected<tests::tls_pair, rei::error> {
             auto roots = tls::roots::make(options.trusted.front());
             if (!roots) {
                 return std::unexpected(roots.error());
@@ -85,7 +61,7 @@ namespace rei::net::tests {
                 return std::unexpected(connector ? acceptor.error() : connector.error());
             }
 
-            return connect(*connector, *acceptor, options.server_name);
+            return tests::make_tls_pair(*connector, *acceptor, options.server_name);
         }
 
         auto make_connector(std::size_t max_cached_sessions) -> std::expected<tls::connector, rei::error> {
@@ -102,7 +78,7 @@ namespace rei::net::tests {
                 });
         }
 
-        auto receive_tickets(tls_pair& pair) -> std::expected<std::string, rei::error> {
+        auto receive_tickets(tests::tls_pair& pair) -> std::expected<std::string, rei::error> {
             if (auto sent = pair.server.send(tests::as_bytes("x")); !sent) {
                 return std::unexpected(sent.error());
             }
@@ -251,12 +227,12 @@ namespace rei::net::tests {
             auto connector = make_connector(max_cached_sessions);
             ASSERT_TRUE(connector) << connector.error();
 
-            auto first = connect(*connector, *acceptor);
+            auto first = tests::make_tls_pair(*connector, *acceptor);
             ASSERT_TRUE(first) << first.error();
             EXPECT_FALSE(first->client.resumed());
             ASSERT_TRUE(receive_tickets(*first));
 
-            auto second = connect(*connector, *acceptor);
+            auto second = tests::make_tls_pair(*connector, *acceptor);
             ASSERT_TRUE(second) << second.error();
             EXPECT_EQ(second->client.resumed(), max_cached_sessions > 0);
             EXPECT_EQ(second->server.resumed(), max_cached_sessions > 0);
@@ -272,12 +248,12 @@ namespace rei::net::tests {
         ASSERT_TRUE(bounded) << bounded.error();
 
         auto resumes = [&](const tls::connector& with, std::string_view server_name) -> bool {
-            auto pair = connect(with, *acceptor, server_name);
+            auto pair = tests::make_tls_pair(with, *acceptor, server_name);
             EXPECT_TRUE(pair) << pair.error();
             return pair && pair->client.resumed();
         };
 
-        auto first = connect(*connector, *acceptor, "localhost");
+        auto first = tests::make_tls_pair(*connector, *acceptor, "localhost");
         ASSERT_TRUE(first) << first.error();
         ASSERT_TRUE(receive_tickets(*first));
         EXPECT_FALSE(resumes(*connector, "127.0.0.1"));
@@ -286,7 +262,7 @@ namespace rei::net::tests {
         EXPECT_FALSE(resumes(*connector, "localhost"));
 
         for (auto server_name : {"localhost"sv, "127.0.0.1"sv}) {
-            auto pair = connect(*bounded, *acceptor, server_name);
+            auto pair = tests::make_tls_pair(*bounded, *acceptor, server_name);
             ASSERT_TRUE(pair) << pair.error();
             ASSERT_TRUE(receive_tickets(*pair));
         }
