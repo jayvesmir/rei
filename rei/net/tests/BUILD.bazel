@@ -35,6 +35,8 @@ cc_test(
         "socket_udp.cpp",
         "support.hpp",
         "tls.cpp",
+        "websocket_handshake.cpp",
+        "websocket_protocol.cpp",
     ],
 
     deps = [
