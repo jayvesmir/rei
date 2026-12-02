@@ -3,7 +3,6 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -187,13 +186,6 @@ namespace rei::media::tests {
             EXPECT_TRUE(output.good()) << path;
 
             return path;
-        }
-
-        auto fixture(std::string_view name) -> std::filesystem::path {
-            const auto* const anchor = std::getenv("REI_MEDIA_VIDEO_FIXTURES");
-            EXPECT_NE(anchor, nullptr) << "REI_MEDIA_VIDEO_FIXTURES should name one of the fixtures";
-            return anchor == nullptr ? std::filesystem::path{name}
-                                     : std::filesystem::path{anchor}.parent_path() / name;
         }
 
         auto drained(demuxer& opened) -> std::vector<media::packet> {
