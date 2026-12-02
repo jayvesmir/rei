@@ -225,18 +225,17 @@ namespace rei::net::http {
                     }
                 }
 
-                while (response.body.streamed()) {
+                for (auto ended = !response.body.streamed(); !ended;) {
                     const auto read = response.body.read(buffer);
                     if (!read) {
                         return std::unexpected(read.error());
-                    }
-                    if (*read == 0) {
-                        break;
                     }
 
                     if (auto written = connection.write_body(std::span{buffer}.first(*read)); !written) {
                         return written;
                     }
+
+                    ended = *read < buffer.size();
                 }
             }
 

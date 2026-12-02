@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -154,12 +155,34 @@ namespace rei::net::tests {
                 if (!read) {
                     return std::unexpected(read.error());
                 }
-                if (*read == 0) {
-                    return text;
-                }
 
                 text += tests::as_text(std::span{buffer}.first(*read));
+                if (*read < buffer.size()) {
+                    return text;
+                }
             }
+        }
+
+        auto text_reader(std::string text, std::atomic<std::int32_t>& calls) -> http::body_reader {
+            return [text = std::move(text), sent = 0uz,
+                    &calls](std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
+                calls++;
+
+                const auto size = std::min(out.size(), text.size() - sent);
+                std::ranges::copy(tests::as_bytes(text).subspan(sent, size), out.begin());
+                sent += size;
+
+                return size;
+            };
+        }
+
+        auto patterned_text(std::size_t size) -> std::string {
+            std::string text(size, '\0');
+            for (auto i = 0uz; i < size; i++) {
+                text[i] = static_cast<char>('a' + (i * 7 % 26));
+            }
+
+            return text;
         }
     } // namespace
 
@@ -262,18 +285,9 @@ namespace rei::net::tests {
         ASSERT_TRUE(router.route("GET /port", [](http::request& request) -> http::response {
             return {.body = std::to_string(request.peer().port)};
         }));
-        ASSERT_TRUE(router.route("GET /stream", [](http::request&) -> http::response {
-            auto left = 3;
-            return {.body = http::body{
-                        [left](std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
-                            if (left == 0) {
-                                return 0;
-                            }
-
-                            left--;
-                            out[0] = std::byte{'x'};
-                            return 1;
-                        }}};
+        std::atomic<std::int32_t> calls{};
+        ASSERT_TRUE(router.route("GET /stream", [&calls](http::request&) -> http::response {
+            return {.body = http::body{text_reader("xxx", calls)}};
         }));
 
         const test_server server{router};
@@ -293,10 +307,100 @@ namespace rei::net::tests {
         const auto text = read_all(streamed->body);
         ASSERT_TRUE(text) << text.error();
         EXPECT_EQ(*text, "xxx");
+        EXPECT_EQ(calls, 1);
 
         const auto third = client.send({.url = server.url("/port")});
         ASSERT_TRUE(third) << third.error();
         EXPECT_EQ(third->body.text(), first->body.text());
+    }
+
+    TEST(http_client_server, a_streamed_body_ends_on_a_short_fill) {
+        constexpr auto copy_size = 16uz * 1024;
+
+        std::atomic<std::int32_t> exact_calls{};
+        std::atomic<std::int32_t> short_calls{};
+        http::router router;
+        ASSERT_TRUE(router.route("GET /exact", [&](http::request&) -> http::response {
+            return {.body = http::body{text_reader(patterned_text(2 * copy_size), exact_calls)}};
+        }));
+        ASSERT_TRUE(router.route("GET /short", [&](http::request&) -> http::response {
+            return {.body = http::body{text_reader("short", short_calls)}};
+        }));
+        ASSERT_TRUE(router.route(
+            "POST /size", [](http::request& request) -> std::expected<http::response, rei::error> {
+                return request.body().transform([](std::span<const std::byte> body) -> http::response {
+                    return {.body = std::to_string(body.size())};
+                });
+            }));
+
+        const test_server server{router};
+        http::client client;
+
+        const auto exact = client.send({.url = server.url("/exact")});
+        ASSERT_TRUE(exact) << exact.error();
+        EXPECT_EQ(exact->body.text(), patterned_text(2 * copy_size));
+        EXPECT_EQ(exact_calls, 3);
+
+        const auto ended = client.send({.url = server.url("/short")});
+        ASSERT_TRUE(ended) << ended.error();
+        EXPECT_EQ(ended->body.text(), "short");
+        EXPECT_EQ(short_calls, 1);
+
+        std::atomic<std::int32_t> request_calls{};
+        const auto uploaded = client.send({
+            .method = "POST",
+            .url = server.url("/size"),
+            .body = http::body{text_reader(patterned_text(2 * copy_size), request_calls)},
+        });
+        ASSERT_TRUE(uploaded) << uploaded.error();
+        EXPECT_EQ(uploaded->body.text(), std::to_string(2 * copy_size));
+        EXPECT_EQ(request_calls, 3);
+    }
+
+    TEST(http_client_server, a_streamed_response_reads_in_full_buffers_and_forwards_as_a_body) {
+        constexpr auto size = 40000uz;
+
+        std::atomic<std::int32_t> calls{};
+        std::string forward_from;
+        http::client upstream;
+        http::router router;
+        ASSERT_TRUE(router.route("GET /source", [&](http::request&) -> http::response {
+            return {.body = http::body{text_reader(patterned_text(size), calls), size}};
+        }));
+        ASSERT_TRUE(
+            router.route("GET /forward", [&](http::request&) -> std::expected<http::response, rei::error> {
+                return upstream.stream({.url = forward_from})
+                    .transform([](http::response response) -> http::response {
+                        return {.body = std::move(response.body)};
+                    });
+            }));
+
+        const test_server server{router};
+        forward_from = server.url("/source");
+        http::client client;
+
+        auto streamed = client.stream({.url = server.url("/source")});
+        ASSERT_TRUE(streamed) << streamed.error();
+        ASSERT_EQ(streamed->body.size(), size);
+
+        std::array<std::byte, 7000> buffer{};
+        std::string text;
+        while (true) {
+            const auto read = streamed->body.read(buffer);
+            ASSERT_TRUE(read) << read.error();
+
+            text += tests::as_text(std::span{buffer}.first(*read));
+            if (*read < buffer.size()) {
+                EXPECT_EQ(*read, size % buffer.size());
+                break;
+            }
+        }
+        EXPECT_EQ(text, patterned_text(size));
+
+        const auto forwarded = client.send({.url = server.url("/forward")});
+        ASSERT_TRUE(forwarded) << forwarded.error();
+        EXPECT_EQ(forwarded->headers.find("Content-Length"), std::to_string(size));
+        EXPECT_EQ(forwarded->body.text(), patterned_text(size));
     }
 
     TEST(http_client_server, request_bodies_are_read_on_demand_and_limited) {
@@ -332,23 +436,15 @@ namespace rei::net::tests {
         ASSERT_TRUE(echoed) << echoed.error();
         EXPECT_EQ(echoed->body.text(), "hello");
 
-        auto sent = false;
+        std::atomic<std::int32_t> calls{};
         const auto chunked = client.send({
             .method = "POST",
             .url = server.url("/echo"),
-            .body = http::body{[&sent](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
-                if (sent) {
-                    return 0;
-                }
-
-                sent = true;
-                out[0] = std::byte{'a'};
-                out[1] = std::byte{'b'};
-                return 2;
-            }},
+            .body = http::body{text_reader("ab", calls)},
         });
         ASSERT_TRUE(chunked) << chunked.error();
         EXPECT_EQ(chunked->body.text(), "ab");
+        EXPECT_EQ(calls, 1);
 
         const auto too_large =
             client.send({.method = "POST", .url = server.url("/echo"), .body = "longer than eight"});

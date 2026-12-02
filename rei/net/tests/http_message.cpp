@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <expected>
@@ -48,21 +49,23 @@ namespace rei::net::tests {
         EXPECT_EQ(tests::as_text(std::span{out}.first(*read)), "lo");
         EXPECT_EQ(text.read(out), 0u);
 
-        auto produced = false;
-        http::body reader{[&produced](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
-            if (produced) {
-                return 0;
-            }
+        http::body exact = "abcdef";
+        EXPECT_EQ(exact.read(out), 3u);
+        EXPECT_EQ(exact.read(out), 3u);
+        EXPECT_EQ(exact.read(out), 0u);
 
-            produced = true;
-            out[0] = std::byte{'x'};
-            return 1;
+        auto calls = 0;
+        http::body reader{[&calls](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+            calls++;
+            std::ranges::fill(out.first(calls == 1 ? out.size() : 1), std::byte{'x'});
+            return calls == 1 ? out.size() : 1;
         }};
         EXPECT_TRUE(reader.streamed());
         EXPECT_FALSE(reader.size());
         EXPECT_TRUE(reader.text().empty());
+        EXPECT_EQ(reader.read(out), 3u);
         EXPECT_EQ(reader.read(out), 1u);
-        EXPECT_EQ(reader.read(out), 0u);
+        EXPECT_EQ(calls, 2);
 
         EXPECT_EQ(http::body{}.size(), 0u);
     }

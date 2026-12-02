@@ -191,12 +191,13 @@ namespace rei::net::http {
                 if (!read) {
                     return std::unexpected(read.error());
                 }
-                if (*read == 0) {
-                    return connection.finish();
-                }
 
                 if (auto written = connection.write_body(std::span{buffer}.first(*read)); !written) {
                     return written;
+                }
+
+                if (*read < buffer.size()) {
+                    return connection.finish();
                 }
             }
         }
@@ -337,18 +338,21 @@ namespace rei::net::http {
 
             auto reader =
                 [held = std::move(held)](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
-                if (!held->connection) {
-                    return 0;
+                auto filled = 0uz;
+                while (held->connection && filled < out.size()) {
+                    const auto read = held->connection->read_body(out.subspan(filled));
+                    if (!read) {
+                        held->connection.reset();
+                        return std::unexpected(read.error());
+                    }
+                    if (*read == 0) {
+                        held->release();
+                    }
+
+                    filled += *read;
                 }
 
-                auto read = held->connection->read_body(out);
-                if (!read) {
-                    held->connection.reset();
-                } else if (*read == 0) {
-                    held->release();
-                }
-
-                return read;
+                return filled;
             };
 
             return http::body{std::move(reader), size};
@@ -435,18 +439,23 @@ namespace rei::net::http {
                 bytes.resize(std::max(bytes.size() * 2, initial));
             }
 
-            const auto read = response->body.read(std::span{bytes}.subspan(filled));
+            auto out = std::span{bytes}.subspan(filled);
+            if (const auto room = limit ? *limit - filled : out.size(); room < out.size()) {
+                out = out.first(static_cast<std::size_t>(room) + 1);
+            }
+
+            const auto read = response->body.read(out);
             if (!read) {
                 return std::unexpected(read.error());
-            }
-            if (*read == 0) {
-                break;
             }
 
             filled += *read;
             if (limit && filled > *limit) {
                 return failure(http::make_error_code(http::error_code::body_too_large),
                                "response body exceeds max_body_size");
+            }
+            if (*read < out.size()) {
+                break;
             }
         }
 
