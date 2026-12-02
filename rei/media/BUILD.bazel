@@ -168,6 +168,26 @@ cc_library(
 )
 
 cc_library(
+    name = "av1",
+    include_prefix = "media",
+
+    srcs = ["video/av1.cpp"],
+
+    hdrs = ["video/av1.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":video_core",
+        "//rei/core:error",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "vk_core",
     include_prefix = "media",
 
