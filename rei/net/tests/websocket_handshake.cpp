@@ -61,7 +61,7 @@ namespace rei::net::tests {
     } // namespace
 
     TEST(websocket_handshake, accept_value_matches_rfc_6455_and_keys_are_fresh_H1) {
-        EXPECT_EQ(websocket::accept_value(sample_key), sample_accept);
+        EXPECT_EQ(websocket::accept_value(sample_key), std::string{sample_accept});
 
         const auto first = websocket::make_key();
         const auto second = websocket::make_key();

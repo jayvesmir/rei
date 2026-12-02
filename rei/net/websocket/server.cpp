@@ -52,13 +52,17 @@ namespace rei::net::websocket {
         }
 
         const auto accepted = websocket::accept_value(offer->key);
+        if (!accepted) {
+            return {.status = http::status::internal_server_error};
+        }
+
         http::response response{
             .status = http::status::switching_protocols,
             .headers =
                 {
                     {.name = "Upgrade", .value = "websocket"},
                     {.name = "Connection", .value = "Upgrade"},
-                    {.name = "Sec-WebSocket-Accept", .value = accepted},
+                    {.name = "Sec-WebSocket-Accept", .value = *accepted},
                 },
         };
 

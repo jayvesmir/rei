@@ -304,7 +304,7 @@ namespace rei::net::tests {
             const auto key = http::find_header(request_head.headers, "sec-websocket-key").value_or("");
             auto answer = std::format("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                                       "Connection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-                                      websocket::accept_value(key));
+                                      websocket::accept_value(key).value_or(""));
             const auto behind = tests::encode_frame(0x81, tests::as_bytes("behind"));
             answer += tests::as_text(behind);
 

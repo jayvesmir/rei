@@ -96,7 +96,7 @@ namespace rei::net::websocket {
     };
 
     auto make_key() -> std::string;
-    auto accept_value(std::string_view key) -> std::string;
+    auto accept_value(std::string_view key) -> std::expected<std::string, rei::error>;
 
     struct offer {
         std::string_view key;

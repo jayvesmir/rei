@@ -14,10 +14,10 @@
 
 #include <openssl/base64.h>
 #include <openssl/rand.h>
-#include <openssl/sha.h>
 
 #include "rei/core/ascii.hpp"
 #include "rei/core/error.hpp"
+#include "rei/crypto/hash.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/http/detail.hpp"
 #include "rei/net/websocket/error_code.hpp"
@@ -29,10 +29,11 @@ namespace rei::net::websocket {
         constexpr auto key_size = 16uz;
         constexpr auto encoded_key_size = 24uz;
 
-        auto base64(std::span<const std::uint8_t> bytes) -> std::string {
+        auto base64(std::span<const std::byte> bytes) -> std::string {
             std::string text((((bytes.size() + 2) / 3) * 4) + 1, '\0');
             const auto size =
-                EVP_EncodeBlock(reinterpret_cast<std::uint8_t*>(text.data()), bytes.data(), bytes.size());
+                EVP_EncodeBlock(reinterpret_cast<std::uint8_t*>(text.data()),
+                                reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
             text.resize(size);
 
             return text;
@@ -71,20 +72,18 @@ namespace rei::net::websocket {
     } // namespace
 
     auto make_key() -> std::string {
-        std::array<std::uint8_t, key_size> bytes{};
-        RAND_bytes(bytes.data(), bytes.size());
+        std::array<std::byte, key_size> bytes{};
+        RAND_bytes(reinterpret_cast<std::uint8_t*>(bytes.data()), bytes.size());
 
         return base64(bytes);
     }
 
-    auto accept_value(std::string_view key) -> std::string {
+    auto accept_value(std::string_view key) -> std::expected<std::string, rei::error> {
         auto input = std::string{key};
         input += accept_suffix;
 
-        std::array<std::uint8_t, SHA_DIGEST_LENGTH> digest{};
-        SHA1(reinterpret_cast<const std::uint8_t*>(input.data()), input.size(), digest.data());
-
-        return base64(digest);
+        return crypto::hash<crypto::hash_function::sha1>(std::as_bytes(std::span{input}))
+            .transform([](std::span<const std::byte> digest) -> std::string { return base64(digest); });
     }
 
     auto check_request(const http::request_head& head) -> std::expected<websocket::offer, rei::error> {
@@ -200,7 +199,11 @@ namespace rei::net::websocket {
             return std::unexpected(
                 rei::error{error_code::bad_handshake, "a 101 without Connection: Upgrade"});
         }
-        if (http::find_header(headers, "sec-websocket-accept") != accept_value(key)) {
+        const auto accepted = websocket::accept_value(key);
+        if (!accepted) {
+            return std::unexpected(accepted.error());
+        }
+        if (http::find_header(headers, "sec-websocket-accept") != *accepted) {
             return std::unexpected(
                 rei::error{error_code::bad_handshake, "a Sec-WebSocket-Accept that doesn't match the key"});
         }
