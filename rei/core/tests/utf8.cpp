@@ -120,6 +120,50 @@ namespace rei::core::tests {
         EXPECT_TRUE(validator.complete());
     }
 
+    TEST(utf8, runs_of_ascii_end_where_a_bytewise_check_ends_them) {
+        for (const std::string_view tail : {"", "\xC3\xA9", "\xF0\x9D\x84\x9E", "\x80", "\xC3", "\xFF"}) {
+            for (auto lead = 0uz; lead < 3; lead++) {
+                for (auto run = 0uz; run <= 40; run++) {
+                    auto text = std::string(lead, '\xC3');
+                    for (auto i = 0uz; i < lead; i++) {
+                        text[i] = i % 2 == 0 ? '\xC3' : '\xA9';
+                    }
+                    text += std::string(run, 'a');
+                    text += tail;
+                    text += "tail";
+
+                    core::utf8::validator bytewise;
+                    auto valid = 0uz;
+                    while (valid < text.size() && bytewise.feed(std::string_view{text}.substr(valid, 1))) {
+                        valid++;
+                    }
+
+                    core::utf8::validator whole;
+                    EXPECT_EQ(whole.feed(text), valid == text.size()) << lead << ' ' << run;
+                    EXPECT_EQ(whole.complete(), bytewise.complete()) << lead << ' ' << run;
+                    EXPECT_EQ(core::utf8::is_valid(text), valid == text.size() && bytewise.complete())
+                        << lead << ' ' << run;
+
+                    core::utf8::validator split;
+                    EXPECT_EQ(split.feed(std::string_view{text}.substr(0, valid)), true)
+                        << lead << ' ' << run;
+                    EXPECT_EQ(split.feed(std::string_view{text}.substr(valid)), valid == text.size())
+                        << lead << ' ' << run;
+                }
+            }
+        }
+    }
+
+    TEST(utf8, valid_prefix_stops_inside_a_long_run_of_ascii) {
+        for (auto run = 0uz; run <= 40; run++) {
+            const auto text = std::string(run, 'a') + "\xFF" + std::string(20, 'b');
+            EXPECT_EQ(core::utf8::valid_prefix(text).size(), run) << run;
+
+            const auto cut = std::string(run, 'a') + "\xE2\x82";
+            EXPECT_EQ(core::utf8::valid_prefix(cut).size(), run) << run;
+        }
+    }
+
     TEST(utf8, append_encodes_scalar_values_only) {
         for (const auto& [code_point, encoded] : {
                  std::pair<char32_t, std::string_view>{U'A', "A"},

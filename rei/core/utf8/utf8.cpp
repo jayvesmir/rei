@@ -1,11 +1,39 @@
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 
 #include "rei/core/utf8.hpp"
 
 namespace rei::core::utf8 {
+    namespace {
+        auto ascii_end(std::string_view text, std::size_t position) noexcept -> std::size_t {
+            constexpr auto high_bits = std::uint64_t{0x8080808080808080};
+            if (position == text.size() || static_cast<std::uint8_t>(text[position]) >= 0x80) {
+                return position;
+            }
+
+            while (text.size() - position >= sizeof(high_bits)) {
+                std::uint64_t word{};
+                std::memcpy(&word, text.data() + position, sizeof(word));
+
+                if ((word & high_bits) != 0) {
+                    if constexpr (std::endian::native == std::endian::little) {
+                        position += static_cast<std::size_t>(std::countr_zero(word & high_bits)) / 8;
+                    }
+
+                    break;
+                }
+
+                position += sizeof(word);
+            }
+
+            return position;
+        }
+    } // namespace
+
     auto is_valid(std::string_view text) noexcept -> bool {
         return valid_prefix(text).size() == text.size();
     }
@@ -14,7 +42,7 @@ namespace rei::core::utf8 {
         for (auto i = 0uz; i < text.size();) {
             auto lead = static_cast<std::uint8_t>(text[i]);
             if (lead < 0x80) {
-                i++;
+                i = ascii_end(text, i + 1);
                 continue;
             }
 
@@ -70,6 +98,7 @@ namespace rei::core::utf8 {
             }
 
             if (byte < 0x80) {
+                i = ascii_end(text, i + 1) - 1;
                 continue;
             }
 
