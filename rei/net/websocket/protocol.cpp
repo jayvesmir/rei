@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <optional>
 #include <span>
@@ -43,6 +44,31 @@ namespace rei::net::websocket {
             }
 
             return value;
+        }
+
+        auto apply_mask(std::span<std::byte> bytes, const std::array<std::byte, 4>& key, std::size_t offset)
+            -> void {
+            std::array<std::byte, sizeof(std::uint64_t)> repeated{};
+            for (auto i = 0uz; i < repeated.size(); i++) {
+                repeated[i] = key[(offset + i) % key.size()];
+            }
+
+            std::uint64_t pattern{};
+            std::memcpy(&pattern, repeated.data(), sizeof(pattern));
+
+            auto done = 0uz;
+            for (; done + sizeof(pattern) <= bytes.size(); done += sizeof(pattern)) {
+                const auto word = bytes.subspan(done, sizeof(pattern));
+
+                std::uint64_t value{};
+                std::memcpy(&value, word.data(), sizeof(value));
+                value ^= pattern;
+                std::memcpy(word.data(), &value, sizeof(value));
+            }
+
+            for (; done < bytes.size(); done++) {
+                bytes[done] ^= repeated[done % repeated.size()];
+            }
         }
     } // namespace
 
@@ -113,10 +139,8 @@ namespace rei::net::websocket {
         output.insert(output.end(), key.begin(), key.end());
 
         const auto start = output.size();
-        output.resize(start + size);
-        for (auto i = 0uz; i < size; i++) {
-            output[start + i] = payload[i] ^ key[i % key.size()];
-        }
+        output.insert(output.end(), payload.begin(), payload.end());
+        apply_mask(std::span{output}.subspan(start), key, 0);
     }
 
     auto protocol::_check_start(std::vector<std::byte>& output) -> std::expected<void, rei::error> {
@@ -336,9 +360,7 @@ namespace rei::net::websocket {
 
             const auto payload = input.subspan(consumed, size);
             if (m_mask) {
-                for (auto i = 0uz; i < size; i++) {
-                    payload[i] ^= (*m_mask)[(m_mask_offset + i) % m_mask->size()];
-                }
+                apply_mask(payload, *m_mask, m_mask_offset);
                 m_mask_offset = (m_mask_offset + size) % m_mask->size();
             }
 
