@@ -213,6 +213,26 @@ cc_library(
 )
 
 cc_library(
+    name = "http_dial",
+    include_prefix = "net",
+
+    srcs = ["http/dial.cpp"],
+    hdrs = ["http/dial.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/core:url",
+        ":any_stream",
+        ":common",
+        ":socket",
+        ":tls",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
     name = "http_client",
     include_prefix = "net",
 
@@ -227,7 +247,7 @@ cc_library(
         ":common",
         ":http",
         ":http_connection",
-        ":socket",
+        ":http_dial",
         ":tls",
     ],
 
