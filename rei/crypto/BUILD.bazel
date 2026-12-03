@@ -48,11 +48,35 @@ cc_library(
 )
 
 cc_library(
+    name = "compression_zstd",
+    include_prefix = "crypto",
+
+    srcs = [
+        "compression/stream.hpp",
+        "compression/zstd.cpp",
+    ],
+
+    hdrs = [
+        "compression.hpp",
+        "error_code.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "@zstd//:zstd",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "compression",
     include_prefix = "crypto",
 
     deps = [
         ":compression_deflate",
+        ":compression_zstd",
     ],
 
     cxxopts = CXXOPTS,
