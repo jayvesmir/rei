@@ -876,10 +876,11 @@ namespace rei::net::tests {
         }};
 
         std::promise<void> opened;
+        std::promise<void> closed;
         std::jthread chunking{[&] -> void {
             EXPECT_TRUE(client.send_chunk(websocket::kind::binary, tests::as_bytes("open"), false));
             opened.set_value();
-            std::this_thread::sleep_for(150ms);
+            closed.get_future().wait();
             EXPECT_TRUE(
                 tests::has_error(client.send_chunk(websocket::kind::binary, tests::as_bytes("end"), true),
                                  websocket::error_code::closed));
@@ -892,6 +893,7 @@ namespace rei::net::tests {
 
         std::this_thread::sleep_for(50ms);
         EXPECT_TRUE(client.close());
+        closed.set_value();
         waiting.join();
         server_reader.join();
         EXPECT_EQ(pair->server.close_status()->code, websocket::close_code::normal);
