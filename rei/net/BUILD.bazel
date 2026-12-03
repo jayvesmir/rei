@@ -273,6 +273,7 @@ cc_library(
         "//rei/core:ascii",
         "//rei/core:error",
         "//rei/core:utf8",
+        "//rei/crypto:compression_deflate",
         "//rei/crypto:hash",
         ":http",
         "@aws-lc//:crypto",

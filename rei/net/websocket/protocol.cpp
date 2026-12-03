@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -16,6 +17,8 @@
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
 #include "rei/core/utf8.hpp"
+#include "rei/crypto/compression.hpp"
+#include "rei/crypto/error_code.hpp"
 #include "rei/net/websocket.hpp"
 #include "rei/net/websocket/error_code.hpp"
 #include "rei/net/websocket/protocol.hpp"
@@ -27,6 +30,11 @@ namespace rei::net::websocket {
         constexpr auto largest_short_length = 125u;
         constexpr auto two_byte_length = std::uint8_t{126};
         constexpr auto eight_byte_length = std::uint8_t{127};
+        constexpr auto inflated_piece_size = 4uz * 1024;
+        constexpr auto kept_inflated_capacity = 64uz * 1024;
+        constexpr auto smallest_compressing_window = std::uint8_t{9};
+
+        constexpr std::array deflate_tail{std::byte{0x00}, std::byte{0x00}, std::byte{0xFF}, std::byte{0xFF}};
 
         auto as_text(std::span<const std::byte> bytes) -> std::string_view {
             return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
@@ -72,8 +80,9 @@ namespace rei::net::websocket {
         }
     } // namespace
 
-    protocol::protocol(websocket::role role, std::optional<std::size_t> max_message_size) noexcept
-        : m_role(role), m_max_message_size(max_message_size) {}
+    protocol::protocol(websocket::role role, std::optional<std::size_t> max_message_size,
+                       std::optional<websocket::compression> compression) noexcept
+        : m_role(role), m_max_message_size(max_message_size), m_compression(compression) {}
 
     auto protocol::_header_size() const noexcept -> std::size_t {
         const auto second = std::to_integer<std::uint8_t>(m_header[1]);
@@ -92,7 +101,7 @@ namespace rei::net::websocket {
         return size;
     }
 
-    auto protocol::_fail(websocket::error_code code, websocket::close_code close, std::string detail,
+    auto protocol::_fail(std::error_code code, websocket::close_code close, std::string detail,
                          std::vector<std::byte>& output) -> std::unexpected<rei::error> {
         if (!m_close_sent) {
             const auto value = std::to_underlying(close);
@@ -101,7 +110,7 @@ namespace rei::net::websocket {
                 static_cast<std::byte>(value & 0xFFu),
             };
 
-            _append_frame(opcode::close, true, payload, output);
+            _append_frame(opcode::close, true, false, payload, output);
             m_close_sent = true;
         }
 
@@ -109,13 +118,15 @@ namespace rei::net::websocket {
         return std::unexpected(*m_failure);
     }
 
-    auto protocol::_append_frame(protocol::opcode code, bool fin, std::span<const std::byte> payload,
-                                 std::vector<std::byte>& output) const -> void {
+    auto protocol::_append_frame(protocol::opcode code, bool fin, bool compressed,
+                                 std::span<const std::byte> payload, std::vector<std::byte>& output) const
+        -> void {
         const auto masked = m_role == websocket::role::client;
         const auto mask_bit = masked ? 0x80u : 0x00u;
         const auto size = payload.size();
 
-        output.push_back(static_cast<std::byte>((fin ? 0x80u : 0x00u) | std::to_underlying(code)));
+        output.push_back(static_cast<std::byte>((fin ? 0x80u : 0x00u) | (compressed ? 0x40u : 0x00u) |
+                                                std::to_underlying(code)));
         if (size <= largest_short_length) {
             output.push_back(static_cast<std::byte>(mask_bit | size));
         } else if (size <= 0xFFFFu) {
@@ -148,11 +159,12 @@ namespace rei::net::websocket {
         const auto second = std::to_integer<std::uint8_t>(m_header[1]);
         const auto code = static_cast<protocol::opcode>(first & 0x0Fu);
         const auto control = (first & 0x08u) != 0;
+        const auto compressed = (first & 0x40u) != 0;
 
         m_fin = (first & 0x80u) != 0;
         m_opcode = code;
 
-        if ((first & 0x70u) != 0) {
+        if ((first & 0x30u) != 0 || (compressed && !m_compression)) {
             return _fail(error_code::protocol_error, close_code::protocol_error,
                          "a reserved bit is set without a negotiated extension", output);
         }
@@ -168,6 +180,11 @@ namespace rei::net::websocket {
         default:
             return _fail(error_code::protocol_error, close_code::protocol_error,
                          "a frame with an unknown opcode", output);
+        }
+
+        if (compressed && code != opcode::text && code != opcode::binary) {
+            return _fail(error_code::protocol_error, close_code::protocol_error,
+                         "RSV1 on a frame that doesn't start a data message", output);
         }
 
         if ((second & 0x80u) == 0 && m_role == websocket::role::server) {
@@ -239,6 +256,13 @@ namespace rei::net::websocket {
             m_receiving = m_opcode == opcode::text ? websocket::kind::text : websocket::kind::binary;
             m_received_size = 0;
             m_received_text = {};
+            m_receiving_compressed = (std::to_integer<std::uint8_t>(header[0]) & 0x40u) != 0;
+            m_inflated_size = 0;
+
+            if (m_inflated.capacity() > kept_inflated_capacity) {
+                m_inflated.clear();
+                m_inflated.shrink_to_fit();
+            }
         }
 
         const auto data_frame =
@@ -292,7 +316,7 @@ namespace rei::net::websocket {
     auto protocol::_control(std::vector<std::byte>& output)
         -> std::expected<std::optional<websocket::event>, rei::error> {
         if (m_opcode == opcode::ping) {
-            _append_frame(opcode::pong, true, m_control, output);
+            _append_frame(opcode::pong, true, false, m_control, output);
             return std::nullopt;
         }
         if (m_opcode == opcode::pong) {
@@ -324,8 +348,8 @@ namespace rei::net::websocket {
 
         m_close_received = true;
         if (!m_close_sent) {
-            _append_frame(opcode::close, true, std::span{m_control}.first(std::min(m_control.size(), 2uz)),
-                          output);
+            _append_frame(opcode::close, true, false,
+                          std::span{m_control}.first(std::min(m_control.size(), 2uz)), output);
             m_close_sent = true;
         }
 
@@ -352,8 +376,13 @@ namespace rei::net::websocket {
                 }
             }
 
-            const auto size =
+            const auto control =
+                m_opcode == opcode::close || m_opcode == opcode::ping || m_opcode == opcode::pong;
+            auto size =
                 static_cast<std::size_t>(std::min<std::uint64_t>(m_payload_left, input.size() - consumed));
+            if (!control && m_receiving_compressed) {
+                size = std::min(size, inflated_piece_size);
+            }
             if (size == 0 && m_payload_left > 0) {
                 break;
             }
@@ -368,7 +397,7 @@ namespace rei::net::websocket {
             m_payload_left -= size;
             m_in_frame = m_payload_left > 0;
 
-            if (m_opcode == opcode::close || m_opcode == opcode::ping || m_opcode == opcode::pong) {
+            if (control) {
                 m_control.insert(m_control.end(), payload.begin(), payload.end());
                 if (m_in_frame) {
                     continue;
@@ -387,14 +416,24 @@ namespace rei::net::websocket {
 
             const auto kind = *m_receiving;
             const auto last = m_fin && !m_in_frame;
+            m_received_size += size;
+
+            std::span<const std::byte> bytes = payload;
+            if (m_receiving_compressed) {
+                if (auto inflated = _inflate(payload, last, output); !inflated) {
+                    return std::unexpected(inflated.error());
+                }
+
+                bytes = m_inflated;
+            }
+
             if (kind == websocket::kind::text &&
-                (!m_received_text.feed(as_text(payload)) || (last && !m_received_text.complete()))) {
+                (!m_received_text.feed(as_text(bytes)) || (last && !m_received_text.complete()))) {
                 return _fail(error_code::invalid_utf8, close_code::invalid_payload,
                              "a text message that isn't UTF-8", output);
             }
 
-            m_received_size += size;
-            if (size == 0 && !last) {
+            if (bytes.empty() && !last) {
                 continue;
             }
 
@@ -404,15 +443,92 @@ namespace rei::net::websocket {
 
             return websocket::read_result{
                 .consumed = consumed,
-                .event = websocket::data{.kind = kind, .bytes = payload, .last = last},
+                .event = websocket::data{.kind = kind, .bytes = bytes, .last = last},
             };
         }
 
         return websocket::read_result{.consumed = m_close_received ? input.size() : consumed};
     }
 
+    auto protocol::_inflate(std::span<const std::byte> payload, bool last, std::vector<std::byte>& output)
+        -> std::expected<void, rei::error> {
+        m_inflated.clear();
+        if (m_received_size == 0) {
+            return {};
+        }
+
+        if (!m_inflater) {
+            auto made = crypto::decompressor<crypto::compression_format::deflate>::make(
+                m_compression->receive_window_bits);
+            if (!made) {
+                return _fail(made.error().code(), close_code::internal_error, made.error().detail(), output);
+            }
+
+            m_inflater.emplace(std::move(*made));
+        }
+
+        const auto left = m_max_message_size.transform(
+            [&](std::size_t limit) -> std::size_t { return limit - m_inflated_size; });
+        auto inflated = m_inflater->decompress_chunk(payload, m_inflated, left);
+        if (inflated && last) {
+            const auto tail_left =
+                left.transform([&](std::size_t budget) -> std::size_t { return budget - m_inflated.size(); });
+            inflated = m_inflater->decompress_chunk(deflate_tail, m_inflated, tail_left);
+        }
+
+        if (!inflated) {
+            const auto code = inflated.error().code();
+            if (code == crypto::error_code::output_too_large) {
+                return _fail(error_code::message_too_large, close_code::message_too_big,
+                             "a message exceeds max_message_size", output);
+            }
+            if (code == crypto::error_code::corrupt_data) {
+                return _fail(error_code::invalid_compressed_data, close_code::invalid_payload,
+                             "a compressed message that isn't valid DEFLATE", output);
+            }
+
+            return _fail(code, close_code::internal_error, inflated.error().detail(), output);
+        }
+
+        m_inflated_size += m_inflated.size();
+        if (last && !m_compression->receive_context_takeover) {
+            m_inflater->reset();
+        }
+
+        return {};
+    }
+
+    auto protocol::_deflate(std::span<const std::byte> bytes, bool last) -> std::expected<void, rei::error> {
+        if (!m_deflater) {
+            auto made = crypto::compressor<crypto::compression_format::deflate>::make({
+                .level = m_compression->level,
+                .window_bits = m_compression->send_window_bits,
+            });
+            if (!made) {
+                return std::unexpected(made.error());
+            }
+
+            m_deflater.emplace(std::move(*made));
+        }
+
+        m_deflated.clear();
+        if (auto deflated = m_deflater->compress_chunk(bytes, false, m_deflated); !deflated) {
+            if (!m_sending) {
+                m_deflater->reset();
+            }
+
+            return deflated;
+        }
+
+        if (last) {
+            m_deflated.resize(m_deflated.size() - deflate_tail.size());
+        }
+
+        return {};
+    }
+
     auto protocol::write(websocket::kind kind, std::span<const std::byte> bytes, bool last,
-                         std::vector<std::byte>& output) -> std::expected<void, rei::error> {
+                         std::vector<std::byte>& output, bool compress) -> std::expected<void, rei::error> {
         if (m_close_sent) {
             return std::unexpected(
                 rei::error{core::error_code::invalid_argument, "data after a close frame"});
@@ -422,14 +538,22 @@ namespace rei::net::websocket {
                 rei::error{core::error_code::invalid_argument, "a chunk of another kind than its message"});
         }
 
-        if (kind == websocket::kind::text) {
-            auto text = m_sending ? m_sent_text : core::utf8::validator{};
-            if (!text.feed(as_text(bytes)) || (last && !text.complete())) {
-                return std::unexpected(
-                    rei::error{core::error_code::invalid_argument, "text that isn't UTF-8"});
+        auto text = m_sending ? m_sent_text : core::utf8::validator{};
+        if (kind == websocket::kind::text && (!text.feed(as_text(bytes)) || (last && !text.complete()))) {
+            return std::unexpected(rei::error{core::error_code::invalid_argument, "text that isn't UTF-8"});
+        }
+
+        const auto compressed =
+            m_sending
+                ? m_sending_compressed
+                : compress && m_compression && m_compression->send_window_bits >= smallest_compressing_window;
+        auto payload = bytes;
+        if (compressed) {
+            if (auto deflated = _deflate(bytes, last); !deflated) {
+                return deflated;
             }
 
-            m_sent_text = text;
+            payload = m_deflated;
         }
 
         auto code = opcode::continuation;
@@ -437,8 +561,14 @@ namespace rei::net::websocket {
             code = kind == websocket::kind::text ? opcode::text : opcode::binary;
         }
 
-        _append_frame(code, last, bytes, output);
+        _append_frame(code, last, compressed && !m_sending, payload, output);
+        m_sent_text = text;
         m_sending = last ? std::nullopt : std::optional{kind};
+        m_sending_compressed = compressed;
+
+        if (compressed && last && !m_compression->send_context_takeover) {
+            m_deflater->reset();
+        }
 
         return {};
     }
@@ -454,7 +584,7 @@ namespace rei::net::websocket {
                 rei::error{core::error_code::invalid_argument, "a control payload over 125 bytes"});
         }
 
-        _append_frame(opcode::ping, true, payload, output);
+        _append_frame(opcode::ping, true, false, payload, output);
         return {};
     }
 
@@ -491,7 +621,7 @@ namespace rei::net::websocket {
             payload.insert(payload.end(), reason.begin(), reason.end());
         }
 
-        _append_frame(opcode::close, true, payload, output);
+        _append_frame(opcode::close, true, false, payload, output);
         m_close_sent = true;
 
         return {};

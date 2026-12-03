@@ -155,19 +155,26 @@ namespace rei::net::tests {
         ASSERT_TRUE(pair->client.set_non_blocking(true));
 
         const std::vector<std::byte> chunk(64uz * 1024);
+        const auto give_up = std::chrono::steady_clock::now() + 10s;
         auto queued = 0uz;
-        while (true) {
-            const auto sent = pair->client.send(chunk);
-            if (!sent) {
-                ASSERT_TRUE(has_error(sent, std::errc::resource_unavailable_try_again));
-                break;
+        auto started = std::chrono::steady_clock::now();
+        auto writable = pair->client.wait_writable(started + 50ms);
+        while (writable && started < give_up) {
+            while (true) {
+                const auto sent = pair->client.send(chunk);
+                if (!sent) {
+                    ASSERT_TRUE(has_error(sent, std::errc::resource_unavailable_try_again));
+                    break;
+                }
+
+                queued += *sent;
             }
 
-            queued += *sent;
+            started = std::chrono::steady_clock::now();
+            writable = pair->client.wait_writable(started + 50ms);
         }
 
-        const auto started = std::chrono::steady_clock::now();
-        EXPECT_TRUE(has_error(pair->client.wait_writable(started + 50ms), net::error_code::timed_out));
+        EXPECT_TRUE(has_error(writable, net::error_code::timed_out));
         EXPECT_GE(std::chrono::steady_clock::now() - started, 50ms);
 
         std::jthread reader{[&] -> void { (void)receive_exactly(pair->accepted, queued); }};

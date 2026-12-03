@@ -6,6 +6,7 @@ cc_test(
     size = "small",
 
     srcs = [
+        "compression.cpp",
         "hash.cpp",
     ],
 

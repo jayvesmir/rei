@@ -35,6 +35,14 @@ namespace rei::net::websocket {
             offered += protocol;
         }
 
+        if (options.compression) {
+            if (auto checked = websocket::check_compression(*options.compression); !checked) {
+                return std::unexpected(checked.error());
+            }
+        }
+
+        const auto extensions = options.compression.transform(websocket::offer_compression);
+
         constexpr std::array<std::string_view, 7> handshake_fields{
             "host",
             "upgrade",
@@ -96,6 +104,9 @@ namespace rei::net::websocket {
         if (!offered.empty()) {
             head.headers.push_back({.name = "Sec-WebSocket-Protocol", .value = offered});
         }
+        if (extensions) {
+            head.headers.push_back({.name = "Sec-WebSocket-Extensions", .value = *extensions});
+        }
         for (const auto& [name, value] : options.headers) {
             head.headers.push_back({.name = name, .value = value});
         }
@@ -111,14 +122,14 @@ namespace rei::net::websocket {
             return std::unexpected(received.error());
         }
 
-        auto subprotocol = websocket::check_response(response, key, options.protocols);
-        if (!subprotocol) {
-            return std::unexpected(subprotocol.error());
+        auto agreed = websocket::check_response(response, key, options.protocols, options.compression);
+        if (!agreed) {
+            return std::unexpected(agreed.error());
         }
 
         auto released = std::move(connection).release();
         return websocket::connection::make(std::move(released.stream), std::move(released.buffered),
                                            websocket::role::client, options.connection,
-                                           std::move(*subprotocol));
+                                           std::move(agreed->subprotocol), agreed->compression);
     }
 } // namespace rei::net::websocket

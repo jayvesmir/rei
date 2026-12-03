@@ -26,7 +26,8 @@ namespace rei::net::websocket {
       public:
         static auto make(net::any_stream stream, std::vector<std::byte> buffered, websocket::role role,
                          const websocket::connection_options& options = {},
-                         std::optional<std::string> subprotocol = std::nullopt)
+                         std::optional<std::string> subprotocol = std::nullopt,
+                         std::optional<websocket::compression> compression = std::nullopt)
             -> std::expected<websocket::connection, rei::error>;
         connection(connection&& other) noexcept;
         auto operator=(connection&& other) noexcept -> connection&;
@@ -47,6 +48,7 @@ namespace rei::net::websocket {
 
         [[nodiscard]] auto close_status() const -> std::optional<websocket::close_status>;
         [[nodiscard]] auto subprotocol() const noexcept -> std::optional<std::string_view>;
+        [[nodiscard]] auto compression() const noexcept -> std::optional<websocket::compression>;
 
         [[nodiscard]] auto timeout() const noexcept -> std::optional<std::chrono::milliseconds>;
         auto timeout(std::optional<std::chrono::milliseconds> timeout) noexcept -> void;

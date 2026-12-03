@@ -15,6 +15,7 @@ namespace rei::net::websocket {
         unsupported_version,
         origin_rejected,
         handshake_rejected,
+        invalid_compressed_data,
     };
 
     namespace detail {
@@ -43,6 +44,8 @@ namespace rei::net::websocket {
                     return "origin not allowed";
                 case error_code::handshake_rejected:
                     return "the server refused the WebSocket upgrade";
+                case error_code::invalid_compressed_data:
+                    return "a compressed message that doesn't inflate";
                 }
 
                 return "unknown WebSocket error";

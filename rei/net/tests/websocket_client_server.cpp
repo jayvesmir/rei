@@ -69,6 +69,22 @@ namespace rei::net::tests {
             }
         }
 
+        auto chunk_echo(websocket::connection& connection) -> std::expected<void, rei::error> {
+            std::array<std::byte, 1000> buffer{};
+            while (true) {
+                const auto chunk = connection.receive_chunk(buffer);
+                if (!chunk) {
+                    return std::unexpected(chunk.error());
+                }
+
+                if (auto sent =
+                        connection.send_chunk(chunk->kind, std::span{buffer}.first(chunk->size), chunk->last);
+                    !sent) {
+                    return sent;
+                }
+            }
+        }
+
         auto upgrade_text(std::uint16_t port, std::string_view target, std::string_view extra,
                           std::string_view method = "GET", std::string_view version = "13") -> std::string {
             return std::format("{} {} HTTP/1.1\r\n"
@@ -433,5 +449,150 @@ namespace rei::net::tests {
 
         const std::scoped_lock lock{mutex};
         EXPECT_EQ(errors, std::vector<std::string>{"boom"});
+    }
+
+    TEST(websocket_client_server,
+         compressed_messages_echo_through_every_send_and_receive_call_over_ws_and_wss) {
+        http::router router;
+        ASSERT_TRUE(router.route("GET /echo", [](http::request& request) -> http::response {
+            return websocket::accept(request, {.compression = websocket::compression{}, .connection = quiet},
+                                     echo);
+        }));
+        ASSERT_TRUE(router.route("GET /chunks", [](http::request& request) -> http::response {
+            return websocket::accept(request, {.compression = websocket::compression{}, .connection = quiet},
+                                     chunk_echo);
+        }));
+
+        const tests::test_server plain{router};
+        const tests::test_server secure{router, {.tls = tests::test_acceptor()}};
+
+        std::string text;
+        for (auto i = 0; i < 300; i++) {
+            text += std::format("message {} of a compressed conversation; ", i);
+        }
+        std::vector<std::byte> binary(150uz * 1024);
+        for (auto i = 0uz; i < binary.size(); i++) {
+            binary[i] = static_cast<std::byte>((i * i) % 251);
+        }
+
+        for (const auto& [url, tls] : {
+                 std::pair{ws_url(plain.port(), "/echo"), std::optional<tls::connector>{}},
+                 std::pair{ws_url(plain.port(), "/chunks"), std::optional<tls::connector>{}},
+                 std::pair{ws_url(secure.port(), "/echo", true), std::optional{tests::test_connector()}},
+                 std::pair{ws_url(secure.port(), "/chunks", true), std::optional{tests::test_connector()}},
+             }) {
+            auto connection = websocket::connect(
+                url, {.compression = websocket::compression{}, .tls = tls, .connection = quiet});
+            ASSERT_TRUE(connection) << connection.error();
+            EXPECT_EQ(connection->compression(), websocket::compression{}) << url;
+
+            ASSERT_TRUE(connection->send(text));
+            EXPECT_EQ(connection->receive().transform(&websocket::message::text), text) << url;
+
+            ASSERT_TRUE(connection->send("hi"));
+            EXPECT_EQ(connection->receive().transform(&websocket::message::text), "hi") << url;
+
+            ASSERT_TRUE(connection->send(binary));
+            const auto whole = connection->receive();
+            ASSERT_TRUE(whole) << whole.error();
+            EXPECT_TRUE(std::ranges::equal(whole->bytes, binary)) << url;
+
+            auto offset = 0uz;
+            ASSERT_TRUE(
+                connection->send(websocket::kind::binary,
+                                 [&](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+                                     const auto count = std::min(out.size(), binary.size() - offset);
+                                     std::ranges::copy(std::span{binary}.subspan(offset, count), out.begin());
+                                     offset += count;
+                                     return count;
+                                 }));
+            std::vector<std::byte> pieces;
+            std::array<std::byte, 4096> buffer{};
+            for (auto last = false; !last;) {
+                const auto chunk = connection->receive_chunk(buffer);
+                ASSERT_TRUE(chunk) << chunk.error();
+                const auto received = std::span{buffer}.first(chunk->size);
+                pieces.insert(pieces.end(), received.begin(), received.end());
+                last = chunk->last;
+            }
+            EXPECT_EQ(pieces, binary) << url;
+
+            const auto half = text.size() / 2;
+            ASSERT_TRUE(
+                connection->send_chunk(websocket::kind::text, tests::as_bytes(text).first(half), false));
+            ASSERT_TRUE(
+                connection->send_chunk(websocket::kind::text, tests::as_bytes(text).subspan(half), false));
+            ASSERT_TRUE(connection->send_chunk(websocket::kind::text, {}, true));
+            EXPECT_EQ(connection->receive().transform(&websocket::message::text), text) << url;
+
+            EXPECT_TRUE(connection->close());
+        }
+    }
+
+    TEST(websocket_client_server, compression_is_agreed_only_when_both_sides_want_it_rfc_7692_5) {
+        http::router router;
+        ASSERT_TRUE(router.route("GET /compressing", [](http::request& request) -> http::response {
+            return websocket::accept(request, {.compression = websocket::compression{}, .connection = quiet},
+                                     echo);
+        }));
+        ASSERT_TRUE(router.route("GET /plain", [](http::request& request) -> http::response {
+            return websocket::accept(request, {.connection = quiet}, echo);
+        }));
+        ASSERT_TRUE(router.route("GET /misconfigured", [](http::request& request) -> http::response {
+            return websocket::accept(
+                request, {.compression = websocket::compression{.send_window_bits = 20}, .connection = quiet},
+                echo);
+        }));
+        const tests::test_server server{router};
+        const auto port = server.port();
+
+        const auto chrome = ask(
+            port, upgrade_text(port, "/compressing",
+                               "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n"));
+        ASSERT_TRUE(chrome) << chrome.error();
+        EXPECT_EQ(chrome->status, http::status::switching_protocols);
+        EXPECT_EQ(chrome->headers.find("Sec-WebSocket-Extensions"), "permessage-deflate");
+
+        const auto declined =
+            ask(port, upgrade_text(port, "/compressing", "Sec-WebSocket-Extensions: foo\r\n"));
+        ASSERT_TRUE(declined) << declined.error();
+        EXPECT_EQ(declined->status, http::status::switching_protocols);
+        EXPECT_FALSE(declined->headers.find("Sec-WebSocket-Extensions"));
+
+        auto uncompressed = websocket::connect(
+            ws_url(port, "/plain"), {.compression = websocket::compression{}, .connection = quiet});
+        ASSERT_TRUE(uncompressed) << uncompressed.error();
+        EXPECT_FALSE(uncompressed->compression());
+        ASSERT_TRUE(uncompressed->send(std::string(1000, 'x')));
+        EXPECT_EQ(uncompressed->receive().transform(&websocket::message::text), std::string(1000, 'x'));
+
+        auto unasked = websocket::connect(ws_url(port, "/compressing"), {.connection = quiet});
+        ASSERT_TRUE(unasked) << unasked.error();
+        EXPECT_FALSE(unasked->compression());
+
+        const websocket::compression narrow_receive{
+            .receive_window_bits = 9,
+            .receive_context_takeover = false,
+        };
+        auto narrow = websocket::connect(ws_url(port, "/compressing"),
+                                         {.compression = narrow_receive, .connection = quiet});
+        ASSERT_TRUE(narrow) << narrow.error();
+        EXPECT_EQ(narrow->compression(), narrow_receive);
+        ASSERT_TRUE(narrow->send(std::string(1000, 'y')));
+        EXPECT_EQ(narrow->receive().transform(&websocket::message::text), std::string(1000, 'y'));
+
+        const auto misconfigured = ask(port, upgrade_text(port, "/misconfigured", ""));
+        ASSERT_TRUE(misconfigured) << misconfigured.error();
+        EXPECT_EQ(misconfigured->status, http::status::internal_server_error);
+
+        for (const auto& wanted : {
+                 websocket::compression{.level = 10},
+                 websocket::compression{.send_window_bits = 16},
+                 websocket::compression{.receive_window_bits = 3},
+             }) {
+            EXPECT_TRUE(
+                tests::has_error(websocket::connect("ws://127.0.0.1:1/nobody", {.compression = wanted}),
+                                 std::errc::invalid_argument));
+        }
     }
 } // namespace rei::net::tests

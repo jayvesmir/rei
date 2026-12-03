@@ -8,11 +8,13 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/core/utf8.hpp"
+#include "rei/crypto/compression.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/websocket.hpp"
 #include "rei/net/websocket/error_code.hpp"
@@ -44,6 +46,7 @@ namespace rei::net::websocket {
 
         websocket::role m_role;
         std::optional<std::size_t> m_max_message_size;
+        std::optional<websocket::compression> m_compression;
 
         std::array<std::byte, 14> m_header{};
         std::size_t m_header_size{};
@@ -58,9 +61,16 @@ namespace rei::net::websocket {
         std::optional<websocket::kind> m_receiving;
         std::uint64_t m_received_size{};
         core::utf8::validator m_received_text;
+        bool m_receiving_compressed{};
+        std::size_t m_inflated_size{};
+        std::optional<crypto::decompressor<crypto::compression_format::deflate>> m_inflater;
+        std::vector<std::byte> m_inflated;
 
         std::optional<websocket::kind> m_sending;
         core::utf8::validator m_sent_text;
+        bool m_sending_compressed{};
+        std::optional<crypto::compressor<crypto::compression_format::deflate>> m_deflater;
+        std::vector<std::byte> m_deflated;
 
         bool m_close_sent{};
         bool m_close_received{};
@@ -73,19 +83,23 @@ namespace rei::net::websocket {
         auto _check_header(std::vector<std::byte>& output) -> std::expected<void, rei::error>;
         auto _control(std::vector<std::byte>& output)
             -> std::expected<std::optional<websocket::event>, rei::error>;
-        auto _fail(websocket::error_code code, websocket::close_code close, std::string detail,
+        auto _inflate(std::span<const std::byte> payload, bool last, std::vector<std::byte>& output)
+            -> std::expected<void, rei::error>;
+        auto _deflate(std::span<const std::byte> bytes, bool last) -> std::expected<void, rei::error>;
+        auto _fail(std::error_code code, websocket::close_code close, std::string detail,
                    std::vector<std::byte>& output) -> std::unexpected<rei::error>;
-        auto _append_frame(protocol::opcode code, bool fin, std::span<const std::byte> payload,
-                           std::vector<std::byte>& output) const -> void;
+        auto _append_frame(protocol::opcode code, bool fin, bool compressed,
+                           std::span<const std::byte> payload, std::vector<std::byte>& output) const -> void;
 
       public:
-        protocol(websocket::role role, std::optional<std::size_t> max_message_size) noexcept;
+        protocol(websocket::role role, std::optional<std::size_t> max_message_size,
+                 std::optional<websocket::compression> compression = std::nullopt) noexcept;
 
         auto read(std::span<std::byte> input, std::vector<std::byte>& output)
             -> std::expected<websocket::read_result, rei::error>;
 
         auto write(websocket::kind kind, std::span<const std::byte> bytes, bool last,
-                   std::vector<std::byte>& output) -> std::expected<void, rei::error>;
+                   std::vector<std::byte>& output, bool compress = false) -> std::expected<void, rei::error>;
         auto write_ping(std::span<const std::byte> payload, std::vector<std::byte>& output)
             -> std::expected<void, rei::error>;
         auto write_close(const websocket::close_status& status, std::vector<std::byte>& output)
@@ -93,6 +107,9 @@ namespace rei::net::websocket {
 
         [[nodiscard]] auto close_sent() const noexcept -> bool { return m_close_sent; }
         [[nodiscard]] auto close_received() const noexcept -> bool { return m_close_received; }
+        [[nodiscard]] auto compression() const noexcept -> const std::optional<websocket::compression>& {
+            return m_compression;
+        }
     };
 
     auto make_key() -> std::string;
@@ -101,11 +118,29 @@ namespace rei::net::websocket {
     struct offer {
         std::string_view key;
         std::vector<std::string_view> protocols;
+        std::vector<std::string_view> extensions;
         std::optional<std::string_view> origin;
     };
 
+    struct accepted_compression {
+        websocket::compression compression;
+        std::string extension;
+    };
+
+    struct agreement {
+        std::optional<std::string> subprotocol;
+        std::optional<websocket::compression> compression;
+    };
+
+    auto check_compression(const websocket::compression& compression) -> std::expected<void, rei::error>;
+    auto offer_compression(const websocket::compression& wanted) -> std::string;
+    auto accept_compression(std::span<const std::string_view> extensions,
+                            const websocket::compression& wanted)
+        -> std::optional<websocket::accepted_compression>;
+
     auto check_request(const http::request_head& head) -> std::expected<websocket::offer, rei::error>;
     auto check_response(const http::response_head& head, std::string_view key,
-                        std::span<const std::string> protocols)
-        -> std::expected<std::optional<std::string>, rei::error>;
+                        std::span<const std::string> protocols,
+                        const std::optional<websocket::compression>& offered = std::nullopt)
+        -> std::expected<websocket::agreement, rei::error>;
 } // namespace rei::net::websocket

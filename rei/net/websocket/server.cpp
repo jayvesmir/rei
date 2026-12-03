@@ -52,7 +52,7 @@ namespace rei::net::websocket {
         }
 
         const auto accepted = websocket::accept_value(offer->key);
-        if (!accepted) {
+        if (!accepted || (options.compression && !websocket::check_compression(*options.compression))) {
             return {.status = http::status::internal_server_error};
         }
 
@@ -75,14 +75,22 @@ namespace rei::net::websocket {
             response.headers.add("Sec-WebSocket-Protocol", *chosen);
         }
 
-        request.on_upgrade([options, handler = std::move(handler),
-                            subprotocol](http::upgrade upgrade) -> std::expected<void, rei::error> {
+        std::optional<websocket::compression> compression;
+        if (options.compression) {
+            if (auto accepted = websocket::accept_compression(offer->extensions, *options.compression)) {
+                compression = accepted->compression;
+                response.headers.add("Sec-WebSocket-Extensions", accepted->extension);
+            }
+        }
+
+        request.on_upgrade([options, handler = std::move(handler), subprotocol,
+                            compression](http::upgrade upgrade) -> std::expected<void, rei::error> {
             auto connection_options = options.connection;
             connection_options.stop = upgrade.stop;
 
-            auto connection =
-                websocket::connection::make(std::move(upgrade.stream), std::move(upgrade.buffered),
-                                            websocket::role::server, connection_options, subprotocol);
+            auto connection = websocket::connection::make(
+                std::move(upgrade.stream), std::move(upgrade.buffered), websocket::role::server,
+                connection_options, subprotocol, compression);
             if (!connection) {
                 return std::unexpected(connection.error());
             }
