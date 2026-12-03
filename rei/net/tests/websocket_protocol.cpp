@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <initializer_list>
 #include <optional>
 #include <span>
@@ -15,6 +16,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/crypto/compression.hpp"
 #include "rei/net/tests/support.hpp"
 #include "rei/net/websocket.hpp"
 #include "rei/net/websocket/error_code.hpp"
@@ -96,11 +98,24 @@ namespace rei::net::tests {
         }
 
         auto receive_all(websocket::role role, std::vector<std::byte> input,
-                         std::optional<std::size_t> max_message_size = std::nullopt) -> tests::received {
-            websocket::protocol protocol{role, max_message_size};
+                         std::optional<std::size_t> max_message_size = std::nullopt,
+                         std::optional<websocket::compression> compression = std::nullopt)
+            -> tests::received {
+            websocket::protocol protocol{role, max_message_size, compression};
             const auto step = std::max(input.size(), 1uz);
 
             return receive(protocol, std::move(input), step);
+        }
+
+        auto deflated(std::span<const std::byte> data) -> std::vector<std::byte> {
+            auto deflater = crypto::compressor<crypto::compression_format::deflate>::make();
+            std::vector<std::byte> out;
+            if (!deflater || !deflater->compress_chunk(data, false, out)) {
+                return {};
+            }
+
+            out.resize(out.size() - 4);
+            return out;
         }
 
         auto close_frame(std::uint16_t code) -> std::vector<std::byte> {
@@ -514,5 +529,251 @@ namespace rei::net::tests {
         EXPECT_TRUE(tests::has_error(protocol.write_close({.code = websocket::close_code::normal}, output),
                                      std::errc::invalid_argument));
         EXPECT_TRUE(tests::has_error(protocol.write_ping({}, output), std::errc::invalid_argument));
+    }
+
+    TEST(websocket_protocol, reads_the_rfc_7692_examples_as_frames_7_2_3) {
+        const auto hello = bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00});
+        const auto again = bytes({0xf2, 0x00, 0x11, 0x00, 0x00});
+        const auto input = join({
+            tests::encode_frame(0xC1, hello),
+            bytes({0x41, 0x03, 0xf2, 0x48, 0xcd, 0x80, 0x04, 0xc9, 0xc9, 0x07, 0x00}),
+            tests::encode_frame(0xC1, again),
+            tests::encode_frame(0x81, text_bytes("plain")),
+            tests::encode_frame(0xC1, again),
+            tests::encode_frame(0xC1,
+                                bytes({0x00, 0x05, 0x00, 0xfa, 0xff, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x00})),
+            tests::encode_frame(0xC1, bytes({0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x00})),
+            tests::encode_frame(0xC1, again),
+            tests::encode_frame(
+                0xC1, bytes({0xf2, 0x48, 0x05, 0x00, 0x00, 0x00, 0xff, 0xff, 0xca, 0xc9, 0xc9, 0x07, 0x00})),
+            tests::encode_frame(0x41,
+                                bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x00, 0x00, 0xff, 0xff})),
+            tests::encode_frame(0x80, bytes({0x00})),
+        });
+
+        for (const auto step : {input.size(), 1uz}) {
+            websocket::protocol protocol{websocket::role::client, std::nullopt, websocket::compression{}};
+            const auto result = receive(protocol, input, step);
+            ASSERT_FALSE(result.error) << *result.error;
+            ASSERT_EQ(result.messages.size(), 10u);
+            for (auto i = 0uz; i < result.messages.size(); i++) {
+                EXPECT_EQ(result.messages[i].first, websocket::kind::text);
+                EXPECT_EQ(result.messages[i].second, i == 3 ? "plain" : "Hello") << i;
+            }
+        }
+    }
+
+    TEST(websocket_protocol, writes_the_rfc_7692_examples_as_frames_7_2_3) {
+        websocket::protocol server{websocket::role::server, std::nullopt, websocket::compression{}};
+        std::vector<std::byte> output;
+
+        ASSERT_TRUE(server.write(websocket::kind::text, text_bytes("Hello"), true, output, true));
+        EXPECT_EQ(output, tests::encode_frame(0xC1, bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00})));
+
+        output.clear();
+        ASSERT_TRUE(server.write(websocket::kind::text, text_bytes("Hello"), true, output, true));
+        EXPECT_EQ(output, tests::encode_frame(0xC1, bytes({0xf2, 0x00, 0x11, 0x00, 0x00})));
+
+        websocket::protocol between{websocket::role::server, std::nullopt, websocket::compression{}};
+        output.clear();
+        ASSERT_TRUE(between.write(websocket::kind::text, text_bytes("Hello"), true, output, true));
+        ASSERT_TRUE(between.write(websocket::kind::text, text_bytes("Hello"), true, output, false));
+        ASSERT_TRUE(between.write(websocket::kind::text, text_bytes("Hello"), true, output, true));
+        EXPECT_EQ(output, join({tests::encode_frame(0xC1, bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00})),
+                                tests::encode_frame(0x81, text_bytes("Hello")),
+                                tests::encode_frame(0xC1, bytes({0xf2, 0x00, 0x11, 0x00, 0x00}))}));
+
+        websocket::protocol fresh{websocket::role::server, std::nullopt, websocket::compression{}};
+        output.clear();
+        ASSERT_TRUE(fresh.write(websocket::kind::text, text_bytes("He"), false, output, true));
+        ASSERT_TRUE(fresh.write(websocket::kind::text, text_bytes("llo"), true, output, true));
+        EXPECT_EQ(output,
+                  join({tests::encode_frame(0x41, bytes({0xf2, 0x48, 0x05, 0x00, 0x00, 0x00, 0xff, 0xff})),
+                        tests::encode_frame(0x80, bytes({0xca, 0xc9, 0xc9, 0x07, 0x00}))}));
+
+        output.clear();
+        ASSERT_TRUE(fresh.write(websocket::kind::binary, text_bytes("Hello"), false, output, true));
+        const auto before = output.size();
+        ASSERT_TRUE(fresh.write(websocket::kind::binary, {}, true, output, true));
+        EXPECT_EQ(std::vector<std::byte>(output.begin() + static_cast<std::ptrdiff_t>(before), output.end()),
+                  bytes({0x80, 0x01, 0x00}));
+    }
+
+    TEST(websocket_protocol, rsv1_off_the_first_frame_of_a_data_message_or_without_the_extension_fails_6_1) {
+        const auto compressed = [](std::vector<std::byte> input) -> testing::AssertionResult {
+            return fails_with(receive_all(websocket::role::client, std::move(input), std::nullopt,
+                                          websocket::compression{}),
+                              websocket::error_code::protocol_error, 1002);
+        };
+        const auto hello = bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00});
+
+        EXPECT_TRUE(compressed(tests::encode_frame(0xC9, text_bytes("x"))));
+        EXPECT_TRUE(compressed(tests::encode_frame(0xC8, bytes({0x03, 0xE8}))));
+        EXPECT_TRUE(compressed(join({tests::encode_frame(0x41, hello), tests::encode_frame(0xC0, {})})));
+        EXPECT_TRUE(
+            compressed(join({tests::encode_frame(0x01, text_bytes("a")), tests::encode_frame(0xC0, hello)})));
+        EXPECT_TRUE(compressed(tests::encode_frame(0xE1, hello)));
+        EXPECT_TRUE(fails_with(receive_all(websocket::role::client, tests::encode_frame(0xC1, hello)),
+                               websocket::error_code::protocol_error, 1002));
+    }
+
+    TEST(websocket_protocol, a_compressed_message_split_into_frames_at_any_byte_inflates_the_same) {
+        std::string text;
+        for (auto i = 0; i < 20; i++) {
+            text += std::format(R"({{"id":{},"name":"rei"}})", i);
+        }
+        const auto payload = deflated(tests::as_bytes(text));
+        ASSERT_FALSE(payload.empty());
+
+        for (auto cut = 0uz; cut <= payload.size(); cut++) {
+            const auto input = join({
+                tests::encode_frame(0x41, std::span{payload}.first(cut)),
+                tests::encode_frame(0x80, std::span{payload}.subspan(cut)),
+            });
+            const auto result =
+                receive_all(websocket::role::client, input, std::nullopt, websocket::compression{});
+            ASSERT_FALSE(result.error) << cut << ": " << *result.error;
+            ASSERT_EQ(result.messages.size(), 1u) << cut;
+            EXPECT_EQ(result.messages[0].second, text) << cut;
+        }
+    }
+
+    TEST(websocket_protocol, context_takeover_is_kept_or_dropped_per_direction_7_2_1_7_2_2) {
+        const auto twice = join({
+            tests::encode_frame(0xC1, bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00})),
+            tests::encode_frame(0xC1, bytes({0xf2, 0x00, 0x11, 0x00, 0x00})),
+        });
+
+        const auto kept = receive_all(websocket::role::client, twice, std::nullopt, websocket::compression{});
+        ASSERT_FALSE(kept.error) << *kept.error;
+        EXPECT_EQ(kept.messages.size(), 2u);
+
+        const auto dropped = receive_all(websocket::role::client, twice, std::nullopt,
+                                         websocket::compression{.receive_context_takeover = false});
+        EXPECT_TRUE(fails_with(dropped, websocket::error_code::invalid_compressed_data, 1007));
+        EXPECT_EQ(dropped.messages.size(), 1u);
+
+        const websocket::compression no_takeover{.send_context_takeover = false};
+        websocket::protocol forgetful{websocket::role::server, std::nullopt, no_takeover};
+        std::vector<std::byte> output;
+        ASSERT_TRUE(forgetful.write(websocket::kind::text, text_bytes("Hello"), true, output, true));
+        ASSERT_TRUE(forgetful.write(websocket::kind::text, text_bytes("Hello"), true, output, true));
+        const auto alone = tests::encode_frame(0xC1, bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}));
+        EXPECT_EQ(output, join({alone, alone}));
+    }
+
+    TEST(websocket_protocol, compressed_and_inflated_sizes_are_both_held_to_the_limit_L1) {
+        EXPECT_TRUE(fails_with(
+            receive_all(websocket::role::client, bytes({0xC1, 0x0B}), 10, websocket::compression{}),
+            websocket::error_code::message_too_large, 1009));
+        EXPECT_TRUE(fails_with(
+            receive_all(websocket::role::client,
+                        join({tests::encode_frame(0x41, bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07})),
+                              bytes({0x80, 0x05})}),
+                        10, websocket::compression{}),
+            websocket::error_code::message_too_large, 1009));
+
+        constexpr auto size = 1024uz * 1024;
+        const auto bomb = tests::encode_frame(0xC2, deflated(std::vector<std::byte>(size)));
+        const auto exact = receive_all(websocket::role::client, bomb, size, websocket::compression{});
+        ASSERT_FALSE(exact.error) << *exact.error;
+        ASSERT_EQ(exact.messages.size(), 1u);
+        EXPECT_EQ(exact.messages[0].second.size(), size);
+        EXPECT_TRUE(fails_with(receive_all(websocket::role::client, bomb, size - 1, websocket::compression{}),
+                               websocket::error_code::message_too_large, 1009));
+
+        const auto large = 16uz * 1024 * 1024;
+        const auto pieces = receive_all(websocket::role::client,
+                                        tests::encode_frame(0xC2, deflated(std::vector<std::byte>(large))),
+                                        std::nullopt, websocket::compression{});
+        ASSERT_FALSE(pieces.error) << *pieces.error;
+        EXPECT_EQ(pieces.messages.at(0).second.size(), large);
+        EXPECT_GE(pieces.runs, 4u);
+    }
+
+    TEST(websocket_protocol, corrupt_data_and_text_invalid_after_inflating_fail_with_1007) {
+        EXPECT_TRUE(
+            fails_with(receive_all(websocket::role::client, tests::encode_frame(0xC1, bytes({0xff, 0xff})),
+                                   std::nullopt, websocket::compression{}),
+                       websocket::error_code::invalid_compressed_data, 1007));
+
+        const auto invalid = deflated(bytes({0x6f, 0x6b, 0xff, 0xfe}));
+        EXPECT_TRUE(fails_with(receive_all(websocket::role::client, tests::encode_frame(0xC1, invalid),
+                                           std::nullopt, websocket::compression{}),
+                               websocket::error_code::invalid_utf8, 1007));
+        const auto binary = receive_all(websocket::role::client, tests::encode_frame(0xC2, invalid),
+                                        std::nullopt, websocket::compression{});
+        ASSERT_FALSE(binary.error) << *binary.error;
+        EXPECT_EQ(binary.messages.size(), 1u);
+    }
+
+    TEST(websocket_protocol, empty_compressed_messages_leave_the_window_alone) {
+        const auto input = join({
+            tests::encode_frame(0xC1, {}),
+            tests::encode_frame(0xC1, bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00})),
+            tests::encode_frame(0xC1, {}),
+            tests::encode_frame(0x41, {}),
+            tests::encode_frame(0x80, {}),
+            tests::encode_frame(0xC1, bytes({0x00})),
+            tests::encode_frame(0xC1, bytes({0xf2, 0x00, 0x11, 0x00, 0x00})),
+        });
+
+        const auto result =
+            receive_all(websocket::role::client, input, std::nullopt, websocket::compression{});
+        ASSERT_FALSE(result.error) << *result.error;
+        ASSERT_EQ(result.messages.size(), 6u);
+        EXPECT_EQ(result.messages[1].second, "Hello");
+        EXPECT_EQ(result.messages[5].second, "Hello");
+        for (const auto index : {0uz, 2uz, 3uz, 4uz}) {
+            EXPECT_EQ(result.messages[index].second, "") << index;
+        }
+    }
+
+    TEST(websocket_protocol,
+         chunks_of_a_compressed_message_carry_rsv1_once_and_compress_counts_on_the_first) {
+        const auto first_bytes = [](websocket::protocol& protocol,
+                                    bool compress) -> std::vector<std::uint8_t> {
+            std::vector<std::byte> output;
+            std::vector<std::uint8_t> firsts;
+            for (const auto& [chunk, last] : {
+                     std::pair{std::string_view{"caf\xC3"}, false},
+                     std::pair{std::string_view{"\xA9 au lait "}, false},
+                     std::pair{std::string_view{"\xC3\xA9"}, true},
+                 }) {
+                const auto start = output.size();
+                if (!protocol.write(websocket::kind::text, tests::as_bytes(chunk), last, output, compress)) {
+                    return {};
+                }
+
+                firsts.push_back(std::to_integer<std::uint8_t>(output[start]));
+            }
+
+            const auto read =
+                receive_all(websocket::role::server, output, std::nullopt, websocket::compression{});
+            if (read.error || read.messages.size() != 1 ||
+                read.messages[0].second != "caf\xC3\xA9 au lait \xC3\xA9") {
+                return {};
+            }
+
+            return firsts;
+        };
+
+        websocket::protocol compressing{websocket::role::client, std::nullopt, websocket::compression{}};
+        EXPECT_EQ(first_bytes(compressing, true), (std::vector<std::uint8_t>{0x41, 0x00, 0x80}));
+        EXPECT_EQ(first_bytes(compressing, false), (std::vector<std::uint8_t>{0x01, 0x00, 0x80}));
+
+        websocket::protocol plain{websocket::role::client, std::nullopt};
+        EXPECT_EQ(first_bytes(plain, true), (std::vector<std::uint8_t>{0x01, 0x00, 0x80}));
+
+        const websocket::compression smallest_window{.send_window_bits = 8};
+        websocket::protocol narrow{websocket::role::client, std::nullopt, smallest_window};
+        EXPECT_EQ(first_bytes(narrow, true), (std::vector<std::uint8_t>{0x01, 0x00, 0x80}));
+
+        websocket::protocol mixed{websocket::role::client, std::nullopt, websocket::compression{}};
+        std::vector<std::byte> output;
+        ASSERT_TRUE(mixed.write(websocket::kind::binary, text_bytes("abc"), false, output, false));
+        ASSERT_TRUE(mixed.write(websocket::kind::binary, text_bytes("def"), true, output, true));
+        EXPECT_EQ(output[0], std::byte{0x02});
+        EXPECT_EQ(unmask(std::span{output}.subspan(9), 6), "def");
     }
 } // namespace rei::net::tests
