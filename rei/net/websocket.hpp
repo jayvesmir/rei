@@ -59,6 +59,17 @@ namespace rei::net::websocket {
         bool last{};
     };
 
+    struct compression {
+        std::optional<std::int32_t> level;
+        std::uint8_t send_window_bits{12};
+        std::uint8_t receive_window_bits{15};
+        bool send_context_takeover{true};
+        bool receive_context_takeover{true};
+        std::size_t threshold{128};
+
+        auto operator==(const compression& other) const -> bool = default;
+    };
+
     using reader = std::function<auto(std::span<std::byte> out)->std::expected<std::size_t, rei::error>>;
 
     struct connection_options {

@@ -17,6 +17,7 @@
 namespace rei::net::websocket {
     struct client_options {
         std::vector<std::string> protocols;
+        std::optional<websocket::compression> compression;
         http::headers headers;
         std::optional<std::chrono::milliseconds> open_timeout{std::chrono::seconds{30}};
         std::optional<std::size_t> max_head_size{128uz * 1024};

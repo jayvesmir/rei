@@ -15,6 +15,7 @@
 namespace rei::net::websocket {
     struct server_options {
         std::vector<std::string> protocols;
+        std::optional<websocket::compression> compression;
         std::optional<std::vector<std::string>> origins{std::vector<std::string>{}};
         websocket::connection_options connection;
     };
