@@ -19,6 +19,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/crypto/compression.hpp"
 #include "rei/net/any_stream.hpp"
 #include "rei/net/error_code.hpp"
 #include "rei/net/socket.hpp"
@@ -894,5 +895,61 @@ namespace rei::net::tests {
         waiting.join();
         server_reader.join();
         EXPECT_EQ(pair->server.close_status()->code, websocket::close_code::normal);
+    }
+
+    TEST(websocket_connection, compressed_sends_keep_the_threshold_and_cut_chunks_into_64_kib_frames) {
+        auto sockets = tests::make_tcp_pair();
+        ASSERT_TRUE(sockets) << sockets.error();
+        ASSERT_TRUE(sockets->accepted.set_timeout(5s));
+        auto connection = websocket::connection::make(net::any_stream{std::move(sockets->client)}, {},
+                                                      websocket::role::server, quiet, std::nullopt,
+                                                      websocket::compression{});
+        ASSERT_TRUE(connection) << connection.error();
+        EXPECT_EQ(connection->compression(), websocket::compression{});
+        auto& peer = sockets->accepted;
+
+        auto unused = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
+        ASSERT_TRUE(unused) << unused.error();
+        EXPECT_TRUE(
+            tests::has_error(websocket::connection::make(net::any_stream{std::move(*unused)}, {},
+                                                         websocket::role::server, quiet, std::nullopt,
+                                                         websocket::compression{.receive_window_bits = 7}),
+                             std::errc::invalid_argument));
+
+        ASSERT_TRUE(connection->send("short"));
+        const auto plain = tests::read_frame(peer);
+        ASSERT_TRUE(plain) << plain.error();
+        EXPECT_EQ(plain->first, 0x81);
+        EXPECT_EQ(plain->payload, "short");
+
+        std::vector<std::byte> noise(200uz * 1024);
+        auto seed = std::uint32_t{7};
+        for (auto& unit : noise) {
+            seed = (seed * 1664525u) + 1013904223u;
+            unit = static_cast<std::byte>(seed >> 24u);
+        }
+        ASSERT_TRUE(connection->send_chunk(websocket::kind::binary, noise, true));
+
+        auto inflater = crypto::decompressor<crypto::compression_format::deflate>::make();
+        ASSERT_TRUE(inflater) << inflater.error();
+        std::vector<std::byte> inflated;
+        std::vector<std::uint8_t> firsts;
+        while (firsts.empty() || (firsts.back() & 0x80u) == 0) {
+            const auto frame = tests::read_frame(peer);
+            ASSERT_TRUE(frame) << frame.error();
+            firsts.push_back(frame->first);
+            EXPECT_LE(frame->payload.size(), 65uz * 1024);
+            ASSERT_TRUE(inflater->decompress_chunk(tests::as_bytes(frame->payload), inflated, std::nullopt));
+        }
+        ASSERT_TRUE(inflater->decompress_chunk(
+            std::array{std::byte{0x00}, std::byte{0x00}, std::byte{0xFF}, std::byte{0xFF}}, inflated,
+            std::nullopt));
+
+        EXPECT_EQ(firsts.size(), 4u);
+        EXPECT_EQ(firsts.front(), 0x42);
+        EXPECT_TRUE(std::ranges::all_of(std::span{firsts}.subspan(1, firsts.size() - 2),
+                                        [](std::uint8_t first) -> bool { return first == 0x00; }));
+        EXPECT_EQ(firsts.back(), 0x80);
+        EXPECT_EQ(inflated, noise);
     }
 } // namespace rei::net::tests
