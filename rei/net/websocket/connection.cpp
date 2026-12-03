@@ -94,9 +94,9 @@ namespace rei::net::websocket {
         bool ended{};
 
         state(net::any_stream stream, websocket::role role, const websocket::connection_options& options,
-              std::optional<std::string> subprotocol)
+              std::optional<std::string> subprotocol, std::optional<websocket::compression> compression)
             : stream(std::move(stream)), role(role), options(options), subprotocol(std::move(subprotocol)),
-              protocol(role, options.max_message_size) {}
+              protocol(role, options.max_message_size, compression) {}
 
         template <typename Generate>
         auto write_frame(bool control, Generate generate) -> std::expected<void, rei::error>;
@@ -220,7 +220,10 @@ namespace rei::net::websocket {
             }
         }
 
+        const auto& compression = protocol.compression();
+        const auto compress = compression && bytes.size() >= compression->threshold;
         auto rest = bytes;
+        auto first = true;
         do {
             const auto piece = rest.first(std::min(rest.size(), frame_size));
             rest = rest.subspan(piece.size());
@@ -231,12 +234,19 @@ namespace rei::net::websocket {
                         return std::unexpected(rei::error{error_code::closed, "the connection is closing"});
                     }
 
-                    return protocol.write(kind, piece, rest.empty(), out);
+                    return protocol.write(kind, piece, rest.empty(), out, compress);
                 });
             if (!written) {
+                if (!first && written.error().code() != error_code::closed) {
+                    (void)start_closing({.code = close_code::internal_error});
+                    end();
+                }
+
                 release_slot();
                 return written;
             }
+
+            first = false;
         } while (!rest.empty());
 
         release_slot();
@@ -442,15 +452,22 @@ namespace rei::net::websocket {
 
     auto connection::make(net::any_stream stream, std::vector<std::byte> buffered, websocket::role role,
                           const websocket::connection_options& options,
-                          std::optional<std::string> subprotocol)
+                          std::optional<std::string> subprotocol,
+                          std::optional<websocket::compression> compression)
         -> std::expected<websocket::connection, rei::error> {
+        if (compression) {
+            if (auto checked = websocket::check_compression(*compression); !checked) {
+                return std::unexpected(checked.error());
+            }
+        }
+
         if (auto limited = stream.set_timeout(options.io_timeout); !limited) {
             return std::unexpected(limited.error());
         }
         stream.set_deadline(std::nullopt);
 
-        auto made =
-            std::make_unique<connection::state>(std::move(stream), role, options, std::move(subprotocol));
+        auto made = std::make_unique<connection::state>(std::move(stream), role, options,
+                                                        std::move(subprotocol), compression);
         made->input = std::move(buffered);
         made->input_end = made->input.size();
         made->input.resize(std::max(made->input.size(), input_size));
@@ -550,14 +567,12 @@ namespace rei::net::websocket {
                                 rei::error{error_code::closed, "the connection is closing"});
                         }
 
-                        return state.protocol.write(kind, std::span{fill}.first(size), last, out);
+                        return state.protocol.write(kind, std::span{fill}.first(size), last, out, true);
                     });
             });
 
             if (!written) {
-                const auto own_failure =
-                    !filled ||
-                    written.error().code() == core::make_error_code(core::error_code::invalid_argument);
+                const auto own_failure = !filled || written.error().code() != error_code::closed;
                 if (!first && own_failure) {
                     (void)state.start_closing({.code = close_code::internal_error});
                     state.end();
@@ -655,25 +670,33 @@ namespace rei::net::websocket {
             }
         }
 
-        auto written =
-            state.write_frame(false, [&](std::vector<std::byte>& out) -> std::expected<void, rei::error> {
-                if (state.protocol.close_sent()) {
-                    return std::unexpected(rei::error{error_code::closed, "the connection is closing"});
+        const auto piece_size = state.protocol.compression() ? frame_size : bytes.size();
+        auto rest = bytes;
+        auto first = opening;
+        do {
+            const auto piece = rest.first(std::min(rest.size(), piece_size));
+            rest = rest.subspan(piece.size());
+
+            auto written =
+                state.write_frame(false, [&](std::vector<std::byte>& out) -> std::expected<void, rei::error> {
+                    if (state.protocol.close_sent()) {
+                        return std::unexpected(rei::error{error_code::closed, "the connection is closing"});
+                    }
+
+                    return state.protocol.write(kind, piece, last && rest.empty(), out, true);
+                });
+            if (!written) {
+                if (!first && written.error().code() != error_code::closed) {
+                    (void)state.start_closing({.code = close_code::internal_error});
+                    state.end();
                 }
 
-                return state.protocol.write(kind, bytes, last, out);
-            });
-
-        if (!written) {
-            if (!opening &&
-                written.error().code() == core::make_error_code(core::error_code::invalid_argument)) {
-                (void)state.start_closing({.code = close_code::internal_error});
-                state.end();
+                state.release_slot();
+                return written;
             }
 
-            state.release_slot();
-            return written;
-        }
+            first = false;
+        } while (!rest.empty());
 
         if (last) {
             state.release_slot();
@@ -758,6 +781,10 @@ namespace rei::net::websocket {
         }
 
         return *m_state->subprotocol;
+    }
+
+    auto connection::compression() const noexcept -> std::optional<websocket::compression> {
+        return m_state->protocol.compression();
     }
 
     auto connection::timeout() const noexcept -> std::optional<std::chrono::milliseconds> {

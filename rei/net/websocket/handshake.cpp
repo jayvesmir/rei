@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -9,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -17,9 +19,11 @@
 
 #include "rei/core/ascii.hpp"
 #include "rei/core/error.hpp"
+#include "rei/core/error_code.hpp"
 #include "rei/crypto/hash.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/http/detail.hpp"
+#include "rei/net/websocket.hpp"
 #include "rei/net/websocket/error_code.hpp"
 #include "rei/net/websocket/protocol.hpp"
 
@@ -28,6 +32,15 @@ namespace rei::net::websocket {
         constexpr std::string_view accept_suffix = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
         constexpr auto key_size = 16uz;
         constexpr auto encoded_key_size = 24uz;
+        constexpr auto largest_window_bits = std::uint8_t{15};
+        constexpr std::string_view bare_offer = "permessage-deflate; client_max_window_bits";
+
+        struct deflate_parameters {
+            bool server_no_context_takeover{};
+            bool client_no_context_takeover{};
+            std::optional<std::uint8_t> server_max_window_bits;
+            std::optional<std::optional<std::uint8_t>> client_max_window_bits;
+        };
 
         auto base64(std::span<const std::byte> bytes) -> std::string {
             std::string text((((bytes.size() + 2) / 3) * 4) + 1, '\0');
@@ -69,6 +82,70 @@ namespace rei::net::websocket {
                 list_elements(headers, name),
                 [token](std::string_view element) -> bool { return core::ascii_iequals(element, token); });
         }
+
+        auto window_bits(std::string_view value) -> std::optional<std::uint8_t> {
+            std::string digits{value};
+            if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+                digits.clear();
+                for (auto i = 1uz; i + 1 < value.size(); i++) {
+                    if (value[i] == '\\') {
+                        i++;
+                    }
+
+                    digits += value[i];
+                }
+            }
+
+            auto bits = std::uint8_t{};
+            const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), bits);
+            if (error != std::errc{} || end != digits.data() + digits.size() || digits.starts_with('0') ||
+                bits < 8 || bits > largest_window_bits) {
+                return std::nullopt;
+            }
+
+            return bits;
+        }
+
+        auto parse_deflate(std::string_view element) -> std::optional<deflate_parameters> {
+            deflate_parameters parameters;
+            auto named = false;
+
+            for (const auto part : std::views::split(element, ';')) {
+                const auto parameter = http::detail::trim(std::string_view{part});
+                if (!named) {
+                    if (parameter != "permessage-deflate") {
+                        return std::nullopt;
+                    }
+
+                    named = true;
+                    continue;
+                }
+
+                const auto equals = parameter.find('=');
+                const auto name = http::detail::trim(parameter.substr(0, equals));
+                const auto value = equals == std::string_view::npos
+                                       ? std::nullopt
+                                       : std::optional{http::detail::trim(parameter.substr(equals + 1))};
+                const auto bits = value.and_then(window_bits);
+
+                if (name == "server_no_context_takeover" && !value &&
+                    !parameters.server_no_context_takeover) {
+                    parameters.server_no_context_takeover = true;
+                } else if (name == "client_no_context_takeover" && !value &&
+                           !parameters.client_no_context_takeover) {
+                    parameters.client_no_context_takeover = true;
+                } else if (name == "server_max_window_bits" && bits && !parameters.server_max_window_bits) {
+                    parameters.server_max_window_bits = bits;
+                } else if (name == "client_max_window_bits" && (!value || bits) &&
+                           !parameters.client_max_window_bits) {
+                    parameters.client_max_window_bits = bits;
+                } else {
+                    return std::nullopt;
+                }
+            }
+
+            return parameters;
+        }
     } // namespace
 
     auto make_key() -> std::string {
@@ -84,6 +161,79 @@ namespace rei::net::websocket {
 
         return crypto::hash<crypto::hash_function::sha1>(std::as_bytes(std::span{input}))
             .transform([](std::span<const std::byte> digest) -> std::string { return base64(digest); });
+    }
+
+    auto check_compression(const websocket::compression& compression) -> std::expected<void, rei::error> {
+        const auto window = [](std::uint8_t bits) -> bool {
+            return bits >= 8 && bits <= largest_window_bits;
+        };
+        const auto level = compression.level.value_or(0);
+        if (!window(compression.send_window_bits) || !window(compression.receive_window_bits) || level < 0 ||
+            level > 9) {
+            return std::unexpected(
+                rei::error{core::error_code::invalid_argument,
+                           "compression windows outside 8 to 15 bits or a level outside 0 to 9"});
+        }
+
+        return {};
+    }
+
+    auto offer_compression(const websocket::compression& wanted) -> std::string {
+        auto offer = std::string{bare_offer};
+        if (wanted.receive_window_bits < largest_window_bits) {
+            offer += std::format("; server_max_window_bits={}", wanted.receive_window_bits);
+        }
+        if (!wanted.receive_context_takeover) {
+            offer += "; server_no_context_takeover";
+        }
+
+        if (offer.size() > bare_offer.size()) {
+            offer += ", ";
+            offer += bare_offer;
+        }
+
+        return offer;
+    }
+
+    auto accept_compression(std::span<const std::string_view> extensions,
+                            const websocket::compression& wanted)
+        -> std::optional<websocket::accepted_compression> {
+        for (const auto extension : extensions) {
+            const auto parameters = parse_deflate(extension);
+            if (!parameters) {
+                continue;
+            }
+
+            auto agreed = wanted;
+            auto answer = std::string{"permessage-deflate"};
+            if (parameters->server_no_context_takeover || !wanted.send_context_takeover) {
+                agreed.send_context_takeover = false;
+                answer += "; server_no_context_takeover";
+            }
+            if (parameters->server_max_window_bits) {
+                agreed.send_window_bits =
+                    std::min(*parameters->server_max_window_bits, wanted.send_window_bits);
+                answer += std::format("; server_max_window_bits={}", agreed.send_window_bits);
+            }
+            if (parameters->client_no_context_takeover || !wanted.receive_context_takeover) {
+                agreed.receive_context_takeover = false;
+                answer += "; client_no_context_takeover";
+            }
+
+            agreed.receive_window_bits = largest_window_bits;
+            if (parameters->client_max_window_bits) {
+                agreed.receive_window_bits =
+                    std::min(parameters->client_max_window_bits->value_or(largest_window_bits),
+                             wanted.receive_window_bits);
+            }
+            if (agreed.receive_window_bits < largest_window_bits) {
+                answer += std::format("; client_max_window_bits={}", agreed.receive_window_bits);
+            }
+
+            return websocket::accepted_compression{.compression = agreed, .extension = std::move(answer)};
+        }
+
+        return std::nullopt;
     }
 
     auto check_request(const http::request_head& head) -> std::expected<websocket::offer, rei::error> {
@@ -173,13 +323,15 @@ namespace rei::net::websocket {
         return websocket::offer{
             .key = key,
             .protocols = std::move(protocols),
+            .extensions = extensions,
             .origin = http::find_header(headers, "origin"),
         };
     }
 
     auto check_response(const http::response_head& head, std::string_view key,
-                        std::span<const std::string> protocols)
-        -> std::expected<std::optional<std::string>, rei::error> {
+                        std::span<const std::string> protocols,
+                        const std::optional<websocket::compression>& offered)
+        -> std::expected<websocket::agreement, rei::error> {
         const auto& headers = head.headers;
 
         if (head.status != http::status::switching_protocols) {
@@ -207,20 +359,51 @@ namespace rei::net::websocket {
             return std::unexpected(
                 rei::error{error_code::bad_handshake, "a Sec-WebSocket-Accept that doesn't match the key"});
         }
+
+        std::optional<websocket::compression> compression;
         if (http::find_header(headers, "sec-websocket-extensions")) {
-            return std::unexpected(
-                rei::error{error_code::bad_handshake, "an extension the client didn't offer"});
+            const auto extensions = list_elements(headers, "sec-websocket-extensions");
+            if (!offered) {
+                return std::unexpected(
+                    rei::error{error_code::bad_handshake, "an extension the client didn't offer"});
+            }
+            if (extensions.size() != 1) {
+                return std::unexpected(
+                    rei::error{error_code::bad_handshake, "a 101 that doesn't accept exactly one extension"});
+            }
+
+            const auto parameters = parse_deflate(extensions.front());
+            if (!parameters) {
+                return std::unexpected(rei::error{
+                    error_code::bad_handshake, "an extension answer that isn't a valid permessage-deflate"});
+            }
+
+            const auto client_window = parameters->client_max_window_bits.value_or(std::nullopt);
+            if (parameters->client_max_window_bits && !client_window) {
+                return std::unexpected(rei::error{error_code::bad_handshake,
+                                                  "a client_max_window_bits without a value in a 101"});
+            }
+
+            compression = *offered;
+            if (client_window) {
+                compression->send_window_bits = std::min(*client_window, offered->send_window_bits);
+            }
+            compression->send_context_takeover =
+                offered->send_context_takeover && !parameters->client_no_context_takeover;
+            compression->receive_window_bits =
+                parameters->server_max_window_bits.value_or(largest_window_bits);
+            compression->receive_context_takeover = !parameters->server_no_context_takeover;
         }
 
         const auto chosen = list_elements(headers, "sec-websocket-protocol");
-        if (chosen.empty()) {
-            return std::nullopt;
-        }
-        if (chosen.size() > 1 || !std::ranges::contains(protocols, chosen.front())) {
+        if (chosen.size() > 1 || (!chosen.empty() && !std::ranges::contains(protocols, chosen.front()))) {
             return std::unexpected(
                 rei::error{error_code::bad_handshake, "a subprotocol the client didn't offer"});
         }
 
-        return std::string{chosen.front()};
+        return websocket::agreement{
+            .subprotocol = chosen.empty() ? std::nullopt : std::optional<std::string>{chosen.front()},
+            .compression = compression,
+        };
     }
 } // namespace rei::net::websocket
