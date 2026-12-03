@@ -14,7 +14,7 @@
 #include "rei/net/tls.hpp"
 #include "rei/net/transport.hpp"
 
-namespace rei::net::http::detail {
+namespace rei::net {
     class any_stream {
       private:
         std::variant<net::socket, tls::stream> m_stream;
@@ -39,6 +39,15 @@ namespace rei::net::http::detail {
 
         [[nodiscard]] auto readable() const noexcept -> bool {
             return std::visit([](const auto& stream) -> bool { return stream.readable(); }, m_stream);
+        }
+
+        auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+            -> std::expected<void, rei::error> {
+            return std::visit(
+                [&](const auto& stream) -> std::expected<void, rei::error> {
+                    return stream.wait_readable(until);
+                },
+                m_stream);
         }
 
         auto shutdown(net::shutdown_mode mode = net::shutdown_mode::both) -> std::expected<void, rei::error> {
@@ -67,5 +76,5 @@ namespace rei::net::http::detail {
         }
     };
 
-    static_assert(net::stream<detail::any_stream>);
-} // namespace rei::net::http::detail
+    static_assert(net::stream<net::any_stream>);
+} // namespace rei::net

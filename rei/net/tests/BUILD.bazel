@@ -35,10 +35,16 @@ cc_test(
         "socket_udp.cpp",
         "support.hpp",
         "tls.cpp",
+        "tls_support.hpp",
+        "websocket_client_server.cpp",
+        "websocket_connection.cpp",
+        "websocket_handshake.cpp",
+        "websocket_protocol.cpp",
     ],
 
     deps = [
         "//rei/net",
+        "@aws-lc//:ssl",
         "@googletest//:gtest_main",
     ] + select({
         "@platforms//os:windows": [":posix_compat"],

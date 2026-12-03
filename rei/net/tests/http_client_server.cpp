@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -28,6 +29,7 @@
 #include "rei/net/stream.hpp"
 #include "rei/net/tests/certificates.hpp"
 #include "rei/net/tests/support.hpp"
+#include "rei/net/tests/tls_support.hpp"
 #include "rei/net/tls.hpp"
 #include "rei/net/tls/error_code.hpp"
 
@@ -35,67 +37,6 @@ namespace rei::net::tests {
     using namespace std::chrono_literals;
 
     namespace {
-        class test_server {
-          private:
-            bool m_secure;
-            http::server m_server;
-            net::ip_endpoint m_local;
-            std::jthread m_thread;
-
-          public:
-            explicit test_server(http::handler handler, http::server_options options = {})
-                : m_secure(options.tls.has_value()), m_server(std::move(handler), std::move(options)),
-                  m_local(m_server.listen({.address = "127.0.0.1", .port = 0}).value()),
-                  m_thread([this] -> void { (void)m_server.run(); }) {}
-
-            test_server(const test_server&) = delete;
-            auto operator=(const test_server&) -> test_server& = delete;
-
-            ~test_server() { m_server.stop(); }
-
-            [[nodiscard]] auto port() const -> std::uint16_t { return m_local.port; }
-            [[nodiscard]] auto url(std::string_view path) const -> std::string {
-                return std::format("{}://127.0.0.1:{}{}", m_secure ? "https" : "http", m_local.port, path);
-            }
-        };
-
-        auto test_acceptor() -> tls::acceptor {
-            auto identity = tls::identity::make(tests::localhost_certificate, tests::localhost_key);
-            return tls::acceptor::make({.identity = identity.value()}).value();
-        }
-
-        auto test_connector() -> tls::connector {
-            return tls::connector::make({.roots = tls::roots::make(tests::test_ca_certificate).value()})
-                .value();
-        }
-
-        auto connect_to(std::uint16_t port) -> std::expected<net::socket, rei::error> {
-            auto socket = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
-            if (!socket) {
-                return socket;
-            }
-
-            return socket->set_timeout(5s)
-                .and_then([&] -> std::expected<void, rei::error> {
-                    return socket->connect({.address = "127.0.0.1", .port = port});
-                })
-                .transform([&] -> net::socket { return std::move(*socket); });
-        }
-
-        auto listen_locally() -> std::expected<net::socket, rei::error> {
-            auto listener = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
-            if (!listener) {
-                return listener;
-            }
-
-            return listener->set_timeout(5s)
-                .and_then([&] -> std::expected<void, rei::error> {
-                    return listener->bind(tests::loopback(net::communication_domain::ipv4));
-                })
-                .and_then([&] -> std::expected<void, rei::error> { return listener->listen(); })
-                .transform([&] -> net::socket { return std::move(*listener); });
-        }
-
         template <net::stream Stream>
         auto send_text(Stream& stream, std::string_view text) -> std::expected<void, rei::error> {
             while (!text.empty()) {
@@ -154,12 +95,34 @@ namespace rei::net::tests {
                 if (!read) {
                     return std::unexpected(read.error());
                 }
-                if (*read == 0) {
-                    return text;
-                }
 
                 text += tests::as_text(std::span{buffer}.first(*read));
+                if (*read < buffer.size()) {
+                    return text;
+                }
             }
+        }
+
+        auto text_reader(std::string text, std::atomic<std::int32_t>& calls) -> http::body_reader {
+            return [text = std::move(text), sent = 0uz,
+                    &calls](std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
+                calls++;
+
+                const auto size = std::min(out.size(), text.size() - sent);
+                std::ranges::copy(tests::as_bytes(text).subspan(sent, size), out.begin());
+                sent += size;
+
+                return size;
+            };
+        }
+
+        auto patterned_text(std::size_t size) -> std::string {
+            std::string text(size, '\0');
+            for (auto i = 0uz; i < size; i++) {
+                text[i] = static_cast<char>('a' + (i * 7 % 26));
+            }
+
+            return text;
         }
     } // namespace
 
@@ -262,18 +225,9 @@ namespace rei::net::tests {
         ASSERT_TRUE(router.route("GET /port", [](http::request& request) -> http::response {
             return {.body = std::to_string(request.peer().port)};
         }));
-        ASSERT_TRUE(router.route("GET /stream", [](http::request&) -> http::response {
-            auto left = 3;
-            return {.body = http::body{
-                        [left](std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
-                            if (left == 0) {
-                                return 0;
-                            }
-
-                            left--;
-                            out[0] = std::byte{'x'};
-                            return 1;
-                        }}};
+        std::atomic<std::int32_t> calls{};
+        ASSERT_TRUE(router.route("GET /stream", [&calls](http::request&) -> http::response {
+            return {.body = http::body{text_reader("xxx", calls)}};
         }));
 
         const test_server server{router};
@@ -293,10 +247,100 @@ namespace rei::net::tests {
         const auto text = read_all(streamed->body);
         ASSERT_TRUE(text) << text.error();
         EXPECT_EQ(*text, "xxx");
+        EXPECT_EQ(calls, 1);
 
         const auto third = client.send({.url = server.url("/port")});
         ASSERT_TRUE(third) << third.error();
         EXPECT_EQ(third->body.text(), first->body.text());
+    }
+
+    TEST(http_client_server, a_streamed_body_ends_on_a_short_fill) {
+        constexpr auto copy_size = 16uz * 1024;
+
+        std::atomic<std::int32_t> exact_calls{};
+        std::atomic<std::int32_t> short_calls{};
+        http::router router;
+        ASSERT_TRUE(router.route("GET /exact", [&](http::request&) -> http::response {
+            return {.body = http::body{text_reader(patterned_text(2 * copy_size), exact_calls)}};
+        }));
+        ASSERT_TRUE(router.route("GET /short", [&](http::request&) -> http::response {
+            return {.body = http::body{text_reader("short", short_calls)}};
+        }));
+        ASSERT_TRUE(router.route(
+            "POST /size", [](http::request& request) -> std::expected<http::response, rei::error> {
+                return request.body().transform([](std::span<const std::byte> body) -> http::response {
+                    return {.body = std::to_string(body.size())};
+                });
+            }));
+
+        const test_server server{router};
+        http::client client;
+
+        const auto exact = client.send({.url = server.url("/exact")});
+        ASSERT_TRUE(exact) << exact.error();
+        EXPECT_EQ(exact->body.text(), patterned_text(2 * copy_size));
+        EXPECT_EQ(exact_calls, 3);
+
+        const auto ended = client.send({.url = server.url("/short")});
+        ASSERT_TRUE(ended) << ended.error();
+        EXPECT_EQ(ended->body.text(), "short");
+        EXPECT_EQ(short_calls, 1);
+
+        std::atomic<std::int32_t> request_calls{};
+        const auto uploaded = client.send({
+            .method = "POST",
+            .url = server.url("/size"),
+            .body = http::body{text_reader(patterned_text(2 * copy_size), request_calls)},
+        });
+        ASSERT_TRUE(uploaded) << uploaded.error();
+        EXPECT_EQ(uploaded->body.text(), std::to_string(2 * copy_size));
+        EXPECT_EQ(request_calls, 3);
+    }
+
+    TEST(http_client_server, a_streamed_response_reads_in_full_buffers_and_forwards_as_a_body) {
+        constexpr auto size = 40000uz;
+
+        std::atomic<std::int32_t> calls{};
+        std::string forward_from;
+        http::client upstream;
+        http::router router;
+        ASSERT_TRUE(router.route("GET /source", [&](http::request&) -> http::response {
+            return {.body = http::body{text_reader(patterned_text(size), calls), size}};
+        }));
+        ASSERT_TRUE(
+            router.route("GET /forward", [&](http::request&) -> std::expected<http::response, rei::error> {
+                return upstream.stream({.url = forward_from})
+                    .transform([](http::response response) -> http::response {
+                        return {.body = std::move(response.body)};
+                    });
+            }));
+
+        const test_server server{router};
+        forward_from = server.url("/source");
+        http::client client;
+
+        auto streamed = client.stream({.url = server.url("/source")});
+        ASSERT_TRUE(streamed) << streamed.error();
+        ASSERT_EQ(streamed->body.size(), size);
+
+        std::array<std::byte, 7000> buffer{};
+        std::string text;
+        while (true) {
+            const auto read = streamed->body.read(buffer);
+            ASSERT_TRUE(read) << read.error();
+
+            text += tests::as_text(std::span{buffer}.first(*read));
+            if (*read < buffer.size()) {
+                EXPECT_EQ(*read, size % buffer.size());
+                break;
+            }
+        }
+        EXPECT_EQ(text, patterned_text(size));
+
+        const auto forwarded = client.send({.url = server.url("/forward")});
+        ASSERT_TRUE(forwarded) << forwarded.error();
+        EXPECT_EQ(forwarded->headers.find("Content-Length"), std::to_string(size));
+        EXPECT_EQ(forwarded->body.text(), patterned_text(size));
     }
 
     TEST(http_client_server, request_bodies_are_read_on_demand_and_limited) {
@@ -332,23 +376,15 @@ namespace rei::net::tests {
         ASSERT_TRUE(echoed) << echoed.error();
         EXPECT_EQ(echoed->body.text(), "hello");
 
-        auto sent = false;
+        std::atomic<std::int32_t> calls{};
         const auto chunked = client.send({
             .method = "POST",
             .url = server.url("/echo"),
-            .body = http::body{[&sent](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
-                if (sent) {
-                    return 0;
-                }
-
-                sent = true;
-                out[0] = std::byte{'a'};
-                out[1] = std::byte{'b'};
-                return 2;
-            }},
+            .body = http::body{text_reader("ab", calls)},
         });
         ASSERT_TRUE(chunked) << chunked.error();
         EXPECT_EQ(chunked->body.text(), "ab");
+        EXPECT_EQ(calls, 1);
 
         const auto too_large =
             client.send({.method = "POST", .url = server.url("/echo"), .body = "longer than eight"});
@@ -818,6 +854,66 @@ namespace rei::net::tests {
         EXPECT_TRUE(response->contains("Connection: close\r\n"));
         EXPECT_TRUE(response->ends_with("\r\n\r\nok"));
 
+        running.join();
+        EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+    }
+
+    TEST(http_client_server, a_101_with_an_upgrade_handler_hands_over_the_connection) {
+        http::router router;
+        ASSERT_TRUE(router.route("GET /raw", [](http::request& request) -> http::response {
+            request.on_upgrade([](http::upgrade upgrade) -> std::expected<void, rei::error> {
+                const auto stoppable = upgrade.stop.stop_possible();
+                return send_text(upgrade.stream,
+                                 std::format("{} {}", tests::as_text(upgrade.buffered), stoppable));
+            });
+
+            return {
+                .status = http::status::switching_protocols,
+                .headers = {{.name = "Upgrade", .value = "x-test"},
+                            {.name = "Connection", .value = "Upgrade"}},
+            };
+        }));
+        ASSERT_TRUE(router.route("GET /dropped", [](http::request& request) -> http::response {
+            request.on_upgrade([](http::upgrade) -> std::expected<void, rei::error> { return {}; });
+            return {.body = "not upgraded"};
+        }));
+        ASSERT_TRUE(router.route("GET /interim", [](http::request&) -> http::response {
+            return {.status = http::status::switching_protocols};
+        }));
+
+        const test_server server{router};
+
+        const auto upgraded = exchange_raw(server.port(), "GET /raw HTTP/1.1\r\nHost: a\r\n\r\nearly");
+        ASSERT_TRUE(upgraded) << upgraded.error();
+        EXPECT_EQ(*upgraded,
+                  "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x-test\r\nConnection: Upgrade\r\n\r\n"
+                  "early true");
+
+        const auto cleared =
+            exchange_raw(server.port(), "GET /dropped HTTP/1.1\r\nHost: a\r\n\r\n"
+                                        "GET /interim HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+        ASSERT_TRUE(cleared) << cleared.error();
+        EXPECT_TRUE(cleared->starts_with("HTTP/1.1 200 OK\r\n"));
+        EXPECT_TRUE(cleared->contains("not upgraded"));
+        EXPECT_TRUE(cleared->contains("HTTP/1.1 500 Internal Server Error\r\n"));
+        EXPECT_FALSE(cleared->contains("101"));
+    }
+
+    TEST(http_client_server, stop_wakes_an_idle_tls_connection_that_waits_for_readiness) {
+        http::server server{[](http::request&) -> http::response { return {.body = "ok"}; },
+                            {.tls = test_acceptor()}};
+        const auto local = server.listen({.address = "127.0.0.1", .port = 0});
+        ASSERT_TRUE(local) << local.error();
+        std::jthread running{[&] -> void { (void)server.run(); }};
+
+        auto socket = connect_to(local->port);
+        ASSERT_TRUE(socket) << socket.error();
+        const auto idle = test_connector().connect(std::move(*socket), "127.0.0.1");
+        ASSERT_TRUE(idle) << idle.error();
+        std::this_thread::sleep_for(50ms);
+
+        const auto start = std::chrono::steady_clock::now();
+        server.stop();
         running.join();
         EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
     }

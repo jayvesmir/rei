@@ -41,6 +41,11 @@ namespace rei::net::http {
         return timeout < std::chrono::floor<std::chrono::milliseconds>(latest - now) ? now + timeout : latest;
     }
 
+    template <net::stream Stream> struct released {
+        Stream stream;
+        std::vector<std::byte> buffered;
+    };
+
     // Runs the HTTP/1 loops over a stream. It adds no fields and makes no keep-alive decisions.
     template <net::stream Stream> class connection {
       private:
@@ -117,6 +122,8 @@ namespace rei::net::http {
         // The peer closed the connection, or sent bytes that nothing has read. A client checks this
         // before its next request, whose response those bytes would otherwise pass for.
         [[nodiscard]] auto stale() const noexcept -> bool { return m_begin < m_end || m_stream.readable(); }
+
+        auto release() && -> http::released<Stream>;
     };
 
     template <net::stream Stream>
@@ -416,5 +423,19 @@ namespace rei::net::http {
 
         m_writing = false;
         return _flush();
+    }
+
+    template <net::stream Stream> auto connection<Stream>::release() && -> http::released<Stream> {
+        const auto unread = std::span{m_input}.subspan(m_begin, m_end - m_begin);
+        http::released<Stream> out{
+            .stream = std::move(m_stream),
+            .buffered = {unread.begin(), unread.end()},
+        };
+
+        m_input.clear();
+        m_begin = 0;
+        m_end = 0;
+
+        return out;
     }
 } // namespace rei::net::http

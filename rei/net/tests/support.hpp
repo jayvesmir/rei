@@ -1,12 +1,17 @@
 #pragma once
 
+#include <array>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -27,6 +32,11 @@ namespace rei::net::tests {
         net::socket listener;
         net::socket client;
         net::socket accepted;
+    };
+
+    struct websocket_frame {
+        std::uint8_t first{};
+        std::string payload;
     };
 
     // Passes when `result` failed with `expected`, which is either a std::errc condition or a
@@ -108,6 +118,117 @@ namespace rei::net::tests {
             .listener = std::move(*server),
             .client = std::move(*client),
             .accepted = std::move(*accepted),
+        };
+    }
+
+    inline auto connect_to(std::uint16_t port) -> std::expected<net::socket, rei::error> {
+        auto socket = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
+        if (!socket) {
+            return socket;
+        }
+
+        return socket->set_timeout(std::chrono::seconds{5})
+            .and_then([&] -> std::expected<void, rei::error> {
+                return socket->connect({.address = "127.0.0.1", .port = port});
+            })
+            .transform([&] -> net::socket { return std::move(*socket); });
+    }
+
+    inline auto listen_locally() -> std::expected<net::socket, rei::error> {
+        auto listener = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
+        if (!listener) {
+            return listener;
+        }
+
+        return listener->set_timeout(std::chrono::seconds{5})
+            .and_then([&] -> std::expected<void, rei::error> {
+                return listener->bind(tests::loopback(net::communication_domain::ipv4));
+            })
+            .and_then([&] -> std::expected<void, rei::error> { return listener->listen(); })
+            .transform([&] -> net::socket { return std::move(*listener); });
+    }
+
+    inline auto encode_frame(std::uint8_t first, std::span<const std::byte> payload,
+                             std::optional<std::array<std::uint8_t, 4>> mask = std::nullopt)
+        -> std::vector<std::byte> {
+        std::vector<std::byte> out{static_cast<std::byte>(first)};
+        const auto mask_bit = mask ? 0x80u : 0x00u;
+
+        if (payload.size() < 126) {
+            out.push_back(static_cast<std::byte>(mask_bit | payload.size()));
+        } else if (payload.size() <= 0xFFFF) {
+            out.push_back(static_cast<std::byte>(mask_bit | 126u));
+            out.push_back(static_cast<std::byte>(payload.size() >> 8u));
+            out.push_back(static_cast<std::byte>(payload.size() & 0xFFu));
+        } else {
+            out.push_back(static_cast<std::byte>(mask_bit | 127u));
+            for (auto shift = 56; shift >= 0; shift -= 8) {
+                out.push_back(
+                    static_cast<std::byte>((static_cast<std::uint64_t>(payload.size()) >> shift) & 0xFFu));
+            }
+        }
+
+        if (mask) {
+            for (const auto key : *mask) {
+                out.push_back(static_cast<std::byte>(key));
+            }
+        }
+        for (auto i = 0uz; i < payload.size(); i++) {
+            out.push_back(mask ? payload[i] ^ static_cast<std::byte>((*mask)[i % 4]) : payload[i]);
+        }
+
+        return out;
+    }
+
+    template <net::stream Stream>
+    auto read_frame(Stream& stream) -> std::expected<tests::websocket_frame, rei::error> {
+        auto head = tests::receive_exactly(stream, 2);
+        if (!head) {
+            return std::unexpected(head.error());
+        }
+
+        const auto second = static_cast<std::uint8_t>((*head)[1]);
+        auto size = std::uint64_t{second & 0x7Fu};
+        auto extended = 0uz;
+        if (size == 126) {
+            extended = 2;
+        } else if (size == 127) {
+            extended = 8;
+        }
+
+        if (extended > 0) {
+            auto length = tests::receive_exactly(stream, extended);
+            if (!length) {
+                return std::unexpected(length.error());
+            }
+
+            size = 0;
+            for (const auto unit : *length) {
+                size = (size << 8u) | static_cast<std::uint8_t>(unit);
+            }
+        }
+
+        std::string key;
+        if ((second & 0x80u) != 0) {
+            auto read = tests::receive_exactly(stream, 4);
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+
+            key = std::move(*read);
+        }
+
+        auto payload = tests::receive_exactly(stream, static_cast<std::size_t>(size));
+        if (!payload) {
+            return std::unexpected(payload.error());
+        }
+        for (auto i = 0uz; i < payload->size() && !key.empty(); i++) {
+            (*payload)[i] = static_cast<char>((*payload)[i] ^ key[i % 4]);
+        }
+
+        return tests::websocket_frame{
+            .first = static_cast<std::uint8_t>((*head)[0]),
+            .payload = std::move(*payload),
         };
     }
 } // namespace rei::net::tests

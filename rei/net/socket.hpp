@@ -64,6 +64,21 @@ namespace rei::net {
         // Whether a receive would return at once: with data, with the end of the stream or with an error.
         [[nodiscard]] auto readable() const noexcept -> bool { return m_backend.readable(); }
 
+        [[nodiscard]] auto wait_end() const
+            -> std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error> {
+            return m_backend.wait_end();
+        }
+
+        auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+            -> std::expected<void, rei::error> {
+            return m_backend.wait_readable(until);
+        }
+
+        auto wait_writable(std::optional<std::chrono::steady_clock::time_point> until) const
+            -> std::expected<void, rei::error> {
+            return m_backend.wait_writable(until);
+        }
+
         auto close() -> std::expected<void, rei::error> { return m_backend.close(); }
 
         auto connect(const net::ip_endpoint& remote) -> std::expected<void, rei::error> {

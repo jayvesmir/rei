@@ -120,12 +120,27 @@ cc_library(
 )
 
 cc_library(
+    name = "any_stream",
+    include_prefix = "net",
+
+    hdrs = ["any_stream.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        ":common",
+        ":socket",
+        ":tls",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
     name = "http",
     include_prefix = "net",
 
     srcs = [
-        "http/detail.hpp",
-
         "http/body.cpp",
         "http/framing.cpp",
         "http/header.cpp",
@@ -136,6 +151,7 @@ cc_library(
 
     hdrs = [
         "http.hpp",
+        "http/detail.hpp",
         "http/error_code.hpp",
         "http/h1.hpp",
     ],
@@ -154,13 +170,11 @@ cc_library(
     include_prefix = "net",
 
     srcs = ["http/connection.cpp"],
-    hdrs = [
-        "http/any_stream.hpp",
-        "http/connection.hpp",
-    ],
+    hdrs = ["http/connection.hpp"],
 
     deps = [
         "//rei/core:error",
+        ":any_stream",
         ":common",
         ":http",
         ":socket",
@@ -185,6 +199,7 @@ cc_library(
     deps = [
         "//rei/core:ascii",
         "//rei/core:error",
+        ":any_stream",
         ":common",
         ":http",
         ":http_connection",
@@ -194,6 +209,26 @@ cc_library(
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]
+)
+
+cc_library(
+    name = "http_dial",
+    include_prefix = "net",
+
+    srcs = ["http/dial.cpp"],
+    hdrs = ["http/dial.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/core:url",
+        ":any_stream",
+        ":common",
+        ":socket",
+        ":tls",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
 )
 
 cc_library(
@@ -207,11 +242,106 @@ cc_library(
         "//rei/core:ascii",
         "//rei/core:error",
         "//rei/core:url",
+        ":any_stream",
         ":common",
         ":http",
         ":http_connection",
-        ":socket",
+        ":http_dial",
         ":tls",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
+    name = "websocket",
+    include_prefix = "net",
+
+    srcs = [
+        "websocket/handshake.cpp",
+        "websocket/protocol.cpp",
+    ],
+
+    hdrs = [
+        "websocket.hpp",
+        "websocket/error_code.hpp",
+        "websocket/protocol.hpp",
+    ],
+
+    deps = [
+        "//rei/core:ascii",
+        "//rei/core:error",
+        "//rei/core:utf8",
+        "//rei/crypto:compression_deflate",
+        "//rei/crypto:hash",
+        ":http",
+        "@aws-lc//:crypto",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
+    name = "websocket_connection",
+    include_prefix = "net",
+
+    srcs = ["websocket/connection.cpp"],
+    hdrs = ["websocket/connection.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        ":any_stream",
+        ":common",
+        ":websocket",
+        "@aws-lc//:crypto",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
+    name = "websocket_client",
+    include_prefix = "net",
+
+    srcs = ["websocket/client.cpp"],
+    hdrs = ["websocket/client.hpp"],
+
+    deps = [
+        "//rei/core:ascii",
+        "//rei/core:error",
+        "//rei/core:url",
+        ":any_stream",
+        ":http",
+        ":http_connection",
+        ":http_dial",
+        ":tls",
+        ":websocket",
+        ":websocket_connection",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
+    name = "websocket_server",
+    include_prefix = "net",
+
+    srcs = ["websocket/server.cpp"],
+    hdrs = ["websocket/server.hpp"],
+
+    deps = [
+        "//rei/core:ascii",
+        "//rei/core:error",
+        ":common",
+        ":http",
+        ":http_server",
+        ":tls",
+        ":websocket",
+        ":websocket_connection",
     ],
 
     cxxopts = CXXOPTS,
@@ -226,12 +356,17 @@ cc_library(
     hdrs = [],
 
     deps = [
+        ":any_stream",
         ":http",
         ":http_client",
         ":http_connection",
         ":http_server",
         ":socket",
         ":tls",
+        ":websocket",
+        ":websocket_client",
+        ":websocket_connection",
+        ":websocket_server",
     ],
 
     cxxopts = CXXOPTS,

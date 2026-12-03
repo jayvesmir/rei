@@ -370,17 +370,26 @@ namespace rei::net::backend {
             return std::nullopt;
         }
 
+        const auto end = wait_end();
+        if (!end) {
+            return std::unexpected(end.error());
+        }
+
+        return end->value_or(std::chrono::steady_clock::time_point::max());
+    }
+
+    auto socket_backend::wait_end() const
+        -> std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error> {
         const auto now = std::chrono::steady_clock::now();
         if (m_deadline && *m_deadline <= now) {
             return std::unexpected(
                 rei::error{net::make_error_code(net::error_code::timed_out), "socket deadline passed"});
         }
-
-        const auto latest = m_deadline.value_or(std::chrono::steady_clock::time_point::max());
         if (!m_timeout) {
-            return latest;
+            return m_deadline;
         }
 
+        const auto latest = m_deadline.value_or(std::chrono::steady_clock::time_point::max());
         const auto ends_first = *m_timeout < std::chrono::floor<std::chrono::milliseconds>(latest - now);
 
         return ends_first ? now + *m_timeout : latest;
@@ -425,6 +434,50 @@ namespace rei::net::backend {
         const timeval no_wait{};
 
         return !is_open() || ::select(0, &sockets, nullptr, nullptr, &no_wait) != 0;
+    }
+
+    auto socket_backend::wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+        -> std::expected<void, rei::error> {
+        if (!is_open()) {
+            return std::unexpected(rei::error{std::make_error_code(std::errc::bad_file_descriptor),
+                                              "cannot wait on a closed socket"});
+        }
+
+        const auto end = until.value_or(std::chrono::steady_clock::time_point::max());
+        while (true) {
+            char probe{};
+            if (::recv(m_socket, &probe, 1, MSG_PEEK) != SOCKET_ERROR ||
+                ::WSAGetLastError() != WSAEWOULDBLOCK) {
+                return {};
+            }
+
+            auto ready = detail::wait_ready(m_socket, detail::readiness::readable, end);
+            if (!ready) {
+                return std::unexpected(ready.error());
+            }
+            if (*ready) {
+                return {};
+            }
+        }
+    }
+
+    auto socket_backend::wait_writable(std::optional<std::chrono::steady_clock::time_point> until) const
+        -> std::expected<void, rei::error> {
+        if (!is_open()) {
+            return std::unexpected(rei::error{std::make_error_code(std::errc::bad_file_descriptor),
+                                              "cannot wait on a closed socket"});
+        }
+
+        const auto end = until.value_or(std::chrono::steady_clock::time_point::max());
+        while (true) {
+            auto ready = detail::wait_ready(m_socket, detail::readiness::writable, end);
+            if (!ready) {
+                return std::unexpected(ready.error());
+            }
+            if (*ready) {
+                return {};
+            }
+        }
     }
 
     auto socket_backend::close() -> std::expected<void, rei::error> {

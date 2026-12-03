@@ -83,21 +83,22 @@ namespace rei::net::backend::detail {
             return errno == EINTR || (waiting && (errno == EAGAIN || errno == EWOULDBLOCK));
         }
 
-        auto wait_ready(backend::native_handle descriptor, short events,
-                        std::optional<std::chrono::steady_clock::time_point> deadline)
+        auto wait_until(backend::native_handle descriptor, short events,
+                        std::optional<std::chrono::steady_clock::time_point> until)
             -> std::expected<void, rei::error> {
-            if (!deadline) {
-                return {};
-            }
-
             pollfd target{.fd = descriptor, .events = events, .revents = 0};
             while (true) {
-                const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
-                    *deadline - std::chrono::steady_clock::now());
-                const auto wait =
-                    std::clamp(remaining, std::chrono::milliseconds::zero(), detail::longest_poll);
+                auto remaining = std::chrono::milliseconds::max();
+                auto wait = -1;
+                if (until) {
+                    remaining = std::chrono::ceil<std::chrono::milliseconds>(
+                        *until - std::chrono::steady_clock::now());
+                    wait = static_cast<int>(
+                        std::clamp(remaining, std::chrono::milliseconds::zero(), detail::longest_poll)
+                            .count());
+                }
 
-                const auto result = ::poll(&target, 1, static_cast<int>(wait.count()));
+                const auto result = ::poll(&target, 1, wait);
                 if (result > 0) {
                     return {};
                 }
@@ -109,6 +110,16 @@ namespace rei::net::backend::detail {
                     return std::unexpected(rei::error{detail::errno_code(), "failed to wait for socket"});
                 }
             }
+        }
+
+        auto wait_ready(backend::native_handle descriptor, short events,
+                        std::optional<std::chrono::steady_clock::time_point> deadline)
+            -> std::expected<void, rei::error> {
+            if (!deadline) {
+                return {};
+            }
+
+            return detail::wait_until(descriptor, events, deadline);
         }
 
         // getaddrinfo and getnameinfo report EAI_SYSTEM failures through errno.
@@ -372,6 +383,11 @@ namespace rei::net::backend {
             return std::nullopt;
         }
 
+        return wait_end();
+    }
+
+    auto socket_backend::wait_end() const
+        -> std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error> {
         const auto now = std::chrono::steady_clock::now();
         if (m_deadline && *m_deadline <= now) {
             return std::unexpected(
@@ -426,6 +442,26 @@ namespace rei::net::backend {
 
         // A closed socket and a failed poll count too: a receive wouldn't wait there either.
         return !is_open() || result != 0;
+    }
+
+    auto socket_backend::wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+        -> std::expected<void, rei::error> {
+        if (!is_open()) {
+            return std::unexpected(rei::error{std::make_error_code(std::errc::bad_file_descriptor),
+                                              "cannot wait on a closed socket"});
+        }
+
+        return detail::wait_until(m_socket, POLLIN, until);
+    }
+
+    auto socket_backend::wait_writable(std::optional<std::chrono::steady_clock::time_point> until) const
+        -> std::expected<void, rei::error> {
+        if (!is_open()) {
+            return std::unexpected(rei::error{std::make_error_code(std::errc::bad_file_descriptor),
+                                              "cannot wait on a closed socket"});
+        }
+
+        return detail::wait_until(m_socket, POLLOUT, until);
     }
 
     auto socket_backend::close() -> std::expected<void, rei::error> {
@@ -662,7 +698,11 @@ namespace rei::net::backend {
                 rei::error{std::make_error_code(std::errc::invalid_argument), "invalid shutdown mode"});
         }
 
-        if (::shutdown(m_socket, how) == -1) {
+        auto result = ::shutdown(m_socket, how);
+        if (result == -1 && how == SHUT_RDWR && errno == ENOTCONN) {
+            result = ::shutdown(m_socket, SHUT_WR);
+        }
+        if (result == -1) {
             return std::unexpected(rei::error{detail::errno_code(), "failed to shut down socket"});
         }
 

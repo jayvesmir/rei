@@ -142,6 +142,32 @@ namespace rei::net::tests {
         EXPECT_FALSE(connection.reusable());
     }
 
+    TEST(http_connection, release_hands_over_the_stream_with_the_bytes_read_past_the_head) {
+        constexpr std::string_view head_and_frames = "GET /chat HTTP/1.1\r\n"
+                                                     "Host: a\r\n"
+                                                     "Upgrade: websocket\r\n"
+                                                     "\r\n"
+                                                     "\x81\x05hello";
+
+        auto pair = tests::make_tcp_pair();
+        ASSERT_TRUE(pair) << pair.error();
+        ASSERT_EQ(pair->client.send(tests::as_bytes(head_and_frames)), head_and_frames.size());
+
+        http::connection connection{std::move(pair->accepted)};
+        http::request_head head;
+        auto received = connection.read_head(head);
+        ASSERT_TRUE(received) << received.error();
+        EXPECT_EQ(head.target, "/chat");
+
+        auto released = std::move(connection).release();
+        EXPECT_EQ(tests::as_text(released.buffered), "\x81\x05hello");
+
+        ASSERT_TRUE(pair->client.send(tests::as_bytes("more")));
+        auto more = tests::receive_exactly(released.stream, 4);
+        ASSERT_TRUE(more) << more.error();
+        EXPECT_EQ(*more, "more");
+    }
+
     TEST(http_connection, ends_bodies_at_deadlines_and_at_the_peer_closing) {
         auto idle = tests::make_tcp_pair();
         ASSERT_TRUE(idle) << idle.error();

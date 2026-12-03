@@ -308,7 +308,7 @@ namespace rei::net::http {
         auto operator==(const headers&) const -> bool = default;
     };
 
-    // Returns 0 at the end of the body. `out` is never empty.
+    // Fills `out`, which is never empty. A return smaller than out.size() ends the body.
     using body_reader = std::function<auto(std::span<std::byte> out)->std::expected<std::size_t, rei::error>>;
 
     // Either bytes in memory or a reader that produces them.
