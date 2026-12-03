@@ -23,10 +23,48 @@ cc_library(
 )
 
 cc_library(
+    name = "compression_deflate",
+    include_prefix = "crypto",
+
+    srcs = [
+        "compression/deflate.cpp",
+        "compression/stream.hpp",
+    ],
+
+    hdrs = [
+        "compression.hpp",
+        "error_code.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "@zlib//:zlib",
+    ],
+
+    local_defines = ["ZLIB_CONST"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "compression",
+    include_prefix = "crypto",
+
+    deps = [
+        ":compression_deflate",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "crypto",
     include_prefix = "crypto",
 
     deps = [
+        ":compression",
         ":hash",
     ],
 
