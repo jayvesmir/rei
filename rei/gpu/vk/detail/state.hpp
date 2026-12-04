@@ -299,6 +299,7 @@ namespace rei::gpu::vk {
         std::atomic<std::uint64_t> submitted{};
         std::mutex mutex;
         std::vector<std::weak_ptr<vk::image::state>> new_images;
+        std::vector<std::weak_ptr<vk::image::state>> arrivals;
 
         state(vk::device::state& device, std::uint32_t index, std::uint32_t family, VkQueueFlags flags,
               std::string_view name) noexcept;
@@ -375,7 +376,7 @@ namespace rei::gpu::vk {
         ~state();
     };
 
-    struct image::state {
+    struct image::state : std::enable_shared_from_this<image::state> {
         std::shared_ptr<vk::device::state> device;
         VkImage handle{};
         VmaAllocation allocation{};
@@ -392,9 +393,12 @@ namespace rei::gpu::vk {
         std::weak_ptr<vk::swapchain::generation> swapchain;
         std::uint32_t swapchain_index{};
         bool moved_home{};
+        std::uint32_t holder{};
+        std::optional<vk::ticket> released;
 
         ~state();
 
+        [[nodiscard]] auto resting(std::uint32_t queue) const -> std::optional<vk::access>;
         [[nodiscard]] auto range() const noexcept -> VkImageSubresourceRange;
         [[nodiscard]] auto extent_of(std::uint32_t mip) const noexcept -> vk::extent;
         [[nodiscard]] auto label(const VkImageSubresourceRange& range) const -> std::string;
@@ -592,6 +596,8 @@ namespace rei::gpu::vk {
         std::vector<detail::retired> staging;
         std::vector<detail::barrier> pending;
         std::vector<state::frame_use> frames;
+        std::vector<std::weak_ptr<const image::state>> touched;
+        std::vector<std::weak_ptr<image::state>> takes;
         std::optional<state::compute_scope> compute;
         std::optional<state::render_scope> render;
         std::optional<rei::error> failure;
@@ -646,7 +652,7 @@ namespace rei::gpu::vk {
         auto end() const -> void;
 
         auto add(std::string_view workflow, detail::barrier barrier) -> void;
-        auto flush(std::string_view workflow) -> void;
+        auto flush(std::string_view workflow) -> bool;
         auto touch(const image::state& image) -> void;
 
         auto enter(std::string_view workflow, const image::state& image, const VkImageSubresourceRange& range,

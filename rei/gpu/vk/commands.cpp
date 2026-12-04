@@ -190,9 +190,13 @@ namespace rei::gpu::vk {
         pending.push_back(std::move(barrier));
     }
 
-    auto commands::state::flush(std::string_view workflow) -> void {
+    auto commands::state::flush(std::string_view workflow) -> bool {
+        if (failure) {
+            pending.clear();
+            return false;
+        }
         if (pending.empty()) {
-            return;
+            return true;
         }
 
         auto memory = std::vector<VkMemoryBarrier2>{};
@@ -258,9 +262,13 @@ namespace rei::gpu::vk {
                       std::ranges::to<std::string>());
         }
         pending.clear();
+
+        return true;
     }
 
     auto commands::state::touch(const image::state& image) -> void {
+        touched.push_back(image.weak_from_this());
+
         const auto generation = image.swapchain.lock();
         if (!generation) {
             return;
@@ -439,7 +447,10 @@ namespace rei::gpu::vk {
         }
 
         self.enter(workflow, target);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto region = VkBufferCopy{.srcOffset = 0, .dstOffset = offset, .size = data.size()};
         self.device->table.vkCmdCopyBuffer(self.pool.buffer, *staged, target.handle, 1, &region);
@@ -518,7 +529,10 @@ namespace rei::gpu::vk {
         }
 
         self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferImageCopy{
             .imageSubresource =
@@ -582,7 +596,10 @@ namespace rei::gpu::vk {
                                           detail::label(target.name, "buffer"));
         self.begin(workflow);
         self.enter(workflow, target);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferCopy{
             .srcOffset = region.source_offset,
@@ -662,7 +679,10 @@ namespace rei::gpu::vk {
                                           detail::label(target.name, "image"));
         self.begin(workflow);
         self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferImageCopy{
             .bufferOffset = region.buffer_offset,
@@ -750,7 +770,10 @@ namespace rei::gpu::vk {
         self.begin(workflow);
         self.enter(workflow, origin, range, vk::access::transfer_src, false);
         self.enter(workflow, target);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferImageCopy{
             .bufferOffset = region.buffer_offset,
@@ -824,7 +847,10 @@ namespace rei::gpu::vk {
         self.begin(workflow);
         self.enter(workflow, origin, origin.range(), vk::access::transfer_src, false);
         self.enter(workflow, target, target.range(), vk::access::transfer_dst, true);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto planes = static_cast<std::uint32_t>(std::max(origin_format.planes.size(), 1uz));
         auto regions = std::vector<VkImageCopy>{};
@@ -927,6 +953,36 @@ namespace rei::gpu::vk {
                                     .to = detail::use_of(transition.to),
                                 });
         }
+    }
+
+    auto commands::take(const vk::image& image) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("take") || !self.usable(image.m_state, "take of an image", "image")) {
+            return;
+        }
+
+        const auto& target = *image.m_state;
+        const auto& runner = *self.device->queues[self.queue];
+        const auto call = std::format("take of {}", detail::quoted(target.name, "image"));
+
+        if (target.home == vk::access::manual) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: its home is manual, so handing it over is yours", call));
+            return;
+        }
+        if (target.home == vk::access::present) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: swapchain images stay on the graphics queue", call));
+            return;
+        }
+        if (!target.resting(self.queue)) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: its usage gives it no place on the {}", call, runner.name));
+            return;
+        }
+
+        self.takes.push_back(image.m_state);
     }
 
     auto commands::handle() -> VkCommandBuffer {

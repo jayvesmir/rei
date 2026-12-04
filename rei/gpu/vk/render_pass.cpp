@@ -229,7 +229,10 @@ namespace rei::gpu::vk {
                      {.target = "memory", .from = detail::earlier_work, .to = detail::render_work});
             scope.waited = true;
         }
-        self.flush(scope.workflow);
+        if (!self.flush(scope.workflow)) {
+            self.end();
+            return vk::render_pass{*this};
+        }
 
         const auto rectangle = VkRect2D{
             .offset = {.x = area.x, .y = area.y},

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <expected>
@@ -6,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,6 +23,22 @@
 
 namespace rei::gpu::vk {
     namespace {
+        constexpr auto usage_names = std::to_array<std::pair<vk::image_usage, std::string_view>>({
+            {vk::image_usage::transfer_src, "transfer_src"},
+            {vk::image_usage::transfer_dst, "transfer_dst"},
+            {vk::image_usage::sampled, "sampled"},
+            {vk::image_usage::storage, "storage"},
+            {vk::image_usage::color_attachment, "color_attachment"},
+            {vk::image_usage::depth_stencil_attachment, "depth_stencil_attachment"},
+            {vk::image_usage::video_decode_dst, "video_decode_dst"},
+            {vk::image_usage::video_decode_dpb, "video_decode_dpb"},
+        });
+
+        constexpr auto flag_names = std::to_array<std::pair<VkImageCreateFlags, std::string_view>>({
+            {VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, "cube_compatible"},
+            {VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, "mutable_format"},
+        });
+
         auto check(const vk::device& device, const vk::image_options& options)
             -> std::expected<vk::access, rei::error> {
             const auto what = detail::quoted(options.name, "image");
@@ -198,6 +216,23 @@ namespace rei::gpu::vk {
         }
     } // namespace
 
+    auto image::state::resting(std::uint32_t queue) const -> std::optional<vk::access> {
+        if (queue == device->home_queue(home)) {
+            return home;
+        }
+
+        const auto decodes =
+            (detail::stages_of(device->queues[queue]->flags) & VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR) != 0;
+        if (decodes && vk::has(usage, vk::image_usage::video_decode_dpb)) {
+            return vk::access::video_decode_dpb;
+        }
+        if (decodes && vk::has(usage, vk::image_usage::video_decode_dst)) {
+            return vk::access::video_decode_dst;
+        }
+
+        return std::nullopt;
+    }
+
     auto image::state::range() const noexcept -> VkImageSubresourceRange {
         return {
             .aspectMask = detail::info_of(format).aspects,
@@ -247,9 +282,10 @@ namespace rei::gpu::vk {
             .label = detail::label(name, "image"),
             .image = handle,
             .range = range(),
-            .pending_home = home == vk::access::manual || moved_home ? std::nullopt : std::optional{home},
+            .pending_home = home == vk::access::manual || moved_home ? std::nullopt : resting(holder),
             .allocation = allocation,
             .memory = memory,
+            .ticket = released.value_or(vk::ticket{}),
         });
     }
 
@@ -457,8 +493,9 @@ namespace rei::gpu::vk {
             return std::unexpected(view.error());
         }
 
+        state->holder = context.home_queue(home);
         if (home != vk::access::manual) {
-            auto& waiting = context.queues[context.home_queue(home)]->new_images;
+            auto& waiting = context.queues[state->holder]->new_images;
 
             const auto lock = std::scoped_lock{context.mutex};
             if (waiting.size() == waiting.capacity()) {
@@ -538,6 +575,34 @@ namespace rei::gpu::vk {
         const auto supported = context.instance.raw().vkGetPhysicalDeviceImageFormatProperties2(
             context.physical.handle, &format_info, &properties);
         const auto& limits = properties.imageFormatProperties;
+        const auto refused = supported == VK_ERROR_FORMAT_NOT_SUPPORTED ||
+                             supported == VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR ||
+                             supported == VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR ||
+                             supported == VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR ||
+                             supported == VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR ||
+                             supported == VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
+        if (refused && video) {
+            const auto usages = usage_names | std::views::filter([&](const auto& entry) -> bool {
+                                    return vk::has(options.usage, entry.first);
+                                }) |
+                                std::views::values | std::views::join_with(std::string_view{" | "}) |
+                                std::ranges::to<std::string>();
+            const auto named_flags =
+                flag_names |
+                std::views::filter([&](const auto& entry) -> bool { return (flags & entry.first) != 0; }) |
+                std::views::values | std::views::join_with(std::string_view{" | "}) |
+                std::ranges::to<std::string>();
+
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format(
+                    "{}: '{}' doesn't support {} images with usage {} and create flags {} for its video "
+                    "profiles: {}",
+                    what, context.physical.name, detail::info_of(options.format).name, usages,
+                    named_flags.empty() ? "none" : named_flags,
+                    detail::vulkan_error(supported, "vkGetPhysicalDeviceImageFormatProperties2").detail()),
+            });
+        }
         if (supported == VK_ERROR_FORMAT_NOT_SUPPORTED ||
             supported == VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR) {
             return std::unexpected(rei::error{

@@ -227,6 +227,7 @@ namespace rei::gpu::vk {
 
         auto barrier(std::initializer_list<vk::transition> transitions) -> void;
         auto barrier(std::span<const vk::transition> transitions) -> void;
+        auto take(const vk::image& image) -> void;
 
         [[nodiscard]] auto handle() -> VkCommandBuffer;
     };

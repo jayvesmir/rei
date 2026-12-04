@@ -106,7 +106,10 @@ namespace rei::gpu::vk {
         self.begin(workflow);
         self.enter(workflow, *origin, origin_range, vk::access::transfer_src, false);
         self.enter(workflow, *target, target_range, vk::access::transfer_dst, true);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto region = VkImageBlit{
             .srcSubresource =
@@ -208,7 +211,10 @@ namespace rei::gpu::vk {
         self.enter(workflow, target, levels(1, target.mip_levels - 1), vk::access::transfer_dst, true);
 
         for (auto mip = 1U; mip < target.mip_levels; mip++) {
-            self.flush(workflow);
+            if (!self.flush(workflow)) {
+                self.end();
+                return;
+            }
 
             const auto larger = target.extent_of(mip - 1);
             const auto smaller = target.extent_of(mip);
