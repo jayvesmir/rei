@@ -103,11 +103,18 @@ def _format_layouts(xml, formats):
         if "S" in components:
             aspects.append("VK_IMAGE_ASPECT_STENCIL_BIT")
 
+        planes = []
+        for plane in _tags(body, "<plane "):
+            compatible = _attr(plane, "compatible")
+            if compatible not in enumerators:
+                fail("vk_vocabulary: plane %s of %s is %s, which has no enumerator" % (_attr(plane, "index"), name, compatible))
+            planes.append((enumerators[compatible], _attr(plane, "widthDivisor"), _attr(plane, "heightDivisor")))
+
         layouts[enumerators[name]] = struct(
             block_size = _attr(tag, "blockSize"),
             block_extent = (_attr(tag, "blockExtent") or "1,1,1").replace(",", ", "),
             aspects = " | ".join(aspects) if aspects else "VK_IMAGE_ASPECT_COLOR_BIT",
-            planar = "<plane " in body,
+            planes = planes,
             numeric = "uint" if numeric == "UINT" else "sint" if numeric == "SINT" else "floating",
         )
 
@@ -380,12 +387,26 @@ def _format_header(formats):
 
 def _format_table(formats, layouts):
     lines = [
+        "#include <array>",
+        "",
         "#include <vulkan/vulkan_core.h>",
         "",
         "#include \"rei/gpu/vk/detail/formats.hpp\"",
         "#include \"rei/gpu/vk/format.hpp\"",
         "",
         "namespace rei::gpu::vk::detail {",
+        "    namespace {",
+    ]
+    for enumerator, _ in formats:
+        layout = layouts.get(enumerator)
+        if layout == None or not layout.planes:
+            continue
+        lines.append("        constexpr std::array<detail::format_plane, %d> planes_%s{{" % (len(layout.planes), enumerator))
+        lines += ["            {vk::format::%s, %s, %s}," % plane for plane in layout.planes]
+        lines += ["        }};", ""]
+    lines += [
+        "    } // namespace",
+        "",
         "    auto info_of(vk::format format) noexcept -> detail::format_info {",
         "        switch (format) {",
     ]
@@ -393,20 +414,20 @@ def _format_table(formats, layouts):
         layout = layouts.get(enumerator)
         lines.append("        case vk::format::%s:" % enumerator)
         if layout == None:
-            lines.append("            return {\"%s\", 0, {1, 1, 1}, 0, false, detail::numeric::floating};" % enumerator)
+            lines.append("            return {\"%s\", 0, {1, 1, 1}, 0, {}, detail::numeric::floating};" % enumerator)
         else:
             lines.append("            return {\"%s\", %s, {%s}, %s, %s, detail::numeric::%s};" % (
                 enumerator,
                 layout.block_size,
                 layout.block_extent,
                 layout.aspects,
-                "true" if layout.planar else "false",
+                "planes_" + enumerator if layout.planes else "{}",
                 layout.numeric,
             ))
     lines += [
         "        }",
         "",
-        "        return {\"unknown\", 0, {1, 1, 1}, 0, false, detail::numeric::floating};",
+        "        return {\"unknown\", 0, {1, 1, 1}, 0, {}, detail::numeric::floating};",
         "    }",
         "} // namespace rei::gpu::vk::detail",
         "",

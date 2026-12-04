@@ -52,6 +52,7 @@ namespace rei::gpu::vk {
     struct image_region {
         std::uint32_t mip{};
         std::uint32_t layer{};
+        std::uint32_t plane{};
         std::uint64_t buffer_offset{};
     };
 

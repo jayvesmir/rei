@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -200,7 +201,7 @@ namespace rei::gpu::vk {
 
             context.name(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<std::uint64_t>(image->handle), image->name);
 
-            auto view = image::_view(image, image->range(), image->name, true);
+            auto view = image::_view(image, image->range(), std::nullopt, image->name, true);
             if (!view) {
                 return std::unexpected(view.error());
             }

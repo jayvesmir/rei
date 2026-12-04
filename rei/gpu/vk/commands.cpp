@@ -33,6 +33,33 @@ namespace rei::gpu::vk {
             return columns * rows * slices * format.block_size;
         }
 
+        struct texels {
+            detail::format_info format;
+            vk::extent extent;
+            VkImageAspectFlags aspect{};
+            std::string part;
+        };
+
+        auto texels_of(vk::format image, vk::extent extent, std::uint32_t plane) -> texels {
+            const auto format = detail::info_of(image);
+            if (format.planes.empty()) {
+                return {.format = format, .extent = extent, .aspect = format.aspects, .part = {}};
+            }
+
+            const auto& part = format.planes[plane];
+            return {
+                .format = detail::info_of(part.format),
+                .extent =
+                    {
+                        .width = extent.width / part.width_divisor,
+                        .height = extent.height / part.height_divisor,
+                        .depth = extent.depth,
+                    },
+                .aspect = static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_PLANE_0_BIT << plane),
+                .part = std::format(" plane {}", plane),
+            };
+        }
+
         auto buffer_use(vk::access access) noexcept -> std::optional<detail::use> {
             auto use = detail::use_of(access);
             use.layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -423,12 +450,10 @@ namespace rei::gpu::vk {
                                   call, region.buffer_offset));
             return;
         }
-        if (format.planar || !std::has_single_bit(format.aspects) || target.samples != 1) {
+        if (!std::has_single_bit(format.aspects) || target.samples != 1) {
             self.fail(
                 vk::error_code::invalid_argument,
-                std::format("{}: copies into multisampled, multi-planar and depth-stencil images aren't "
-                            "supported",
-                            call));
+                std::format("{}: copies into multisampled and depth-stencil images aren't supported", call));
             return;
         }
         if (region.mip >= target.mip_levels || region.layer >= target.array_layers) {
@@ -437,13 +462,19 @@ namespace rei::gpu::vk {
                                   region.layer, target.mip_levels, target.array_layers));
             return;
         }
+        if (const auto planes = std::max(format.planes.size(), 1uz); region.plane >= planes) {
+            self.fail(vk::error_code::invalid_argument, std::format("{}: plane {} isn't in it, {} has {}",
+                                                                    call, region.plane, format.name, planes));
+            return;
+        }
 
-        const auto extent = target.extent_of(region.mip);
-        if (const auto expected = level_size(format, extent); pixels.size() != expected) {
+        const auto copied = texels_of(target.format, target.extent_of(region.mip), region.plane);
+        const auto& extent = copied.extent;
+        if (const auto expected = level_size(copied.format, extent); pixels.size() != expected) {
             self.fail(vk::error_code::invalid_argument,
-                      std::format("{}: {} bytes given, and mip {} of {} {}x{}x{} holds {}", call,
-                                  pixels.size(), region.mip, format.name, extent.width, extent.height,
-                                  extent.depth, expected));
+                      std::format("{}: {} bytes given, and mip {}{} of {} {}x{}x{} holds {}", call,
+                                  pixels.size(), region.mip, copied.part, copied.format.name, extent.width,
+                                  extent.height, extent.depth, expected));
             return;
         }
 
@@ -463,13 +494,13 @@ namespace rei::gpu::vk {
             return;
         }
 
-        self.enter(workflow, target, range, vk::access::transfer_dst, true);
+        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
         self.flush(workflow);
 
         const auto copy = VkBufferImageCopy{
             .imageSubresource =
                 {
-                    .aspectMask = format.aspects,
+                    .aspectMask = copied.aspect,
                     .mipLevel = region.mip,
                     .baseArrayLayer = region.layer,
                     .layerCount = 1,
@@ -478,7 +509,7 @@ namespace rei::gpu::vk {
         };
         self.device->table.vkCmdCopyBufferToImage(self.pool.buffer, *staged, target.handle,
                                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-        self.trace(workflow, "copy staging → {}", target.label(range));
+        self.trace(workflow, "copy staging → {}{}", target.label(range), copied.part);
 
         self.leave(workflow, target, range, vk::access::transfer_dst, true);
         self.end();
@@ -564,12 +595,10 @@ namespace rei::gpu::vk {
                                   call));
             return;
         }
-        if (format.planar || !std::has_single_bit(format.aspects) || target.samples != 1) {
+        if (!std::has_single_bit(format.aspects) || target.samples != 1) {
             self.fail(
                 vk::error_code::invalid_argument,
-                std::format("{}: copies into multisampled, multi-planar and depth-stencil images aren't "
-                            "supported",
-                            call));
+                std::format("{}: copies into multisampled and depth-stencil images aren't supported", call));
             return;
         }
         if (region.mip >= target.mip_levels || region.layer >= target.array_layers) {
@@ -578,16 +607,24 @@ namespace rei::gpu::vk {
                                   region.mip, region.layer, target.mip_levels, target.array_layers));
             return;
         }
+        if (const auto planes = std::max(format.planes.size(), 1uz); region.plane >= planes) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: plane {} isn't in the image, {} has {}", call, region.plane,
+                                  format.name, planes));
+            return;
+        }
 
-        const auto extent = target.extent_of(region.mip);
-        const auto size = level_size(format, extent);
-        const auto alignment = format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? format.block_size : 4U;
+        const auto copied = texels_of(target.format, target.extent_of(region.mip), region.plane);
+        const auto& extent = copied.extent;
+        const auto size = level_size(copied.format, extent);
+        const auto alignment =
+            copied.format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? copied.format.block_size : 4U;
         if (region.buffer_offset % alignment != 0 || !detail::fits(origin.size, region.buffer_offset, size)) {
-            self.fail(
-                vk::error_code::invalid_argument,
-                std::format("{}: mip {} needs {} bytes at an offset that is a multiple of {}, and the buffer "
-                            "has {} at offset {}",
-                            call, region.mip, size, alignment, origin.size, region.buffer_offset));
+            self.fail(vk::error_code::invalid_argument,
+                      std::format(
+                          "{}: mip {}{} needs {} bytes at an offset that is a multiple of {}, and the buffer "
+                          "has {} at offset {}",
+                          call, region.mip, copied.part, size, alignment, origin.size, region.buffer_offset));
             return;
         }
 
@@ -601,14 +638,14 @@ namespace rei::gpu::vk {
         const auto workflow = std::format("copy {} → {}", detail::label(origin.name, "buffer"),
                                           detail::label(target.name, "image"));
         self.begin(workflow);
-        self.enter(workflow, target, range, vk::access::transfer_dst, true);
+        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
         self.flush(workflow);
 
         const auto copy = VkBufferImageCopy{
             .bufferOffset = region.buffer_offset,
             .imageSubresource =
                 {
-                    .aspectMask = format.aspects,
+                    .aspectMask = copied.aspect,
                     .mipLevel = region.mip,
                     .baseArrayLayer = region.layer,
                     .layerCount = 1,
@@ -645,12 +682,10 @@ namespace rei::gpu::vk {
                                   call));
             return;
         }
-        if (format.planar || !std::has_single_bit(format.aspects) || origin.samples != 1) {
+        if (!std::has_single_bit(format.aspects) || origin.samples != 1) {
             self.fail(
                 vk::error_code::invalid_argument,
-                std::format("{}: copies from multisampled, multi-planar and depth-stencil images aren't "
-                            "supported",
-                            call));
+                std::format("{}: copies from multisampled and depth-stencil images aren't supported", call));
             return;
         }
         if (region.mip >= origin.mip_levels || region.layer >= origin.array_layers) {
@@ -659,16 +694,24 @@ namespace rei::gpu::vk {
                                   region.mip, region.layer, origin.mip_levels, origin.array_layers));
             return;
         }
+        if (const auto planes = std::max(format.planes.size(), 1uz); region.plane >= planes) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: plane {} isn't in the image, {} has {}", call, region.plane,
+                                  format.name, planes));
+            return;
+        }
 
-        const auto extent = origin.extent_of(region.mip);
-        const auto size = level_size(format, extent);
-        const auto alignment = format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? format.block_size : 4U;
+        const auto copied = texels_of(origin.format, origin.extent_of(region.mip), region.plane);
+        const auto& extent = copied.extent;
+        const auto size = level_size(copied.format, extent);
+        const auto alignment =
+            copied.format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? copied.format.block_size : 4U;
         if (region.buffer_offset % alignment != 0 || !detail::fits(target.size, region.buffer_offset, size)) {
-            self.fail(
-                vk::error_code::invalid_argument,
-                std::format("{}: mip {} needs {} bytes at an offset that is a multiple of {}, and the buffer "
-                            "has {} at offset {}",
-                            call, region.mip, size, alignment, target.size, region.buffer_offset));
+            self.fail(vk::error_code::invalid_argument,
+                      std::format(
+                          "{}: mip {}{} needs {} bytes at an offset that is a multiple of {}, and the buffer "
+                          "has {} at offset {}",
+                          call, region.mip, copied.part, size, alignment, target.size, region.buffer_offset));
             return;
         }
 
@@ -690,7 +733,7 @@ namespace rei::gpu::vk {
             .bufferOffset = region.buffer_offset,
             .imageSubresource =
                 {
-                    .aspectMask = format.aspects,
+                    .aspectMask = copied.aspect,
                     .mipLevel = region.mip,
                     .baseArrayLayer = region.layer,
                     .layerCount = 1,
@@ -733,10 +776,13 @@ namespace rei::gpu::vk {
                       std::format("{}: an image can't be copied onto itself", call));
             return;
         }
-        if (origin_format.block_size != target_format.block_size ||
-            origin_format.block.width != target_format.block.width ||
-            origin_format.block.height != target_format.block.height ||
-            origin_format.aspects != target_format.aspects || origin_format.planar || target_format.planar) {
+        const auto planar = !origin_format.planes.empty() || !target_format.planes.empty();
+        const auto compatible = planar ? origin.format == target.format
+                                       : origin_format.block_size == target_format.block_size &&
+                                             origin_format.block.width == target_format.block.width &&
+                                             origin_format.block.height == target_format.block.height &&
+                                             origin_format.aspects == target_format.aspects;
+        if (!compatible) {
             self.fail(vk::error_code::invalid_argument,
                       std::format("{}: {} and {} aren't size-compatible", call, origin_format.name,
                                   target_format.name));
@@ -757,20 +803,28 @@ namespace rei::gpu::vk {
         self.enter(workflow, target, target.range(), vk::access::transfer_dst, true);
         self.flush(workflow);
 
+        const auto planes = static_cast<std::uint32_t>(std::max(origin_format.planes.size(), 1uz));
         auto regions = std::vector<VkImageCopy>{};
         for (auto mip = 0U; mip < origin.mip_levels; mip++) {
-            const auto extent = origin.extent_of(mip);
-            const auto layers = VkImageSubresourceLayers{
-                .aspectMask = origin_format.aspects,
-                .mipLevel = mip,
-                .baseArrayLayer = 0,
-                .layerCount = origin.array_layers,
-            };
-            regions.push_back({
-                .srcSubresource = layers,
-                .dstSubresource = layers,
-                .extent = {.width = extent.width, .height = extent.height, .depth = extent.depth},
-            });
+            for (auto plane = 0U; plane < planes; plane++) {
+                const auto copied = texels_of(origin.format, origin.extent_of(mip), plane);
+                const auto layers = VkImageSubresourceLayers{
+                    .aspectMask = copied.aspect,
+                    .mipLevel = mip,
+                    .baseArrayLayer = 0,
+                    .layerCount = origin.array_layers,
+                };
+                regions.push_back({
+                    .srcSubresource = layers,
+                    .dstSubresource = layers,
+                    .extent =
+                        {
+                            .width = copied.extent.width,
+                            .height = copied.extent.height,
+                            .depth = copied.extent.depth,
+                        },
+                });
+            }
         }
         self.device->table.vkCmdCopyImage(
             self.pool.buffer, origin.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.handle,

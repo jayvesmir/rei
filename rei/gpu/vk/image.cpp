@@ -86,6 +86,21 @@ namespace rei::gpu::vk {
                 });
             }
 
+            const auto format = detail::info_of(options.format);
+            for (auto i = 0uz; i < format.planes.size(); i++) {
+                const auto& plane = format.planes[i];
+                if (extent.width % plane.width_divisor != 0 || extent.height % plane.height_divisor != 0) {
+                    return std::unexpected(rei::error{
+                        vk::error_code::invalid_argument,
+                        std::format(
+                            "{}: plane {} of {} needs a width that is a multiple of {} and a height that "
+                            "is a multiple of {}, and the extent is {}x{}",
+                            what, i, format.name, plane.width_divisor, plane.height_divisor, extent.width,
+                            extent.height),
+                    });
+                }
+            }
+
             auto home = options.home;
             if (!home) {
                 if (vk::has(usage, vk::image_usage::storage)) {
@@ -263,7 +278,19 @@ namespace rei::gpu::vk {
             .layerCount = layers,
         };
 
-        return image::_view(image.m_state, range, options.name, false);
+        const auto format = detail::info_of(source.format);
+        const auto planes = std::max(format.planes.size(), 1uz);
+        if (options.plane && *options.plane >= planes) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: there is no plane {} in {}, whose format {} has {}",
+                            detail::quoted(options.name, "image view"), *options.plane,
+                            detail::quoted(source.name, "image"), format.name, planes),
+            });
+        }
+
+        return image::_view(image.m_state, range, format.planes.empty() ? std::nullopt : options.plane,
+                            options.name, false);
     }
 
     auto image_view::format() const noexcept -> vk::format {
@@ -282,8 +309,10 @@ namespace rei::gpu::vk {
         : m_state(std::move(state)), m_view(std::move(view)) {}
 
     auto image::_view(const std::shared_ptr<image::state>& image, const VkImageSubresourceRange& range,
-                      std::string name, bool own) -> std::expected<vk::image_view, rei::error> {
+                      std::optional<std::uint32_t> plane, std::string name, bool own)
+        -> std::expected<vk::image_view, rei::error> {
         auto& context = *image->device;
+        const auto format = detail::info_of(image->format);
 
         auto state = std::make_shared<image_view::state>();
         state->device = image->device;
@@ -295,18 +324,42 @@ namespace rei::gpu::vk {
         state->name = std::move(name);
         state->own = own;
 
-        if (!vk::has(image->usage, vk::image_usage::sampled) &&
-            !vk::has(image->usage, vk::image_usage::storage) &&
-            !vk::has(image->usage, vk::image_usage::color_attachment) &&
-            !vk::has(image->usage, vk::image_usage::depth_stencil_attachment)) {
+        constexpr auto shaders = VkImageUsageFlags{VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
+        constexpr auto viewable =
+            shaders | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        const auto usage = static_cast<VkImageUsageFlags>(image->usage);
+
+        auto viewed = range;
+        auto view_usage = usage;
+        if (plane) {
+            const auto& part = format.planes[*plane];
+            state->format = part.format;
+            state->extent.width /= part.width_divisor;
+            state->extent.height /= part.height_divisor;
+            viewed.aspectMask = static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_PLANE_0_BIT << *plane);
+            view_usage &= shaders;
+        } else if (!format.planes.empty()) {
+            view_usage &= ~shaders;
+        }
+
+        if ((view_usage & viewable) == 0) {
             if (own) {
                 return vk::image_view{std::move(state)};
             }
 
+            auto reason = std::format("the usage of {} allows no view", detail::quoted(image->name, "image"));
+            if (plane) {
+                reason = std::format("a plane is viewed for shaders, and {} has neither the sampled nor the "
+                                     "storage usage",
+                                     detail::quoted(image->name, "image"));
+            } else if ((usage & shaders) != 0) {
+                reason = std::format("shaders read {} one plane at a time, so view one of its {} planes",
+                                     detail::quoted(image->name, "image"), format.planes.size());
+            }
+
             return std::unexpected(rei::error{
                 vk::error_code::invalid_argument,
-                std::format("{}: the usage of {} allows no view", detail::quoted(state->name, "image view"),
-                            detail::quoted(image->name, "image")),
+                std::format("{}: {}", detail::quoted(state->name, "image view"), reason),
             });
         }
 
@@ -328,16 +381,20 @@ namespace rei::gpu::vk {
             });
         }
 
-        auto viewed = range;
         if (viewed.aspectMask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
             viewed.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         }
 
+        const auto restricted = VkImageViewUsageCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+            .usage = view_usage,
+        };
         const auto info = VkImageViewCreateInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .pNext = view_usage == usage ? nullptr : &restricted,
             .image = image->handle,
             .viewType = type,
-            .format = static_cast<VkFormat>(image->format),
+            .format = static_cast<VkFormat>(state->format),
             .subresourceRange = viewed,
         };
         if (const auto result =
@@ -367,7 +424,7 @@ namespace rei::gpu::vk {
 
         context.name(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<std::uint64_t>(state->handle), options.name);
 
-        auto view = image::_view(state, state->range(), options.name, true);
+        auto view = image::_view(state, state->range(), std::nullopt, options.name, true);
         if (!view) {
             return std::unexpected(view.error());
         }
@@ -394,10 +451,20 @@ namespace rei::gpu::vk {
 
         const auto& context = *device.m_state;
         const auto& extent = options.extent;
+
+        auto flags = VkImageCreateFlags{};
+        if (options.cube) {
+            flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+        }
+        if (!detail::info_of(options.format).planes.empty() &&
+            (vk::has(options.usage, vk::image_usage::sampled) ||
+             vk::has(options.usage, vk::image_usage::storage))) {
+            flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        }
+
         const auto info = VkImageCreateInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .flags =
-                options.cube ? VkImageCreateFlags{VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT} : VkImageCreateFlags{},
+            .flags = flags,
             .imageType = extent.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
             .format = static_cast<VkFormat>(options.format),
             .extent = {.width = extent.width, .height = extent.height, .depth = extent.depth},

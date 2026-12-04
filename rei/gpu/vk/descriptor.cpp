@@ -148,6 +148,13 @@ namespace rei::gpu::vk {
                                                            storing ? "storage" : "sampled"));
                     }
 
+                    if (view->handle == VK_NULL_HANDLE) {
+                        return std::unexpected(
+                            std::format("binding {}: shaders read {} one plane at a time, so "
+                                        "write a view of one of its planes",
+                                        descriptor.m_binding, detail::quoted(image->name, "image")));
+                    }
+
                     const auto home = image->home;
                     const auto readable = home == vk::access::shader_read || home == vk::access::depth_read;
                     if (home != vk::access::shader_write && home != vk::access::manual &&

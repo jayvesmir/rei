@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 #include <vulkan/vulkan_core.h>
@@ -11,12 +12,18 @@
 namespace rei::gpu::vk::detail {
     enum class numeric : std::uint8_t { floating, uint, sint };
 
+    struct format_plane {
+        vk::format format;
+        std::uint32_t width_divisor;
+        std::uint32_t height_divisor;
+    };
+
     struct format_info {
         std::string_view name;
         std::uint32_t block_size;
         vk::extent block;
         VkImageAspectFlags aspects;
-        bool planar;
+        std::span<const detail::format_plane> planes;
         detail::numeric numeric;
     };
 
