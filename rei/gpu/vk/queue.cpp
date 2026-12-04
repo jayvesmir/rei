@@ -30,9 +30,9 @@ namespace rei::gpu::vk {
         lock.unlock();
 
         auto state = std::make_unique<commands::state>(std::shared_ptr<device::state>{m_state, &device},
-                                                       serial, std::string{name});
+                                                       m_state->index, serial, std::string{name});
 
-        auto pool = device.take_pool();
+        auto pool = device.take_pool(m_state->family);
         if (!pool) {
             state->fail(pool.error().code(),
                         std::format("record {}: {}", detail::label(name, "commands"), pool.error().detail()));
@@ -78,12 +78,22 @@ namespace rei::gpu::vk {
             });
         }
 
+        if (recorded.queue != queue.index) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("submit of {} to the {}: it was recorded for the {}",
+                            detail::label(recorded.name, "commands"), queue.name,
+                            device.queues[recorded.queue]->name),
+            });
+        }
+
         for (const auto& ticket : after) {
-            if (ticket.queue != 0 || ticket.value > queue.submitted) {
+            if (ticket.queue >= device.queues.size() ||
+                ticket.value > device.queues[ticket.queue]->submitted) {
                 return std::unexpected(rei::error{
                     vk::error_code::invalid_argument,
-                    std::format("submit of {} waits for ticket {}, which was never issued",
-                                detail::label(recorded.name, "commands"), ticket.value),
+                    std::format("submit of {} waits for {}, which was never issued",
+                                detail::label(recorded.name, "commands"), detail::spelled(ticket)),
                 });
             }
         }
@@ -114,7 +124,7 @@ namespace rei::gpu::vk {
         auto waits = after | std::views::transform([&](const vk::ticket& ticket) -> VkSemaphoreSubmitInfo {
                          return {
                              .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-                             .semaphore = queue.timeline,
+                             .semaphore = device.queues[ticket.queue]->timeline,
                              .value = ticket.value,
                              .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                          };
@@ -182,7 +192,7 @@ namespace rei::gpu::vk {
         auto taken = std::vector<std::weak_ptr<image::state>>{};
         {
             const auto device_lock = std::scoped_lock{device.mutex};
-            taken = std::exchange(device.new_images, {});
+            taken = std::exchange(queue.new_images, {});
         }
 
         const auto main = recorded.pool;
@@ -194,7 +204,7 @@ namespace rei::gpu::vk {
             device.end_commands(recorded.serial, std::nullopt, std::move(items));
             {
                 const auto device_lock = std::scoped_lock{device.mutex};
-                device.new_images.append_range(taken);
+                queue.new_images.append_range(taken);
             }
 
             return std::unexpected(std::move(error));
@@ -219,7 +229,8 @@ namespace rei::gpu::vk {
         {
             const auto device_lock = std::scoped_lock{device.mutex};
             for (const auto& item : device.retired) {
-                if (item.pending_home && item.serial >= recorded.serial) {
+                if (item.pending_home && item.serial >= recorded.serial &&
+                    device.home_queue(*item.pending_home) == queue.index) {
                     first_uses.push_back({
                         .target = item.label,
                         .image = item.image,
@@ -232,7 +243,7 @@ namespace rei::gpu::vk {
 
         auto buffers = std::vector<VkCommandBufferSubmitInfo>{};
         if (!first_uses.empty()) {
-            const auto prefix = device.take_pool();
+            const auto prefix = device.take_pool(queue.family);
             if (!prefix) {
                 return abandon(prefix.error());
             }
@@ -315,8 +326,9 @@ namespace rei::gpu::vk {
             }
         }
 
+        const auto ticket = vk::ticket{.queue = queue.index, .value = value};
         queue.submitted = value;
-        device.end_commands(recorded.serial, value, std::move(items));
+        device.end_commands(recorded.serial, ticket, std::move(items));
         lock.unlock();
 
         if (device.tracing) {
@@ -329,14 +341,15 @@ namespace rei::gpu::vk {
             const auto acquired =
                 awaited | std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>();
 
-            device.trace("submit {}: {}{}ticket {}", detail::label(recorded.name, "commands"),
+            device.trace("submit {}: {}{}{}", detail::label(recorded.name, "commands"),
                          moved.empty() ? "" : std::format("first use: {}; ", moved),
-                         acquired.empty() ? "" : std::format("waits for {}; ", acquired), value);
+                         acquired.empty() ? "" : std::format("waits for {}; ", acquired),
+                         detail::spelled(ticket));
         }
 
         fresh.clear();
         device.collect();
 
-        return vk::ticket{.queue = 0, .value = value};
+        return ticket;
     }
 } // namespace rei::gpu::vk

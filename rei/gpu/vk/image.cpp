@@ -21,10 +21,13 @@
 
 namespace rei::gpu::vk {
     namespace {
-        auto check(const vk::image_options& options) -> std::expected<vk::access, rei::error> {
+        auto check(const vk::device& device, const vk::image_options& options)
+            -> std::expected<vk::access, rei::error> {
             const auto what = detail::quoted(options.name, "image");
             const auto& extent = options.extent;
             const auto usage = options.usage;
+            const auto video = vk::has(usage, vk::image_usage::video_decode_dst) ||
+                               vk::has(usage, vk::image_usage::video_decode_dpb);
 
             if (options.format == vk::format::undefined) {
                 return std::unexpected(rei::error{
@@ -101,6 +104,16 @@ namespace rei::gpu::vk {
                 }
             }
 
+            if (video && !device.video_decode_queue()) {
+                return std::unexpected(rei::error{
+                    vk::error_code::missing_extension,
+                    std::format(
+                        "{}: a video usage needs a device with a video decode queue, and '{}' was made "
+                        "without one",
+                        what, device.physical().name),
+                });
+            }
+
             auto home = options.home;
             if (!home) {
                 if (vk::has(usage, vk::image_usage::storage)) {
@@ -115,6 +128,10 @@ namespace rei::gpu::vk {
                     home = vk::access::transfer_src;
                 } else if (vk::has(usage, vk::image_usage::transfer_dst)) {
                     home = vk::access::transfer_dst;
+                } else if (vk::has(usage, vk::image_usage::video_decode_dpb)) {
+                    home = vk::access::video_decode_dpb;
+                } else if (vk::has(usage, vk::image_usage::video_decode_dst)) {
+                    home = vk::access::video_decode_dst;
                 } else {
                     return std::unexpected(rei::error{
                         vk::error_code::invalid_argument,
@@ -149,6 +166,16 @@ namespace rei::gpu::vk {
                 break;
             case vk::access::transfer_dst:
                 problem = vk::has(usage, vk::image_usage::transfer_dst) ? "" : "needs the transfer_dst usage";
+                break;
+            case vk::access::video_decode_dst:
+                problem = vk::has(usage, vk::image_usage::video_decode_dst)
+                              ? ""
+                              : "needs the video_decode_dst usage";
+                break;
+            case vk::access::video_decode_dpb:
+                problem = vk::has(usage, vk::image_usage::video_decode_dpb)
+                              ? ""
+                              : "needs the video_decode_dpb usage";
                 break;
             case vk::access::manual:
                 problem = "";
@@ -326,7 +353,8 @@ namespace rei::gpu::vk {
 
         constexpr auto shaders = VkImageUsageFlags{VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
         constexpr auto viewable =
-            shaders | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            shaders | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+            VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR | VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR;
         const auto usage = static_cast<VkImageUsageFlags>(image->usage);
 
         auto viewed = range;
@@ -430,13 +458,15 @@ namespace rei::gpu::vk {
         }
 
         if (home != vk::access::manual) {
+            auto& waiting = context.queues[context.home_queue(home)]->new_images;
+
             const auto lock = std::scoped_lock{context.mutex};
-            if (context.new_images.size() == context.new_images.capacity()) {
-                std::erase_if(context.new_images, [](const std::weak_ptr<image::state>& image) -> bool {
+            if (waiting.size() == waiting.capacity()) {
+                std::erase_if(waiting, [](const std::weak_ptr<image::state>& image) -> bool {
                     return image.expired();
                 });
             }
-            context.new_images.push_back(state);
+            waiting.push_back(state);
         }
 
         return vk::image{std::move(state), std::move(*view)};
@@ -444,12 +474,29 @@ namespace rei::gpu::vk {
 
     auto image::make(const vk::device& device, const vk::image_options& options)
         -> std::expected<vk::image, rei::error> {
-        const auto home = check(options);
+        const auto& context = *device.m_state;
+        const auto what = detail::quoted(options.name, "image");
+
+        const auto home = check(device, options);
         if (!home) {
             return std::unexpected(home.error());
         }
 
-        const auto& context = *device.m_state;
+        const auto video = vk::has(options.usage, vk::image_usage::video_decode_dst) ||
+                           vk::has(options.usage, vk::image_usage::video_decode_dpb);
+        if (video && !options.video_profiles) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: a video usage needs video_profiles", what),
+            });
+        }
+        if (!video && options.video_profiles) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: video_profiles are for video usages, and its usage has none", what),
+            });
+        }
+
         const auto& extent = options.extent;
 
         auto flags = VkImageCreateFlags{};
@@ -464,6 +511,7 @@ namespace rei::gpu::vk {
 
         const auto info = VkImageCreateInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .pNext = options.video_profiles ? &options.video_profiles->get() : nullptr,
             .flags = flags,
             .imageType = extent.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
             .format = static_cast<VkFormat>(options.format),
@@ -477,12 +525,21 @@ namespace rei::gpu::vk {
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
         };
 
-        const auto what = detail::quoted(options.name, "image");
-        auto limits = VkImageFormatProperties{};
-        const auto supported = context.instance.raw().vkGetPhysicalDeviceImageFormatProperties(
-            context.physical.handle, info.format, info.imageType, info.tiling, info.usage, info.flags,
-            &limits);
-        if (supported == VK_ERROR_FORMAT_NOT_SUPPORTED) {
+        const auto format_info = VkPhysicalDeviceImageFormatInfo2{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+            .pNext = info.pNext,
+            .format = info.format,
+            .type = info.imageType,
+            .tiling = info.tiling,
+            .usage = info.usage,
+            .flags = info.flags,
+        };
+        auto properties = VkImageFormatProperties2{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+        const auto supported = context.instance.raw().vkGetPhysicalDeviceImageFormatProperties2(
+            context.physical.handle, &format_info, &properties);
+        const auto& limits = properties.imageFormatProperties;
+        if (supported == VK_ERROR_FORMAT_NOT_SUPPORTED ||
+            supported == VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR) {
             return std::unexpected(rei::error{
                 vk::error_code::invalid_argument,
                 std::format("{}: '{}' doesn't support {} images with this usage", what, context.physical.name,
@@ -491,7 +548,7 @@ namespace rei::gpu::vk {
         }
         if (supported != VK_SUCCESS) {
             return std::unexpected(
-                detail::vulkan_error(supported, "vkGetPhysicalDeviceImageFormatProperties"));
+                detail::vulkan_error(supported, "vkGetPhysicalDeviceImageFormatProperties2", what));
         }
         if (extent.width > limits.maxExtent.width || extent.height > limits.maxExtent.height ||
             extent.depth > limits.maxExtent.depth || options.mip_levels > limits.maxMipLevels ||
@@ -521,7 +578,7 @@ namespace rei::gpu::vk {
 
     auto image::adopt(const vk::device& device, VkImage handle, VkDeviceMemory memory,
                       const vk::image_options& options) -> std::expected<vk::image, rei::error> {
-        const auto home = check(options);
+        const auto home = check(device, options);
         if (!home) {
             return std::unexpected(home.error());
         }

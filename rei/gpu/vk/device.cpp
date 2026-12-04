@@ -41,14 +41,78 @@ namespace rei::gpu::vk {
             vk::device_type::cpu,          vk::device_type::other,
         };
 
+        constexpr auto video_codecs =
+            std::to_array<std::pair<std::string_view, VkVideoCodecOperationFlagsKHR>>({
+                {VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR},
+                {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR},
+                {VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR},
+            });
+
+        constexpr auto video_features = std::array{
+            vk::feature::video_maintenance1_khr,
+            vk::feature::video_maintenance2_khr,
+        };
+
+        struct video_decoding {
+            std::uint32_t family;
+            std::vector<std::string> extensions;
+        };
+
         struct candidate {
             vk::physical_device physical;
             VkPhysicalDeviceLimits limits;
             detail::device_properties properties;
+            std::vector<VkQueueFamilyProperties> family_properties;
             std::uint32_t queue_family;
+            std::optional<std::uint32_t> video_family;
             std::vector<bool> features;
             std::vector<std::string> extensions;
         };
+
+        auto find_video_decoding(const volk::VolkInstanceTable& table, const vk::physical_device& physical,
+                                 std::span<const VkExtensionProperties> supported)
+            -> std::optional<video_decoding> {
+            if (!detail::has_extension(supported, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME) ||
+                !detail::has_extension(supported, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME)) {
+                return std::nullopt;
+            }
+
+            auto count = std::uint32_t{};
+            table.vkGetPhysicalDeviceQueueFamilyProperties2(physical.handle, &count, nullptr);
+            auto videos = std::vector<VkQueueFamilyVideoPropertiesKHR>(
+                count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR});
+            auto families = std::vector<VkQueueFamilyProperties2>(
+                count, {.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2});
+            for (auto i = 0uz; i < families.size(); i++) {
+                families[i].pNext = &videos[i];
+            }
+            table.vkGetPhysicalDeviceQueueFamilyProperties2(physical.handle, &count, families.data());
+
+            for (auto i = 0U; i < count; i++) {
+                if ((families[i].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) == 0) {
+                    continue;
+                }
+
+                auto extensions = std::vector<std::string>{
+                    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+                    VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+                };
+                auto decodes = false;
+                for (const auto& [name, operation] : video_codecs) {
+                    if ((videos[i].videoCodecOperations & operation) != 0 &&
+                        detail::has_extension(supported, name)) {
+                        extensions.emplace_back(name);
+                        decodes = true;
+                    }
+                }
+
+                if (decodes) {
+                    return video_decoding{.family = i, .extensions = std::move(extensions)};
+                }
+            }
+
+            return std::nullopt;
+        }
 
         auto assess(const volk::VolkInstanceTable& table, std::span<const std::string> instance_extensions,
                     const vk::physical_device& physical, const vk::device_options& options)
@@ -108,6 +172,9 @@ namespace rei::gpu::vk {
                 return std::unexpected(supported.error());
             }
 
+            const auto video =
+                options.video_decode ? find_video_decoding(table, physical, *supported) : std::nullopt;
+
             const auto available = [&](const detail::extension_requirement& requirement) -> bool {
                 return requirement.is_instance ? std::ranges::contains(instance_extensions, requirement.name)
                                                : detail::has_extension(*supported, requirement.name);
@@ -117,6 +184,9 @@ namespace rei::gpu::vk {
             wanted.append_range(options.require);
             const auto required = wanted.size();
             wanted.append_range(options.prefer);
+            if (video) {
+                wanted.append_range(video_features);
+            }
 
             auto query = detail::feature_chain{};
             for (const auto feature : wanted) {
@@ -131,7 +201,9 @@ namespace rei::gpu::vk {
                 .physical = physical,
                 .limits = properties.limits,
                 .properties = shading,
+                .family_properties = families,
                 .queue_family = *family,
+                .video_family = video ? std::optional{video->family} : std::nullopt,
                 .features = std::vector<bool>(detail::feature_table.size()),
                 .extensions = {},
             };
@@ -166,6 +238,9 @@ namespace rei::gpu::vk {
             if (options.surface) {
                 extensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
             }
+            if (video) {
+                extensions.append_range(video->extensions);
+            }
 
             for (const auto& name : extensions) {
                 if (!detail::has_extension(*supported, name)) {
@@ -183,8 +258,12 @@ namespace rei::gpu::vk {
         }
     } // namespace
 
+    queue::state::state(vk::device::state& device, std::uint32_t index, std::uint32_t family,
+                        VkQueueFlags flags, std::string_view name) noexcept
+        : device(device), index(index), family(family), flags(flags), name(name) {}
+
     device::state::state(vk::instance instance, vk::physical_device physical) noexcept
-        : instance(std::move(instance)), physical(std::move(physical)), queue{.device = *this} {}
+        : instance(std::move(instance)), physical(std::move(physical)) {}
 
     device::state::~state() {
         if (handle == VK_NULL_HANDLE) {
@@ -200,12 +279,14 @@ namespace rei::gpu::vk {
             table.vkDestroyDescriptorPool(handle, pool, nullptr);
         }
 
-        table.vkDestroySemaphore(handle, queue.timeline, nullptr);
+        for (const auto& queue : queues) {
+            table.vkDestroySemaphore(handle, queue->timeline, nullptr);
+        }
         vmaDestroyAllocator(allocator);
         table.vkDestroyDevice(handle, nullptr);
     }
 
-    auto device::state::end_commands(std::uint64_t serial, std::optional<std::uint64_t> ticket,
+    auto device::state::end_commands(std::uint64_t serial, std::optional<vk::ticket> ticket,
                                      std::vector<detail::retired> items) -> void {
         const auto lock = std::scoped_lock{mutex};
 
@@ -221,21 +302,22 @@ namespace rei::gpu::vk {
         }
     }
 
-    auto device::state::take_pool() -> std::expected<detail::command_pool, rei::error> {
+    auto device::state::take_pool(std::uint32_t family) -> std::expected<detail::command_pool, rei::error> {
         {
             const auto lock = std::scoped_lock{mutex};
-            if (!free_pools.empty()) {
-                const auto pool = free_pools.back();
-                free_pools.pop_back();
+            const auto found = std::ranges::find(free_pools, family, &detail::command_pool::family);
+            if (found != free_pools.end()) {
+                const auto pool = *found;
+                free_pools.erase(found);
                 return pool;
             }
         }
 
-        auto pool = detail::command_pool{};
+        auto pool = detail::command_pool{.family = family};
         const auto pool_info = VkCommandPoolCreateInfo{
             .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
             .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-            .queueFamilyIndex = queue.family,
+            .queueFamilyIndex = family,
         };
         if (const auto result = table.vkCreateCommandPool(handle, &pool_info, nullptr, &pool.pool);
             result != VK_SUCCESS) {
@@ -255,6 +337,16 @@ namespace rei::gpu::vk {
         }
 
         return pool;
+    }
+
+    auto device::state::home_queue(vk::access home) const -> std::uint32_t {
+        const auto needed = detail::use_of(home).stages;
+        const auto fitting =
+            std::ranges::find_if(queues, [&](const std::unique_ptr<vk::queue::state>& queue) -> bool {
+                return (detail::stages_of(queue->flags) & needed) == needed;
+            });
+
+        return fitting == queues.end() ? 0U : (*fitting)->index;
     }
 
     auto device::state::allows(const detail::capability_enable& enable) const -> bool {
@@ -282,26 +374,28 @@ namespace rei::gpu::vk {
         retired.push_back(std::move(item));
     }
 
-    auto device::state::collect(std::uint64_t idle_through) -> void {
-        auto completed = std::uint64_t{};
-        if (table.vkGetSemaphoreCounterValue(handle, queue.timeline, &completed) != VK_SUCCESS) {
-            return;
+    auto device::state::collect(bool idle) -> void {
+        auto completed = std::vector<std::uint64_t>(queues.size(), std::numeric_limits<std::uint64_t>::max());
+        for (auto i = 0uz; i < queues.size(); i++) {
+            if (!idle &&
+                table.vkGetSemaphoreCounterValue(handle, queues[i]->timeline, &completed[i]) != VK_SUCCESS) {
+                return;
+            }
         }
-        completed = std::max(completed, idle_through);
+
+        const auto done = [&](vk::ticket ticket) -> bool { return ticket.value <= completed[ticket.queue]; };
 
         auto freed = std::string{};
         {
             const auto lock = std::scoped_lock{mutex};
-            std::erase_if(unfinished, [&](const auto& entry) -> bool {
-                return entry.second != 0 && entry.second <= completed;
-            });
+            std::erase_if(unfinished,
+                          [&](const auto& entry) -> bool { return entry.second && done(*entry.second); });
 
             const auto oldest = unfinished.empty() ? next_serial : unfinished.begin()->first;
             auto freeable = std::vector<detail::retired>{};
             auto kept = std::vector<detail::retired>{};
             for (auto& item : retired) {
-                (item.serial < oldest && item.ticket <= completed ? freeable : kept)
-                    .push_back(std::move(item));
+                (item.serial < oldest && done(item.ticket) ? freeable : kept).push_back(std::move(item));
             }
             retired = std::move(kept);
 
@@ -447,13 +541,22 @@ namespace rei::gpu::vk {
             }
         }
 
+        auto families = std::vector<std::uint32_t>{chosen->queue_family};
+        if (chosen->video_family && *chosen->video_family != chosen->queue_family) {
+            families.push_back(*chosen->video_family);
+        }
+
         const auto priority = 1.0f;
-        const auto queue = VkDeviceQueueCreateInfo{
-            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .queueFamilyIndex = chosen->queue_family,
-            .queueCount = 1,
-            .pQueuePriorities = &priority,
-        };
+        const auto queues = families |
+                            std::views::transform([&](std::uint32_t family) -> VkDeviceQueueCreateInfo {
+                                return {
+                                    .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                                    .queueFamilyIndex = family,
+                                    .queueCount = 1,
+                                    .pQueuePriorities = &priority,
+                                };
+                            }) |
+                            std::ranges::to<std::vector>();
         const auto extension_names =
             chosen->extensions |
             std::views::transform([](const std::string& name) -> const char* { return name.c_str(); }) |
@@ -461,8 +564,8 @@ namespace rei::gpu::vk {
         const auto info = VkDeviceCreateInfo{
             .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             .pNext = &enabled.root(),
-            .queueCreateInfoCount = 1,
-            .pQueueCreateInfos = &queue,
+            .queueCreateInfoCount = static_cast<std::uint32_t>(queues.size()),
+            .pQueueCreateInfos = queues.data(),
             .enabledExtensionCount = static_cast<std::uint32_t>(extension_names.size()),
             .ppEnabledExtensionNames = extension_names.data(),
         };
@@ -475,8 +578,15 @@ namespace rei::gpu::vk {
         }
 
         detail::load(state->table, state->handle);
-        state->table.vkGetDeviceQueue(state->handle, chosen->queue_family, 0, &state->queue.handle);
-        state->queue.family = chosen->queue_family;
+        for (auto i = 0U; i < static_cast<std::uint32_t>(families.size()); i++) {
+            const auto name =
+                i == 0 ? std::string_view{"graphics queue"} : std::string_view{"video decode queue"};
+            auto& queue = *state->queues.emplace_back(std::make_unique<vk::queue::state>(
+                *state, i, families[i], chosen->family_properties[families[i]].queueFlags, name));
+            state->table.vkGetDeviceQueue(state->handle, families[i], 0, &queue.handle);
+        }
+        state->video_decode = chosen->video_family.transform(
+            [&](std::uint32_t family) -> std::uint32_t { return family == chosen->queue_family ? 0U : 1U; });
         state->limits = chosen->limits;
         state->properties = chosen->properties;
         state->features = std::move(chosen->features);
@@ -494,10 +604,12 @@ namespace rei::gpu::vk {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
             .pNext = &timeline_type,
         };
-        if (const auto result =
-                state->table.vkCreateSemaphore(state->handle, &timeline, nullptr, &state->queue.timeline);
-            result != VK_SUCCESS) {
-            return std::unexpected(detail::vulkan_error(result, "vkCreateSemaphore"));
+        for (const auto& queue : state->queues) {
+            if (const auto result =
+                    state->table.vkCreateSemaphore(state->handle, &timeline, nullptr, &queue->timeline);
+                result != VK_SUCCESS) {
+                return std::unexpected(detail::vulkan_error(result, "vkCreateSemaphore"));
+            }
         }
 
         const auto functions = VmaVulkanFunctions{
@@ -519,18 +631,31 @@ namespace rei::gpu::vk {
         }
 
         state->name(VK_OBJECT_TYPE_DEVICE, reinterpret_cast<std::uint64_t>(state->handle), options.name);
-        state->name(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<std::uint64_t>(state->queue.timeline),
-                    "rei timeline");
+        for (const auto& queue : state->queues) {
+            const auto label =
+                queue->index == 0 ? std::string{"rei timeline"} : std::format("rei {} timeline", queue->name);
+            state->name(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<std::uint64_t>(queue->timeline), label);
+        }
 
         return vk::device{std::move(state)};
     }
 
     auto device::queue() const noexcept -> vk::queue {
-        return vk::queue{std::shared_ptr<queue::state>{m_state, &m_state->queue}};
+        return vk::queue{std::shared_ptr<queue::state>{m_state, m_state->queues.front().get()}};
+    }
+
+    auto device::video_decode_queue() const noexcept -> std::optional<vk::queue> {
+        return m_state->video_decode.transform([&](std::uint32_t index) -> vk::queue {
+            return vk::queue{std::shared_ptr<queue::state>{m_state, m_state->queues[index].get()}};
+        });
     }
 
     auto device::has(vk::feature feature) const noexcept -> bool {
         return m_state->features[std::to_underlying(feature)];
+    }
+
+    auto device::has_extension(std::string_view name) const noexcept -> bool {
+        return std::ranges::contains(m_state->extensions, name);
     }
 
     auto device::limits() const noexcept -> const VkPhysicalDeviceLimits& {
@@ -545,17 +670,17 @@ namespace rei::gpu::vk {
         -> std::expected<void, rei::error> {
         auto& state = *m_state;
 
-        if (ticket.queue != 0 || ticket.value > state.queue.submitted) {
+        if (ticket.queue >= state.queues.size() || ticket.value > state.queues[ticket.queue]->submitted) {
             return std::unexpected(rei::error{
                 vk::error_code::invalid_argument,
-                std::format("wait for ticket {}, which was never issued", ticket.value),
+                std::format("wait for {}, which was never issued", detail::spelled(ticket)),
             });
         }
 
         const auto info = VkSemaphoreWaitInfo{
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
             .semaphoreCount = 1,
-            .pSemaphores = &state.queue.timeline,
+            .pSemaphores = &state.queues[ticket.queue]->timeline,
             .pValues = &ticket.value,
         };
         const auto nanoseconds = timeout
@@ -566,7 +691,7 @@ namespace rei::gpu::vk {
         if (result == VK_TIMEOUT) {
             return std::unexpected(rei::error{
                 vk::error_code::timed_out,
-                std::format("ticket {} is not done after {}", ticket.value,
+                std::format("{} is not done after {}", detail::spelled(ticket),
                             std::chrono::duration<double, std::milli>{*timeout}),
             });
         }
@@ -582,12 +707,18 @@ namespace rei::gpu::vk {
     auto device::wait_idle() const -> std::expected<void, rei::error> {
         auto& state = *m_state;
 
-        const auto lock = std::scoped_lock{state.queue.mutex};
+        const auto locks =
+            state.queues |
+            std::views::transform(
+                [](const std::unique_ptr<vk::queue::state>& queue) -> std::unique_lock<std::mutex> {
+                    return std::unique_lock{queue->mutex};
+                }) |
+            std::ranges::to<std::vector>();
         if (const auto result = state.table.vkDeviceWaitIdle(state.handle); result != VK_SUCCESS) {
             return std::unexpected(detail::vulkan_error(result, "vkDeviceWaitIdle"));
         }
 
-        state.collect(state.queue.submitted + 1);
+        state.collect(true);
 
         return {};
     }
@@ -596,9 +727,9 @@ namespace rei::gpu::vk {
         const auto& state = *m_state;
 
         auto completed = std::uint64_t{};
-        return ticket.queue == 0 &&
-               state.table.vkGetSemaphoreCounterValue(state.handle, state.queue.timeline, &completed) ==
-                   VK_SUCCESS &&
+        return ticket.queue < state.queues.size() &&
+               state.table.vkGetSemaphoreCounterValue(state.handle, state.queues[ticket.queue]->timeline,
+                                                      &completed) == VK_SUCCESS &&
                completed >= ticket.value;
     }
 

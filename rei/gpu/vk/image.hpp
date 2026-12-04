@@ -56,6 +56,7 @@ namespace rei::gpu::vk {
         std::uint32_t samples{1};
         bool cube{false};
         std::optional<vk::access> home{};
+        std::optional<vk::video_profiles> video_profiles{};
         std::string name{};
     };
 

@@ -19,6 +19,7 @@ namespace rei::gpu::vk {
         std::uint64_t size;
         vk::buffer_usage usage;
         vk::host_access host{vk::host_access::none};
+        std::optional<vk::video_profiles> video_profiles{};
         std::string name{};
     };
 

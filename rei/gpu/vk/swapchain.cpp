@@ -61,7 +61,7 @@ namespace rei::gpu::vk {
             .swapchain = handle,
             .semaphores = std::move(semaphores),
             .surface = surface,
-            .ticket = presented,
+            .ticket = {.queue = 0, .value = presented},
         });
     }
 
@@ -259,7 +259,8 @@ namespace rei::gpu::vk {
 
         auto presentable = VkBool32{VK_FALSE};
         if (const auto result = instance.vkGetPhysicalDeviceSurfaceSupportKHR(
-                context.physical.handle, context.queue.family, options.surface.handle(), &presentable);
+                context.physical.handle, context.queues.front()->family, options.surface.handle(),
+                &presentable);
             result != VK_SUCCESS) {
             return std::unexpected(
                 detail::vulkan_error(result, "vkGetPhysicalDeviceSurfaceSupportKHR", what));
@@ -453,7 +454,7 @@ namespace rei::gpu::vk {
             }
         }
 
-        const auto locks = std::scoped_lock{context.queue.mutex, generation.mutex};
+        const auto locks = std::scoped_lock{context.queues.front()->mutex, generation.mutex};
         const auto info = VkPresentInfoKHR{
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = slot.signaled,
@@ -462,12 +463,12 @@ namespace rei::gpu::vk {
             .pSwapchains = &generation.handle,
             .pImageIndices = &frame.m_state->index,
         };
-        const auto result = context.table.vkQueuePresentKHR(context.queue.handle, &info);
+        const auto result = context.table.vkQueuePresentKHR(context.queues.front()->handle, &info);
 
         frame.m_state->presented = true;
         slot.held = false;
         generation.held--;
-        generation.presented = context.queue.submitted + 1;
+        generation.presented = context.queues.front()->submitted + 1;
 
         if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
             generation.stale = true;

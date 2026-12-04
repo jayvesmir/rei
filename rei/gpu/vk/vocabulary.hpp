@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -20,6 +21,7 @@ namespace rei::gpu::vk {
         vertex_buffer = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
         indirect_buffer = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
         shader_device_address = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        video_decode_src = VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
     };
 
     enum class image_usage : std::uint32_t {
@@ -29,6 +31,8 @@ namespace rei::gpu::vk {
         storage = VK_IMAGE_USAGE_STORAGE_BIT,
         color_attachment = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         depth_stencil_attachment = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        video_decode_dst = VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+        video_decode_dpb = VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
     };
 
     enum class shader_stage : std::uint32_t {
@@ -184,6 +188,8 @@ namespace rei::gpu::vk {
         depth_read,
         transfer_src,
         transfer_dst,
+        video_decode_dst,
+        video_decode_dpb,
         present,
         manual,
     };
@@ -204,6 +210,8 @@ namespace rei::gpu::vk {
         std::uint32_t width;
         std::uint32_t height;
     };
+
+    using video_profiles = std::reference_wrapper<const VkVideoProfileListInfoKHR>;
 
     [[nodiscard]] auto to_string(vk::feature feature) noexcept -> std::string_view;
     [[nodiscard]] auto to_feature(std::string_view name) noexcept -> std::optional<vk::feature>;

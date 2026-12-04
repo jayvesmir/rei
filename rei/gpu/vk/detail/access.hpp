@@ -66,6 +66,32 @@ namespace rei::gpu::vk::detail {
         .access = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT,
     };
 
+    [[nodiscard]] constexpr auto stages_of(VkQueueFlags family) noexcept -> VkPipelineStageFlags2 {
+        auto stages =
+            VkPipelineStageFlags2{VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT};
+
+        if ((family & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT)) != 0) {
+            stages |= VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        }
+        if ((family & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) != 0) {
+            stages |= VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+        }
+        if ((family & VK_QUEUE_COMPUTE_BIT) != 0) {
+            stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        }
+        if ((family & VK_QUEUE_GRAPHICS_BIT) != 0) {
+            stages |= VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
+                      VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT |
+                      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | detail::fragment_tests |
+                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        }
+        if ((family & VK_QUEUE_VIDEO_DECODE_BIT_KHR) != 0) {
+            stages |= VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR;
+        }
+
+        return stages;
+    }
+
     [[nodiscard]] constexpr auto use_of(vk::access access) noexcept -> detail::use {
         switch (access) {
         case vk::access::undefined:
@@ -120,6 +146,20 @@ namespace rei::gpu::vk::detail {
                 .stages = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                 .access = VK_ACCESS_2_TRANSFER_WRITE_BIT,
             };
+        case vk::access::video_decode_dst:
+            return {
+                .name = "video_decode_dst",
+                .layout = VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR,
+                .stages = VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR,
+                .access = VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR,
+            };
+        case vk::access::video_decode_dpb:
+            return {
+                .name = "video_decode_dpb",
+                .layout = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
+                .stages = VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR,
+                .access = VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR | VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR,
+            };
         case vk::access::present:
             return {
                 .name = "present",
@@ -132,8 +172,8 @@ namespace rei::gpu::vk::detail {
         return {.name = "unknown"};
     }
 
-    [[nodiscard]] constexpr auto home_of(vk::buffer_usage usage, vk::host_access host) noexcept
-        -> detail::use {
+    [[nodiscard]] constexpr auto home_of(vk::buffer_usage usage, vk::host_access host,
+                                         VkPipelineStageFlags2 queue_stages) noexcept -> detail::use {
         auto home = detail::use{.name = "home"};
 
         if (vk::has(usage, vk::buffer_usage::transfer_src)) {
@@ -164,6 +204,11 @@ namespace rei::gpu::vk::detail {
         if (vk::has(usage, vk::buffer_usage::indirect_buffer)) {
             home.stages |= VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
             home.access |= VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+        }
+        if (vk::has(usage, vk::buffer_usage::video_decode_src) &&
+            (queue_stages & VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR) != 0) {
+            home.stages |= VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR;
+            home.access |= VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR;
         }
         if (host == vk::host_access::read_write) {
             home.stages |= VK_PIPELINE_STAGE_2_HOST_BIT;

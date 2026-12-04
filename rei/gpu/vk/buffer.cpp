@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <vulkan/vulkan_core.h>
 
@@ -41,6 +42,15 @@ namespace rei::gpu::vk {
                     std::format("{}: shader_device_address needs the feature buffer_device_address", what),
                 });
             }
+            if (vk::has(options.usage, vk::buffer_usage::video_decode_src) && !device.video_decode_queue()) {
+                return std::unexpected(rei::error{
+                    vk::error_code::missing_extension,
+                    std::format(
+                        "{}: a video usage needs a device with a video decode queue, and '{}' was made "
+                        "without one",
+                        what, device.physical().name),
+                });
+            }
 
             return {};
         }
@@ -68,6 +78,21 @@ namespace rei::gpu::vk {
             return std::unexpected(checked.error());
         }
 
+        const auto what = detail::quoted(options.name, "buffer");
+        const auto video = vk::has(options.usage, vk::buffer_usage::video_decode_src);
+        if (video && !options.video_profiles) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: a video usage needs video_profiles", what),
+            });
+        }
+        if (!video && options.video_profiles) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: video_profiles are for video usages, and its usage has none", what),
+            });
+        }
+
         auto state = std::make_shared<buffer::state>();
         state->device = device.m_state;
         state->size = options.size;
@@ -75,11 +100,21 @@ namespace rei::gpu::vk {
         state->host = options.host;
         state->name = options.name;
 
+        auto families = std::vector<std::uint32_t>{};
+        if (video) {
+            for (const auto& queue : state->device->queues) {
+                families.push_back(queue->family);
+            }
+        }
+
         const auto info = VkBufferCreateInfo{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .pNext = options.video_profiles ? &options.video_profiles->get() : nullptr,
             .size = options.size,
             .usage = static_cast<VkBufferUsageFlags>(options.usage),
-            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .sharingMode = families.size() > 1 ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = families.size() > 1 ? static_cast<std::uint32_t>(families.size()) : 0U,
+            .pQueueFamilyIndices = families.data(),
         };
 
         auto flags = VmaAllocationCreateFlags{};
@@ -94,8 +129,7 @@ namespace rei::gpu::vk {
         if (const auto result = vmaCreateBuffer(state->device->allocator, &info, &allocation_info,
                                                 &state->handle, &state->allocation, &allocated);
             result != VK_SUCCESS) {
-            return std::unexpected(
-                detail::vulkan_error(result, "vmaCreateBuffer", detail::quoted(options.name, "buffer")));
+            return std::unexpected(detail::vulkan_error(result, "vmaCreateBuffer", what));
         }
 
         if (options.host != vk::host_access::none) {

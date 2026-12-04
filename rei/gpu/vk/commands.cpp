@@ -79,9 +79,9 @@ namespace rei::gpu::vk {
         }
     } // namespace
 
-    commands::state::state(std::shared_ptr<device::state> device, std::uint64_t serial,
+    commands::state::state(std::shared_ptr<device::state> device, std::uint32_t queue, std::uint64_t serial,
                            std::string name) noexcept
-        : device(std::move(device)), serial(serial), name(std::move(name)) {}
+        : device(std::move(device)), queue(queue), serial(serial), name(std::move(name)) {}
 
     commands::state::~state() {
         if (settled) {
@@ -114,6 +114,18 @@ namespace rei::gpu::vk {
         return !failure;
     }
 
+    auto commands::state::allowed(std::string_view call) -> bool {
+        constexpr auto general = VkQueueFlags{VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT};
+
+        const auto& runner = *device->queues[queue];
+        if (outside(call) && (runner.flags & general) != general) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: the {} runs barriers and raw commands only", call, runner.name));
+        }
+
+        return !failure;
+    }
+
     auto commands::state::begin(std::string_view workflow) const -> void {
         if (!device->labeling) {
             return;
@@ -134,6 +146,15 @@ namespace rei::gpu::vk {
     }
 
     auto commands::state::add(std::string_view workflow, detail::barrier barrier) -> void {
+        const auto& runner = *device->queues[queue];
+        if (((barrier.from.stages | barrier.to.stages) & ~detail::stages_of(runner.flags)) != 0) {
+            const auto where = workflow.empty() ? std::string{} : std::format("{}: ", workflow);
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}{} can't go {} → {} on the {}", where, barrier.target, barrier.from.name,
+                             barrier.to.name, runner.name));
+            return;
+        }
+
         const auto folding = std::ranges::find_if(pending, [&](const detail::barrier& other) -> bool {
             return other.buffer == barrier.buffer && other.image == barrier.image &&
                    other.range.aspectMask == barrier.range.aspectMask &&
@@ -296,7 +317,8 @@ namespace rei::gpu::vk {
         add(workflow, {
                           .target = detail::label(buffer.name, "buffer"),
                           .buffer = buffer.handle,
-                          .from = detail::home_of(buffer.usage, buffer.host),
+                          .from = detail::home_of(buffer.usage, buffer.host,
+                                                  detail::stages_of(device->queues[queue]->flags)),
                           .to = detail::use_of(vk::access::transfer_dst),
                       });
     }
@@ -306,7 +328,8 @@ namespace rei::gpu::vk {
                           .target = detail::label(buffer.name, "buffer"),
                           .buffer = buffer.handle,
                           .from = detail::use_of(vk::access::transfer_dst),
-                          .to = detail::home_of(buffer.usage, buffer.host),
+                          .to = detail::home_of(buffer.usage, buffer.host,
+                                                detail::stages_of(device->queues[queue]->flags)),
                       });
     }
 
@@ -363,7 +386,7 @@ namespace rei::gpu::vk {
     auto commands::compute(const vk::compute_options& options) -> vk::compute_pass {
         auto& self = *m_state;
 
-        if (self.outside("compute")) {
+        if (self.allowed("compute")) {
             auto& scope = self.compute.emplace();
             scope.kind = "compute pass";
             scope.name = options.name;
@@ -383,7 +406,7 @@ namespace rei::gpu::vk {
                           std::uint64_t offset) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("upload into a buffer") ||
+        if (!self.allowed("upload into a buffer") ||
             !self.usable(destination.m_state, "upload into a buffer", "buffer")) {
             return;
         }
@@ -430,7 +453,7 @@ namespace rei::gpu::vk {
                           const vk::image_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("upload into an image") ||
+        if (!self.allowed("upload into an image") ||
             !self.usable(destination.m_state, "upload into an image", "image")) {
             return;
         }
@@ -519,7 +542,7 @@ namespace rei::gpu::vk {
                         const vk::buffer_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from a buffer") ||
+        if (!self.allowed("copy from a buffer") ||
             !self.usable(source.m_state, "copy from a buffer", "buffer") ||
             !self.usable(destination.m_state, "copy into a buffer", "buffer")) {
             return;
@@ -576,7 +599,7 @@ namespace rei::gpu::vk {
                         const vk::image_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from a buffer") ||
+        if (!self.allowed("copy from a buffer") ||
             !self.usable(source.m_state, "copy from a buffer", "buffer") ||
             !self.usable(destination.m_state, "copy into an image", "image")) {
             return;
@@ -663,7 +686,7 @@ namespace rei::gpu::vk {
                         const vk::image_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from an image") ||
+        if (!self.allowed("copy from an image") ||
             !self.usable(source.m_state, "copy from an image", "image") ||
             !self.usable(destination.m_state, "copy into a buffer", "buffer")) {
             return;
@@ -751,7 +774,7 @@ namespace rei::gpu::vk {
     auto commands::copy(const vk::image& source, const vk::image& destination) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from an image") ||
+        if (!self.allowed("copy from an image") ||
             !self.usable(source.m_state, "copy from an image", "image") ||
             !self.usable(destination.m_state, "copy into an image", "image")) {
             return;

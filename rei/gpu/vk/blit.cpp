@@ -17,7 +17,7 @@ namespace rei::gpu::vk {
         -> void {
         auto& self = *m_state;
 
-        if (!self.outside("blit from an image view") ||
+        if (!self.allowed("blit from an image view") ||
             !self.usable(source.m_state, "blit from an image view", "image view") ||
             !self.usable(destination.m_state, "blit into an image view", "image view")) {
             return;
@@ -154,7 +154,7 @@ namespace rei::gpu::vk {
     auto commands::generate_mipmaps(const vk::image& image) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("generate_mipmaps") || !self.usable(image.m_state, "generate_mipmaps", "image")) {
+        if (!self.allowed("generate_mipmaps") || !self.usable(image.m_state, "generate_mipmaps", "image")) {
             return;
         }
 
