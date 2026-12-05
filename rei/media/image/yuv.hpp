@@ -34,6 +34,8 @@ namespace rei::media::yuv {
         yuv::plane v;
         std::optional<yuv::plane> alpha{};
         media::alpha_mode alpha_mode{media::alpha_mode::straight};
+        bool interleaved{false};
+        bool high_bits{false};
     };
 
     auto convert(const yuv::planes& source, const media::pixels& destination) -> void;
