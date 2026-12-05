@@ -147,6 +147,7 @@ namespace rei::gpu::tests {
         EXPECT_FALSE(made->has(vk::feature::geometry_shader));
 
         EXPECT_FALSE(made->physical().name.empty());
+        EXPECT_EQ(made->instance().handle(), instance().handle());
         EXPECT_GT(made->limits().maxImageDimension2D, 0U);
         EXPECT_NE(made->queue().handle(), VK_NULL_HANDLE);
     }
@@ -347,7 +348,7 @@ namespace rei::gpu::tests {
             has_error(graphics.submit(std::move(leaving)), vk::error_code::invalid_argument,
                       "barrier: pictures can't go video_decode_dpb → undefined on the graphics queue"));
 
-        auto blocked = gate{*made};
+        auto blocked = gate{*made, made->queue()};
         const auto shown = graphics.submit(graphics.record("show"));
         ASSERT_TRUE(shown) << shown.error();
         const auto decoded = decoding->submit(decoding->record("decode"), {*shown});
@@ -1222,6 +1223,303 @@ namespace rei::gpu::tests {
             }))
             << "the take of the unused picture, the refused release, the take that acquires and the two "
                "hidden releases, in order";
+    }
+
+    TEST_F(vulkan, a_claim_drops_contents_and_a_pending_release_on_one_family_and_refuses_by_name) {
+        const auto queue = device().queue();
+        const auto first = std::vector<std::byte>(64, std::byte{3});
+        const auto second = std::vector<std::byte>(64, std::byte{7});
+
+        const auto texture =
+            vk::image::make(device(), {
+                                          .format = vk::format::r8g8b8a8_unorm,
+                                          .extent = {.width = 4, .height = 4},
+                                          .usage = vk::image_usage::sampled | vk::image_usage::transfer_src |
+                                                   vk::image_usage::transfer_dst,
+                                          .name = "texture",
+                                      });
+        auto manual = vk::image::make(device(), {
+                                                    .format = vk::format::r8g8b8a8_unorm,
+                                                    .extent = {.width = 4, .height = 4},
+                                                    .usage = vk::image_usage::sampled,
+                                                    .home = vk::access::manual,
+                                                    .name = "manual",
+                                                });
+        auto doomed = std::optional<vk::image>{};
+        const auto readback = vk::buffer::make(device(), {
+                                                             .size = first.size(),
+                                                             .usage = vk::buffer_usage::transfer_dst,
+                                                             .host = vk::host_access::read_write,
+                                                             .name = "readback",
+                                                         });
+        ASSERT_TRUE(texture) << texture.error();
+        ASSERT_TRUE(manual) << manual.error();
+        ASSERT_TRUE(readback) << readback.error();
+        {
+            auto made = vk::image::make(device(), {
+                                                      .format = vk::format::r8g8b8a8_unorm,
+                                                      .extent = {.width = 4, .height = 4},
+                                                      .usage = vk::image_usage::sampled,
+                                                      .name = "doomed",
+                                                  });
+            ASSERT_TRUE(made) << made.error();
+            doomed = std::move(*made);
+        }
+
+        auto sending = queue.record("sending");
+        sending.upload(*texture, first);
+        sending.release(*texture, queue);
+        ASSERT_TRUE(queue.submit(std::move(sending))) << "step 1, a release nobody acquires";
+
+        auto refused = queue.record("refused");
+        refused.claim(*texture);
+        refused.acquire(*manual);
+        EXPECT_FALSE(queue.submit(std::move(refused)))
+            << "step 2, a claiming submit refused for another image";
+
+        auto claiming = queue.record("claiming");
+        claiming.claim(*texture);
+        claiming.upload(*texture, second);
+        claiming.copy(*texture, *readback);
+        const auto claimed = queue.submit(std::move(claiming));
+        ASSERT_TRUE(claimed) << "step 3, claiming the released texture: " << claimed.error();
+        ASSERT_TRUE(device().wait(*claimed));
+        EXPECT_EQ(read<std::byte>(*readback), second);
+
+        auto late = queue.record("late");
+        late.acquire(*texture);
+        EXPECT_TRUE(has_error(queue.submit(std::move(late)), vk::error_code::invalid_argument,
+                              "submit of late to the graphics queue: it acquires image 'texture', which the "
+                              "graphics queue holds; nothing released it"))
+            << "step 4, the claim dropped the release";
+
+        auto again = queue.record("again");
+        again.claim(*texture);
+        again.copy(*texture, *readback);
+        ASSERT_TRUE(queue.submit(std::move(again))) << "step 5, claiming what the queue holds";
+
+        auto trace = take_trace();
+        std::erase_if(trace, [](const std::string& line) -> bool { return line.starts_with("collect"); });
+        EXPECT_EQ(
+            trace,
+            (std::vector<std::string>{
+                "sending: upload texture: staging buffer, 64 bytes",
+                "sending: upload texture: barrier texture: shader_read → transfer_dst, discard",
+                "sending: upload texture: copy staging → texture",
+                "sending: release texture: barrier texture: transfer_dst → shader_read",
+                "sending: release texture: graphics queue → graphics queue, shader_read → shader_read",
+                "submit sending: first use: texture undefined → shader_read, doomed undefined → shader_read; "
+                "releases texture; ticket 1",
+                "claiming: upload texture: staging buffer, 64 bytes",
+                "claiming: upload texture: barrier texture: shader_read → transfer_dst, discard",
+                "claiming: upload texture: copy staging → texture",
+                "claiming: copy texture → readback: barrier texture: transfer_dst → transfer_src (folded); "
+                "readback: home → transfer_dst",
+                "claiming: end: barrier texture: transfer_src → shader_read; readback: transfer_dst → home",
+                "submit claiming: claims texture after ticket 1; ticket 2",
+                "again: copy texture → readback: barrier texture: shader_read → transfer_src; "
+                "readback: home → transfer_dst",
+                "again: end: barrier texture: transfer_src → shader_read; readback: transfer_dst → home",
+                "submit again: claims texture; ticket 3",
+            }));
+
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                commands.copy(*texture, *readback);
+                commands.claim(*texture);
+            },
+            "claim of image 'texture': these commands use it before, and a claim drops its contents"));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                commands.acquire(*texture);
+                commands.claim(*texture);
+            },
+            "claim of image 'texture': these commands acquire it, which keeps its contents"));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                commands.claim(*texture);
+                commands.take(*texture);
+            },
+            "take of image 'texture': these commands claim it, which drops its contents"));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                commands.release(*texture, queue);
+                commands.claim(*texture);
+            },
+            "claim of image 'texture': these commands released it to the graphics queue before"));
+        EXPECT_TRUE(misuse([&](vk::commands& commands) -> void { commands.claim(*manual); },
+                           "claim of image 'manual': its home is manual, so handing it over is yours"));
+
+        auto orphaned = queue.record("orphaned");
+        orphaned.claim(*doomed);
+        doomed.reset();
+        EXPECT_TRUE(has_error(queue.submit(std::move(orphaned)), vk::error_code::invalid_argument,
+                              "submit of orphaned to the graphics queue: it claims image 'doomed', which was "
+                              "destroyed"));
+        ASSERT_TRUE(device().wait_idle());
+    }
+
+    TEST_F(vulkan, a_claim_takes_a_picture_from_every_state_a_pooled_picture_is_in_without_a_hidden_submit) {
+        const auto made = vk::device::make(instance(), {.video_decode = true, .name = "video"});
+        ASSERT_TRUE(made) << made.error();
+
+        const auto graphics = made->queue();
+        const auto decoding = made->video_decode_queue();
+        if (!decoding || !made->has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+        if (decoding->family() == graphics.family()) {
+            GTEST_SKIP() << "the graphics queue decodes video itself";
+        }
+
+        const auto profiles = av1_main{};
+        const auto format =
+            decode_format(instance(), *made, profiles.list, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (!format) {
+            GTEST_SKIP() << "the device's AV1 output can't be read back by a copy";
+        }
+
+        const auto frame = vk::image::make(
+            *made, {
+                       .format = *format,
+                       .extent = {.width = 256, .height = 256},
+                       .usage = vk::image_usage::video_decode_dst | vk::image_usage::transfer_src,
+                       .video_profiles = profiles.list,
+                       .name = "frame",
+                   });
+        const auto readback = vk::buffer::make(
+            *made, {.size = 256 * 256 * 2, .usage = vk::buffer_usage::transfer_dst, .name = "readback"});
+        ASSERT_TRUE(frame) << "making the output picture: " << frame.error();
+        ASSERT_TRUE(readback) << readback.error();
+
+        const auto decode = [&](std::string_view name,
+                                bool released) -> std::expected<vk::ticket, rei::error> {
+            auto commands = decoding->record(name);
+            commands.claim(*frame);
+            commands.barrier({{.target = *frame,
+                               .from = vk::access::video_decode_dst,
+                               .to = vk::access::video_decode_dst}});
+            if (released) {
+                commands.release(*frame, graphics);
+            }
+
+            return decoding->submit(std::move(commands));
+        };
+
+        ASSERT_TRUE(decode("unused", true)) << "step 1, claiming a picture never used";
+        ASSERT_TRUE(decode("unread", false)) << "step 2, claiming it released and never acquired";
+
+        auto late = graphics.record("late");
+        late.acquire(*frame);
+        EXPECT_TRUE(
+            has_error(graphics.submit(std::move(late)), vk::error_code::invalid_argument,
+                      "submit of late to the graphics queue: it acquires image 'frame', which the video "
+                      "decode queue holds; submit its release first"))
+            << "step 3, the claim dropped the release";
+
+        ASSERT_TRUE(decode("released", true)) << "step 4, claiming what the video decode queue holds";
+
+        auto read = graphics.record("read");
+        read.acquire(*frame);
+        read.copy(*frame, *readback, {.plane = 0});
+        ASSERT_TRUE(graphics.submit(std::move(read))) << "step 5, acquiring the released picture";
+
+        const auto reclaimed = decode("reread", true);
+        ASSERT_TRUE(reclaimed) << "step 6, claiming it from the graphics queue: " << reclaimed.error();
+        ASSERT_TRUE(made->wait_idle());
+
+        auto trace = take_trace();
+        std::erase_if(trace, [](const std::string& line) -> bool { return line.starts_with("collect"); });
+        EXPECT_EQ(trace,
+                  (std::vector<std::string>{
+                      "unused: release frame: barrier frame: video_decode_dst → video_decode_dst",
+                      "unused: release frame: video decode queue → graphics queue, video_decode_dst → "
+                      "transfer_src",
+                      "submit unused: claims frame; releases frame; ticket 1 on queue 1",
+                      "unread: end: barrier frame: video_decode_dst → video_decode_dst",
+                      "submit unread: claims frame after ticket 1 on queue 1; ticket 2 on queue 1",
+                      "released: release frame: barrier frame: video_decode_dst → video_decode_dst",
+                      "released: release frame: video decode queue → graphics queue, video_decode_dst → "
+                      "transfer_src",
+                      "submit released: claims frame; releases frame; ticket 3 on queue 1",
+                      "read: copy frame → readback: barrier readback: home → transfer_dst",
+                      "read: end: barrier readback: transfer_dst → home",
+                      "submit read: acquires frame; ticket 1",
+                      "reread: release frame: barrier frame: video_decode_dst → video_decode_dst",
+                      "reread: release frame: video decode queue → graphics queue, video_decode_dst → "
+                      "transfer_src",
+                      "submit reread: claims frame after ticket 1; releases frame; ticket 4 on queue 1",
+                  }))
+            << "a claim from each state, no hand over line, the late acquire refused";
+    }
+
+    TEST_F(vulkan, a_claim_waits_for_what_the_holding_queue_submitted_before_it) {
+        const auto made = vk::device::make(instance(), {.video_decode = true, .name = "video"});
+        ASSERT_TRUE(made) << made.error();
+
+        const auto graphics = made->queue();
+        const auto decoding = made->video_decode_queue();
+        if (!decoding || !made->has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+        if (decoding->family() == graphics.family()) {
+            GTEST_SKIP() << "the graphics queue decodes video itself";
+        }
+
+        const auto profiles = av1_main{};
+        const auto format =
+            decode_format(instance(), *made, profiles.list, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (!format) {
+            GTEST_SKIP() << "the device's AV1 output can't be read back by a copy";
+        }
+
+        const auto frame = vk::image::make(
+            *made, {
+                       .format = *format,
+                       .extent = {.width = 256, .height = 256},
+                       .usage = vk::image_usage::video_decode_dst | vk::image_usage::transfer_src,
+                       .video_profiles = profiles.list,
+                       .name = "frame",
+                   });
+        const auto readback = vk::buffer::make(
+            *made, {.size = 256 * 256 * 2, .usage = vk::buffer_usage::transfer_dst, .name = "readback"});
+        ASSERT_TRUE(frame) << "making the output picture: " << frame.error();
+        ASSERT_TRUE(readback) << readback.error();
+
+        auto first = graphics.record("first");
+        first.copy(*frame, *readback, {.plane = 0});
+        ASSERT_TRUE(graphics.submit(std::move(first))) << "step 1, the graphics queue uses the picture";
+
+        auto claimed = std::expected<vk::ticket, rei::error>{};
+        {
+            auto blocked = gate{*made, made->queue()};
+            auto copying = graphics.record("copying");
+            copying.copy(*frame, *readback, {.plane = 0});
+            ASSERT_TRUE(graphics.submit(std::move(copying))) << "step 2, a copy held back by the gate";
+
+            auto claiming = decoding->record("claiming");
+            claiming.claim(*frame);
+            claimed = decoding->submit(std::move(claiming));
+            ASSERT_TRUE(claimed) << "step 3, claiming the picture: " << claimed.error();
+            EXPECT_FALSE(made->wait(*claimed, std::chrono::milliseconds{50}))
+                << "step 4, the claim waits for the held-back copy";
+
+            blocked.open();
+            ASSERT_TRUE(made->wait(*claimed)) << "step 5, the gate opened";
+            ASSERT_TRUE(made->wait_idle());
+        }
+
+        auto trace = take_trace();
+        std::erase_if(trace, [](const std::string& line) -> bool {
+            return line.starts_with("collect") || !line.starts_with("submit");
+        });
+        EXPECT_EQ(trace, (std::vector<std::string>{
+                             "submit first: first use: frame undefined → transfer_src; ticket 1",
+                             "submit copying: ticket 2",
+                             "submit claiming: claims frame after ticket 2; ticket 1 on queue 1",
+                         }));
     }
 
     TEST_F(vulkan,

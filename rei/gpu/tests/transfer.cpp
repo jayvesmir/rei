@@ -128,7 +128,7 @@ namespace rei::gpu::tests {
 
     TEST_F(vulkan, a_buffer_destroyed_right_after_submit_is_freed_only_once_its_work_is_done) {
         const auto queue = device().queue();
-        auto blocked = gate{device()};
+        auto blocked = gate{device(), device().queue()};
 
         auto ticket = std::optional<vk::ticket>{};
         {

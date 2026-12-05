@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_vulkan//vulkan:defs.bzl", "glsl_shader", "slang_shader")
 load("//rei:copts.bzl", "CXXOPTS")
@@ -138,6 +139,23 @@ KERNELS = [
     for shader in REFLECTOR_REGRESSIONS
 ]
 
+cc_library(
+    name = "gate",
+    testonly = True,
+
+    hdrs = ["gate.hpp"],
+
+    deps = [
+        "//rei/gpu:vk",
+        "@googletest//:gtest",
+        "@volk",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media/tests:__pkg__"],
+)
+
 cc_test(
     name = "tests",
     size = "small",
@@ -167,6 +185,7 @@ cc_test(
     },
 
     deps = [
+        ":gate",
         "//rei/core:error",
         "//rei/gpu:vk",
         "@googletest//:gtest_main",
