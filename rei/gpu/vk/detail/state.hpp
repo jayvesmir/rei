@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -322,6 +323,7 @@ namespace rei::gpu::vk {
         std::optional<std::uint32_t> video_decode;
 
         std::mutex mutex;
+        std::condition_variable moved;
         std::uint64_t next_serial{1};
         std::map<std::uint64_t, std::optional<vk::ticket>> unfinished;
         std::vector<detail::retired> retired;
@@ -393,6 +395,7 @@ namespace rei::gpu::vk {
         std::weak_ptr<vk::swapchain::generation> swapchain;
         std::uint32_t swapchain_index{};
         bool moved_home{};
+        bool moving{};
         std::uint32_t holder{};
         std::optional<vk::ticket> released;
 
@@ -564,6 +567,7 @@ namespace rei::gpu::vk {
             std::string name;
             bool acquires{};
             bool takes{};
+            bool claims{};
             std::optional<std::uint32_t> released_to;
         };
 

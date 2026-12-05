@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -154,7 +155,17 @@ namespace rei::gpu::vk {
                 }) |
             std::ranges::to<std::vector>();
 
+        struct claiming {
+            std::shared_ptr<vk::image::state> image;
+            std::uint32_t holder{};
+            std::optional<vk::ticket> released;
+            bool moved_home{};
+            std::optional<vk::ticket> after;
+            detail::use from;
+        };
+
         auto arrivals = std::vector<arrival>{};
+        auto claims = std::vector<claiming>{};
         auto sending = std::vector<departure>{};
         auto adopted = std::vector<std::shared_ptr<image::state>>{};
         auto departures = std::vector<departure>{};
@@ -182,13 +193,19 @@ namespace rei::gpu::vk {
             };
 
             for (const auto& [handed, image] : std::views::zip(recorded.hand_overs, handed_images)) {
-                const auto arrives = handed.acquires || handed.takes;
+                const auto arrives = handed.acquires || handed.takes || handed.claims;
                 if (!image && arrives) {
+                    auto verb = std::string_view{"acquires"};
+                    if (handed.takes) {
+                        verb = "takes";
+                    } else if (handed.claims) {
+                        verb = "claims";
+                    }
+
                     return std::unexpected(rei::error{
                         vk::error_code::invalid_argument,
                         std::format("submit of {} to the {}: it {} {}, which was destroyed",
-                                    detail::label(recorded.name, "commands"), queue.name,
-                                    handed.takes ? "takes" : "acquires",
+                                    detail::label(recorded.name, "commands"), queue.name, verb,
                                     detail::quoted(handed.name, "image")),
                     });
                 }
@@ -281,7 +298,8 @@ namespace rei::gpu::vk {
 
                 const auto arrives = std::ranges::any_of(
                     recorded.hand_overs, [&](const commands::state::hand_over& handed) -> bool {
-                        return handed.handle == image->handle && (handed.acquires || handed.takes);
+                        return handed.handle == image->handle &&
+                               (handed.acquires || handed.takes || handed.claims);
                     });
                 if (arrives) {
                     continue;
@@ -481,9 +499,44 @@ namespace rei::gpu::vk {
                 }) |
             std::ranges::to<std::vector>();
         {
-            const auto device_lock = std::scoped_lock{device.mutex};
+            auto device_lock = std::unique_lock{device.mutex};
+            auto claimed = std::views::zip(recorded.hand_overs, handed_images) |
+                           std::views::filter([](const auto& pair) -> bool {
+                               return std::get<0>(pair).claims && std::get<1>(pair);
+                           }) |
+                           std::views::values;
+            device.moved.wait(device_lock,
+                              [&] -> bool { return std::ranges::none_of(claimed, &image::state::moving); });
+
+            for (const auto& image : claimed) {
+                const auto here = image->holder == queue.index && !image->released;
+                const auto& holder = *device.queues[image->holder];
+                auto after = image->released;
+                if (!after && !here && image->moved_home && holder.submitted > 0) {
+                    after = vk::ticket{.queue = holder.index, .value = holder.submitted};
+                }
+
+                auto from = detail::use{};
+                if (here && image->moved_home) {
+                    from = detail::use_of(image->resting(queue.index).value_or(image->home));
+                }
+
+                claims.push_back({
+                    .image = image,
+                    .holder = image->holder,
+                    .released = image->released,
+                    .moved_home = image->moved_home,
+                    .after = after,
+                    .from = from,
+                });
+                image->holder = queue.index;
+                image->released.reset();
+                image->moved_home = true;
+            }
+
             for (const auto& image : waiting_images) {
                 if (image && image->holder == queue.index && !image->moved_home) {
+                    image->moving = true;
                     fresh.push_back(image);
                 }
             }
@@ -499,7 +552,19 @@ namespace rei::gpu::vk {
             {
                 const auto device_lock = std::scoped_lock{device.mutex};
                 queue.new_images.append_range(waiting);
+                for (const auto& image : fresh) {
+                    image->moving = false;
+                }
+                for (const auto& claimed : claims) {
+                    auto& image = *claimed.image;
+                    if (image.holder == queue.index && !image.released) {
+                        image.holder = claimed.holder;
+                        image.released = claimed.released;
+                        image.moved_home = claimed.moved_home;
+                    }
+                }
             }
+            device.moved.notify_all();
 
             return std::unexpected(std::move(error));
         };
@@ -511,6 +576,16 @@ namespace rei::gpu::vk {
                 .value = incoming.released.value,
                 .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
             });
+        }
+        for (const auto& claimed : claims) {
+            if (claimed.after) {
+                waits.push_back({
+                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                    .semaphore = device.queues[claimed.after->queue]->timeline,
+                    .value = claimed.after->value,
+                    .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                });
+            }
         }
 
         auto first_uses =
@@ -539,7 +614,7 @@ namespace rei::gpu::vk {
         }
 
         auto buffers = std::vector<VkCommandBufferSubmitInfo>{};
-        if (!first_uses.empty() || !arrivals.empty()) {
+        if (!first_uses.empty() || !arrivals.empty() || !claims.empty()) {
             const auto prefix = device.take_pool(queue.family);
             if (!prefix) {
                 return abandon(prefix.error());
@@ -563,6 +638,23 @@ namespace rei::gpu::vk {
                             std::ranges::to<std::vector>();
             for (const auto& incoming : arrivals) {
                 barriers.push_back(incoming.image->acquire_barrier(incoming.released.queue, queue.index));
+            }
+            for (const auto& claimed : claims) {
+                const auto& image = *claimed.image;
+                const auto resting = detail::use_of(image.resting(queue.index).value_or(image.home));
+                barriers.push_back({
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                    .srcStageMask = claimed.from.stages,
+                    .srcAccessMask = claimed.from.access,
+                    .dstStageMask = resting.stages,
+                    .dstAccessMask = resting.access,
+                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    .newLayout = resting.layout,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = image.handle,
+                    .subresourceRange = image.range(),
+                });
             }
             const auto dependency = VkDependencyInfo{
                 .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
@@ -619,6 +711,7 @@ namespace rei::gpu::vk {
             const auto device_lock = std::scoped_lock{device.mutex};
             for (const auto& image : fresh) {
                 image->moved_home = true;
+                image->moving = false;
             }
             for (const auto& incoming : arrivals) {
                 incoming.image->released.reset();
@@ -638,6 +731,7 @@ namespace rei::gpu::vk {
             }
         }
 
+        device.moved.notify_all();
         device.end_commands(recorded.serial, ticket, std::move(items));
         locks.clear();
 
@@ -668,8 +762,16 @@ namespace rei::gpu::vk {
             const auto waited =
                 awaited | std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>();
 
-            device.trace("submit {}: {}{}{}{}{}{}", detail::label(recorded.name, "commands"),
+            const auto claimed =
+                claims | std::views::transform([](const claiming& each) -> std::string {
+                    const auto name = detail::label(each.image->name, "image");
+                    return each.after ? std::format("{} after {}", name, detail::spelled(*each.after)) : name;
+                }) |
+                std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>();
+
+            device.trace("submit {}: {}{}{}{}{}{}{}", detail::label(recorded.name, "commands"),
                          moved.empty() ? "" : std::format("first use: {}; ", moved),
+                         claimed.empty() ? "" : std::format("claims {}; ", claimed),
                          taken.empty() ? "" : std::format("takes {}; ", taken),
                          acquired.empty() ? "" : std::format("acquires {}; ", acquired),
                          released.empty() ? "" : std::format("releases {}; ", released),
@@ -683,6 +785,7 @@ namespace rei::gpu::vk {
         fresh.clear();
         arrivals.clear();
         sending.clear();
+        claims.clear();
         adopted.clear();
         departures.clear();
         device.collect();

@@ -1067,9 +1067,17 @@ namespace rei::gpu::vk {
         }
 
         const auto call = std::format("acquire of {}", detail::quoted(image.m_state->name, "image"));
-        if (const auto handed = self.handing(call, image.m_state)) {
-            handed->get().acquires = true;
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
         }
+        if (handed->get().claims) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands claim it, which drops its contents", call));
+            return;
+        }
+
+        handed->get().acquires = true;
     }
 
     auto commands::take(const vk::image& image) -> void {
@@ -1080,9 +1088,45 @@ namespace rei::gpu::vk {
         }
 
         const auto call = std::format("take of {}", detail::quoted(image.m_state->name, "image"));
-        if (const auto handed = self.handing(call, image.m_state)) {
-            handed->get().takes = true;
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
         }
+        if (handed->get().claims) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands claim it, which drops its contents", call));
+            return;
+        }
+
+        handed->get().takes = true;
+    }
+
+    auto commands::claim(const vk::image& image) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("claim") || !self.usable(image.m_state, "claim of an image", "image")) {
+            return;
+        }
+
+        const auto call = std::format("claim of {}", detail::quoted(image.m_state->name, "image"));
+        if (std::ranges::contains(self.touched, image.m_state->handle, &state::image_use::handle)) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands use it before, and a claim drops its contents", call));
+            return;
+        }
+
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
+        }
+        if (handed->get().acquires || handed->get().takes) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands {} it, which keeps its contents", call,
+                                  handed->get().takes ? "take" : "acquire"));
+            return;
+        }
+
+        handed->get().claims = true;
     }
 
     auto commands::handle() -> VkCommandBuffer {

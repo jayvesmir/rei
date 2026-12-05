@@ -230,6 +230,7 @@ namespace rei::gpu::vk {
         auto release(const vk::image& image, const vk::queue& receiver) -> void;
         auto acquire(const vk::image& image) -> void;
         auto take(const vk::image& image) -> void;
+        auto claim(const vk::image& image) -> void;
 
         [[nodiscard]] auto handle() -> VkCommandBuffer;
     };
