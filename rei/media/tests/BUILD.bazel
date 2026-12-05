@@ -130,3 +130,51 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "vk_video",
+    size = "small",
+
+    srcs = [
+        "decode.cpp",
+        "support.hpp",
+    ],
+
+    data = [
+        "clips/av1_10bit.framemd5",
+        "clips/av1_10bit.mp4",
+        "clips/av1_8bit.framemd5",
+        "clips/av1_8bit.mp4",
+        "clips/av1_odd.framemd5",
+        "clips/av1_odd.mp4",
+        "clips/av1_tools.framemd5",
+        "clips/av1_tools.mp4",
+    ],
+
+    env = {
+        "REI_MEDIA_VIDEO_FIXTURES": "$(rootpath clips/av1_8bit.mp4)",
+    },
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:hash",
+        "//rei/gpu:vk",
+        "//rei/gpu/tests:gate",
+        "//rei/media:av1",
+        "//rei/media:error",
+        "//rei/media:image_core",
+        "//rei/media:mp4",
+        "//rei/media:video_core",
+        "//rei/media:vk_video",
+        "@googletest//:gtest_main",
+        "@vulkan_headers",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
