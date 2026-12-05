@@ -91,6 +91,7 @@ namespace rei::gpu::vk {
 
     class queue {
       private:
+        friend class commands;
         friend class device;
 
         struct state;

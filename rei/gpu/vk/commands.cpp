@@ -3,7 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -266,8 +268,17 @@ namespace rei::gpu::vk {
         return true;
     }
 
-    auto commands::state::touch(const image::state& image) -> void {
+    auto commands::state::touch(std::string_view call, const image::state& image) -> void {
         touched.push_back(image.weak_from_this());
+
+        const auto handed = std::ranges::find(hand_overs, image.handle, &state::hand_over::handle);
+        if (handed != hand_overs.end() && handed->released_to) {
+            const auto where = call.empty() ? std::string{} : std::format("{}: ", call);
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}{} was released to the {} earlier in these commands", where,
+                             detail::quoted(image.name, "image"),
+                             device->queues[*handed->released_to]->name));
+        }
 
         const auto generation = image.swapchain.lock();
         if (!generation) {
@@ -287,10 +298,46 @@ namespace rei::gpu::vk {
         }
     }
 
+    auto commands::state::handing(std::string_view call, const std::shared_ptr<image::state>& image)
+        -> std::optional<std::reference_wrapper<state::hand_over>> {
+        const auto& runner = *device->queues[queue];
+
+        if (image->home == vk::access::manual) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: its home is manual, so handing it over is yours", call));
+            return std::nullopt;
+        }
+        if (image->home == vk::access::present) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: swapchain images stay on the graphics queue", call));
+            return std::nullopt;
+        }
+        if (!image->resting(queue)) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: its usage gives it no place on the {}", call, runner.name));
+            return std::nullopt;
+        }
+
+        auto handed = std::ranges::find(hand_overs, image->handle, &state::hand_over::handle);
+        if (handed == hand_overs.end()) {
+            hand_overs.push_back({.image = image, .handle = image->handle, .name = image->name});
+            handed = std::prev(hand_overs.end());
+        }
+
+        if (handed->released_to) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: these commands released it to the {} before", call,
+                             device->queues[*handed->released_to]->name));
+            return std::nullopt;
+        }
+
+        return std::ref(*handed);
+    }
+
     auto commands::state::enter(std::string_view workflow, const image::state& image,
                                 const VkImageSubresourceRange& range, vk::access needed, bool discard)
         -> void {
-        touch(image);
+        touch(workflow, image);
 
         if (image.home == vk::access::manual || image.home == needed) {
             return;
@@ -944,7 +991,7 @@ namespace rei::gpu::vk {
                 return;
             }
 
-            self.touch(*image);
+            self.touch("barrier", *image);
             self.add("barrier", {
                                     .target = image->label(view.range),
                                     .image = image->handle,
@@ -955,6 +1002,74 @@ namespace rei::gpu::vk {
         }
     }
 
+    auto commands::release(const vk::image& image, const vk::queue& receiver) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("release") || !self.usable(image.m_state, "release of an image", "image")) {
+            return;
+        }
+
+        const auto& target = *image.m_state;
+        const auto call = std::format("release of {}", detail::quoted(target.name, "image"));
+
+        if (!receiver.m_state) {
+            self.fail(vk::error_code::invalid_argument, std::format("{}: the queue was moved from", call));
+            return;
+        }
+        if (receiver.m_state->device.handle != self.device->handle) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: the queue belongs to another device", call));
+            return;
+        }
+
+        const auto& source = *self.device->queues[self.queue];
+        const auto& destination = *receiver.m_state;
+
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
+        }
+        if (!target.resting(destination.index)) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: its usage gives it no place on the {}", call, destination.name));
+            return;
+        }
+
+        handed->get().released_to = destination.index;
+
+        const auto workflow = std::format("release {}", detail::label(target.name, "image"));
+        self.begin(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
+
+        const auto barrier = target.release_barrier(source.index, destination.index);
+        const auto dependency = VkDependencyInfo{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .imageMemoryBarrierCount = 1,
+            .pImageMemoryBarriers = &barrier,
+        };
+        self.device->table.vkCmdPipelineBarrier2(self.pool.buffer, &dependency);
+        self.trace(workflow, "{} → {}, {} → {}", source.name, destination.name,
+                   detail::use_of(target.resting(source.index).value_or(target.home)).name,
+                   detail::use_of(target.resting(destination.index).value_or(target.home)).name);
+        self.end();
+    }
+
+    auto commands::acquire(const vk::image& image) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("acquire") || !self.usable(image.m_state, "acquire of an image", "image")) {
+            return;
+        }
+
+        const auto call = std::format("acquire of {}", detail::quoted(image.m_state->name, "image"));
+        if (const auto handed = self.handing(call, image.m_state)) {
+            handed->get().acquires = true;
+        }
+    }
+
     auto commands::take(const vk::image& image) -> void {
         auto& self = *m_state;
 
@@ -962,27 +1077,10 @@ namespace rei::gpu::vk {
             return;
         }
 
-        const auto& target = *image.m_state;
-        const auto& runner = *self.device->queues[self.queue];
-        const auto call = std::format("take of {}", detail::quoted(target.name, "image"));
-
-        if (target.home == vk::access::manual) {
-            self.fail(vk::error_code::invalid_argument,
-                      std::format("{}: its home is manual, so handing it over is yours", call));
-            return;
+        const auto call = std::format("take of {}", detail::quoted(image.m_state->name, "image"));
+        if (const auto handed = self.handing(call, image.m_state)) {
+            handed->get().takes = true;
         }
-        if (target.home == vk::access::present) {
-            self.fail(vk::error_code::invalid_argument,
-                      std::format("{}: swapchain images stay on the graphics queue", call));
-            return;
-        }
-        if (!target.resting(self.queue)) {
-            self.fail(vk::error_code::invalid_argument,
-                      std::format("{}: its usage gives it no place on the {}", call, runner.name));
-            return;
-        }
-
-        self.takes.push_back(image.m_state);
     }
 
     auto commands::handle() -> VkCommandBuffer {

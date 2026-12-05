@@ -233,6 +233,46 @@ namespace rei::gpu::vk {
         return std::nullopt;
     }
 
+    auto image::state::release_barrier(std::uint32_t sender, std::uint32_t receiver) const
+        -> VkImageMemoryBarrier2 {
+        const auto before = detail::use_of(resting(sender).value_or(home));
+        const auto after = detail::use_of(resting(receiver).value_or(home));
+
+        return {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = before.stages,
+            .srcAccessMask = before.access,
+            .dstStageMask = VK_PIPELINE_STAGE_2_NONE,
+            .dstAccessMask = VK_ACCESS_2_NONE,
+            .oldLayout = before.layout,
+            .newLayout = after.layout,
+            .srcQueueFamilyIndex = device->queues[sender]->family,
+            .dstQueueFamilyIndex = device->queues[receiver]->family,
+            .image = handle,
+            .subresourceRange = range(),
+        };
+    }
+
+    auto image::state::acquire_barrier(std::uint32_t sender, std::uint32_t receiver) const
+        -> VkImageMemoryBarrier2 {
+        const auto before = detail::use_of(resting(sender).value_or(home));
+        const auto after = detail::use_of(resting(receiver).value_or(home));
+
+        return {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
+            .srcAccessMask = VK_ACCESS_2_NONE,
+            .dstStageMask = after.stages,
+            .dstAccessMask = after.access,
+            .oldLayout = before.layout,
+            .newLayout = after.layout,
+            .srcQueueFamilyIndex = device->queues[sender]->family,
+            .dstQueueFamilyIndex = device->queues[receiver]->family,
+            .image = handle,
+            .subresourceRange = range(),
+        };
+    }
+
     auto image::state::range() const noexcept -> VkImageSubresourceRange {
         return {
             .aspectMask = detail::info_of(format).aspects,

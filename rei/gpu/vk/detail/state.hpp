@@ -299,7 +299,6 @@ namespace rei::gpu::vk {
         std::atomic<std::uint64_t> submitted{};
         std::mutex mutex;
         std::vector<std::weak_ptr<vk::image::state>> new_images;
-        std::vector<std::weak_ptr<vk::image::state>> arrivals;
 
         state(vk::device::state& device, std::uint32_t index, std::uint32_t family, VkQueueFlags flags,
               std::string_view name) noexcept;
@@ -399,6 +398,10 @@ namespace rei::gpu::vk {
         ~state();
 
         [[nodiscard]] auto resting(std::uint32_t queue) const -> std::optional<vk::access>;
+        [[nodiscard]] auto release_barrier(std::uint32_t sender, std::uint32_t receiver) const
+            -> VkImageMemoryBarrier2;
+        [[nodiscard]] auto acquire_barrier(std::uint32_t sender, std::uint32_t receiver) const
+            -> VkImageMemoryBarrier2;
         [[nodiscard]] auto range() const noexcept -> VkImageSubresourceRange;
         [[nodiscard]] auto extent_of(std::uint32_t mip) const noexcept -> vk::extent;
         [[nodiscard]] auto label(const VkImageSubresourceRange& range) const -> std::string;
@@ -548,6 +551,15 @@ namespace rei::gpu::vk {
             std::uint64_t acquisition{};
         };
 
+        struct hand_over {
+            std::weak_ptr<vk::image::state> image;
+            VkImage handle{};
+            std::string name;
+            bool acquires{};
+            bool takes{};
+            std::optional<std::uint32_t> released_to;
+        };
+
         struct bound_set {
             bool pushed{};
             std::shared_ptr<const vk::descriptor_set::state> allocated;
@@ -597,7 +609,7 @@ namespace rei::gpu::vk {
         std::vector<detail::barrier> pending;
         std::vector<state::frame_use> frames;
         std::vector<std::weak_ptr<const image::state>> touched;
-        std::vector<std::weak_ptr<image::state>> takes;
+        std::vector<state::hand_over> hand_overs;
         std::optional<state::compute_scope> compute;
         std::optional<state::render_scope> render;
         std::optional<rei::error> failure;
@@ -653,7 +665,9 @@ namespace rei::gpu::vk {
 
         auto add(std::string_view workflow, detail::barrier barrier) -> void;
         auto flush(std::string_view workflow) -> bool;
-        auto touch(const image::state& image) -> void;
+        auto touch(std::string_view call, const image::state& image) -> void;
+        auto handing(std::string_view call, const std::shared_ptr<image::state>& image)
+            -> std::optional<std::reference_wrapper<state::hand_over>>;
 
         auto enter(std::string_view workflow, const image::state& image, const VkImageSubresourceRange& range,
                    vk::access needed, bool discard) -> void;

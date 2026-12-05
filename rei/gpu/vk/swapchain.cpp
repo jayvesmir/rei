@@ -447,7 +447,7 @@ namespace rei::gpu::vk {
         if (!drawn) {
             const auto queue = vk::device{self.device}.queue();
             auto commands = queue.record(std::format("present {}", detail::label(self.name, "swapchain")));
-            commands.m_state->touch(*slot.image.m_state);
+            commands.m_state->touch("present", *slot.image.m_state);
 
             if (const auto submitted = queue.submit(std::move(commands)); !submitted) {
                 return std::unexpected(submitted.error());
