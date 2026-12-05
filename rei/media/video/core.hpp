@@ -102,6 +102,41 @@ namespace rei::media {
             } -> std::same_as<std::expected<typename ContainerType::reader, rei::error>>;
         };
 
+    struct frame_plane {
+        std::span<const std::byte> data;
+        std::size_t stride{};
+    };
+
+    class frame {
+      private:
+        media::frame_info m_info;
+        media::ticks m_time{};
+        std::vector<std::byte> m_data;
+
+        frame(const media::frame_info& info, media::ticks time, std::vector<std::byte> data) noexcept;
+
+      public:
+        static auto make(const media::frame_info& info, media::ticks time = {})
+            -> std::expected<media::frame, rei::error>;
+
+        frame(const frame& other) = default;
+        frame(frame&& other) noexcept;
+        auto operator=(const frame& other) -> frame& = default;
+        auto operator=(frame&& other) noexcept -> frame&;
+        ~frame() = default;
+
+        [[nodiscard]] auto info() const noexcept -> const media::frame_info&;
+        [[nodiscard]] auto time() const noexcept -> media::ticks;
+        [[nodiscard]] auto luma() const noexcept -> media::frame_plane;
+        [[nodiscard]] auto chroma() const noexcept -> media::frame_plane;
+        [[nodiscard]] auto bytes() noexcept -> std::span<std::byte>;
+
+        [[nodiscard]] auto to_image(media::pixel_format format) const
+            -> std::expected<media::image, rei::error>;
+    };
+
+    auto convert(const media::frame& source, media::pixels destination) -> std::expected<void, rei::error>;
+
     template <typename CodecType>
     concept video_codec = std::default_initializable<CodecType> &&
                           requires(const CodecType& codec, const media::video_stream& stream) {

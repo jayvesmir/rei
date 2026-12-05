@@ -135,12 +135,17 @@ cc_library(
     name = "video_core",
     include_prefix = "media",
 
-    srcs = ["video/core.cpp"],
+    srcs = [
+        "video/core.cpp",
+        "video/frame.cpp",
+    ],
 
     hdrs = ["video/core.hpp"],
 
     deps = [
+        ":error",
         ":image_core",
+        ":yuv",
         "//rei/core:error",
     ],
 
