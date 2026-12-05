@@ -666,6 +666,10 @@ namespace rei::gpu::vk {
         return m_state->physical;
     }
 
+    auto device::instance() const noexcept -> const vk::instance& {
+        return m_state->instance;
+    }
+
     auto device::wait(vk::ticket ticket, std::optional<std::chrono::nanoseconds> timeout) const
         -> std::expected<void, rei::error> {
         auto& state = *m_state;

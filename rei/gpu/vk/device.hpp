@@ -78,6 +78,7 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto has_extension(std::string_view name) const noexcept -> bool;
         [[nodiscard]] auto limits() const noexcept -> const VkPhysicalDeviceLimits&;
         [[nodiscard]] auto physical() const noexcept -> const vk::physical_device&;
+        [[nodiscard]] auto instance() const noexcept -> const vk::instance&;
 
         auto wait(vk::ticket ticket, std::optional<std::chrono::nanoseconds> timeout = {}) const
             -> std::expected<void, rei::error>;
