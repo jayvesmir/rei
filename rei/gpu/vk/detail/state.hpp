@@ -184,6 +184,7 @@ namespace rei::gpu::vk {
             VkImage image{};
             VkImageSubresourceRange range{};
             std::optional<vk::access> pending_home;
+            std::optional<std::uint32_t> holder;
             VkImageView view{};
             VkSampler sampler{};
             VkDescriptorSetLayout set_layout{};
@@ -551,6 +552,12 @@ namespace rei::gpu::vk {
             std::uint64_t acquisition{};
         };
 
+        struct image_use {
+            std::weak_ptr<const vk::image::state> image;
+            VkImage handle{};
+            std::string name;
+        };
+
         struct hand_over {
             std::weak_ptr<vk::image::state> image;
             VkImage handle{};
@@ -608,7 +615,7 @@ namespace rei::gpu::vk {
         std::vector<detail::retired> staging;
         std::vector<detail::barrier> pending;
         std::vector<state::frame_use> frames;
-        std::vector<std::weak_ptr<const image::state>> touched;
+        std::vector<state::image_use> touched;
         std::vector<state::hand_over> hand_overs;
         std::optional<state::compute_scope> compute;
         std::optional<state::render_scope> render;

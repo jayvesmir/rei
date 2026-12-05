@@ -269,7 +269,9 @@ namespace rei::gpu::vk {
     }
 
     auto commands::state::touch(std::string_view call, const image::state& image) -> void {
-        touched.push_back(image.weak_from_this());
+        if (image.home != vk::access::manual) {
+            touched.push_back({.image = image.weak_from_this(), .handle = image.handle, .name = image.name});
+        }
 
         const auto handed = std::ranges::find(hand_overs, image.handle, &state::hand_over::handle);
         if (handed != hand_overs.end() && handed->released_to) {

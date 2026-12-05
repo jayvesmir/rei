@@ -149,8 +149,8 @@ namespace rei::gpu::vk {
         auto used_images =
             recorded.touched |
             std::views::transform(
-                [](const std::weak_ptr<const image::state>& weak) -> std::shared_ptr<const image::state> {
-                    return weak.lock();
+                [](const commands::state::image_use& used) -> std::shared_ptr<const image::state> {
+                    return used.image.lock();
                 }) |
             std::ranges::to<std::vector>();
 
@@ -170,6 +170,16 @@ namespace rei::gpu::vk {
 
                 return std::format("which the {} holds", device.queues[image.holder]->name);
             };
+            const auto destroyed_away = [&](VkImage handle) -> std::optional<std::string> {
+                const auto item = std::ranges::find(device.retired, handle, &detail::retired::image);
+                if (item == device.retired.end() || item->holder == queue.index) {
+                    return std::nullopt;
+                }
+
+                return item->holder ? std::format("which was destroyed while the {} held it",
+                                                  device.queues[*item->holder]->name)
+                                    : std::string{"which was destroyed while it was handed over"};
+            };
 
             for (const auto& [handed, image] : std::views::zip(recorded.hand_overs, handed_images)) {
                 const auto arrives = handed.acquires || handed.takes;
@@ -183,6 +193,15 @@ namespace rei::gpu::vk {
                     });
                 }
                 if (!image) {
+                    if (const auto away = destroyed_away(handed.handle); away && handed.released_to) {
+                        return std::unexpected(rei::error{
+                            vk::error_code::invalid_argument,
+                            std::format("submit of {} to the {}: it releases {}, {}",
+                                        detail::label(recorded.name, "commands"), queue.name,
+                                        detail::quoted(handed.name, "image"), *away),
+                        });
+                    }
+
                     continue;
                 }
 
@@ -243,9 +262,20 @@ namespace rei::gpu::vk {
                 }
             }
 
-            for (const auto& image : used_images) {
-                if (!image || image->home == vk::access::manual ||
-                    (image->holder == queue.index && !image->released)) {
+            for (const auto& [used, image] : std::views::zip(recorded.touched, used_images)) {
+                if (!image) {
+                    if (const auto away = destroyed_away(used.handle)) {
+                        return std::unexpected(rei::error{
+                            vk::error_code::invalid_argument,
+                            std::format("submit of {} to the {}: it uses {}, {}",
+                                        detail::label(recorded.name, "commands"), queue.name,
+                                        detail::quoted(used.name, "image"), *away),
+                        });
+                    }
+
+                    continue;
+                }
+                if (image->holder == queue.index && !image->released) {
                     continue;
                 }
 

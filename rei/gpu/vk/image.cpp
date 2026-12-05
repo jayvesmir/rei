@@ -324,6 +324,7 @@ namespace rei::gpu::vk {
             .image = handle,
             .range = range(),
             .pending_home = home == vk::access::manual || moved_home ? std::nullopt : resting(holder),
+            .holder = released ? std::nullopt : std::optional{holder},
             .allocation = allocation,
             .memory = memory,
             .ticket = released.value_or(vk::ticket{}),
