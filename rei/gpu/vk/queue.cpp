@@ -135,6 +135,7 @@ namespace rei::gpu::vk {
 
         struct departure {
             std::shared_ptr<vk::image::state> image;
+            std::uint32_t sender{};
             std::uint32_t receiver{};
         };
 
@@ -154,7 +155,7 @@ namespace rei::gpu::vk {
             std::ranges::to<std::vector>();
 
         auto arrivals = std::vector<arrival>{};
-        auto sending = std::vector<std::shared_ptr<image::state>>{};
+        auto sending = std::vector<departure>{};
         auto adopted = std::vector<std::shared_ptr<image::state>>{};
         auto departures = std::vector<departure>{};
         {
@@ -203,7 +204,7 @@ namespace rei::gpu::vk {
                     if (!settled) {
                         arrivals.push_back({.image = image, .released = *image->released, .taken = true});
                     } else if (!here && image->moved_home) {
-                        sending.push_back(image);
+                        sending.push_back({.image = image, .sender = image->holder, .receiver = queue.index});
                     } else if (!here) {
                         adopted.push_back(image);
                     }
@@ -237,7 +238,8 @@ namespace rei::gpu::vk {
                         });
                     }
 
-                    departures.push_back({.image = image, .receiver = *handed.released_to});
+                    departures.push_back(
+                        {.image = image, .sender = queue.index, .receiver = *handed.released_to});
                 }
             }
 
@@ -342,11 +344,10 @@ namespace rei::gpu::vk {
         }
 
         for (const auto& source : device.queues) {
-            const auto leaving = sending |
-                                 std::views::filter([&](const std::shared_ptr<image::state>& image) -> bool {
-                                     return image->holder == source->index;
+            const auto leaving = sending | std::views::filter([&](const departure& each) -> bool {
+                                     return each.sender == source->index;
                                  }) |
-                                 std::ranges::to<std::vector>();
+                                 std::views::transform(&departure::image) | std::ranges::to<std::vector>();
             if (leaving.empty()) {
                 continue;
             }
