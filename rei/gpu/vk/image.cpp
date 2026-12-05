@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <vulkan/vulkan_core.h>
 
@@ -602,26 +603,15 @@ namespace rei::gpu::vk {
             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
         };
 
-        const auto format_info = VkPhysicalDeviceImageFormatInfo2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-            .pNext = info.pNext,
-            .format = info.format,
-            .type = info.imageType,
-            .tiling = info.tiling,
-            .usage = info.usage,
-            .flags = info.flags,
+        const auto refuses = [](VkResult result) -> bool {
+            return result == VK_ERROR_FORMAT_NOT_SUPPORTED ||
+                   result == VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR ||
+                   result == VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR ||
+                   result == VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR ||
+                   result == VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR ||
+                   result == VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
         };
-        auto properties = VkImageFormatProperties2{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
-        const auto supported = context.instance.raw().vkGetPhysicalDeviceImageFormatProperties2(
-            context.physical.handle, &format_info, &properties);
-        const auto& limits = properties.imageFormatProperties;
-        const auto refused = supported == VK_ERROR_FORMAT_NOT_SUPPORTED ||
-                             supported == VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR ||
-                             supported == VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR ||
-                             supported == VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR ||
-                             supported == VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR ||
-                             supported == VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR;
-        if (refused && video) {
+        const auto unsupported = [&](std::string_view reason) -> std::unexpected<rei::error> {
             const auto usages = usage_names | std::views::filter([&](const auto& entry) -> bool {
                                     return vk::has(options.usage, entry.first);
                                 }) |
@@ -639,9 +629,62 @@ namespace rei::gpu::vk {
                     "{}: '{}' doesn't support {} images with usage {} and create flags {} for its video "
                     "profiles: {}",
                     what, context.physical.name, detail::info_of(options.format).name, usages,
-                    named_flags.empty() ? "none" : named_flags,
-                    detail::vulkan_error(supported, "vkGetPhysicalDeviceImageFormatProperties2").detail()),
+                    named_flags.empty() ? "none" : named_flags, reason),
             });
+        };
+
+        const auto& raw = context.instance.raw();
+        if (video) {
+            const auto asked = VkPhysicalDeviceVideoFormatInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR,
+                .pNext = info.pNext,
+                .imageUsage = info.usage,
+            };
+            auto count = std::uint32_t{};
+            auto listed = raw.vkGetPhysicalDeviceVideoFormatPropertiesKHR(context.physical.handle, &asked,
+                                                                          &count, nullptr);
+            auto offered = std::vector<VkVideoFormatPropertiesKHR>(
+                count, {.sType = VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR});
+            if (listed == VK_SUCCESS) {
+                listed = raw.vkGetPhysicalDeviceVideoFormatPropertiesKHR(context.physical.handle, &asked,
+                                                                         &count, offered.data());
+            }
+            if (refuses(listed)) {
+                return unsupported(
+                    detail::vulkan_error(listed, "vkGetPhysicalDeviceVideoFormatPropertiesKHR").detail());
+            }
+            if (listed != VK_SUCCESS) {
+                return std::unexpected(
+                    detail::vulkan_error(listed, "vkGetPhysicalDeviceVideoFormatPropertiesKHR", what));
+            }
+
+            const auto matches =
+                std::ranges::any_of(offered, [&](const VkVideoFormatPropertiesKHR& offer) -> bool {
+                    return offer.format == info.format && offer.imageType == info.imageType &&
+                           offer.imageTiling == info.tiling && (info.flags & ~offer.imageCreateFlags) == 0 &&
+                           (info.usage & ~offer.imageUsageFlags) == 0;
+                });
+            if (!matches) {
+                return unsupported("no entry of vkGetPhysicalDeviceVideoFormatPropertiesKHR matches");
+            }
+        }
+
+        const auto format_info = VkPhysicalDeviceImageFormatInfo2{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+            .pNext = info.pNext,
+            .format = info.format,
+            .type = info.imageType,
+            .tiling = info.tiling,
+            .usage = info.usage,
+            .flags = info.flags,
+        };
+        auto properties = VkImageFormatProperties2{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2};
+        const auto supported =
+            raw.vkGetPhysicalDeviceImageFormatProperties2(context.physical.handle, &format_info, &properties);
+        const auto& limits = properties.imageFormatProperties;
+        if (refuses(supported) && video) {
+            return unsupported(
+                detail::vulkan_error(supported, "vkGetPhysicalDeviceImageFormatProperties2").detail());
         }
         if (supported == VK_ERROR_FORMAT_NOT_SUPPORTED ||
             supported == VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR) {
