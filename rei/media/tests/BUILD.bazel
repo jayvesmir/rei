@@ -49,6 +49,7 @@ cc_test(
 
     srcs = [
         "av1.cpp",
+        "frame.cpp",
         "support.hpp",
         "video.cpp",
     ],
@@ -91,6 +92,7 @@ cc_test(
         "//rei/media:image_core",
         "//rei/media:mp4",
         "//rei/media:video_core",
+        "//rei/media:yuv",
         "@googletest//:gtest_main",
         "@vulkan_headers",
     ],
