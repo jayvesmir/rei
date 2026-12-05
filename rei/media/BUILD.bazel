@@ -229,3 +229,32 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "vk_video",
+    include_prefix = "media",
+
+    srcs = [
+        "vk/session.hpp",
+
+        "vk/session.cpp",
+        "vk/video.cpp",
+    ],
+
+    hdrs = ["vk/video.hpp"],
+
+    deps = [
+        ":av1",
+        ":error",
+        ":image_core",
+        ":video_core",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/gpu:vk_error",
+        "@volk",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
