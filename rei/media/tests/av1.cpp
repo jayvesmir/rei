@@ -43,6 +43,7 @@ namespace rei::media::tests {
         constexpr auto av1_clips = std::to_array<std::string_view>({
             "av1_8bit",
             "av1_10bit",
+            "av1_odd",
             "av1_tools",
             "av1_hidden_key",
             "av1_lost_key",

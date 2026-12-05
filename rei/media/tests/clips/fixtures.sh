@@ -22,6 +22,12 @@ make_clip() {
             -movflags +faststart+write_colr \
             av1_10bit.mp4
         ;;
+    av1_odd)
+        $encode -f lavfi -i "testsrc2=size=116x68:rate=10:duration=2.4" \
+            -vf "format=yuv420p" \
+            -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
+            av1_odd.mp4
+        ;;
     av1_tools)
         $encode -f lavfi -i "testsrc2=size=256x144:rate=10:duration=0.8" \
             -vf "format=yuv420p" \
@@ -111,7 +117,7 @@ trace() {
 }
 
 if [ $# -eq 0 ]; then
-    set -- av1_8bit av1_10bit av1_tools av1_hidden_key av1_lost_key h264_bframes h265_10bit
+    set -- av1_8bit av1_10bit av1_odd av1_tools av1_hidden_key av1_lost_key h264_bframes h265_10bit
 fi
 
 for name in "$@"; do
