@@ -27,7 +27,7 @@ namespace rei::gpu::vk {
 
         auto lock = std::unique_lock{device.mutex};
         const auto serial = device.next_serial++;
-        device.unfinished.emplace(serial, 0);
+        device.unfinished.emplace(serial, std::nullopt);
         lock.unlock();
 
         auto state = std::make_unique<commands::state>(std::shared_ptr<device::state>{m_state, &device},
