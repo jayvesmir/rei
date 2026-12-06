@@ -133,7 +133,7 @@ namespace rei::gpu::tests {
                   }));
     }
 
-    TEST_F(vulkan, the_planes_of_a_p010_image_hold_ten_bit_words_and_are_viewed_in_their_own_formats) {
+    TEST_F(vulkan, the_planes_of_a_p010_image_hold_ten_bit_words_and_views_in_r16_sample_them_as_stored) {
         constexpr auto width = 8U;
         constexpr auto height = 4U;
         const auto format = vk::format::g10x6_b10x6r10x6_2plane_420_unorm_3pack16;
@@ -169,27 +169,63 @@ namespace rei::gpu::tests {
                                                        .host = vk::host_access::read_write,
                                                        .name = "readback",
                                                    });
+        auto samples = vk::buffer::make(device(), {
+                                                      .size = expected.size() * sizeof(float),
+                                                      .usage = vk::buffer_usage::storage_buffer,
+                                                      .host = vk::host_access::read_write,
+                                                      .name = "samples",
+                                                  });
         ASSERT_TRUE(frame) << frame.error();
         ASSERT_TRUE(readback) << readback.error();
+        ASSERT_TRUE(samples) << samples.error();
 
         const auto luma_view = vk::image_view::make(*frame, {.plane = 0});
         const auto chroma_view = vk::image_view::make(*frame, {.plane = 1});
+        const auto luma_words = vk::image_view::make(*frame, {.plane = 0, .format = vk::format::r16_unorm});
+        const auto chroma_words =
+            vk::image_view::make(*frame, {.plane = 1, .format = vk::format::r16g16_unorm});
         ASSERT_TRUE(luma_view) << luma_view.error();
         ASSERT_TRUE(chroma_view) << chroma_view.error();
+        ASSERT_TRUE(luma_words) << luma_words.error();
+        ASSERT_TRUE(chroma_words) << chroma_words.error();
         EXPECT_EQ(luma_view->format(), vk::format::r10x6_unorm_pack16);
         EXPECT_EQ(chroma_view->format(), vk::format::r10x6g10x6_unorm_2pack16);
-        EXPECT_EQ(chroma_view->extent().width, width / 2);
+        EXPECT_EQ(luma_words->format(), vk::format::r16_unorm);
+        EXPECT_EQ(chroma_words->format(), vk::format::r16g16_unorm);
+        EXPECT_EQ(chroma_words->extent().width, width / 2);
+        EXPECT_EQ(chroma_words->extent().height, height / 2);
+
+        const auto shader = shaders::planes::compute();
+        ASSERT_TRUE(shader) << shader.error();
+        const auto layout =
+            vk::set_layout::make(device(), {.bindings = shaders::planes::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layout) << layout.error();
+        const auto pipeline = vk::compute_pipeline::make(device(), {.shader = *shader, .sets = {*layout}});
+        ASSERT_TRUE(pipeline) << pipeline.error();
 
         auto commands = queue.record("deep");
         commands.upload(*frame, std::as_bytes(chroma), {.plane = 1});
         commands.upload(*frame, std::as_bytes(luma), {.plane = 0});
         commands.copy(*frame, *readback, {.plane = 0});
         commands.copy(*frame, *readback, {.plane = 1, .buffer_offset = luma.size_bytes()});
+        {
+            auto pass = commands.compute();
+            pass.bind(*pipeline);
+            pass.push_descriptors(
+                shaders::planes::set_0{.luma = *luma_words, .chroma = *chroma_words, .samples = *samples});
+            pass.dispatch(width, height);
+        }
 
         const auto ticket = queue.submit(std::move(commands));
         ASSERT_TRUE(ticket) << ticket.error();
         ASSERT_TRUE(device().wait(*ticket));
         EXPECT_EQ(read<std::uint16_t>(*readback), expected);
+
+        const auto sampled = read<float>(*samples) | std::views::transform([](float value) -> std::uint16_t {
+                                 return static_cast<std::uint16_t>(std::lround(value * 65535.0f));
+                             }) |
+                             std::ranges::to<std::vector>();
+        EXPECT_EQ(sampled, expected);
     }
 
     TEST_F(vulkan, a_plane_that_isnt_there_and_a_multi_planar_image_read_whole_are_refused_with_names) {
@@ -249,6 +285,24 @@ namespace rei::gpu::tests {
         const auto first = vk::image_view::make(*texture, {.plane = 0});
         ASSERT_TRUE(first) << first.error();
         EXPECT_EQ(first->format(), vk::format::r8g8b8a8_unorm);
+        const auto same = vk::image_view::make(*texture, {.format = vk::format::r8g8b8a8_unorm});
+        ASSERT_TRUE(same) << same.error();
+
+        EXPECT_TRUE(
+            has_error(vk::image_view::make(*texture, {.format = vk::format::r8g8b8a8_srgb, .name = "srgb"}),
+                      vk::error_code::invalid_argument,
+                      "image view 'srgb': a view of image 'texture' in r8g8b8a8_srgb needs an image made "
+                      "mutable in format, and rei makes only multi-planar images that shaders read "
+                      "mutable"));
+        EXPECT_TRUE(has_error(
+            vk::image_view::make(*frame, {.plane = 0, .format = vk::format::r16_unorm, .name = "wide"}),
+            vk::error_code::invalid_argument,
+            "image view 'wide': r16_unorm (16-bit) isn't compatible with r8_unorm (8-bit), the format of "
+            "plane 0 "
+            "of image 'frame'"));
+        const auto paired = vk::image_view::make(*frame, {.plane = 1, .format = vk::format::r16_unorm});
+        ASSERT_TRUE(paired) << paired.error();
+        EXPECT_EQ(paired->format(), vk::format::r16_unorm);
 
         EXPECT_TRUE(misuse([&](vk::commands& commands)
                                -> void { commands.upload(*frame, std::vector<std::byte>(16), {.plane = 2}); },
