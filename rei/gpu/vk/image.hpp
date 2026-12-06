@@ -19,6 +19,7 @@ namespace rei::gpu::vk {
         std::uint32_t first_layer{};
         std::optional<std::uint32_t> array_layers{};
         std::optional<std::uint32_t> plane{};
+        std::optional<vk::format> format{};
         std::string name{};
     };
 
@@ -76,8 +77,8 @@ namespace rei::gpu::vk {
         image(std::shared_ptr<image::state> state, vk::image_view view) noexcept;
 
         static auto _view(const std::shared_ptr<image::state>& image, const VkImageSubresourceRange& range,
-                          std::optional<std::uint32_t> plane, std::string name, bool own)
-            -> std::expected<vk::image_view, rei::error>;
+                          std::optional<std::uint32_t> plane, std::optional<vk::format> chosen,
+                          std::string name, bool own) -> std::expected<vk::image_view, rei::error>;
         static auto _complete(const vk::image_options& options, vk::access home,
                               std::shared_ptr<image::state> state) -> std::expected<vk::image, rei::error>;
 

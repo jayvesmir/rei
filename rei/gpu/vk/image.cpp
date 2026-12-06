@@ -40,6 +40,12 @@ namespace rei::gpu::vk {
             {VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, "mutable_format"},
         });
 
+        auto mutable_format(const vk::image_options& options) noexcept -> bool {
+            return !detail::info_of(options.format).planes.empty() &&
+                   (vk::has(options.usage, vk::image_usage::sampled) ||
+                    vk::has(options.usage, vk::image_usage::storage));
+        }
+
         auto check(const vk::device& device, const vk::image_options& options)
             -> std::expected<vk::access, rei::error> {
             const auto what = detail::quoted(options.name, "image");
@@ -394,8 +400,35 @@ namespace rei::gpu::vk {
             });
         }
 
-        return image::_view(image.m_state, range, format.planes.empty() ? std::nullopt : options.plane,
-                            options.name, false);
+        const auto plane = format.planes.empty() ? std::nullopt : options.plane;
+        const auto own = plane ? format.planes[*plane].format : source.format;
+        if (options.format && *options.format != own) {
+            const auto what = detail::quoted(options.name, "image view");
+            const auto wanted = detail::info_of(*options.format);
+            const auto viewed = detail::info_of(own);
+            const auto subject =
+                plane ? std::format("plane {} of {}", *plane, detail::quoted(source.name, "image"))
+                      : detail::quoted(source.name, "image");
+
+            if (!source.mutable_format) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_argument,
+                    std::format("{}: a view of {} in {} needs an image made mutable in format, and rei makes "
+                                "only multi-planar images that shaders read mutable",
+                                what, subject, wanted.name),
+                });
+            }
+            if (wanted.compatibility.empty() || wanted.compatibility != viewed.compatibility) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_argument,
+                    std::format("{}: {} ({}) isn't compatible with {} ({}), the format of {}", what,
+                                wanted.name, wanted.compatibility, viewed.name, viewed.compatibility,
+                                subject),
+                });
+            }
+        }
+
+        return image::_view(image.m_state, range, plane, options.format, options.name, false);
     }
 
     auto image_view::format() const noexcept -> vk::format {
@@ -414,8 +447,8 @@ namespace rei::gpu::vk {
         : m_state(std::move(state)), m_view(std::move(view)) {}
 
     auto image::_view(const std::shared_ptr<image::state>& image, const VkImageSubresourceRange& range,
-                      std::optional<std::uint32_t> plane, std::string name, bool own)
-        -> std::expected<vk::image_view, rei::error> {
+                      std::optional<std::uint32_t> plane, std::optional<vk::format> chosen, std::string name,
+                      bool own) -> std::expected<vk::image_view, rei::error> {
         auto& context = *image->device;
         const auto format = detail::info_of(image->format);
 
@@ -446,6 +479,9 @@ namespace rei::gpu::vk {
             view_usage &= shaders;
         } else if (!format.planes.empty()) {
             view_usage &= ~shaders;
+        }
+        if (chosen) {
+            state->format = *chosen;
         }
 
         if ((view_usage & viewable) == 0) {
@@ -525,12 +561,13 @@ namespace rei::gpu::vk {
         state->array_layers = options.array_layers;
         state->samples = options.samples;
         state->cube = options.cube;
+        state->mutable_format = mutable_format(options);
         state->home = home;
         state->name = options.name;
 
         context.name(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<std::uint64_t>(state->handle), options.name);
 
-        auto view = image::_view(state, state->range(), std::nullopt, options.name, true);
+        auto view = image::_view(state, state->range(), std::nullopt, std::nullopt, options.name, true);
         if (!view) {
             return std::unexpected(view.error());
         }
@@ -582,9 +619,7 @@ namespace rei::gpu::vk {
         if (options.cube) {
             flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
         }
-        if (!detail::info_of(options.format).planes.empty() &&
-            (vk::has(options.usage, vk::image_usage::sampled) ||
-             vk::has(options.usage, vk::image_usage::storage))) {
+        if (mutable_format(options)) {
             flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         }
 

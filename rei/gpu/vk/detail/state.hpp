@@ -390,6 +390,7 @@ namespace rei::gpu::vk {
         std::uint32_t array_layers{1};
         std::uint32_t samples{1};
         bool cube{};
+        bool mutable_format{};
         vk::access home{vk::access::manual};
         std::string name;
         std::weak_ptr<vk::swapchain::generation> swapchain;

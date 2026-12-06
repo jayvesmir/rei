@@ -25,6 +25,7 @@ namespace rei::gpu::vk::detail {
         VkImageAspectFlags aspects;
         std::span<const detail::format_plane> planes;
         detail::numeric numeric;
+        std::string_view compatibility;
     };
 
     [[nodiscard]] auto info_of(vk::format format) noexcept -> detail::format_info;
