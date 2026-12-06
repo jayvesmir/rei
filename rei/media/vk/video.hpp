@@ -23,6 +23,7 @@
 #include "rei/media/image/core.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
 
 namespace rei::media::vk {
@@ -293,5 +294,5 @@ namespace rei::media::vk {
         }
     };
 
-    using video = vk::basic_video<media::basic_demuxer<media::mp4>, vk::video_decoder>;
+    using video = vk::basic_video<media::basic_demuxer<media::mp4, media::matroska>, vk::video_decoder>;
 } // namespace rei::media::vk
