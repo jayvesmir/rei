@@ -58,7 +58,7 @@ namespace rei::media {
         std::vector<std::byte> data;
         media::ticks time{};
         std::optional<media::ticks> decode_time{};
-        media::ticks duration{};
+        std::optional<media::ticks> duration{};
         bool key{};
     };
 

@@ -208,7 +208,7 @@ namespace rei::media::vk {
 
     frame::frame(std::shared_ptr<const gpu::vk::image> picture,
                  std::shared_ptr<detail::texture_pipelines> pipelines, const media::frame_info& info,
-                 media::orientation orientation, media::ticks time, media::ticks duration,
+                 media::orientation orientation, media::ticks time, std::optional<media::ticks> duration,
                  gpu::vk::ticket ticket) noexcept
         : m_picture(std::move(picture)), m_pipelines(std::move(pipelines)), m_info(info),
           m_orientation(orientation), m_time(time), m_duration(duration), m_ticket(ticket) {}
@@ -225,7 +225,7 @@ namespace rei::media::vk {
         return m_time;
     }
 
-    auto frame::duration() const noexcept -> media::ticks {
+    auto frame::duration() const noexcept -> std::optional<media::ticks> {
         return m_duration;
     }
 

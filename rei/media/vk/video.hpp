@@ -56,19 +56,19 @@ namespace rei::media::vk {
         media::frame_info m_info;
         media::orientation m_orientation{media::orientation::upright};
         media::ticks m_time{};
-        media::ticks m_duration{};
+        std::optional<media::ticks> m_duration;
         gpu::vk::ticket m_ticket{};
 
         frame(std::shared_ptr<const gpu::vk::image> picture,
               std::shared_ptr<detail::texture_pipelines> pipelines, const media::frame_info& info,
-              media::orientation orientation, media::ticks time, media::ticks duration,
+              media::orientation orientation, media::ticks time, std::optional<media::ticks> duration,
               gpu::vk::ticket ticket) noexcept;
 
       public:
         [[nodiscard]] auto info() const noexcept -> const media::frame_info&;
         [[nodiscard]] auto orientation() const noexcept -> media::orientation;
         [[nodiscard]] auto time() const noexcept -> media::ticks;
-        [[nodiscard]] auto duration() const noexcept -> media::ticks;
+        [[nodiscard]] auto duration() const noexcept -> std::optional<media::ticks>;
         [[nodiscard]] auto image() const noexcept -> const gpu::vk::image&;
         [[nodiscard]] auto ticket() const noexcept -> gpu::vk::ticket;
     };
@@ -210,6 +210,7 @@ namespace rei::media::vk {
         DecoderType m_decoder;
         std::deque<vk::frame> m_ready;
         std::optional<media::ticks> m_target;
+        std::optional<vk::frame> m_held;
 
         basic_video(DemuxerType demuxer, DecoderType decoder) noexcept
             : m_demuxer(std::move(demuxer)), m_decoder(std::move(decoder)) {}
@@ -238,12 +239,21 @@ namespace rei::media::vk {
                 while (!m_ready.empty()) {
                     auto frame = std::move(m_ready.front());
                     m_ready.pop_front();
-                    if (m_target && frame.time() + frame.duration() <= *m_target) {
+                    if (!m_target) {
+                        return frame;
+                    }
+                    if (frame.time() <= *m_target) {
+                        m_held = std::move(frame);
                         continue;
                     }
 
                     m_target.reset();
-                    return frame;
+                    if (!m_held) {
+                        return frame;
+                    }
+
+                    m_ready.push_front(std::move(frame));
+                    return std::exchange(m_held, std::nullopt);
                 }
 
                 auto packet = m_demuxer.read();
@@ -256,7 +266,13 @@ namespace rei::media::vk {
                     return std::unexpected(std::move(frames).error());
                 }
                 if (!*packet && frames->empty()) {
-                    return std::nullopt;
+                    const auto target = std::exchange(m_target, std::nullopt);
+                    auto last = std::exchange(m_held, std::nullopt);
+                    if (last && last->duration() && target && last->time() + *last->duration() <= *target) {
+                        return std::nullopt;
+                    }
+
+                    return last;
                 }
 
                 std::ranges::move(*frames, std::back_inserter(m_ready));
@@ -271,6 +287,7 @@ namespace rei::media::vk {
 
             m_decoder.reset();
             m_ready.clear();
+            m_held.reset();
             m_target = target;
             return {};
         }
