@@ -32,6 +32,7 @@
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
 #include "rei/media/vk/texture.hpp"
 #include "rei/media/vk/video.hpp"
@@ -202,6 +203,69 @@ namespace rei::media::tests {
             }
 
             return sums;
+        }
+
+        auto walk_and_seek(const gpu::vk::device& device, std::string_view file,
+                           const std::vector<std::string>& expected) -> void {
+            SCOPED_TRACE(file);
+            auto opened = media::vk::video::open(device, fixture(file));
+            ASSERT_TRUE(opened) << opened.error();
+            auto& clip = *opened;
+            const auto time_base = clip.stream().time_base;
+
+            const auto sum = [&](const media::vk::frame& frame) -> std::string {
+                const auto planes = media::vk::read(device, frame);
+                EXPECT_TRUE(planes) << planes.error();
+                return planes ? md5(planar(*planes)) : std::string{};
+            };
+            const auto next = [&] -> std::optional<media::vk::frame> {
+                auto frame = clip.next();
+                EXPECT_TRUE(frame) << frame.error();
+                return frame ? *std::move(frame) : std::nullopt;
+            };
+
+            auto sums = std::vector<std::string>{};
+            auto times = std::vector<std::pair<media::ticks, std::optional<media::ticks>>>{};
+            while (const auto frame = next()) {
+                sums.push_back(sum(*frame));
+                times.emplace_back(frame->time(), frame->duration());
+            }
+            ASSERT_FALSE(expected.empty());
+            EXPECT_EQ(sums, expected);
+            EXPECT_FALSE(next()) << "the end stays the end";
+            ASSERT_EQ(times.size(), expected.size());
+
+            auto held = std::optional<media::vk::frame>{};
+            for (auto i = 0uz; i < times.size(); i++) {
+                const auto [time, duration] = times[i];
+                const auto last = i + 1 == times.size();
+                const auto until =
+                    last
+                        ? duration.transform([&](media::ticks ticks) -> media::ticks { return time + ticks; })
+                        : std::optional{times[i + 1].first};
+                const auto moments = until ? std::to_array({time, time + ((*until - time) / 2), *until - 1})
+                                           : std::to_array({time, time + 1, time + 1000});
+                for (const auto moment : moments) {
+                    ASSERT_TRUE(clip.seek(time_base.to_duration(moment)));
+                    const auto frame = next();
+                    ASSERT_TRUE(frame) << "nothing after a seek to " << moment;
+                    EXPECT_EQ(frame->time(), time) << "a seek to " << moment;
+                    EXPECT_EQ(sum(*frame), expected[i]) << "a seek to " << moment;
+                    held = *frame;
+                }
+            }
+
+            ASSERT_TRUE(clip.seek(time_base.to_duration(times.front().first) - std::chrono::seconds{1}));
+            const auto first = next();
+            ASSERT_TRUE(first);
+            EXPECT_EQ(first->time(), times.front().first) << "before the first frame comes the first";
+
+            const auto [last, last_duration] = times.back();
+            if (last_duration) {
+                ASSERT_TRUE(clip.seek(time_base.to_duration(last + *last_duration)));
+                EXPECT_FALSE(next()) << "past the last frame's end nothing is on screen";
+            }
+            EXPECT_EQ(sum(*held), expected.back()) << "a frame held across seeks keeps its picture";
         }
 
         auto packets_of(std::string_view name) -> std::pair<media::video_stream, std::vector<media::packet>> {
@@ -496,61 +560,15 @@ namespace rei::media::tests {
         }
 
         for (const std::string_view name : {"av1_8bit", "av1_10bit", "av1_odd", "av1_tools"}) {
+            walk_and_seek(device(), std::string{name} + ".mp4", expected_checksums(name));
+
             auto opened = media::vk::video::open(device(), fixture(std::string{name} + ".mp4"));
             ASSERT_TRUE(opened) << name << ": " << opened.error();
             auto clip = std::optional{*std::move(opened)};
-            const auto time_base = clip->stream().time_base;
-            const auto expected = expected_checksums(name);
-
-            const auto sum = [&](const media::vk::frame& frame) -> std::string {
-                const auto planes = media::vk::read(device(), frame);
-                EXPECT_TRUE(planes) << name << ": " << planes.error();
-                return planes ? md5(planar(*planes)) : std::string{};
-            };
-            const auto next = [&] -> std::optional<media::vk::frame> {
-                auto frame = clip->next();
-                EXPECT_TRUE(frame) << name << ": " << frame.error();
-                return frame ? *std::move(frame) : std::nullopt;
-            };
-
-            auto sums = std::vector<std::string>{};
-            auto times = std::vector<std::pair<media::ticks, media::ticks>>{};
-            while (const auto frame = next()) {
-                sums.push_back(sum(*frame));
-                times.emplace_back(frame->time(), frame->duration());
-            }
-            EXPECT_EQ(sums, expected) << name;
-            EXPECT_FALSE(next()) << name << ": the end stays the end";
-            ASSERT_EQ(times.size(), expected.size()) << name;
-
-            auto held = std::optional<media::vk::frame>{};
-            for (auto i = 0uz; i < times.size(); i++) {
-                const auto [time, duration] = times[i];
-                for (const auto moment : {time, time + (duration / 2), time + duration - 1}) {
-                    ASSERT_TRUE(clip->seek(time_base.to_duration(moment))) << name;
-                    const auto frame = next();
-                    ASSERT_TRUE(frame) << name << ": nothing after a seek to " << moment;
-                    EXPECT_EQ(frame->time(), time) << name << ": a seek to " << moment;
-                    EXPECT_EQ(sum(*frame), expected[i]) << name << ": a seek to " << moment;
-                    held = *frame;
-                }
-            }
-
-            ASSERT_TRUE(clip->seek(time_base.to_duration(times.front().first) - std::chrono::seconds{1}));
-            auto first = next();
-            ASSERT_TRUE(first) << name;
-            EXPECT_EQ(first->time(), times.front().first)
-                << name << ": before the first frame comes the first";
-
-            const auto [last, last_duration] = times.back();
-            ASSERT_TRUE(clip->seek(time_base.to_duration(last + last_duration)));
-            EXPECT_FALSE(next()) << name << ": past the last frame nothing is on screen";
-            EXPECT_EQ(sum(*held), expected.back()) << name << ": a frame held across seeks keeps its picture";
-
             ASSERT_TRUE(clip->seek(std::chrono::nanoseconds{}));
-            first = next();
-            ASSERT_TRUE(first) << name;
-            const auto planes = media::vk::read(device(), *first);
+            auto first = clip->next();
+            ASSERT_TRUE(first && *first) << name;
+            const auto planes = media::vk::read(device(), **first);
             ASSERT_TRUE(planes) << planes.error();
             const auto converted = planes->to_image(planes->info().format == media::frame_format::nv12
                                                         ? media::pixel_format::rgba8
@@ -560,10 +578,10 @@ namespace rei::media::tests {
             auto texture = std::optional<gpu::vk::image>{};
             {
                 auto gated = gpu::tests::gate{device(), device().queue()};
-                auto made = media::vk::texture(device(), *first);
+                auto made = media::vk::texture(device(), **first);
                 ASSERT_TRUE(made) << made.error();
                 texture = *std::move(made);
-                first.reset();
+                first->reset();
                 clip.reset();
                 gated.open();
                 ASSERT_TRUE(device().wait_idle());
@@ -575,6 +593,22 @@ namespace rei::media::tests {
                                 converted->info().format == media::pixel_format::rgba16),
                       1)
                 << name << ": a texture outlives its frame and its video";
+        }
+    }
+
+    TEST_F(media_video,
+           a_matroska_clip_walks_to_its_mp4_twins_checksums_and_seeks_with_or_without_durations) {
+        if (!decodes()) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+
+        for (const auto& [file, twin] : std::to_array<std::pair<std::string_view, std::string_view>>({
+                 {"av1_cues_last.mkv", "av1_8bit"},
+                 {"av1_cues_first.webm", "av1_10bit"},
+                 {"av1_live.webm", "av1_odd"},
+                 {"av1_groups.mkv", "av1_tools"},
+             })) {
+            walk_and_seek(device(), file, expected_checksums(twin));
         }
     }
 

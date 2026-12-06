@@ -1,4 +1,6 @@
 #include <array>
+#include <bit>
+#include <charconv>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
@@ -26,6 +28,7 @@
 #include "rei/media/image/core.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
 
 namespace elsewhere {
@@ -76,11 +79,14 @@ namespace rei::media::tests {
     namespace {
         using namespace std::chrono_literals;
         using demuxer = media::basic_demuxer<media::mp4>;
-        using timing = std::tuple<media::ticks, std::optional<media::ticks>, media::ticks, bool>;
+        using both = media::basic_demuxer<media::mp4, media::matroska>;
+        using timing =
+            std::tuple<media::ticks, std::optional<media::ticks>, std::optional<media::ticks>, bool>;
 
         static_assert(media::byte_source<media::file_source> && !std::copyable<media::file_source>);
-        static_assert(media::readable_container<media::mp4> && media::readable_container<elsewhere::still>);
-        static_assert(std::movable<demuxer> && !std::copyable<demuxer>);
+        static_assert(media::readable_container<media::mp4> && media::readable_container<media::matroska> &&
+                      media::readable_container<elsewhere::still>);
+        static_assert(std::movable<both> && !std::copyable<both>);
 
         constexpr auto stored = std::to_array<std::uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14});
 
@@ -188,7 +194,7 @@ namespace rei::media::tests {
             return path;
         }
 
-        auto drained(demuxer& opened) -> std::vector<media::packet> {
+        template <typename DemuxerType> auto drained(DemuxerType& opened) -> std::vector<media::packet> {
             auto packets = std::vector<media::packet>{};
             while (true) {
                 auto packet = opened.read();
@@ -230,7 +236,7 @@ namespace rei::media::tests {
             media::range range;
             media::orientation orientation;
             std::uint32_t timescale;
-            media::ticks duration;
+            std::optional<media::ticks> duration;
         };
 
         constexpr auto unspecified = media::color_space{
@@ -242,7 +248,7 @@ namespace rei::media::tests {
 
         constexpr auto fixtures = std::to_array<fixture_stream>({
             {
-                .name = "av1_8bit",
+                .name = "av1_8bit.mp4",
                 .codec = "av1",
                 .width = 176,
                 .height = 144,
@@ -255,7 +261,7 @@ namespace rei::media::tests {
                 .duration = 24576,
             },
             {
-                .name = "av1_10bit",
+                .name = "av1_10bit.mp4",
                 .codec = "av1",
                 .width = 192,
                 .height = 136,
@@ -268,7 +274,7 @@ namespace rei::media::tests {
                 .duration = 24576,
             },
             {
-                .name = "av1_odd",
+                .name = "av1_odd.mp4",
                 .codec = "av1",
                 .width = 116,
                 .height = 68,
@@ -281,7 +287,7 @@ namespace rei::media::tests {
                 .duration = 24576,
             },
             {
-                .name = "h264_bframes",
+                .name = "h264_bframes.mp4",
                 .codec = "h264",
                 .width = 192,
                 .height = 128,
@@ -294,7 +300,7 @@ namespace rei::media::tests {
                 .duration = 24024,
             },
             {
-                .name = "h265_10bit",
+                .name = "h265_10bit.mp4",
                 .codec = "h265",
                 .width = 192,
                 .height = 128,
@@ -306,7 +312,243 @@ namespace rei::media::tests {
                 .timescale = 12800,
                 .duration = 12288,
             },
+            {
+                .name = "av1_cues_last.mkv",
+                .codec = "av1",
+                .width = 176,
+                .height = 144,
+                .format = media::frame_format::nv12,
+                .color = unspecified,
+                .matrix = media::matrix::unspecified,
+                .range = media::range::limited,
+                .orientation = media::orientation::upright,
+                .timescale = 1000,
+                .duration = 2400,
+            },
+            {
+                .name = "av1_cues_first.webm",
+                .codec = "av1",
+                .width = 192,
+                .height = 136,
+                .format = media::frame_format::p010,
+                .color = bt709,
+                .matrix = media::matrix::bt709,
+                .range = media::range::full,
+                .orientation = media::orientation::upright,
+                .timescale = 1000,
+                .duration = 2400,
+            },
+            {
+                .name = "av1_live.webm",
+                .codec = "av1",
+                .width = 116,
+                .height = 68,
+                .format = media::frame_format::nv12,
+                .color = unspecified,
+                .matrix = media::matrix::unspecified,
+                .range = media::range::limited,
+                .orientation = media::orientation::upright,
+                .timescale = 1000,
+                .duration = std::nullopt,
+            },
+            {
+                .name = "av1_groups.mkv",
+                .codec = "av1",
+                .width = 256,
+                .height = 144,
+                .format = media::frame_format::nv12,
+                .color = unspecified,
+                .matrix = media::matrix::unspecified,
+                .range = media::range::limited,
+                .orientation = media::orientation::upright,
+                .timescale = 10000,
+                .duration = 28000,
+            },
+            {
+                .name = "h264_interleaved.mkv",
+                .codec = "h264",
+                .width = 192,
+                .height = 128,
+                .format = media::frame_format::nv12,
+                .color = bt709,
+                .matrix = media::matrix::bt709,
+                .range = media::range::limited,
+                .orientation = media::orientation::rotated_270,
+                .timescale = 1000,
+                .duration = 835,
+            },
+            {
+                .name = "h265_pq.mkv",
+                .codec = "h265",
+                .width = 192,
+                .height = 128,
+                .format = media::frame_format::p010,
+                .color = media::rec2020_pq,
+                .matrix = media::matrix::bt2020,
+                .range = media::range::limited,
+                .orientation = media::orientation::upright,
+                .timescale = 1000,
+                .duration = 960,
+            },
         });
+
+        auto described(const fixture_stream& expected, std::string_view kind) -> std::filesystem::path {
+            const auto name = std::string_view{expected.name};
+            return fixture(std::string{name.substr(0, name.rfind('.'))} + std::string{kind});
+        }
+
+        auto optional_ticks(std::string_view token) -> std::optional<media::ticks> {
+            auto value = media::ticks{};
+            if (token == "N/A" ||
+                std::from_chars(token.data(), token.data() + token.size(), value).ec != std::errc{}) {
+                return std::nullopt;
+            }
+
+            return value;
+        }
+
+        namespace mkv {
+            constexpr auto ebml = std::uint32_t{0x1A45DFA3};
+            constexpr auto ebml_read_version = std::uint32_t{0x42F7};
+            constexpr auto doc_type = std::uint32_t{0x4282};
+            constexpr auto doc_type_read_version = std::uint32_t{0x4285};
+            constexpr auto segment = std::uint32_t{0x18538067};
+            constexpr auto info = std::uint32_t{0x1549A966};
+            constexpr auto timestamp_scale = std::uint32_t{0x2AD7B1};
+            constexpr auto duration = std::uint32_t{0x4489};
+            constexpr auto tracks = std::uint32_t{0x1654AE6B};
+            constexpr auto track_entry = std::uint32_t{0xAE};
+            constexpr auto track_number = std::uint32_t{0xD7};
+            constexpr auto track_type = std::uint32_t{0x83};
+            constexpr auto codec_id = std::uint32_t{0x86};
+            constexpr auto codec_private = std::uint32_t{0x63A2};
+            constexpr auto default_duration = std::uint32_t{0x23E383};
+            constexpr auto track_timestamp_scale = std::uint32_t{0x23314F};
+            constexpr auto codec_delay = std::uint32_t{0x56AA};
+            constexpr auto content_encodings = std::uint32_t{0x6D80};
+            constexpr auto video = std::uint32_t{0xE0};
+            constexpr auto pixel_width = std::uint32_t{0xB0};
+            constexpr auto pixel_height = std::uint32_t{0xBA};
+            constexpr auto colour = std::uint32_t{0x55B0};
+            constexpr auto matrix_coefficients = std::uint32_t{0x55B1};
+            constexpr auto range = std::uint32_t{0x55B9};
+            constexpr auto transfer_characteristics = std::uint32_t{0x55BA};
+            constexpr auto primaries = std::uint32_t{0x55BB};
+            constexpr auto projection = std::uint32_t{0x7670};
+            constexpr auto projection_type = std::uint32_t{0x7671};
+            constexpr auto projection_pose_yaw = std::uint32_t{0x7673};
+            constexpr auto projection_pose_pitch = std::uint32_t{0x7674};
+            constexpr auto projection_pose_roll = std::uint32_t{0x7675};
+            constexpr auto cluster = std::uint32_t{0x1F43B675};
+            constexpr auto timestamp = std::uint32_t{0xE7};
+            constexpr auto simple_block = std::uint32_t{0xA3};
+            constexpr auto block_group = std::uint32_t{0xA0};
+            constexpr auto block = std::uint32_t{0xA1};
+            constexpr auto block_duration = std::uint32_t{0x9B};
+            constexpr auto reference_block = std::uint32_t{0xFB};
+            constexpr auto discard_padding = std::uint32_t{0x75A2};
+            constexpr auto cues = std::uint32_t{0x1C53BB6B};
+            constexpr auto cue_point = std::uint32_t{0xBB};
+            constexpr auto cue_time = std::uint32_t{0xB3};
+            constexpr auto cue_track_positions = std::uint32_t{0xB7};
+            constexpr auto cue_track = std::uint32_t{0xF7};
+            constexpr auto cue_cluster_position = std::uint32_t{0xF1};
+            constexpr auto tags = std::uint32_t{0x1254C367};
+            constexpr auto void_element = std::uint32_t{0xEC};
+            constexpr auto crc = std::uint32_t{0xBF};
+
+            auto joined(std::initializer_list<std::vector<std::byte>> parts) -> std::vector<std::byte> {
+                auto bytes = std::vector<std::byte>{};
+                for (const auto& part : parts) {
+                    bytes.append_range(part);
+                }
+
+                return bytes;
+            }
+
+            auto element(std::uint32_t identity, std::initializer_list<std::vector<std::byte>> parts)
+                -> std::vector<std::byte> {
+                const auto payload = joined(parts);
+                return joined({
+                    field(identity, (std::bit_width(identity) + 7) / 8),
+                    field(0x01, 1),
+                    field(payload.size(), 7),
+                    payload,
+                });
+            }
+
+            auto unsized(std::uint32_t identity, std::initializer_list<std::vector<std::byte>> parts)
+                -> std::vector<std::byte> {
+                return joined({
+                    field(identity, (std::bit_width(identity) + 7) / 8),
+                    field(0x01ffffffffffffff, 8),
+                    joined(parts),
+                });
+            }
+
+            auto number(std::uint32_t identity, std::uint64_t value) -> std::vector<std::byte> {
+                return element(identity, {field(value, 8)});
+            }
+
+            auto real(std::uint32_t identity, double value) -> std::vector<std::byte> {
+                return element(identity, {field(std::bit_cast<std::uint64_t>(value), 8)});
+            }
+
+            auto frame(std::uint32_t identity, std::uint8_t track, std::int16_t offset, std::uint8_t flags,
+                       std::size_t first, std::size_t count) -> std::vector<std::byte> {
+                return element(identity, {
+                                             field(0x80U | track, 1),
+                                             field(static_cast<std::uint16_t>(offset), 2),
+                                             field(flags, 1),
+                                             std::as_bytes(std::span{stored}).subspan(first, count) |
+                                                 std::ranges::to<std::vector>(),
+                                         });
+            }
+
+            struct track_parts {
+                std::uint64_t number{1};
+                std::uint64_t type{1};
+                std::string_view codec{"V_AV1"};
+                std::vector<std::byte> record = words({0x81000c00});
+                std::vector<std::byte> video{};
+                std::vector<std::byte> extra{};
+            };
+
+            auto track(const track_parts& from) -> std::vector<std::byte> {
+                return element(track_entry, {
+                                                number(track_number, from.number),
+                                                number(track_type, from.type),
+                                                element(codec_id, {text(from.codec)}),
+                                                element(codec_private, {from.record}),
+                                                from.type == 1 ? element(video,
+                                                                         {
+                                                                             number(pixel_width, 64),
+                                                                             number(pixel_height, 48),
+                                                                             from.video,
+                                                                         })
+                                                               : std::vector<std::byte>{},
+                                                from.extra,
+                                            });
+            }
+
+            struct segment_parts {
+                std::string_view doc_type{"matroska"};
+                std::vector<std::byte> header{};
+                std::vector<std::byte> info = number(timestamp_scale, 1'000'000);
+                std::vector<std::byte> tracks = track({});
+                std::vector<std::byte> body =
+                    element(cluster, {number(timestamp, 0), frame(simple_block, 1, 0, 0x80, 0, 3)});
+                bool streamed{};
+            };
+
+            auto file(const segment_parts& from) -> std::vector<std::byte> {
+                const auto inside = {element(info, {from.info}), element(tracks, {from.tracks}), from.body};
+                return joined({
+                    element(ebml, {element(doc_type, {text(from.doc_type)}), from.header}),
+                    from.streamed ? unsized(segment, inside) : element(segment, inside),
+                });
+            }
+        } // namespace mkv
     } // namespace
 
     TEST(media_time_base, rounds_durations_up_and_ticks_down_so_a_tick_survives_the_round_trip) {
@@ -395,10 +637,10 @@ namespace rei::media::tests {
         EXPECT_TRUE(has_error(demuxer::open(scratch()), std::errc::is_a_directory, scratch().string()));
     }
 
-    TEST(media_mp4, reads_every_fixtures_packets_and_stream_as_ffmpeg_reports_them) {
+    TEST(media_demuxer, reads_every_fixtures_packets_and_stream_as_ffmpeg_reports_them) {
         for (const auto& expected : fixtures) {
             SCOPED_TRACE(expected.name);
-            auto opened = demuxer::open(fixture(std::string{expected.name} + ".mp4"));
+            auto opened = both::open(fixture(expected.name));
             ASSERT_TRUE(opened) << opened.error();
 
             const auto& video = opened->video();
@@ -414,7 +656,7 @@ namespace rei::media::tests {
             EXPECT_EQ(video.time_base.denominator, expected.timescale);
             EXPECT_EQ(video.duration, expected.duration);
 
-            auto config = std::ifstream{fixture(std::string{expected.name} + ".config")};
+            auto config = std::ifstream{described(expected, ".config")};
             auto config_size = std::size_t{};
             auto config_checksum = std::uint32_t{};
             config >> config_size >> std::hex >> config_checksum;
@@ -422,12 +664,12 @@ namespace rei::media::tests {
             EXPECT_EQ(adler(video.config), config_checksum);
 
             const auto packets = drained(*opened);
-            auto lines = std::ifstream{fixture(std::string{expected.name} + ".packets")};
+            auto lines = std::ifstream{described(expected, ".packets")};
             auto count = 0uz;
             for (auto size = std::size_t{}; lines >> std::dec >> size; count++) {
                 auto time = media::ticks{};
-                auto decode_time = media::ticks{};
-                auto duration = media::ticks{};
+                auto decode_time = std::string{};
+                auto duration = std::string{};
                 auto key = std::uint32_t{};
                 auto checksum = std::uint32_t{};
                 lines >> time >> decode_time >> duration >> key >> std::hex >> checksum;
@@ -436,21 +678,23 @@ namespace rei::media::tests {
                 const auto& packet = packets[count];
                 EXPECT_EQ(packet.data.size(), size) << "packet " << count;
                 EXPECT_EQ(timings(std::span{packets}.subspan(count, 1)),
-                          (std::vector<timing>{{time, decode_time, duration, key != 0}}))
+                          (std::vector<timing>{
+                              {time, optional_ticks(decode_time), optional_ticks(duration), key != 0},
+                          }))
                     << "packet " << count;
                 EXPECT_EQ(adler(packet.data), checksum) << "packet " << count;
             }
 
-            EXPECT_EQ(count, 24uz);
+            EXPECT_NE(count, 0uz);
             EXPECT_EQ(packets.size(), count);
             EXPECT_FALSE(opened->read()->has_value());
         }
     }
 
-    TEST(media_mp4, seeks_to_the_keyframe_with_the_latest_time_at_or_before_the_one_asked_for) {
+    TEST(media_demuxer, seeks_to_the_keyframe_with_the_latest_time_at_or_before_the_one_asked_for) {
         for (const auto& expected : fixtures) {
             SCOPED_TRACE(expected.name);
-            auto opened = demuxer::open(fixture(std::string{expected.name} + ".mp4"));
+            auto opened = both::open(fixture(expected.name));
             ASSERT_TRUE(opened) << opened.error();
 
             const auto packets = drained(*opened);
@@ -476,7 +720,9 @@ namespace rei::media::tests {
             }
 
             EXPECT_EQ(landing(std::numeric_limits<media::ticks>::min()), keys.front());
-            EXPECT_EQ(landing(opened->video().duration.value()), keys.back());
+            if (const auto end = opened->video().duration) {
+                EXPECT_EQ(landing(*end), keys.back());
+            }
             EXPECT_EQ(landing(std::numeric_limits<media::ticks>::max()), keys.back());
         }
     }
@@ -638,7 +884,7 @@ namespace rei::media::tests {
                 {
                     visual("avc1", {avcc({high10[0], field(0x0009676e, 4)})}),
                     media::error_code::invalid_data,
-                    "the avcC box's parameter sets run past its 10 bytes",
+                    "the avcC record's parameter sets run past its 10 bytes",
                 },
                 {
                     visual("av01", {box("av1C", {words({0x81001c00})})}),
@@ -765,5 +1011,350 @@ namespace rei::media::tests {
         EXPECT_TRUE(
             has_error(beyond->read(), media::error_code::truncated, "sample 4 at offset 4002 is 4 bytes"));
         EXPECT_FALSE(beyond->read()->has_value());
+    }
+
+    TEST(media_matroska,
+         walks_unknown_sizes_and_block_groups_past_other_tracks_and_elements_and_seeks_with_cues) {
+        const auto clusters = std::array{
+            mkv::unsized(mkv::cluster,
+                         {
+                             mkv::element(mkv::crc, {words({0})}),
+                             mkv::number(mkv::timestamp, 1000),
+                             mkv::frame(mkv::simple_block, 2, 0, 0x80, 0, 3),
+                             mkv::frame(mkv::simple_block, 1, 5, 0x82, 3, 2),
+                             mkv::element(mkv::block_group,
+                                          {
+                                              mkv::number(mkv::block_duration, 50),
+                                              mkv::element(mkv::reference_block, {field(0xd8, 1)}),
+                                              mkv::frame(mkv::block, 2, 40, 0, 5, 4),
+                                          }),
+                             mkv::element(mkv::void_element, {}),
+                         }),
+            mkv::element(mkv::cluster,
+                         {
+                             mkv::number(mkv::timestamp, 2000),
+                             mkv::element(mkv::block_group,
+                                          {
+                                              mkv::frame(mkv::block, 2, -5, 0, 9, 2),
+                                              mkv::element(mkv::discard_padding, {field(0, 1)}),
+                                          }),
+                             mkv::frame(mkv::simple_block, 2, 30, 0, 11, 3),
+                         }),
+            mkv::unsized(mkv::cluster,
+                         {
+                             mkv::number(mkv::timestamp, 3000),
+                             mkv::frame(mkv::simple_block, 2, 0, 0x80, 0, 2),
+                         }),
+        };
+        const auto tracks = mkv::joined({
+            mkv::track({.number = 1, .type = 2, .codec = "A_OPUS"}),
+            mkv::track({.number = 2, .extra = mkv::number(mkv::default_duration, 40'000'000)}),
+        });
+        const auto cue = [](std::uint64_t time, std::uint64_t position) -> std::vector<std::byte> {
+            const auto positions =
+                mkv::element(mkv::cue_track_positions, {
+                                                           mkv::number(mkv::cue_track, 2),
+                                                           mkv::number(mkv::cue_cluster_position, position),
+                                                       });
+            return mkv::element(
+                mkv::cues, {mkv::element(mkv::cue_point, {mkv::number(mkv::cue_time, time), positions})});
+        };
+        const auto front = mkv::element(mkv::info, {mkv::number(mkv::timestamp_scale, 1'000'000)}).size() +
+                           mkv::element(mkv::tracks, {tracks}).size() + cue(0, 0).size();
+        const auto last = front + clusters[0].size() + clusters[1].size();
+        const auto body = [&](std::uint64_t position) -> std::vector<std::byte> {
+            return mkv::joined(
+                {cue(3000, position), clusters[0], clusters[1], clusters[2], mkv::element(mkv::tags, {})});
+        };
+
+        for (const auto streamed : {false, true}) {
+            SCOPED_TRACE(streamed);
+            auto opened = both::open(written(
+                "walked.mkv", mkv::file({.tracks = tracks, .body = body(last), .streamed = streamed})));
+            ASSERT_TRUE(opened) << opened.error();
+            EXPECT_EQ(opened->format(), "matroska");
+            EXPECT_EQ(opened->video().time_base.numerator, 1U);
+            EXPECT_EQ(opened->video().time_base.denominator, 1000U);
+            EXPECT_FALSE(opened->video().duration.has_value());
+
+            const auto packets = drained(*opened);
+            const auto expected = std::vector<timing>{
+                {1000, std::nullopt, 40, true}, {1040, std::nullopt, 50, false},
+                {1995, std::nullopt, 40, true}, {2030, std::nullopt, 40, false},
+                {3000, std::nullopt, 40, true},
+            };
+            EXPECT_EQ(timings(packets), expected);
+            EXPECT_EQ(packets | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>(),
+                      (std::vector{mkv::joined({field(0x010203, 3)}), field(0x06070809, 4), field(0x0a0b, 2),
+                                   field(0x0c0d0e, 3), field(0x0102, 2)}));
+
+            for (const auto& [target, landing] : std::to_array<std::pair<media::ticks, media::ticks>>({
+                     {3500, 3000},
+                     {2999, 1995},
+                     {1995, 1995},
+                     {1994, 1000},
+                     {std::numeric_limits<media::ticks>::min(), 1000},
+                 })) {
+                ASSERT_TRUE(opened->seek(target));
+                EXPECT_EQ(opened->read()->value().time, landing) << target;
+            }
+        }
+
+        auto astray = both::open(
+            written("astray.mkv", mkv::file({.tracks = tracks, .body = body(last + clusters[2].size())})));
+        ASSERT_TRUE(astray) << astray.error();
+        EXPECT_TRUE(astray->seek(2999));
+        EXPECT_TRUE(has_error(astray->seek(3000), media::error_code::invalid_data,
+                              "for time 3000, where there is a Tags element, not a Cluster"));
+    }
+
+    TEST(media_matroska, describes_the_stream_from_codec_private_colour_projection_and_info_as_mp4_does) {
+        const auto opened = [](const mkv::segment_parts& parts) -> std::expected<both, rei::error> {
+            return both::open(written("described.mkv", mkv::file(parts)));
+        };
+
+        const auto readable = std::to_array<
+            std::tuple<std::string_view, std::vector<std::byte>, std::string_view, media::frame_format>>({
+            {"V_AV1", words({0x81006c00}), "av1", media::frame_format::p012},
+            {
+                "V_MPEG4/ISO/AVC",
+                mkv::joined({field(0x0142001eff, 5), field(0xe000, 2)}),
+                "h264",
+                media::frame_format::nv12,
+            },
+            {
+                "V_MPEGH/ISO/HEVC",
+                mkv::joined({std::vector<std::byte>(16), field(0xfdfafa, 3), std::vector<std::byte>(4)}),
+                "h265",
+                media::frame_format::p010,
+            },
+        });
+        for (const auto& [codec_id, record, codec, format] : readable) {
+            const auto described = opened({.tracks = mkv::track({.codec = codec_id, .record = record})});
+            ASSERT_TRUE(described) << described.error();
+            EXPECT_EQ(described->video().codec, codec);
+            EXPECT_EQ(described->video().frames.format, format) << codec;
+            EXPECT_EQ(described->video().config, record) << codec;
+        }
+
+        const auto colour = [&](std::uint64_t primaries, std::uint64_t transfer, std::uint64_t matrix,
+                                std::uint64_t range) -> media::frame_info {
+            const auto video =
+                mkv::element(mkv::colour, {
+                                              mkv::number(mkv::primaries, primaries),
+                                              mkv::number(mkv::transfer_characteristics, transfer),
+                                              mkv::number(mkv::matrix_coefficients, matrix),
+                                              mkv::number(mkv::range, range),
+                                          });
+            const auto described = opened({.tracks = mkv::track({.video = video})});
+            EXPECT_TRUE(described) << described.error();
+            return described ? described->video().frames : media::frame_info{};
+        };
+        const auto hdr = colour(9, 16, 9, 2);
+        EXPECT_EQ(hdr.color, media::rec2020_pq);
+        EXPECT_EQ(hdr.matrix, media::matrix::bt2020);
+        EXPECT_EQ(hdr.range, media::range::full);
+        EXPECT_EQ(colour(1, 1, 1, 1).range, media::range::limited);
+        EXPECT_EQ(colour(1, 1, 1, 3).range, media::range::limited);
+        EXPECT_EQ(colour(300, 1, 1, 2).color, unspecified);
+        EXPECT_EQ(colour(300, 1, 1, 2).range, media::range::limited);
+
+        const auto turned = [&](std::uint64_t type, double yaw, double pitch,
+                                double roll) -> media::orientation {
+            const auto video = mkv::element(mkv::projection, {
+                                                                 mkv::number(mkv::projection_type, type),
+                                                                 mkv::real(mkv::projection_pose_yaw, yaw),
+                                                                 mkv::real(mkv::projection_pose_pitch, pitch),
+                                                                 mkv::real(mkv::projection_pose_roll, roll),
+                                                             });
+            const auto described = opened({.tracks = mkv::track({.video = video})});
+            EXPECT_TRUE(described) << described.error();
+            return described ? described->video().orientation : media::orientation::upright;
+        };
+        for (const auto& [yaw, roll, orientation] :
+             std::to_array<std::tuple<double, double, media::orientation>>({
+                 {0, 0, media::orientation::upright},
+                 {0, 90, media::orientation::rotated_270},
+                 {0, -180, media::orientation::rotated_180},
+                 {0, -90, media::orientation::rotated_90},
+                 {-180, 0, media::orientation::mirrored},
+                 {180, 90, media::orientation::transposed},
+                 {180, 180, media::orientation::flipped},
+                 {180, -90, media::orientation::transversed},
+             })) {
+            EXPECT_EQ(turned(0, yaw, 0, roll), orientation) << yaw << ' ' << roll;
+        }
+        EXPECT_EQ(turned(1, 0, 0, 90), media::orientation::upright);
+        EXPECT_EQ(turned(0, 0, 10, 90), media::orientation::upright);
+        EXPECT_EQ(turned(0, 0, 0, 45), media::orientation::upright);
+
+        for (const auto& [scale, numerator, denominator] :
+             std::to_array<std::tuple<std::uint64_t, std::uint32_t, std::uint32_t>>({
+                 {100'000, 1, 10'000},
+                 {1'001'000, 1001, 1'000'000},
+                 {3'000'000'000, 3, 1},
+             })) {
+            const auto described = opened({.info = mkv::number(mkv::timestamp_scale, scale)});
+            ASSERT_TRUE(described) << described.error();
+            EXPECT_EQ(described->video().time_base.numerator, numerator) << scale;
+            EXPECT_EQ(described->video().time_base.denominator, denominator) << scale;
+        }
+
+        const auto delayed = mkv::joined({
+            mkv::number(mkv::default_duration, 41'708'333),
+            mkv::number(mkv::codec_delay, 2'500'000),
+        });
+        auto timed = opened({
+            .info =
+                mkv::joined({mkv::number(mkv::timestamp_scale, 1'000'000), mkv::real(mkv::duration, 2400.5)}),
+            .tracks = mkv::track({.extra = delayed}),
+        });
+        ASSERT_TRUE(timed) << timed.error();
+        EXPECT_EQ(timed->video().duration, 2401);
+        EXPECT_EQ(timings(drained(*timed)), (std::vector<timing>{{-3, std::nullopt, 42, true}}));
+    }
+
+    TEST(media_matroska, refuses_what_it_doesnt_read_by_name_and_keeps_untrusted_bytes_out_of_its_texts) {
+        const auto foreign =
+            mkv::joined({mkv::track({.type = 2, .codec = "A_OPUS"}), mkv::track({.codec = "V_VP9"})});
+        const auto refused =
+            std::to_array<std::tuple<std::vector<std::byte>, media::error_code, std::string_view>>({
+                {
+                    mkv::file({.doc_type = "webm2"}),
+                    media::error_code::unknown_format,
+                    "the EBML document is a \"webm2\", not matroska or webm",
+                },
+                {
+                    mkv::file({.header = mkv::number(mkv::ebml_read_version, 2)}),
+                    media::error_code::not_supported,
+                    "the EBML header asks for reader version 2",
+                },
+                {
+                    mkv::file({.header = mkv::number(mkv::doc_type_read_version, 5)}),
+                    media::error_code::not_supported,
+                    "the file needs a Matroska reader of version 5",
+                },
+                {
+                    mkv::file({.info = mkv::number(mkv::timestamp_scale, 5'000'000'001)}),
+                    media::error_code::not_supported,
+                    "the TimestampScale of 5000000001 ns is longer than rei's time base holds",
+                },
+                {
+                    mkv::file({.tracks = foreign}),
+                    media::error_code::not_supported,
+                    "the file has no video track rei reads, only V_VP9",
+                },
+                {
+                    mkv::file({.tracks = mkv::track({.type = 2, .codec = "A_OPUS"})}),
+                    media::error_code::not_supported,
+                    "the file has no video track",
+                },
+                {
+                    mkv::file({.tracks = mkv::track({.record = words({0x81000000})})}),
+                    media::error_code::not_supported,
+                    "the av1 stream is 4:4:4, rei reads 4:2:0 video only",
+                },
+                {
+                    mkv::file({.tracks = mkv::track({.record = {}})}),
+                    media::error_code::invalid_data,
+                    "the av1C record has 0 bytes, too few for its fields",
+                },
+                {
+                    mkv::file({.tracks = mkv::track({.extra = mkv::element(mkv::content_encodings, {})})}),
+                    media::error_code::not_supported,
+                    "the V_AV1 track's blocks are compressed or encrypted (ContentEncodings)",
+                },
+                {
+                    mkv::file({.tracks = mkv::track({.extra = mkv::real(mkv::track_timestamp_scale, 2.0)})}),
+                    media::error_code::not_supported,
+                    "the V_AV1 track has a TrackTimestampScale of 2, rei reads 1 only",
+                },
+            });
+        for (const auto& [bytes, code, mentioned] : refused) {
+            EXPECT_TRUE(has_error(both::open(written("refused.mkv", bytes)), code, mentioned));
+        }
+
+        const auto garbled =
+            both::open(written("garbled.mkv", mkv::file({.tracks = mkv::track({.codec = "V_\x1b[2J"})})));
+        EXPECT_TRUE(has_error(garbled, media::error_code::not_supported, "only V_?[2J"));
+        EXPECT_FALSE(garbled.error().detail().contains('\x1b'));
+    }
+
+    TEST(media_matroska, reports_damage_saying_what_is_wrong_and_where_and_reads_on_after_it) {
+        const auto overrun = mkv::joined({
+            field(mkv::cluster, 4),
+            field(0x01, 1),
+            field(30, 7),
+            mkv::number(mkv::timestamp, 300),
+            field(mkv::simple_block, 1),
+            field(0x01, 1),
+            field(100, 7),
+            words({0x81000080}),
+        });
+        const auto body = mkv::joined({
+            mkv::element(mkv::cluster,
+                         {
+                             mkv::number(mkv::timestamp, 0),
+                             mkv::frame(mkv::simple_block, 1, 0, 0x80, 0, 3),
+                             mkv::frame(mkv::simple_block, 1, 10, 0x82, 3, 2),
+                             mkv::frame(mkv::simple_block, 1, 20, 0, 5, 4),
+                         }),
+            mkv::element(mkv::cluster, {mkv::number(mkv::timestamp, 50), field(0x00, 1), words({0})}),
+            mkv::element(mkv::cluster,
+                         {
+                             mkv::frame(mkv::simple_block, 1, 0, 0x80, 9, 2),
+                             mkv::number(mkv::timestamp, 100),
+                             mkv::frame(mkv::simple_block, 1, 5, 0, 11, 3),
+                         }),
+            overrun,
+            mkv::element(mkv::cluster,
+                         {
+                             mkv::number(mkv::timestamp, 200),
+                             mkv::element(mkv::simple_block, {field(0x81, 1)}),
+                         }),
+        });
+        const auto whole = mkv::file({.body = body});
+
+        auto damaged = both::open(written("damaged.mkv", whole));
+        ASSERT_TRUE(damaged) << damaged.error();
+        EXPECT_EQ(damaged->read()->value().time, 0);
+        EXPECT_TRUE(has_error(damaged->read(), media::error_code::not_supported,
+                              "laces several frames of the video track, which rei doesn't read"));
+        EXPECT_EQ(damaged->read()->value().time, 20);
+        EXPECT_TRUE(
+            has_error(damaged->read(), media::error_code::invalid_data, "has an ID longer than 4 bytes"));
+        EXPECT_TRUE(has_error(damaged->read(), media::error_code::invalid_data,
+                              "comes before its Cluster's Timestamp"));
+        EXPECT_EQ(damaged->read()->value().data, field(0x0c0d0e, 3));
+        EXPECT_TRUE(has_error(damaged->read(), media::error_code::invalid_data,
+                              "is 100 bytes, more than the 4 left in the Cluster"));
+        EXPECT_TRUE(has_error(damaged->read(), media::error_code::invalid_data,
+                              "is 1 bytes, too few for its header"));
+        EXPECT_FALSE(damaged->read()->has_value());
+
+        const auto last_cluster = 39uz;
+        auto truncated = both::open(
+            written("cut.mkv", std::span{whole}.first(whole.size() - overrun.size() - last_cluster - 2)));
+        ASSERT_TRUE(truncated) << truncated.error();
+        for (auto i = 0uz; i < 5; i++) {
+            EXPECT_EQ(truncated->read().has_value(), i % 2 == 0 && i != 4) << i;
+        }
+        EXPECT_TRUE(has_error(truncated->read(), media::error_code::truncated,
+                              "the file ends inside the SimpleBlock at offset"));
+        EXPECT_FALSE(truncated->read()->has_value());
+
+        EXPECT_TRUE(has_error(both::open(written("bare.mkv", std::span{whole}.first(20))),
+                              media::error_code::truncated,
+                              "the file ends at offset 20, inside the EBML element at offset 0"));
+        EXPECT_TRUE(has_error(
+            both::open(
+                written("loose.mkv", mkv::file({.body = mkv::joined({mkv::unsized(mkv::tags, {}), body})}))),
+            media::error_code::invalid_data, "has an unknown size, which only a Cluster may have"));
+
+        auto huge = mkv::file({.tracks = {}, .body = {}, .streamed = true});
+        huge.append_range(
+            mkv::joined({field(mkv::tracks, 4), field(0x01, 1), field(std::uint64_t{1} << 27, 7)}));
+        EXPECT_TRUE(has_error(both::open(written("huge.mkv", huge)), media::error_code::limit_exceeded,
+                              "is 134217728 bytes, more than the 67108864 rei reads"));
     }
 } // namespace rei::media::tests
