@@ -363,6 +363,8 @@ namespace rei::media::tests {
 
     TEST(media_demuxer, tries_the_listed_containers_in_order_and_names_the_file_in_its_errors) {
         using either = media::basic_demuxer<elsewhere::still, media::mp4>;
+        static_assert(media::file_demuxer<either>);
+        static_assert(!media::file_demuxer<media::mp4::reader>);
 
         auto frame = text("STIL");
         frame.append_range(words({0x01020304}));

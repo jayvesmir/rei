@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,7 @@
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/mp4.hpp"
+#include "rei/media/vk/texture.hpp"
 #include "rei/media/vk/video.hpp"
 
 namespace rei::media::tests {
@@ -152,6 +154,31 @@ namespace rei::media::tests {
             return out;
         }
 
+        auto stored_pixel(media::orientation orientation, std::uint32_t across, std::uint32_t down,
+                          std::uint32_t width, std::uint32_t height)
+            -> std::pair<std::uint32_t, std::uint32_t> {
+            switch (orientation) {
+            case media::orientation::upright:
+                return {across, down};
+            case media::orientation::mirrored:
+                return {width - 1 - across, down};
+            case media::orientation::rotated_180:
+                return {width - 1 - across, height - 1 - down};
+            case media::orientation::flipped:
+                return {across, height - 1 - down};
+            case media::orientation::transposed:
+                return {down, across};
+            case media::orientation::rotated_90:
+                return {down, height - 1 - across};
+            case media::orientation::transversed:
+                return {width - 1 - down, height - 1 - across};
+            case media::orientation::rotated_270:
+                return {width - 1 - down, across};
+            }
+
+            return {across, down};
+        }
+
         auto md5(std::span<const std::byte> bytes) -> std::string {
             const auto digest = crypto::hash<crypto::hash_function::md5>(bytes);
             EXPECT_TRUE(digest) << digest.error();
@@ -236,6 +263,318 @@ namespace rei::media::tests {
                 return line.starts_with("submit decode") && line.contains("claims") &&
                        line.contains("releases");
             })) << name;
+        }
+    }
+
+    TEST_F(media_video, a_texture_of_every_fixture_frame_is_what_convert_gives_within_one_code_value) {
+        if (!decodes()) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+
+        for (const std::string_view name : {"av1_8bit", "av1_10bit", "av1_odd", "av1_tools"}) {
+            const auto [stream, packets] = packets_of(name);
+            auto decoder = media::vk::video_decoder::make(device(), stream);
+            ASSERT_TRUE(decoder) << name << ": " << decoder.error();
+
+            auto furthest = 0;
+            auto count = 0uz;
+            for (const auto& packet : packets) {
+                const auto frames = decoder->decode(packet);
+                ASSERT_TRUE(frames) << name << ": " << frames.error();
+                for (const auto& frame : *frames) {
+                    const auto texture = media::vk::texture(device(), frame);
+                    ASSERT_TRUE(texture) << name << ": " << texture.error();
+                    const auto wide = frame.info().format != media::frame_format::nv12;
+                    EXPECT_EQ(texture->format(),
+                              wide ? gpu::vk::format::r16g16b16a16_unorm : gpu::vk::format::r8g8b8a8_srgb);
+
+                    const auto shown = media::vk::read(device(), *texture);
+                    ASSERT_TRUE(shown) << name << ": " << shown.error();
+                    const auto planes = media::vk::read(device(), frame);
+                    ASSERT_TRUE(planes) << name << ": " << planes.error();
+                    const auto converted = planes->to_image(shown->info().format);
+                    ASSERT_TRUE(converted) << name << ": " << converted.error();
+
+                    furthest = std::max(furthest, deviation(shown->bytes(), converted->bytes(), wide));
+                    count++;
+                }
+            }
+
+            RecordProperty(std::string{name}, furthest);
+            EXPECT_GT(count, 0uz) << name;
+            EXPECT_LE(furthest, 1) << name;
+
+            const auto trace = take_trace();
+            EXPECT_FALSE(std::ranges::any_of(trace, [](std::string_view line) -> bool {
+                return line.starts_with("hand over");
+            })) << name;
+        }
+    }
+
+    TEST_F(media_video, a_texture_takes_the_asked_format_usage_and_the_stream_s_orientation) {
+        if (!decodes()) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+
+        for (const auto& turn : turns) {
+            auto stored = std::vector<std::uint8_t>{};
+            for (auto down = 0U; down < turn.values.size() / turn.width; down++) {
+                for (auto across = 0U; across < turn.width; across++) {
+                    const auto [column, row] = stored_pixel(turn.orientation, across, down, 3, 2);
+                    stored.push_back(static_cast<std::uint8_t>((row * 3) + column + 1));
+                }
+            }
+            ASSERT_EQ(stored, turn.values) << "the test's own turn " << std::to_underlying(turn.orientation);
+        }
+
+        auto [stream, packets] = packets_of("av1_odd");
+        for (const auto& turn : turns) {
+            stream.orientation = turn.orientation;
+            auto decoder = media::vk::video_decoder::make(device(), stream);
+            ASSERT_TRUE(decoder) << decoder.error();
+            const auto frames = decoder->decode(packets[0]);
+            ASSERT_TRUE(frames) << frames.error();
+            ASSERT_EQ(frames->size(), 1U);
+            const auto& frame = frames->front();
+            EXPECT_EQ(frame.orientation(), turn.orientation);
+
+            const auto planes = media::vk::read(device(), frame);
+            ASSERT_TRUE(planes) << planes.error();
+            const auto upright = planes->to_image(media::pixel_format::rgba8);
+            ASSERT_TRUE(upright) << upright.error();
+            const auto width = frame.info().width;
+            const auto height = frame.info().height;
+
+            const auto turned =
+                media::vk::texture(device(), frame, {.format = gpu::vk::format::r8g8b8a8_unorm});
+            ASSERT_TRUE(turned) << turned.error();
+            const auto shown = media::vk::read(device(), *turned);
+            ASSERT_TRUE(shown) << shown.error();
+            const auto sideways = turn.width == 2;
+            ASSERT_EQ(shown->info().width, sideways ? height : width);
+            ASSERT_EQ(shown->info().height, sideways ? width : height);
+
+            auto furthest = 0;
+            for (auto down = 0U; down < shown->info().height; down++) {
+                for (auto across = 0U; across < shown->info().width; across++) {
+                    const auto [column, row] = stored_pixel(turn.orientation, across, down, width, height);
+                    const auto into = ((std::size_t{down} * shown->info().width) + across) * 4;
+                    const auto from = ((std::size_t{row} * width) + column) * 4;
+                    furthest = std::max(furthest, deviation(shown->bytes().subspan(into, 4),
+                                                            upright->bytes().subspan(from, 4), false));
+                }
+            }
+            EXPECT_LE(furthest, 1) << "orientation " << std::to_underlying(turn.orientation);
+
+            const auto kept = media::vk::texture(device(), frame, {.orient = false});
+            ASSERT_TRUE(kept) << kept.error();
+            EXPECT_EQ(kept->extent().width, width);
+            EXPECT_EQ(kept->extent().height, height);
+        }
+
+        stream.orientation = media::orientation::upright;
+        auto decoder = media::vk::video_decoder::make(device(), stream);
+        ASSERT_TRUE(decoder) << decoder.error();
+        const auto frames = decoder->decode(packets[0]);
+        ASSERT_TRUE(frames) << frames.error();
+        ASSERT_EQ(frames->size(), 1U);
+        const auto& frame = frames->front();
+        const auto planes = media::vk::read(device(), frame);
+        ASSERT_TRUE(planes) << planes.error();
+
+        for (const auto format : {gpu::vk::format::r8g8b8a8_unorm, gpu::vk::format::b8g8r8a8_srgb,
+                                  gpu::vk::format::r16g16b16a16_unorm, gpu::vk::format::r8_unorm,
+                                  gpu::vk::format::r8g8_unorm, gpu::vk::format::r16_unorm}) {
+            const auto texture = media::vk::texture(device(), frame, {.format = format, .name = "asked"});
+            ASSERT_TRUE(texture) << texture.error();
+            EXPECT_EQ(texture->format(), format);
+            EXPECT_EQ(texture->home(), gpu::vk::access::shader_read);
+
+            const auto shown = media::vk::read(device(), *texture);
+            ASSERT_TRUE(shown) << shown.error();
+            const auto converted = planes->to_image(shown->info().format);
+            ASSERT_TRUE(converted) << converted.error();
+            const auto wide = media::detail::layout_of(shown->info().format).sample_bytes == 2;
+            EXPECT_LE(deviation(shown->bytes(), converted->bytes(), wide), 1) << std::to_underlying(format);
+        }
+
+        const auto stored = media::vk::texture(
+            device(), frame,
+            {.format = gpu::vk::format::r8g8b8a8_unorm, .usage = gpu::vk::image_usage::storage});
+        ASSERT_TRUE(stored) << stored.error();
+        EXPECT_EQ(stored->home(), gpu::vk::access::shader_write);
+        EXPECT_TRUE(media::vk::read(device(), *stored));
+
+        EXPECT_TRUE(
+            has_error(media::vk::texture(device(), frame, {.format = gpu::vk::format::r32g32b32a32_sfloat}),
+                      media::error_code::invalid_argument,
+                      "a texture's format is one of r8_unorm, r8g8_unorm, r8g8b8a8_unorm"));
+        const auto other = gpu::vk::device::make(instance(), {.name = "other"});
+        ASSERT_TRUE(other) << other.error();
+        EXPECT_TRUE(has_error(media::vk::texture(*other, frame), media::error_code::invalid_argument,
+                              "the frame was decoded on another device"));
+    }
+
+    TEST_F(media_video,
+           a_texture_comes_out_whole_when_its_frame_is_dropped_at_once_and_the_picture_decoded_again) {
+        if (!decodes()) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+
+        const auto [stream, packets] = packets_of("av1_8bit");
+        auto expected = std::vector<media::image>{};
+        {
+            auto decoder = media::vk::video_decoder::make(device(), stream);
+            ASSERT_TRUE(decoder) << decoder.error();
+            for (const auto& packet : packets) {
+                const auto frames = decoder->decode(packet);
+                ASSERT_TRUE(frames) << frames.error();
+                for (const auto& frame : *frames) {
+                    const auto planes = media::vk::read(device(), frame);
+                    ASSERT_TRUE(planes) << planes.error();
+                    auto converted = planes->to_image(media::pixel_format::rgba8);
+                    ASSERT_TRUE(converted) << converted.error();
+                    expected.push_back(*std::move(converted));
+                }
+            }
+        }
+        std::ignore = take_trace();
+
+        auto textures = std::vector<gpu::vk::image>{};
+        auto pictures = std::vector<VkImage>{};
+        {
+            auto held = gpu::tests::gate{device(), device().queue()};
+            auto opener = std::thread{[&] -> void {
+                std::this_thread::sleep_for(std::chrono::milliseconds{300});
+                held.open();
+            }};
+
+            [&] -> void {
+                auto decoder = media::vk::video_decoder::make(device(), stream);
+                ASSERT_TRUE(decoder) << decoder.error();
+                for (const auto& packet : packets) {
+                    auto frames = decoder->decode(packet);
+                    ASSERT_TRUE(frames) << frames.error();
+                    for (const auto& frame : *frames) {
+                        auto texture = media::vk::texture(device(), frame);
+                        ASSERT_TRUE(texture) << texture.error();
+                        textures.push_back(*std::move(texture));
+                        pictures.push_back(frame.image().handle());
+                    }
+                    frames->clear();
+                }
+            }();
+
+            opener.join();
+            ASSERT_TRUE(device().wait_idle());
+        }
+
+        ASSERT_EQ(textures.size(), expected.size());
+        auto reused = pictures;
+        std::ranges::sort(reused);
+        EXPECT_NE(std::ranges::adjacent_find(reused), reused.end()) << "no picture was decoded into twice";
+
+        for (auto i = 0uz; i < textures.size(); i++) {
+            const auto shown = media::vk::read(device(), textures[i]);
+            ASSERT_TRUE(shown) << shown.error();
+            EXPECT_LE(deviation(shown->bytes(), expected[i].bytes(), false), 1) << "frame " << i;
+        }
+
+        const auto trace = take_trace();
+        EXPECT_FALSE(std::ranges::any_of(
+            trace, [](std::string_view line) -> bool { return line.starts_with("hand over"); }));
+        EXPECT_TRUE(std::ranges::any_of(trace, [](std::string_view line) -> bool {
+            return line.starts_with("submit decode") && line.contains("claims");
+        }));
+    }
+
+    TEST_F(media_video, a_video_walks_every_fixture_to_its_checksums_and_seeks_to_the_frame_on_screen) {
+        static_assert(media::vk::frame_decoder<media::vk::video_decoder>);
+
+        if (!decodes()) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+
+        for (const std::string_view name : {"av1_8bit", "av1_10bit", "av1_odd", "av1_tools"}) {
+            auto opened = media::vk::video::open(device(), fixture(std::string{name} + ".mp4"));
+            ASSERT_TRUE(opened) << name << ": " << opened.error();
+            auto clip = std::optional{*std::move(opened)};
+            const auto time_base = clip->stream().time_base;
+            const auto expected = expected_checksums(name);
+
+            const auto sum = [&](const media::vk::frame& frame) -> std::string {
+                const auto planes = media::vk::read(device(), frame);
+                EXPECT_TRUE(planes) << name << ": " << planes.error();
+                return planes ? md5(planar(*planes)) : std::string{};
+            };
+            const auto next = [&] -> std::optional<media::vk::frame> {
+                auto frame = clip->next();
+                EXPECT_TRUE(frame) << name << ": " << frame.error();
+                return frame ? *std::move(frame) : std::nullopt;
+            };
+
+            auto sums = std::vector<std::string>{};
+            auto times = std::vector<std::pair<media::ticks, media::ticks>>{};
+            while (const auto frame = next()) {
+                sums.push_back(sum(*frame));
+                times.emplace_back(frame->time(), frame->duration());
+            }
+            EXPECT_EQ(sums, expected) << name;
+            EXPECT_FALSE(next()) << name << ": the end stays the end";
+            ASSERT_EQ(times.size(), expected.size()) << name;
+
+            auto held = std::optional<media::vk::frame>{};
+            for (auto i = 0uz; i < times.size(); i++) {
+                const auto [time, duration] = times[i];
+                for (const auto moment : {time, time + (duration / 2), time + duration - 1}) {
+                    ASSERT_TRUE(clip->seek(time_base.to_duration(moment))) << name;
+                    const auto frame = next();
+                    ASSERT_TRUE(frame) << name << ": nothing after a seek to " << moment;
+                    EXPECT_EQ(frame->time(), time) << name << ": a seek to " << moment;
+                    EXPECT_EQ(sum(*frame), expected[i]) << name << ": a seek to " << moment;
+                    held = *frame;
+                }
+            }
+
+            ASSERT_TRUE(clip->seek(time_base.to_duration(times.front().first) - std::chrono::seconds{1}));
+            auto first = next();
+            ASSERT_TRUE(first) << name;
+            EXPECT_EQ(first->time(), times.front().first)
+                << name << ": before the first frame comes the first";
+
+            const auto [last, last_duration] = times.back();
+            ASSERT_TRUE(clip->seek(time_base.to_duration(last + last_duration)));
+            EXPECT_FALSE(next()) << name << ": past the last frame nothing is on screen";
+            EXPECT_EQ(sum(*held), expected.back()) << name << ": a frame held across seeks keeps its picture";
+
+            ASSERT_TRUE(clip->seek(std::chrono::nanoseconds{}));
+            first = next();
+            ASSERT_TRUE(first) << name;
+            const auto planes = media::vk::read(device(), *first);
+            ASSERT_TRUE(planes) << planes.error();
+            const auto converted = planes->to_image(planes->info().format == media::frame_format::nv12
+                                                        ? media::pixel_format::rgba8
+                                                        : media::pixel_format::rgba16);
+            ASSERT_TRUE(converted) << converted.error();
+
+            auto texture = std::optional<gpu::vk::image>{};
+            {
+                auto gated = gpu::tests::gate{device(), device().queue()};
+                auto made = media::vk::texture(device(), *first);
+                ASSERT_TRUE(made) << made.error();
+                texture = *std::move(made);
+                first.reset();
+                clip.reset();
+                gated.open();
+                ASSERT_TRUE(device().wait_idle());
+            }
+
+            const auto shown = media::vk::read(device(), *texture);
+            ASSERT_TRUE(shown) << shown.error();
+            EXPECT_LE(deviation(shown->bytes(), converted->bytes(),
+                                converted->info().format == media::pixel_format::rgba16),
+                      1)
+                << name << ": a texture outlives its frame and its video";
         }
     }
 
