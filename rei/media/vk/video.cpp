@@ -5,6 +5,7 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -17,13 +18,19 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/commands.hpp"
+#include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
+#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/media/error_code.hpp"
+#include "rei/media/image/core.hpp"
+#include "rei/media/image/yuv.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/vk/frame_shaders.hpp"
 #include "rei/media/vk/session.hpp"
+#include "rei/media/vk/texture.hpp"
 #include "rei/media/vk/video.hpp"
 
 namespace rei::media::vk {
@@ -129,6 +136,20 @@ namespace rei::media::vk {
             };
         }
 
+        auto fits_picture(const vk::frame& frame) -> std::expected<void, rei::error> {
+            const auto& info = frame.info();
+            const auto extent = frame.image().extent();
+            if (info.width > extent.width || info.height > extent.height) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the frame is {}x{}, larger than its {}x{} picture", info.width, info.height,
+                                extent.width, extent.height),
+                });
+            }
+
+            return {};
+        }
+
         auto describe(const media::av1::picture& picture, std::size_t size)
             -> std::expected<std::unique_ptr<av1_picture>, rei::error> {
             const auto& decode = *picture.decode;
@@ -178,12 +199,26 @@ namespace rei::media::vk {
         }
     } // namespace
 
-    frame::frame(std::shared_ptr<const gpu::vk::image> picture, const media::frame_info& info,
-                 media::ticks time, media::ticks duration, gpu::vk::ticket ticket) noexcept
-        : m_picture(std::move(picture)), m_info(info), m_time(time), m_duration(duration), m_ticket(ticket) {}
+    struct detail::texture_pipelines {
+        gpu::vk::device device;
+        std::mutex mutex;
+        std::optional<gpu::vk::set_layout> layout;
+        std::vector<std::pair<gpu::vk::format, gpu::vk::graphics_pipeline>> made;
+    };
+
+    frame::frame(std::shared_ptr<const gpu::vk::image> picture,
+                 std::shared_ptr<detail::texture_pipelines> pipelines, const media::frame_info& info,
+                 media::orientation orientation, media::ticks time, media::ticks duration,
+                 gpu::vk::ticket ticket) noexcept
+        : m_picture(std::move(picture)), m_pipelines(std::move(pipelines)), m_info(info),
+          m_orientation(orientation), m_time(time), m_duration(duration), m_ticket(ticket) {}
 
     auto frame::info() const noexcept -> const media::frame_info& {
         return m_info;
+    }
+
+    auto frame::orientation() const noexcept -> media::orientation {
+        return m_orientation;
     }
 
     auto frame::time() const noexcept -> media::ticks {
@@ -211,6 +246,8 @@ namespace rei::media::vk {
         gpu::vk::device device;
         std::string name;
         media::frame_info frames;
+        media::orientation orientation;
+        std::shared_ptr<detail::texture_pipelines> pipelines;
         typename CodecType::decoder front;
         std::optional<detail::video_session> session;
         std::vector<detail::video_session> retired;
@@ -294,6 +331,8 @@ namespace rei::media::vk {
             .device = device,
             .name = options.name.empty() ? std::string{CodecType::name()} : options.name,
             .frames = stream.frames,
+            .orientation = stream.orientation,
+            .pipelines = std::make_shared<detail::texture_pipelines>(device),
             .front = *std::move(front),
             .session = std::nullopt,
             .retired = {},
@@ -421,7 +460,8 @@ namespace rei::media::vk {
 
         return outputs | std::views::transform([&](const shown& out) -> vk::frame {
                    const auto decoded = out.ticket ? *out.ticket : ticket.value_or(gpu::vk::ticket{});
-                   return vk::frame{out.picture, out.info, packet.time, packet.duration, decoded};
+                   return vk::frame{out.picture, self.pipelines,  out.info, self.orientation,
+                                    packet.time, packet.duration, decoded};
                }) |
                std::ranges::to<std::vector>();
     }
@@ -438,18 +478,158 @@ namespace rei::media::vk {
 
     template class detail::codec_decoder<media::av1>;
 
+    auto texture(const gpu::vk::device& device, const vk::frame& frame,
+                 const vk::frame_texture_options& options) -> std::expected<gpu::vk::image, rei::error> {
+        namespace shaders = detail::frame_shaders;
+
+        const auto& info = frame.info();
+        const auto& picture = frame.image();
+        if (frame.m_pipelines->device.handle() != device.handle()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "the frame was decoded on another device than the one asked to make its texture",
+            });
+        }
+        if (auto fits = fits_picture(frame); !fits) {
+            return std::unexpected(std::move(fits).error());
+        }
+
+        const auto orientation = options.orient ? frame.orientation() : media::orientation::upright;
+        const auto turned =
+            orientation == media::orientation::transposed || orientation == media::orientation::rotated_90 ||
+            orientation == media::orientation::transversed || orientation == media::orientation::rotated_270;
+        const auto planes = media::detail::yuv_planes(info);
+        const auto shown = media::image_info{
+            .width = turned ? info.height : info.width,
+            .height = turned ? info.width : info.height,
+            .format = planes.depth > 8 ? media::pixel_format::rgba16 : media::pixel_format::rgba8,
+            .color = info.color,
+        };
+        const auto chosen = detail::format_for(shown, options.format);
+        if (!chosen) {
+            return std::unexpected(chosen.error());
+        }
+
+        auto made =
+            gpu::vk::image::make(device, {
+                                             .format = chosen->format,
+                                             .extent = {.width = shown.width, .height = shown.height},
+                                             .usage = options.usage | gpu::vk::image_usage::color_attachment |
+                                                      gpu::vk::image_usage::transfer_src,
+                                             .name = options.name,
+                                         });
+        if (!made) {
+            return made;
+        }
+
+        const auto pipeline = [&] -> std::expected<gpu::vk::graphics_pipeline, rei::error> {
+            auto& cache = *frame.m_pipelines;
+            const auto lock = std::scoped_lock{cache.mutex};
+
+            const auto found = std::ranges::find(
+                cache.made, chosen->format, &std::pair<gpu::vk::format, gpu::vk::graphics_pipeline>::first);
+            if (found != cache.made.end()) {
+                return found->second;
+            }
+
+            if (!cache.layout) {
+                auto layout = gpu::vk::set_layout::make(device, {
+                                                                    .bindings = shaders::set_0::bindings(),
+                                                                    .pushed = true,
+                                                                    .name = "frame planes",
+                                                                });
+                if (!layout) {
+                    return std::unexpected(std::move(layout).error());
+                }
+
+                cache.layout = *std::move(layout);
+            }
+
+            const auto vertex = shaders::vertex();
+            const auto fragment = shaders::fragment();
+            if (!vertex || !fragment) {
+                return std::unexpected(vertex ? fragment.error() : vertex.error());
+            }
+
+            return gpu::vk::graphics_pipeline::make(device,
+                                                    {
+                                                        .vertex = *vertex,
+                                                        .fragment = *fragment,
+                                                        .color = {{.format = chosen->format}},
+                                                        .sets = {*cache.layout},
+                                                        .push_constant_size = sizeof(shaders::constants),
+                                                        .name = "frame to texture",
+                                                    })
+                .transform([&](gpu::vk::graphics_pipeline made) -> gpu::vk::graphics_pipeline {
+                    return cache.made.emplace_back(chosen->format, std::move(made)).second;
+                });
+        }();
+        if (!pipeline) {
+            return std::unexpected(pipeline.error());
+        }
+
+        const auto wide = planes.high_bits;
+        const auto luma = gpu::vk::image_view::make(
+            picture, {.plane = 0, .format = wide ? std::optional{gpu::vk::format::r16_unorm} : std::nullopt});
+        if (!luma) {
+            return std::unexpected(luma.error());
+        }
+        const auto chroma = gpu::vk::image_view::make(
+            picture,
+            {.plane = 1, .format = wide ? std::optional{gpu::vk::format::r16g16_unorm} : std::nullopt});
+        if (!chroma) {
+            return std::unexpected(chroma.error());
+        }
+
+        const auto weights = yuv::coefficients_of(planes);
+        const auto output = media::detail::layout_of(chosen->storage);
+        const auto constants = shaders::constants{
+            .luma_scale = weights.luma_scale,
+            .luma_offset = weights.luma_offset,
+            .red_luma = weights.red_luma,
+            .red_chroma = weights.red_chroma,
+            .red_offset = weights.red_offset,
+            .green_blue = weights.green_blue,
+            .green_red = weights.green_red,
+            .green_offset = weights.green_offset,
+            .blue_luma = weights.blue_luma,
+            .blue_chroma = weights.blue_chroma,
+            .blue_offset = weights.blue_offset,
+            .sample_top = wide ? 65535.0f : 255.0f,
+            .top = output.sample_bytes == 2 ? 65535.0f : 255.0f,
+            .width = info.width,
+            .height = info.height,
+            .orientation = std::to_underlying(orientation),
+            .gray = output.color ? 0U : 1U,
+            .encodes = chosen->format == gpu::vk::format::r8g8b8a8_srgb ||
+                               chosen->format == gpu::vk::format::b8g8r8a8_srgb
+                           ? 1U
+                           : 0U,
+        };
+
+        const auto queue = device.queue();
+        auto commands = queue.record("frame texture");
+        commands.take(picture);
+        {
+            auto pass = commands.render({.color = {{.target = *made, .load = gpu::vk::load_op::dont_care}}});
+            pass.bind(*pipeline);
+            pass.push_descriptors(shaders::set_0{.luma = *luma, .chroma = *chroma});
+            pass.push_constants(constants);
+            pass.draw({.vertices = 3});
+        }
+
+        return queue.submit(std::move(commands), {frame.ticket()})
+            .transform([&](gpu::vk::ticket) -> gpu::vk::image { return *std::move(made); });
+    }
+
     auto read(const gpu::vk::device& device, const vk::frame& frame)
         -> std::expected<media::frame, rei::error> {
         const auto& info = frame.info();
         const auto& image = frame.image();
         const auto extent = image.extent();
         const auto sample = info.format == media::frame_format::nv12 ? 1uz : 2uz;
-        if (info.width > extent.width || info.height > extent.height) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format("the frame is {}x{}, larger than its {}x{} picture", info.width, info.height,
-                            extent.width, extent.height),
-            });
+        if (auto fits = fits_picture(frame); !fits) {
+            return std::unexpected(std::move(fits).error());
         }
 
         const auto luma_row = std::size_t{extent.width} * sample;

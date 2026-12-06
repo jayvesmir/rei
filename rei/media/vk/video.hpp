@@ -1,8 +1,15 @@
 #pragma once
 
+#include <algorithm>
+#include <chrono>
+#include <concepts>
 #include <cstddef>
+#include <deque>
 #include <expected>
+#include <filesystem>
+#include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -12,29 +19,54 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
+#include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/media/image/core.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/mp4.hpp"
 
 namespace rei::media::vk {
     namespace detail {
         template <typename CodecType> class codec_decoder;
+        struct texture_pipelines;
     } // namespace detail
+
+    class frame;
+
+    struct frame_texture_options {
+        std::optional<gpu::vk::format> format{};
+        bool orient{true};
+        gpu::vk::image_usage usage{gpu::vk::image_usage::sampled};
+        std::string name{};
+    };
+
+    [[nodiscard]] auto texture(const gpu::vk::device& device, const vk::frame& frame,
+                               const vk::frame_texture_options& options = {})
+        -> std::expected<gpu::vk::image, rei::error>;
 
     class frame {
       private:
         template <typename CodecType> friend class detail::codec_decoder;
+        friend auto vk::texture(const gpu::vk::device& device, const vk::frame& frame,
+                                const vk::frame_texture_options& options)
+            -> std::expected<gpu::vk::image, rei::error>;
 
         std::shared_ptr<const gpu::vk::image> m_picture;
+        std::shared_ptr<detail::texture_pipelines> m_pipelines;
         media::frame_info m_info;
+        media::orientation m_orientation{media::orientation::upright};
         media::ticks m_time{};
         media::ticks m_duration{};
         gpu::vk::ticket m_ticket{};
 
-        frame(std::shared_ptr<const gpu::vk::image> picture, const media::frame_info& info, media::ticks time,
-              media::ticks duration, gpu::vk::ticket ticket) noexcept;
+        frame(std::shared_ptr<const gpu::vk::image> picture,
+              std::shared_ptr<detail::texture_pipelines> pipelines, const media::frame_info& info,
+              media::orientation orientation, media::ticks time, media::ticks duration,
+              gpu::vk::ticket ticket) noexcept;
 
       public:
         [[nodiscard]] auto info() const noexcept -> const media::frame_info&;
+        [[nodiscard]] auto orientation() const noexcept -> media::orientation;
         [[nodiscard]] auto time() const noexcept -> media::ticks;
         [[nodiscard]] auto duration() const noexcept -> media::ticks;
         [[nodiscard]] auto image() const noexcept -> const gpu::vk::image&;
@@ -158,4 +190,91 @@ namespace rei::media::vk {
 
     [[nodiscard]] auto read(const gpu::vk::device& device, const vk::frame& frame)
         -> std::expected<media::frame, rei::error>;
+
+    template <typename DecoderType>
+    concept frame_decoder =
+        std::movable<DecoderType> &&
+        requires(DecoderType& decoder, const gpu::vk::device& device, const media::video_stream& stream,
+                 const vk::video_decoder_options& options, const media::packet& packet) {
+            {
+                DecoderType::make(device, stream, options)
+            } -> std::same_as<std::expected<DecoderType, rei::error>>;
+            { decoder.decode(packet) } -> std::same_as<std::expected<std::vector<vk::frame>, rei::error>>;
+            { decoder.flush() } -> std::same_as<std::expected<std::vector<vk::frame>, rei::error>>;
+            { decoder.reset() } noexcept -> std::same_as<void>;
+        };
+
+    template <media::file_demuxer DemuxerType, vk::frame_decoder DecoderType> class basic_video {
+      private:
+        DemuxerType m_demuxer;
+        DecoderType m_decoder;
+        std::deque<vk::frame> m_ready;
+        std::optional<media::ticks> m_target;
+
+        basic_video(DemuxerType demuxer, DecoderType decoder) noexcept
+            : m_demuxer(std::move(demuxer)), m_decoder(std::move(decoder)) {}
+
+      public:
+        static auto open(const gpu::vk::device& device, const std::filesystem::path& file,
+                         const vk::video_decoder_options& options = {})
+            -> std::expected<basic_video, rei::error> {
+            auto demuxer = DemuxerType::open(file);
+            if (!demuxer) {
+                return std::unexpected(std::move(demuxer).error());
+            }
+
+            auto decoder = DecoderType::make(device, demuxer->video(), options);
+            if (!decoder) {
+                return std::unexpected(media::detail::in_file(decoder.error(), file));
+            }
+
+            return basic_video{*std::move(demuxer), *std::move(decoder)};
+        }
+
+        [[nodiscard]] auto stream() const noexcept -> const media::video_stream& { return m_demuxer.video(); }
+
+        auto next() -> std::expected<std::optional<vk::frame>, rei::error> {
+            while (true) {
+                while (!m_ready.empty()) {
+                    auto frame = std::move(m_ready.front());
+                    m_ready.pop_front();
+                    if (m_target && frame.time() + frame.duration() <= *m_target) {
+                        continue;
+                    }
+
+                    m_target.reset();
+                    return frame;
+                }
+
+                auto packet = m_demuxer.read();
+                if (!packet) {
+                    return std::unexpected(std::move(packet).error());
+                }
+
+                auto frames = *packet ? m_decoder.decode(**packet) : m_decoder.flush();
+                if (!frames) {
+                    return std::unexpected(std::move(frames).error());
+                }
+                if (!*packet && frames->empty()) {
+                    return std::nullopt;
+                }
+
+                std::ranges::move(*frames, std::back_inserter(m_ready));
+            }
+        }
+
+        auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
+            const auto target = m_demuxer.video().time_base.to_ticks(time);
+            if (auto sought = m_demuxer.seek(target); !sought) {
+                return sought;
+            }
+
+            m_decoder.reset();
+            m_ready.clear();
+            m_target = target;
+            return {};
+        }
+    };
+
+    using video = vk::basic_video<media::basic_demuxer<media::mp4>, vk::video_decoder>;
 } // namespace rei::media::vk

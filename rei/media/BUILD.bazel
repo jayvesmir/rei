@@ -1,5 +1,11 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
+load("//rei/gpu:vk/shaders.bzl", "vk_shaders")
+
+exports_files([
+    "vk/frame.slang",
+    "vk/frame.spv",
+])
 
 cc_library(
     name = "error",
@@ -230,6 +236,17 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+vk_shaders(
+    name = "frame_shaders",
+
+    srcs = ["vk/frame.spv"],
+
+    namespace = "rei::media::vk::detail::frame_shaders",
+    out = "vk/frame_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
 cc_library(
     name = "vk_video",
     include_prefix = "media",
@@ -246,8 +263,12 @@ cc_library(
     deps = [
         ":av1",
         ":error",
+        ":frame_shaders",
         ":image_core",
+        ":mp4",
         ":video_core",
+        ":vk_core",
+        ":yuv",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/gpu:vk_error",
