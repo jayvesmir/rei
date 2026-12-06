@@ -1,0 +1,40 @@
+#pragma once
+
+#include <cstddef>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+
+#include "rei/core/error.hpp"
+#include "rei/media/video/core.hpp"
+
+namespace rei::media {
+    struct matroska {
+        class reader {
+          private:
+            friend struct matroska;
+
+            struct state;
+
+            std::unique_ptr<reader::state> m_state;
+
+            explicit reader(std::unique_ptr<reader::state> state) noexcept;
+
+          public:
+            reader(reader&& other) noexcept;
+            auto operator=(reader&& other) noexcept -> reader&;
+            ~reader();
+
+            [[nodiscard]] auto video() const noexcept -> const media::video_stream&;
+            auto read() -> std::expected<std::optional<media::packet>, rei::error>;
+            auto seek(media::ticks time) -> std::expected<void, rei::error>;
+        };
+
+        [[nodiscard]] static auto name() noexcept -> std::string_view;
+        [[nodiscard]] static auto matches(std::span<const std::byte> head) noexcept -> bool;
+        [[nodiscard]] static auto open(media::file_source source)
+            -> std::expected<matroska::reader, rei::error>;
+    };
+} // namespace rei::media

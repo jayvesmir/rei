@@ -1,0 +1,1557 @@
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <limits>
+#include <memory>
+#include <numeric>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/media/error_code.hpp"
+#include "rei/media/image/core.hpp"
+#include "rei/media/video/core.hpp"
+#include "rei/media/video/detail.hpp"
+#include "rei/media/video/matroska.hpp"
+
+namespace rei::media {
+    namespace {
+        constexpr auto largest_element = std::uint64_t{1} << 26;
+        constexpr auto largest_frame = std::uint64_t{1} << 28;
+        constexpr auto most_cues = std::size_t{1} << 22;
+        constexpr auto farthest = std::uint64_t{1} << 62;
+        constexpr auto nanoseconds_per_second = std::uint64_t{1'000'000'000};
+
+        enum class element_id : std::uint32_t {
+            void_element = 0xEC,
+            ebml = 0x1A45DFA3,
+            ebml_read_version = 0x42F7,
+            max_id_length = 0x42F2,
+            max_size_length = 0x42F3,
+            doc_type = 0x4282,
+            doc_type_read_version = 0x4285,
+            segment = 0x18538067,
+            seek_head = 0x114D9B74,
+            seek = 0x4DBB,
+            seek_id = 0x53AB,
+            seek_position = 0x53AC,
+            info = 0x1549A966,
+            timestamp_scale = 0x2AD7B1,
+            duration = 0x4489,
+            tracks = 0x1654AE6B,
+            track_entry = 0xAE,
+            track_number = 0xD7,
+            track_type = 0x83,
+            codec_id = 0x86,
+            codec_private = 0x63A2,
+            default_duration = 0x23E383,
+            track_timestamp_scale = 0x23314F,
+            codec_delay = 0x56AA,
+            content_encodings = 0x6D80,
+            video = 0xE0,
+            pixel_width = 0xB0,
+            pixel_height = 0xBA,
+            colour = 0x55B0,
+            matrix_coefficients = 0x55B1,
+            range = 0x55B9,
+            transfer_characteristics = 0x55BA,
+            primaries = 0x55BB,
+            projection = 0x7670,
+            projection_type = 0x7671,
+            projection_pose_yaw = 0x7673,
+            projection_pose_pitch = 0x7674,
+            projection_pose_roll = 0x7675,
+            cluster = 0x1F43B675,
+            timestamp = 0xE7,
+            simple_block = 0xA3,
+            block_group = 0xA0,
+            block = 0xA1,
+            block_duration = 0x9B,
+            reference_block = 0xFB,
+            cues = 0x1C53BB6B,
+            cue_point = 0xBB,
+            cue_time = 0xB3,
+            cue_track_positions = 0xB7,
+            cue_track = 0xF7,
+            cue_cluster_position = 0xF1,
+            attachments = 0x1941A469,
+            chapters = 0x1043A770,
+            tags = 0x1254C367,
+        };
+
+        constexpr auto element_names = std::to_array<std::pair<element_id, std::string_view>>({
+            {element_id::ebml, "EBML"},
+            {element_id::segment, "Segment"},
+            {element_id::seek_head, "SeekHead"},
+            {element_id::info, "Info"},
+            {element_id::tracks, "Tracks"},
+            {element_id::cluster, "Cluster"},
+            {element_id::cues, "Cues"},
+            {element_id::attachments, "Attachments"},
+            {element_id::chapters, "Chapters"},
+            {element_id::tags, "Tags"},
+            {element_id::timestamp, "Timestamp"},
+            {element_id::simple_block, "SimpleBlock"},
+            {element_id::block_group, "BlockGroup"},
+            {element_id::block, "Block"},
+            {element_id::block_duration, "BlockDuration"},
+            {element_id::reference_block, "ReferenceBlock"},
+        });
+
+        constexpr auto cluster_ends = std::to_array<element_id>({
+            element_id::ebml,
+            element_id::segment,
+            element_id::seek_head,
+            element_id::info,
+            element_id::tracks,
+            element_id::cluster,
+            element_id::cues,
+            element_id::attachments,
+            element_id::chapters,
+            element_id::tags,
+        });
+
+        struct codec_entry {
+            std::string_view id;
+            std::string_view codec;
+        };
+
+        constexpr auto codecs = std::to_array<codec_entry>({
+            {.id = "V_AV1", .codec = "av1"},
+            {.id = "V_MPEG4/ISO/AVC", .codec = "h264"},
+            {.id = "V_MPEGH/ISO/HEVC", .codec = "h265"},
+        });
+
+        constexpr auto poses = std::to_array<std::tuple<double, double, media::orientation>>({
+            {0.0, 0.0, media::orientation::upright},
+            {0.0, 90.0, media::orientation::rotated_270},
+            {0.0, 180.0, media::orientation::rotated_180},
+            {0.0, -90.0, media::orientation::rotated_90},
+            {180.0, 0.0, media::orientation::mirrored},
+            {180.0, 90.0, media::orientation::transposed},
+            {180.0, 180.0, media::orientation::flipped},
+            {180.0, -90.0, media::orientation::transversed},
+        });
+
+        struct head {
+            element_id id;
+            std::size_t length;
+            std::optional<std::uint64_t> size;
+        };
+
+        struct element {
+            element_id id;
+            std::uint64_t offset;
+            std::uint64_t data;
+            std::optional<std::uint64_t> size;
+        };
+
+        struct child {
+            element_id id;
+            std::span<const std::byte> data;
+        };
+
+        struct cue {
+            media::ticks time;
+            std::uint64_t offset;
+        };
+
+        struct cluster_state {
+            std::optional<std::uint64_t> end;
+            std::optional<media::ticks> time;
+        };
+
+        struct cursor {
+            std::uint64_t offset;
+            std::optional<cluster_state> cluster;
+        };
+
+        struct layout {
+            std::uint64_t size;
+            std::optional<std::uint64_t> segment_end;
+            std::uint64_t end;
+            std::uint64_t track;
+            media::ticks delay;
+        };
+
+        struct block {
+            std::uint64_t element;
+            std::uint64_t offset;
+            std::uint64_t size;
+            media::ticks time;
+            std::optional<media::ticks> duration;
+            bool key;
+        };
+
+        struct video_track {
+            std::uint64_t number;
+            media::video_stream video;
+            std::optional<media::ticks> default_duration;
+            media::ticks delay;
+        };
+
+        auto name_of(element_id identity) -> std::string {
+            const auto known =
+                std::ranges::find(element_names, identity, &std::pair<element_id, std::string_view>::first);
+            return known != element_names.end() ? std::string{known->second}
+                                                : std::format("0x{:X}", std::to_underlying(identity));
+        }
+
+        auto length_of(std::byte first) noexcept -> std::size_t {
+            return static_cast<std::size_t>(std::countl_zero(std::to_integer<std::uint8_t>(first))) + 1;
+        }
+
+        auto head_of(std::span<const std::byte> bytes, std::string_view where)
+            -> std::expected<std::optional<head>, rei::error> {
+            if (bytes.empty()) {
+                return std::nullopt;
+            }
+
+            const auto id_length = length_of(bytes[0]);
+            if (id_length > 4) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the element {} has an ID longer than 4 bytes", where),
+                });
+            }
+            if (bytes.size() <= id_length) {
+                return std::nullopt;
+            }
+
+            const auto size_length = length_of(bytes[id_length]);
+            if (size_length > 8) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the element {} has a size longer than 8 bytes", where),
+                });
+            }
+            if (bytes.size() < id_length + size_length) {
+                return std::nullopt;
+            }
+
+            auto identity = std::uint32_t{};
+            for (const auto byte : bytes.first(id_length)) {
+                identity = (identity << 8) | std::to_integer<std::uint32_t>(byte);
+            }
+
+            const auto id_bits = (std::uint32_t{1} << (7 * id_length)) - 1;
+            if ((identity & id_bits) == 0 || (identity & id_bits) == id_bits) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the element {} has a reserved ID", where),
+                });
+            }
+
+            auto size = std::to_integer<std::uint64_t>(bytes[id_length]) & (0xffU >> size_length);
+            for (const auto byte : bytes.subspan(id_length + 1, size_length - 1)) {
+                size = (size << 8) | std::to_integer<std::uint64_t>(byte);
+            }
+
+            const auto unknown = size == (std::uint64_t{1} << (7 * size_length)) - 1;
+            return head{
+                .id = static_cast<element_id>(identity),
+                .length = id_length + size_length,
+                .size = unknown ? std::nullopt : std::optional{size},
+            };
+        }
+
+        auto read_element(media::file_source& source, std::uint64_t offset, std::optional<std::uint64_t> end,
+                          std::string_view parent) -> std::expected<element, rei::error> {
+            auto bytes = std::array<std::byte, 12>{};
+            const auto room = end ? std::min<std::uint64_t>(bytes.size(), *end - offset) : bytes.size();
+            const auto wanted = std::span{bytes}.first(static_cast<std::size_t>(room));
+            const auto got = source.read(offset, wanted);
+            if (!got) {
+                return std::unexpected(got.error());
+            }
+
+            const auto parsed = head_of(wanted.first(*got), std::format("at offset {}", offset));
+            if (!parsed) {
+                return std::unexpected(parsed.error());
+            }
+            if (!*parsed && *got < wanted.size()) {
+                const auto size = source.size();
+                if (!size) {
+                    return std::unexpected(size.error());
+                }
+
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the file ends at offset {}, {} the element at offset {}", *size,
+                                *got == 0 ? "before" : "inside the header of", offset),
+                });
+            }
+            if (!*parsed) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the element header at offset {} runs past the end of the {} at offset {}",
+                                offset, parent, end.value_or(offset)),
+                });
+            }
+
+            const auto& found = **parsed;
+            const auto data = offset + found.length;
+            if (end && found.size && *found.size > *end - data) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} element at offset {} is {} bytes, more than the {} left in the {}",
+                                name_of(found.id), offset, *found.size, *end - data, parent),
+                });
+            }
+
+            return element{.id = found.id, .offset = offset, .data = data, .size = found.size};
+        }
+
+        auto read_whole(media::file_source& source, const element& found)
+            -> std::expected<std::vector<std::byte>, rei::error> {
+            if (!found.size) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} element at offset {} has an unknown size", name_of(found.id),
+                                found.offset),
+                });
+            }
+            if (*found.size > largest_element) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the {} element at offset {} is {} bytes, more than the {} rei reads",
+                                name_of(found.id), found.offset, *found.size, largest_element),
+                });
+            }
+
+            const auto size = source.size();
+            if (!size) {
+                return std::unexpected(size.error());
+            }
+
+            const auto present =
+                found.data > *size ? std::uint64_t{} : std::min(*found.size, *size - found.data);
+            auto bytes = std::vector<std::byte>(static_cast<std::size_t>(present));
+            const auto got = source.read(found.data, bytes);
+            if (!got) {
+                return std::unexpected(got.error());
+            }
+            if (*got < *found.size) {
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the file ends at offset {}, inside the {} element at offset {}",
+                                found.data + *got, name_of(found.id), found.offset),
+                });
+            }
+
+            return bytes;
+        }
+
+        template <typename VisitorType>
+        auto each_child(std::span<const std::byte> data, std::string_view parent, VisitorType visit)
+            -> std::expected<void, rei::error> {
+            const auto where = std::format("in the {} element", parent);
+            for (auto rest = data; !rest.empty();) {
+                const auto parsed = head_of(rest, where);
+                if (!parsed) {
+                    return std::unexpected(parsed.error());
+                }
+                if (!*parsed) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("an element header {} runs past its end", where),
+                    });
+                }
+
+                const auto& found = **parsed;
+                if (!found.size) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the {} element {} has an unknown size", name_of(found.id), where),
+                    });
+                }
+                if (*found.size > rest.size() - found.length) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the {} element {} is {} bytes, more than the {} left", name_of(found.id),
+                                    where, *found.size, rest.size() - found.length),
+                    });
+                }
+
+                const auto size = static_cast<std::size_t>(*found.size);
+                if (auto visited = visit(child{.id = found.id, .data = rest.subspan(found.length, size)});
+                    !visited) {
+                    return visited;
+                }
+
+                rest = rest.subspan(found.length + size);
+            }
+
+            return {};
+        }
+
+        auto unsigned_of(std::span<const std::byte> bytes, std::string_view name)
+            -> std::expected<std::uint64_t, rei::error> {
+            if (bytes.size() > 8) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} element is {} bytes, more than an integer's 8", name, bytes.size()),
+                });
+            }
+
+            auto value = std::uint64_t{};
+            for (const auto byte : bytes) {
+                value = (value << 8) | std::to_integer<std::uint64_t>(byte);
+            }
+
+            return value;
+        }
+
+        template <typename FieldType>
+        auto read_into(FieldType& field, std::span<const std::byte> bytes, std::string_view name)
+            -> std::expected<void, rei::error> {
+            if constexpr (std::same_as<FieldType, double> || std::same_as<FieldType, std::optional<double>>) {
+                switch (bytes.size()) {
+                case 0:
+                    field = 0.0;
+                    return {};
+                case 4:
+                    field = static_cast<double>(
+                        std::bit_cast<float>(detail::big_endian<std::uint32_t>(bytes, 0)));
+                    return {};
+                case 8:
+                    field = std::bit_cast<double>(detail::big_endian<std::uint64_t>(bytes, 0));
+                    return {};
+                default:
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the {} element is {} bytes, not a 4- or 8-byte float", name,
+                                    bytes.size()),
+                    });
+                }
+            } else {
+                return unsigned_of(bytes, name).transform([&](std::uint64_t value) -> void {
+                    field = value;
+                });
+            }
+        }
+
+        auto text_of(std::span<const std::byte> bytes) -> std::span<const std::byte> {
+            while (!bytes.empty() && bytes.back() == std::byte{}) {
+                bytes = bytes.first(bytes.size() - 1);
+            }
+
+            return bytes;
+        }
+
+        auto is_text(std::span<const std::byte> bytes, std::string_view text) -> bool {
+            return std::ranges::equal(text_of(bytes), std::as_bytes(std::span{text}));
+        }
+
+        auto ticks_of(std::uint64_t nanoseconds, std::uint64_t scale, std::string_view what)
+            -> std::expected<media::ticks, rei::error> {
+            const auto remainder = nanoseconds % scale;
+            const auto ticks = (nanoseconds / scale) + (remainder >= scale - remainder ? 1 : 0);
+            if (ticks > farthest) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} of {} ns is past what rei's ticks hold", what, nanoseconds),
+                });
+            }
+
+            return static_cast<media::ticks>(ticks);
+        }
+
+        auto check_header(std::span<const std::byte> header) -> std::expected<void, rei::error> {
+            auto read_version = std::uint64_t{1};
+            auto id_length = std::uint64_t{4};
+            auto size_length = std::uint64_t{8};
+            auto doc_type = std::optional<std::span<const std::byte>>{};
+            auto doc_read_version = std::uint64_t{1};
+            const auto walked =
+                each_child(header, "EBML", [&](const child& item) -> std::expected<void, rei::error> {
+                    switch (item.id) {
+                    case element_id::ebml_read_version:
+                        return read_into(read_version, item.data, "EBMLReadVersion");
+                    case element_id::max_id_length:
+                        return read_into(id_length, item.data, "EBMLMaxIDLength");
+                    case element_id::max_size_length:
+                        return read_into(size_length, item.data, "EBMLMaxSizeLength");
+                    case element_id::doc_type_read_version:
+                        return read_into(doc_read_version, item.data, "DocTypeReadVersion");
+                    case element_id::doc_type:
+                        doc_type = item.data;
+                        return {};
+                    default:
+                        return {};
+                    }
+                });
+            if (!walked) {
+                return walked;
+            }
+
+            if (!doc_type) {
+                return std::unexpected(
+                    rei::error{media::error_code::invalid_data, "the EBML header has no DocType"});
+            }
+            if (!is_text(*doc_type, "matroska") && !is_text(*doc_type, "webm")) {
+                return std::unexpected(rei::error{
+                    media::error_code::unknown_format,
+                    std::format("the EBML document is a \"{}\", not matroska or webm",
+                                detail::printable(*doc_type)),
+                });
+            }
+            if (read_version > 1 || id_length > 4 || size_length > 8) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "the EBML header asks for reader version {} with {}-byte IDs and {}-byte sizes, rei "
+                        "reads version 1 with up to 4 and 8",
+                        read_version, id_length, size_length),
+                });
+            }
+            if (doc_read_version > 4) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("the file needs a Matroska reader of version {}, rei reads up to version 4",
+                                doc_read_version),
+                });
+            }
+
+            return {};
+        }
+
+        auto describe_video(std::span<const std::byte> video, media::frame_format format)
+            -> std::expected<std::pair<media::frame_info, media::orientation>, rei::error> {
+            auto width = std::uint64_t{};
+            auto height = std::uint64_t{};
+            auto colour = std::optional<std::span<const std::byte>>{};
+            auto projection = std::optional<std::span<const std::byte>>{};
+            const auto walked =
+                each_child(video, "Video", [&](const child& item) -> std::expected<void, rei::error> {
+                    switch (item.id) {
+                    case element_id::pixel_width:
+                        return read_into(width, item.data, "PixelWidth");
+                    case element_id::pixel_height:
+                        return read_into(height, item.data, "PixelHeight");
+                    case element_id::colour:
+                        colour = item.data;
+                        return {};
+                    case element_id::projection:
+                        projection = item.data;
+                        return {};
+                    default:
+                        return {};
+                    }
+                });
+            if (!walked) {
+                return std::unexpected(walked.error());
+            }
+
+            constexpr auto widest = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
+            if (width == 0 || height == 0 || width > widest || height > widest) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the Video element describes {}x{} frames", width, height),
+                });
+            }
+
+            auto frames = media::frame_info{
+                .width = static_cast<std::uint32_t>(width),
+                .height = static_cast<std::uint32_t>(height),
+                .format = format,
+                .color =
+                    {
+                        .primaries = media::primaries::unspecified,
+                        .transfer = media::transfer::unspecified,
+                    },
+                .matrix = media::matrix::unspecified,
+                .range = media::range::limited,
+            };
+            if (colour) {
+                auto points = std::array<std::uint64_t, 3>{2, 2, 2};
+                auto range = std::uint64_t{};
+                const auto read =
+                    each_child(*colour, "Colour", [&](const child& item) -> std::expected<void, rei::error> {
+                        switch (item.id) {
+                        case element_id::primaries:
+                            return read_into(points[0], item.data, "Primaries");
+                        case element_id::transfer_characteristics:
+                            return read_into(points[1], item.data, "TransferCharacteristics");
+                        case element_id::matrix_coefficients:
+                            return read_into(points[2], item.data, "MatrixCoefficients");
+                        case element_id::range:
+                            return read_into(range, item.data, "Range");
+                        default:
+                            return {};
+                        }
+                    });
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+
+                frames = detail::with_colour(frames, points, range == 2).value_or(frames);
+            }
+
+            auto orientation = media::orientation::upright;
+            if (projection) {
+                auto type = std::uint64_t{};
+                auto angles = std::array<double, 3>{};
+                const auto read = each_child(
+                    *projection, "Projection", [&](const child& item) -> std::expected<void, rei::error> {
+                        switch (item.id) {
+                        case element_id::projection_type:
+                            return read_into(type, item.data, "ProjectionType");
+                        case element_id::projection_pose_yaw:
+                            return read_into(angles[0], item.data, "ProjectionPoseYaw");
+                        case element_id::projection_pose_pitch:
+                            return read_into(angles[1], item.data, "ProjectionPosePitch");
+                        case element_id::projection_pose_roll:
+                            return read_into(angles[2], item.data, "ProjectionPoseRoll");
+                        default:
+                            return {};
+                        }
+                    });
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+
+                const auto yaw = angles[0] == -180.0 ? 180.0 : angles[0];
+                const auto roll = angles[2] == -180.0 ? 180.0 : angles[2];
+                const auto pose = std::ranges::find_if(poses, [&](const auto& entry) -> bool {
+                    return std::get<0>(entry) == yaw && std::get<1>(entry) == roll;
+                });
+                if (type == 0 && angles[1] == 0.0 && pose != poses.end()) {
+                    orientation = std::get<2>(*pose);
+                }
+            }
+
+            return std::pair{frames, orientation};
+        }
+
+        auto choose_track(std::span<const std::byte> tracks, std::uint64_t scale)
+            -> std::expected<video_track, rei::error> {
+            auto skipped = std::vector<std::string>{};
+            auto chosen = std::optional<video_track>{};
+            const auto walked =
+                each_child(tracks, "Tracks", [&](const child& entry) -> std::expected<void, rei::error> {
+                    if (chosen || entry.id != element_id::track_entry) {
+                        return {};
+                    }
+
+                    auto number = std::uint64_t{};
+                    auto type = std::uint64_t{};
+                    auto codec_id = std::span<const std::byte>{};
+                    auto codec_private = std::optional<std::span<const std::byte>>{};
+                    auto default_duration = std::optional<std::uint64_t>{};
+                    auto track_scale = 1.0;
+                    auto delay = std::uint64_t{};
+                    auto encoded = false;
+                    auto video = std::optional<std::span<const std::byte>>{};
+                    const auto read = each_child(
+                        entry.data, "TrackEntry", [&](const child& item) -> std::expected<void, rei::error> {
+                            switch (item.id) {
+                            case element_id::track_number:
+                                return read_into(number, item.data, "TrackNumber");
+                            case element_id::track_type:
+                                return read_into(type, item.data, "TrackType");
+                            case element_id::codec_id:
+                                codec_id = item.data;
+                                return {};
+                            case element_id::codec_private:
+                                codec_private = item.data;
+                                return {};
+                            case element_id::default_duration:
+                                return read_into(default_duration, item.data, "DefaultDuration");
+                            case element_id::track_timestamp_scale:
+                                return read_into(track_scale, item.data, "TrackTimestampScale");
+                            case element_id::codec_delay:
+                                return read_into(delay, item.data, "CodecDelay");
+                            case element_id::content_encodings:
+                                encoded = true;
+                                return {};
+                            case element_id::video:
+                                video = item.data;
+                                return {};
+                            default:
+                                return {};
+                            }
+                        });
+                    if (!read) {
+                        return read;
+                    }
+                    if (type != 1) {
+                        return {};
+                    }
+
+                    const auto kind = std::ranges::find_if(codecs, [&](const codec_entry& known) -> bool {
+                        return is_text(codec_id, known.id);
+                    });
+                    if (kind == codecs.end()) {
+                        skipped.push_back(detail::printable(text_of(codec_id)));
+                        return {};
+                    }
+
+                    if (number == 0) {
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            std::format("the {} track has the number 0", kind->id),
+                        });
+                    }
+                    if (encoded) {
+                        return std::unexpected(rei::error{
+                            media::error_code::not_supported,
+                            std::format(
+                                "the {} track's blocks are compressed or encrypted (ContentEncodings), "
+                                "which rei doesn't read",
+                                kind->id),
+                        });
+                    }
+                    if (track_scale != 1.0) {
+                        return std::unexpected(rei::error{
+                            media::error_code::not_supported,
+                            std::format("the {} track has a TrackTimestampScale of {}, rei reads 1 only",
+                                        kind->id, track_scale),
+                        });
+                    }
+                    if (!codec_private) {
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            std::format("the {} track has no CodecPrivate", kind->id),
+                        });
+                    }
+                    if (!video) {
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            std::format("the {} track has no Video element", kind->id),
+                        });
+                    }
+                    if (default_duration == 0) {
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            std::format("the {} track has a DefaultDuration of 0", kind->id),
+                        });
+                    }
+
+                    const auto format = detail::frame_format_of(kind->codec, *codec_private);
+                    if (!format) {
+                        return std::unexpected(format.error());
+                    }
+
+                    const auto described = describe_video(*video, *format);
+                    if (!described) {
+                        return std::unexpected(described.error());
+                    }
+
+                    const auto delay_ticks = ticks_of(delay, scale, "CodecDelay");
+                    if (!delay_ticks) {
+                        return std::unexpected(delay_ticks.error());
+                    }
+
+                    auto frame_ticks = std::optional<media::ticks>{};
+                    if (default_duration) {
+                        const auto converted = ticks_of(*default_duration, scale, "DefaultDuration");
+                        if (!converted) {
+                            return std::unexpected(converted.error());
+                        }
+
+                        frame_ticks = *converted;
+                    }
+
+                    chosen = video_track{
+                        .number = number,
+                        .video =
+                            {
+                                .codec = std::string{kind->codec},
+                                .config = *codec_private | std::ranges::to<std::vector>(),
+                                .frames = described->first,
+                                .orientation = described->second,
+                            },
+                        .default_duration = frame_ticks,
+                        .delay = *delay_ticks,
+                    };
+                    return {};
+                });
+            if (!walked) {
+                return std::unexpected(walked.error());
+            }
+            if (chosen) {
+                return *std::move(chosen);
+            }
+            if (skipped.empty()) {
+                return std::unexpected(
+                    rei::error{media::error_code::not_supported, "the file has no video track"});
+            }
+
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the file has no video track rei reads, only {}",
+                            skipped | std::views::join_with(std::string_view{", "}) |
+                                std::ranges::to<std::string>()),
+            });
+        }
+
+        auto index_of(std::span<const std::byte> cues, const video_track& track, std::uint64_t segment,
+                      std::uint64_t room) -> std::expected<std::vector<cue>, rei::error> {
+            auto found = std::vector<cue>{};
+            const auto walked =
+                each_child(cues, "Cues", [&](const child& point) -> std::expected<void, rei::error> {
+                    if (point.id != element_id::cue_point) {
+                        return {};
+                    }
+
+                    auto time = std::optional<std::uint64_t>{};
+                    const auto timed = each_child(point.data, "CuePoint",
+                                                  [&](const child& item) -> std::expected<void, rei::error> {
+                                                      if (item.id != element_id::cue_time) {
+                                                          return {};
+                                                      }
+
+                                                      return read_into(time, item.data, "CueTime");
+                                                  });
+                    if (!timed) {
+                        return timed;
+                    }
+                    if (!time || *time > farthest) {
+                        return std::unexpected(rei::error{media::error_code::invalid_data,
+                                                          "a CuePoint has no CueTime rei's ticks hold"});
+                    }
+
+                    return each_child(
+                        point.data, "CuePoint", [&](const child& item) -> std::expected<void, rei::error> {
+                            if (item.id != element_id::cue_track_positions) {
+                                return {};
+                            }
+
+                            auto number = std::optional<std::uint64_t>{};
+                            auto position = std::optional<std::uint64_t>{};
+                            const auto read = each_child(
+                                item.data, "CueTrackPositions",
+                                [&](const child& part) -> std::expected<void, rei::error> {
+                                    switch (part.id) {
+                                    case element_id::cue_track:
+                                        return read_into(number, part.data, "CueTrack");
+                                    case element_id::cue_cluster_position:
+                                        return read_into(position, part.data, "CueClusterPosition");
+                                    default:
+                                        return {};
+                                    }
+                                });
+                            if (!read) {
+                                return read;
+                            }
+                            if (!number || !position) {
+                                return std::unexpected(rei::error{
+                                    media::error_code::invalid_data,
+                                    "a CueTrackPositions element lacks its CueTrack or CueClusterPosition"});
+                            }
+                            if (*position >= room) {
+                                return std::unexpected(rei::error{
+                                    media::error_code::invalid_data,
+                                    std::format("the Cues point at position {}, past the end of the Segment",
+                                                *position),
+                                });
+                            }
+                            if (*number != track.number) {
+                                return {};
+                            }
+                            if (found.size() == most_cues) {
+                                return std::unexpected(rei::error{
+                                    media::error_code::limit_exceeded,
+                                    std::format("the Cues list more than the {} points rei indexes",
+                                                most_cues),
+                                });
+                            }
+
+                            found.push_back({
+                                .time = static_cast<media::ticks>(*time) - track.delay,
+                                .offset = segment + *position,
+                            });
+                            return {};
+                        });
+                });
+            if (!walked) {
+                return std::unexpected(walked.error());
+            }
+
+            return found;
+        }
+
+        auto read_unsigned(media::file_source& source, const element& found)
+            -> std::expected<std::uint64_t, rei::error> {
+            auto bytes = std::array<std::byte, 8>{};
+            const auto size = found.size.value_or(0);
+            if (size > bytes.size()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} element at offset {} is {} bytes, more than an "
+                                "integer's 8",
+                                name_of(found.id), found.offset, size),
+                });
+            }
+
+            const auto wanted = std::span{bytes}.first(static_cast<std::size_t>(size));
+            const auto got = source.read(found.data, wanted);
+            if (!got) {
+                return std::unexpected(got.error());
+            }
+            if (*got < wanted.size()) {
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the file ends inside the {} element at offset {}", name_of(found.id),
+                                found.offset),
+                });
+            }
+
+            return unsigned_of(wanted, name_of(found.id));
+        }
+
+        auto read_block(media::file_source& source, const layout& file, const element& found,
+                        const cluster_state& cluster, std::optional<media::ticks> duration, bool referenced)
+            -> std::expected<std::optional<block>, rei::error> {
+            auto bytes = std::array<std::byte, 11>{};
+            const auto size = found.size.value_or(0);
+            const auto wanted =
+                std::span{bytes}.first(static_cast<std::size_t>(std::min<std::uint64_t>(11, size)));
+            const auto got = source.read(found.data, wanted);
+            if (!got) {
+                return std::unexpected(got.error());
+            }
+            if (*got < wanted.size()) {
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the file ends inside the {} at offset {}", name_of(found.id), found.offset),
+                });
+            }
+
+            const auto track_length = wanted.empty() ? 0uz : length_of(wanted[0]);
+            if (track_length > 8) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} at offset {} has a track number longer than 8 bytes",
+                                name_of(found.id), found.offset),
+                });
+            }
+            if (wanted.empty() || wanted.size() < track_length + 3) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} at offset {} is {} bytes, too few for its header", name_of(found.id),
+                                found.offset, size),
+                });
+            }
+
+            auto track = std::to_integer<std::uint64_t>(wanted[0]) & (0xffU >> track_length);
+            for (const auto byte : wanted.subspan(1, track_length - 1)) {
+                track = (track << 8) | std::to_integer<std::uint64_t>(byte);
+            }
+            if (track != file.track) {
+                return std::nullopt;
+            }
+
+            const auto offset =
+                static_cast<std::int16_t>(detail::big_endian<std::uint16_t>(wanted, track_length));
+            const auto flags = std::to_integer<std::uint32_t>(wanted[track_length + 2]);
+            if ((flags & 0x06) != 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "the {} at offset {} laces several frames of the video track, which rei doesn't read",
+                        name_of(found.id), found.offset),
+                });
+            }
+            if (!cluster.time) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} at offset {} comes before its Cluster's Timestamp", name_of(found.id),
+                                found.offset),
+                });
+            }
+
+            const auto key = found.id == element_id::simple_block ? (flags & 0x80) != 0 : !referenced;
+            return block{
+                .element = found.offset,
+                .offset = found.data + track_length + 3,
+                .size = size - track_length - 3,
+                .time = *cluster.time + offset - file.delay,
+                .duration = duration,
+                .key = key,
+            };
+        }
+
+        auto read_group(media::file_source& source, const layout& file, const element& group,
+                        const cluster_state& cluster) -> std::expected<std::optional<block>, rei::error> {
+            const auto end = group.data + group.size.value_or(0);
+            auto found = std::optional<element>{};
+            auto duration = std::optional<media::ticks>{};
+            auto referenced = false;
+            for (auto offset = group.data; offset < end;) {
+                const auto part = read_element(source, offset, end, "BlockGroup");
+                if (!part) {
+                    return std::unexpected(part.error());
+                }
+                if (!part->size) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the {} element at offset {} has an unknown size", name_of(part->id),
+                                    part->offset),
+                    });
+                }
+
+                if (part->id == element_id::block) {
+                    found = *part;
+                } else if (part->id == element_id::reference_block) {
+                    referenced = true;
+                } else if (part->id == element_id::block_duration) {
+                    const auto value = read_unsigned(source, *part);
+                    if (!value) {
+                        return std::unexpected(value.error());
+                    }
+                    if (*value > farthest) {
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            std::format(
+                                "the BlockDuration at offset {} is {} ticks, past what rei's ticks hold",
+                                part->offset, *value),
+                        });
+                    }
+
+                    duration = static_cast<media::ticks>(*value);
+                }
+
+                offset = part->data + *part->size;
+            }
+            if (!found) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the BlockGroup at offset {} has no Block", group.offset),
+                });
+            }
+
+            return read_block(source, file, *found, cluster, duration, referenced);
+        }
+
+        auto next_block(media::file_source& source, const layout& file, cursor& place)
+            -> std::expected<std::optional<block>, rei::error> {
+            const auto end = file.end;
+            const auto finish = [&](rei::error error) -> std::expected<std::optional<block>, rei::error> {
+                place = cursor{.offset = file.end, .cluster = std::nullopt};
+                return std::unexpected(std::move(error));
+            };
+            const auto abandon = [&](rei::error error) -> std::expected<std::optional<block>, rei::error> {
+                if (error.code() == media::error_code::truncated || !place.cluster || !place.cluster->end) {
+                    return finish(std::move(error));
+                }
+
+                place = {.offset = *place.cluster->end, .cluster = std::nullopt};
+                return std::unexpected(std::move(error));
+            };
+
+            while (true) {
+                if (!place.cluster) {
+                    if (place.offset >= end) {
+                        return std::nullopt;
+                    }
+
+                    const auto found = read_element(source, place.offset, file.segment_end, "Segment");
+                    if (!found) {
+                        return finish(found.error());
+                    }
+                    if (found->id == element_id::ebml || found->id == element_id::segment) {
+                        place = cursor{.offset = file.end, .cluster = std::nullopt};
+                        return std::nullopt;
+                    }
+                    if (found->id == element_id::cluster) {
+                        place = {
+                            .offset = found->data,
+                            .cluster =
+                                cluster_state{
+                                    .end = found->size ? std::optional{found->data + *found->size}
+                                                       : std::nullopt,
+                                    .time = std::nullopt,
+                                },
+                        };
+                        continue;
+                    }
+                    if (!found->size) {
+                        return finish(rei::error{
+                            media::error_code::invalid_data,
+                            std::format("the {} element at offset {} has an unknown size, which "
+                                        "only a Cluster may have",
+                                        name_of(found->id), found->offset),
+                        });
+                    }
+
+                    place.offset = found->data + *found->size;
+                    continue;
+                }
+
+                auto& cluster = *place.cluster;
+                if (place.offset >= cluster.end.value_or(end)) {
+                    place.cluster.reset();
+                    continue;
+                }
+
+                const auto found = read_element(source, place.offset,
+                                                cluster.end ? cluster.end : file.segment_end, "Cluster");
+                if (!found) {
+                    return abandon(found.error());
+                }
+                if (!cluster.end && std::ranges::contains(cluster_ends, found->id)) {
+                    place.cluster.reset();
+                    continue;
+                }
+                if (!found->size) {
+                    return abandon(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the {} element at offset {} in a Cluster has an unknown size",
+                                    name_of(found->id), found->offset),
+                    });
+                }
+
+                place.offset = found->data + *found->size;
+                switch (found->id) {
+                case element_id::timestamp: {
+                    const auto value = read_unsigned(source, *found);
+                    if (!value) {
+                        return abandon(value.error());
+                    }
+                    if (*value > farthest) {
+                        return abandon(rei::error{
+                            media::error_code::invalid_data,
+                            std::format("the Cluster's Timestamp at offset {} is {} ticks, past what rei's "
+                                        "ticks hold",
+                                        found->offset, *value),
+                        });
+                    }
+
+                    cluster.time = static_cast<media::ticks>(*value);
+                    continue;
+                }
+                case element_id::simple_block:
+                case element_id::block_group: {
+                    auto read = found->id == element_id::simple_block
+                                    ? read_block(source, file, *found, cluster, std::nullopt, false)
+                                    : read_group(source, file, *found, cluster);
+                    if (!read && read.error().code() == media::error_code::truncated) {
+                        return finish(read.error());
+                    }
+                    if (!read || *read) {
+                        return read;
+                    }
+
+                    continue;
+                }
+                default:
+                    continue;
+                }
+            }
+        }
+    } // namespace
+
+    struct matroska::reader::state {
+        media::file_source source;
+        layout file;
+        std::uint64_t start;
+        media::video_stream video;
+        std::optional<media::ticks> default_duration;
+        std::vector<cue> cues;
+        cursor place;
+    };
+
+    matroska::reader::reader(std::unique_ptr<reader::state> state) noexcept : m_state(std::move(state)) {}
+    matroska::reader::reader(reader&& other) noexcept = default;
+    auto matroska::reader::operator=(reader&& other) noexcept -> reader& = default;
+    matroska::reader::~reader() = default;
+
+    auto matroska::reader::video() const noexcept -> const media::video_stream& {
+        return m_state->video;
+    }
+
+    auto matroska::reader::read() -> std::expected<std::optional<media::packet>, rei::error> {
+        auto& current = *m_state;
+        const auto found = next_block(current.source, current.file, current.place);
+        if (!found) {
+            return std::unexpected(found.error());
+        }
+        if (!*found) {
+            return std::nullopt;
+        }
+
+        const auto& item = **found;
+        if (item.offset > current.file.size || item.size > current.file.size - item.offset) {
+            current.place = cursor{.offset = current.file.end, .cluster = std::nullopt};
+            return std::unexpected(rei::error{
+                media::error_code::truncated,
+                std::format("the file ends at offset {}, inside the block at offset {}", current.file.size,
+                            item.element),
+            });
+        }
+        if (item.size > largest_frame) {
+            return std::unexpected(rei::error{
+                media::error_code::limit_exceeded,
+                std::format("the block at offset {} holds {} bytes, more than the {} rei reads", item.element,
+                            item.size, largest_frame),
+            });
+        }
+
+        auto data = std::vector<std::byte>(static_cast<std::size_t>(item.size));
+        const auto got = current.source.read(item.offset, data);
+        if (!got) {
+            return std::unexpected(got.error());
+        }
+        if (*got < data.size()) {
+            current.place = cursor{.offset = current.file.end, .cluster = std::nullopt};
+            return std::unexpected(rei::error{
+                media::error_code::truncated,
+                std::format("the file ends inside the block at offset {}", item.element),
+            });
+        }
+
+        return media::packet{
+            .data = std::move(data),
+            .time = item.time,
+            .duration = item.duration ? item.duration : current.default_duration,
+            .key = item.key,
+        };
+    }
+
+    auto matroska::reader::seek(media::ticks time) -> std::expected<void, rei::error> {
+        auto& current = *m_state;
+        auto starts = std::vector<std::uint64_t>{};
+        auto cued = std::optional<cue>{};
+        for (const auto& point : current.cues) {
+            if (point.time <= time && (!cued || point.time > cued->time)) {
+                cued = point;
+            }
+        }
+        if (cued) {
+            const auto found =
+                read_element(current.source, cued->offset, current.file.segment_end, "Segment");
+            if (!found) {
+                return std::unexpected(found.error());
+            }
+            if (found->id != element_id::cluster) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the Cues point at offset {} for time {}, where there is a {} element, not a "
+                                "Cluster",
+                                cued->offset, cued->time, name_of(found->id)),
+                });
+            }
+
+            starts.push_back(cued->offset);
+        }
+        starts.push_back(current.start);
+
+        for (const auto from : starts) {
+            auto place = cursor{.offset = from, .cluster = std::nullopt};
+            auto chosen = std::optional<std::pair<cursor, media::ticks>>{};
+            while (true) {
+                const auto before = place;
+                const auto found = next_block(current.source, current.file, place);
+                if (!found || (*found && !(*found)->key)) {
+                    continue;
+                }
+                if (!*found || (*found)->time > time) {
+                    break;
+                }
+                if (!chosen || (*found)->time > chosen->second) {
+                    chosen = std::pair{before, (*found)->time};
+                }
+            }
+            if (chosen) {
+                current.place = chosen->first;
+                return {};
+            }
+        }
+
+        current.place = {.offset = current.start, .cluster = std::nullopt};
+        return {};
+    }
+
+    auto matroska::name() noexcept -> std::string_view {
+        return "matroska";
+    }
+
+    auto matroska::matches(std::span<const std::byte> head) noexcept -> bool {
+        constexpr auto magic =
+            std::to_array({std::byte{0x1a}, std::byte{0x45}, std::byte{0xdf}, std::byte{0xa3}});
+        return head.size() >= magic.size() && std::ranges::equal(head.first(magic.size()), magic);
+    }
+
+    auto matroska::open(media::file_source source) -> std::expected<matroska::reader, rei::error> {
+        const auto size = source.size();
+        if (!size) {
+            return std::unexpected(size.error());
+        }
+
+        const auto header = read_element(source, 0, std::nullopt, "file");
+        if (!header) {
+            return std::unexpected(header.error());
+        }
+        if (header->id != element_id::ebml) {
+            return std::unexpected(
+                rei::error{media::error_code::invalid_data, "the file doesn't start with an EBML header"});
+        }
+        if (auto checked = read_whole(source, *header).and_then(check_header); !checked) {
+            return std::unexpected(checked.error());
+        }
+
+        auto segment = std::optional<element>{};
+        for (auto offset = header->data + header->size.value_or(0); !segment;) {
+            if (offset >= *size) {
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the file ends at offset {}, before its Segment", offset),
+                });
+            }
+
+            const auto found = read_element(source, offset, std::nullopt, "file");
+            if (!found) {
+                return std::unexpected(found.error());
+            }
+            if (found->id == element_id::segment) {
+                segment = *found;
+            } else if (found->id == element_id::void_element && found->size) {
+                offset = found->data + *found->size;
+            } else {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("after the EBML header comes a {} element at offset {}, not a Segment",
+                                name_of(found->id), found->offset),
+                });
+            }
+        }
+
+        const auto segment_end = segment->size ? std::optional{segment->data + *segment->size} : std::nullopt;
+        const auto end = segment_end.value_or(*size);
+        auto info = std::optional<element>{};
+        auto tracks = std::optional<element>{};
+        auto cues = std::optional<element>{};
+        auto pointed = std::array<std::optional<std::uint64_t>, 3>{};
+        auto start = end;
+        for (auto offset = segment->data; offset < end;) {
+            const auto found = read_element(source, offset, segment_end, "Segment");
+            if (!found) {
+                return std::unexpected(found.error());
+            }
+            if (found->id == element_id::cluster || found->id == element_id::ebml ||
+                found->id == element_id::segment) {
+                start = offset;
+                break;
+            }
+            if (!found->size) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} element at offset {} has an unknown size, which "
+                                "only a Cluster may have",
+                                name_of(found->id), found->offset),
+                });
+            }
+
+            switch (found->id) {
+            case element_id::info:
+                info = *found;
+                break;
+            case element_id::tracks:
+                tracks = *found;
+                break;
+            case element_id::cues:
+                cues = *found;
+                break;
+            case element_id::seek_head: {
+                const auto bytes = read_whole(source, *found);
+                if (!bytes) {
+                    return std::unexpected(bytes.error());
+                }
+
+                const auto walked =
+                    each_child(*bytes, "SeekHead", [&](const child& seek) -> std::expected<void, rei::error> {
+                        if (seek.id != element_id::seek) {
+                            return {};
+                        }
+
+                        auto target = std::uint64_t{};
+                        auto position = std::optional<std::uint64_t>{};
+                        const auto read = each_child(
+                            seek.data, "Seek", [&](const child& item) -> std::expected<void, rei::error> {
+                                switch (item.id) {
+                                case element_id::seek_id:
+                                    return read_into(target, item.data, "SeekID");
+                                case element_id::seek_position:
+                                    return read_into(position, item.data, "SeekPosition");
+                                default:
+                                    return {};
+                                }
+                            });
+                        if (!read) {
+                            return read;
+                        }
+
+                        const auto wanted =
+                            std::array{element_id::info, element_id::tracks, element_id::cues};
+                        const auto slot = std::ranges::find(wanted, static_cast<element_id>(target));
+                        if (!position || slot == wanted.end()) {
+                            return {};
+                        }
+                        if (*position >= end - segment->data) {
+                            return std::unexpected(rei::error{
+                                media::error_code::invalid_data,
+                                std::format("the SeekHead points at position {} for the {} element, "
+                                            "past the end of the Segment",
+                                            *position, name_of(*slot)),
+                            });
+                        }
+
+                        pointed[static_cast<std::size_t>(slot - wanted.begin())] = segment->data + *position;
+                        return {};
+                    });
+                if (!walked) {
+                    return std::unexpected(walked.error());
+                }
+                break;
+            }
+            default:
+                break;
+            }
+
+            offset = found->data + *found->size;
+        }
+
+        const auto locate = [&](std::optional<element>& found, std::size_t slot,
+                                element_id wanted) -> std::expected<void, rei::error> {
+            if (found || !pointed[slot]) {
+                return {};
+            }
+
+            const auto there = read_element(source, *pointed[slot], segment_end, "Segment");
+            if (!there) {
+                return std::unexpected(there.error());
+            }
+            if (there->id != wanted) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format(
+                        "the SeekHead points at offset {} for the {} element, where there is a {} element",
+                        *pointed[slot], name_of(wanted), name_of(there->id)),
+                });
+            }
+
+            found = *there;
+            return {};
+        };
+        const auto located = locate(info, 0, element_id::info)
+                                 .and_then([&] -> std::expected<void, rei::error> {
+                                     return locate(tracks, 1, element_id::tracks);
+                                 })
+                                 .and_then([&] -> std::expected<void, rei::error> {
+                                     return locate(cues, 2, element_id::cues);
+                                 });
+        if (!located) {
+            return std::unexpected(located.error());
+        }
+        if (!info || !tracks) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format(
+                    "the Segment has no {} element before its first Cluster or where its SeekHead points",
+                    info ? "Tracks" : "Info"),
+            });
+        }
+
+        auto scale = std::uint64_t{1'000'000};
+        auto length = std::optional<double>{};
+        const auto described =
+            read_whole(source, *info)
+                .and_then([&](const std::vector<std::byte>& bytes) -> std::expected<void, rei::error> {
+                    return each_child(bytes, "Info",
+                                      [&](const child& item) -> std::expected<void, rei::error> {
+                                          switch (item.id) {
+                                          case element_id::timestamp_scale:
+                                              return read_into(scale, item.data, "TimestampScale");
+                                          case element_id::duration:
+                                              return read_into(length, item.data, "Duration");
+                                          default:
+                                              return {};
+                                          }
+                                      });
+                });
+        if (!described) {
+            return std::unexpected(described.error());
+        }
+        if (scale == 0) {
+            return std::unexpected(
+                rei::error{media::error_code::invalid_data, "the Info element has a TimestampScale of 0"});
+        }
+
+        const auto common = std::gcd(scale, nanoseconds_per_second);
+        if (scale / common > std::numeric_limits<std::uint32_t>::max()) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the TimestampScale of {} ns is longer than rei's time base holds", scale),
+            });
+        }
+        if (length &&
+            (!std::isfinite(*length) || *length <= 0.0 || *length > static_cast<double>(farthest))) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the Info element has a Duration of {}", *length),
+            });
+        }
+
+        auto track =
+            read_whole(source, *tracks)
+                .and_then([&](const std::vector<std::byte>& bytes) -> std::expected<video_track, rei::error> {
+                    return choose_track(bytes, scale);
+                });
+        if (!track) {
+            return std::unexpected(track.error());
+        }
+
+        auto index = std::vector<cue>{};
+        if (cues) {
+            auto points = read_whole(source, *cues)
+                              .and_then([&](const std::vector<std::byte>& bytes)
+                                            -> std::expected<std::vector<cue>, rei::error> {
+                                  return index_of(bytes, *track, segment->data, end - segment->data);
+                              });
+            if (!points) {
+                return std::unexpected(points.error());
+            }
+
+            index = *std::move(points);
+        }
+
+        track->video.time_base = {
+            .numerator = static_cast<std::uint32_t>(scale / common),
+            .denominator = static_cast<std::uint32_t>(nanoseconds_per_second / common),
+        };
+        if (length) {
+            track->video.duration = static_cast<media::ticks>(std::llround(*length));
+        }
+
+        return matroska::reader{std::make_unique<matroska::reader::state>(matroska::reader::state{
+            .source = std::move(source),
+            .file =
+                {
+                    .size = *size,
+                    .segment_end = segment_end,
+                    .end = end,
+                    .track = track->number,
+                    .delay = track->delay,
+                },
+            .start = start,
+            .video = std::move(track->video),
+            .default_duration = track->default_duration,
+            .cues = std::move(index),
+            .place = {.offset = start, .cluster = std::nullopt},
+        })};
+    }
+} // namespace rei::media
