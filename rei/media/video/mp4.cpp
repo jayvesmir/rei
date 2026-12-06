@@ -19,6 +19,7 @@
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/detail.hpp"
 #include "rei/media/video/mp4.hpp"
 
 namespace rei::media {
@@ -65,29 +66,11 @@ namespace rei::media {
             {.type = "av01", .codec = "av1", .config = "av1C"},
         });
 
-        auto name_of(std::span<const std::byte> bytes) -> std::string {
-            return bytes.first(4) | std::views::transform([](std::byte value) -> char {
-                       const auto code = std::to_integer<std::uint8_t>(value);
-                       return code >= 0x20 && code <= 0x7e ? static_cast<char>(code) : '?';
-                   }) |
-                   std::ranges::to<std::string>();
-        }
-
-        template <typename ValueType>
-        auto big_endian(std::span<const std::byte> bytes, std::size_t offset) noexcept -> ValueType {
-            auto value = ValueType{};
-            for (const auto byte : bytes.subspan(offset, sizeof(ValueType))) {
-                value = static_cast<ValueType>((value << 8) | std::to_integer<ValueType>(byte));
-            }
-
-            return value;
-        }
-
         auto read_header(std::span<const std::byte> bytes, std::uint64_t left, std::string_view where,
                          media::error_code past) -> std::expected<header, rei::error> {
             auto head = header{
-                .type = name_of(bytes.subspan(4)),
-                .size = big_endian<std::uint32_t>(bytes, 0),
+                .type = detail::printable(bytes.subspan(4, 4)),
+                .size = detail::big_endian<std::uint32_t>(bytes, 0),
                 .length = 8,
             };
             if (head.size == 1 && left < 16) {
@@ -98,7 +81,7 @@ namespace rei::media {
             }
 
             if (head.size == 1) {
-                head.size = big_endian<std::uint64_t>(bytes, 8);
+                head.size = detail::big_endian<std::uint64_t>(bytes, 8);
                 head.length = 16;
             } else if (head.size == 0) {
                 head.size = left;
@@ -174,7 +157,7 @@ namespace rei::media {
                 return std::unexpected(checked.error());
             }
 
-            const auto count = std::size_t{big_endian<std::uint32_t>(table.data, offset)};
+            const auto count = std::size_t{detail::big_endian<std::uint32_t>(table.data, offset)};
             const auto rest = table.data.subspan(offset + 4);
             if (count > rest.size() / width) {
                 return std::unexpected(rei::error{
@@ -255,8 +238,8 @@ namespace rei::media {
                 return std::unexpected(config.error());
             }
 
-            const auto width = big_endian<std::uint16_t>(entry.data, 24);
-            const auto height = big_endian<std::uint16_t>(entry.data, 26);
+            const auto width = detail::big_endian<std::uint16_t>(entry.data, 24);
+            const auto height = detail::big_endian<std::uint16_t>(entry.data, 26);
             if (width == 0 || height == 0) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_data,
@@ -264,105 +247,15 @@ namespace rei::media {
                 });
             }
 
-            const auto record = config->data;
-            auto chroma_format = std::uint32_t{1};
-            auto luma_depth = std::uint32_t{8};
-            auto chroma_depth = std::uint32_t{8};
-            if (kind.codec == "av1") {
-                if (auto checked = fields(*config, 4); !checked) {
-                    return std::unexpected(checked.error());
-                }
-
-                constexpr auto subsampled = std::to_array<std::uint32_t>({3, 3, 2, 1});
-                const auto flags = std::to_integer<std::uint32_t>(record[2]);
-                if ((flags & 0x40) != 0) {
-                    luma_depth = (flags & 0x20) != 0 ? 12 : 10;
-                }
-
-                chroma_depth = luma_depth;
-                chroma_format = (flags & 0x10) != 0 ? 0 : subsampled[(flags >> 2) & 0x03];
-            } else if (kind.codec == "h265") {
-                if (auto checked = fields(*config, 23); !checked) {
-                    return std::unexpected(checked.error());
-                }
-
-                chroma_format = std::to_integer<std::uint32_t>(record[16]) & 0x03;
-                luma_depth = (std::to_integer<std::uint32_t>(record[17]) & 0x07) + 8;
-                chroma_depth = (std::to_integer<std::uint32_t>(record[18]) & 0x07) + 8;
-            } else {
-                if (auto checked = fields(*config, 6); !checked) {
-                    return std::unexpected(checked.error());
-                }
-
-                auto rest = record.subspan(5);
-                for (const auto mask : {std::size_t{0x1f}, std::size_t{0xff}}) {
-                    if (rest.empty()) {
-                        return std::unexpected(rei::error{
-                            media::error_code::invalid_data,
-                            std::format("the avcC box's parameter sets run past its {} bytes", record.size()),
-                        });
-                    }
-
-                    const auto count = std::to_integer<std::size_t>(rest[0]) & mask;
-                    rest = rest.subspan(1);
-                    for (auto i = 0uz; i < count; i++) {
-                        if (rest.size() < 2 || rest.size() - 2 < big_endian<std::uint16_t>(rest, 0)) {
-                            return std::unexpected(rei::error{
-                                media::error_code::invalid_data,
-                                std::format("the avcC box's parameter sets run past its {} bytes",
-                                            record.size()),
-                            });
-                        }
-
-                        rest = rest.subspan(2uz + big_endian<std::uint16_t>(rest, 0));
-                    }
-                }
-
-                const auto profile = std::to_integer<std::uint32_t>(record[1]);
-                const auto extended =
-                    !std::ranges::contains(std::array<std::uint32_t, 3>{66, 77, 88}, profile);
-                if (extended && rest.size() >= 4) {
-                    chroma_format = std::to_integer<std::uint32_t>(rest[0]) & 0x03;
-                    luma_depth = (std::to_integer<std::uint32_t>(rest[1]) & 0x07) + 8;
-                    chroma_depth = (std::to_integer<std::uint32_t>(rest[2]) & 0x07) + 8;
-                } else if (extended && profile != 100) {
-                    return std::unexpected(rei::error{
-                        media::error_code::not_supported,
-                        std::format(
-                            "the avcC box of this h264 stream (profile {}) doesn't give its chroma format "
-                            "and bit depth",
-                            profile),
-                    });
-                }
+            const auto format = detail::frame_format_of(kind.codec, config->data);
+            if (!format) {
+                return std::unexpected(format.error());
             }
 
-            constexpr auto chroma_names =
-                std::to_array<std::string_view>({"4:0:0", "4:2:0", "4:2:2", "4:4:4"});
-            if (chroma_format != 1) {
-                return std::unexpected(rei::error{
-                    media::error_code::not_supported,
-                    std::format("the {} stream is {}, rei reads 4:2:0 video only", kind.codec,
-                                chroma_names[chroma_format]),
-                });
-            }
-            if (luma_depth != chroma_depth || (luma_depth != 8 && luma_depth != 10 && luma_depth != 12)) {
-                return std::unexpected(rei::error{
-                    media::error_code::not_supported,
-                    std::format("the {} stream has {}-bit luma and {}-bit chroma, rei reads 8, 10 or 12 bits "
-                                "for both",
-                                kind.codec, luma_depth, chroma_depth),
-                });
-            }
-
-            constexpr auto formats = std::to_array<media::frame_format>({
-                media::frame_format::nv12,
-                media::frame_format::p010,
-                media::frame_format::p012,
-            });
             auto frames = media::frame_info{
                 .width = width,
                 .height = height,
-                .format = formats[(luma_depth - 8) / 2],
+                .format = *format,
                 .color =
                     {
                         .primaries = media::primaries::unspecified,
@@ -379,7 +272,7 @@ namespace rei::media {
                     return std::unexpected(checked.error());
                 }
 
-                const auto colour_type = name_of(colr.data);
+                const auto colour_type = detail::printable(colr.data.first(4));
                 if (colour_type != "nclx" && colour_type != "nclc") {
                     continue;
                 }
@@ -387,29 +280,24 @@ namespace rei::media {
                     return std::unexpected(checked.error());
                 }
 
-                const auto points = std::array{
-                    big_endian<std::uint16_t>(colr.data, 4),
-                    big_endian<std::uint16_t>(colr.data, 6),
-                    big_endian<std::uint16_t>(colr.data, 8),
-                };
-                if (std::ranges::any_of(points, [](std::uint16_t point) -> bool { return point > 0xff; })) {
-                    continue;
-                }
-
                 const auto full =
                     colour_type == "nclx" && (std::to_integer<std::uint32_t>(colr.data[10]) & 0x80) != 0;
-                frames.color = {
-                    .primaries = static_cast<media::primaries>(points[0]),
-                    .transfer = static_cast<media::transfer>(points[1]),
-                };
-                frames.matrix = static_cast<media::matrix>(points[2]);
-                frames.range = full ? media::range::full : media::range::limited;
-                break;
+                const auto coloured = detail::with_colour(frames,
+                                                          {
+                                                              detail::big_endian<std::uint16_t>(colr.data, 4),
+                                                              detail::big_endian<std::uint16_t>(colr.data, 6),
+                                                              detail::big_endian<std::uint16_t>(colr.data, 8),
+                                                          },
+                                                          full);
+                if (coloured) {
+                    frames = *coloured;
+                    break;
+                }
             }
 
             return media::video_stream{
                 .codec = std::string{kind.codec},
-                .config = record | std::ranges::to<std::vector>(),
+                .config = config->data | std::ranges::to<std::vector>(),
                 .frames = frames,
             };
         }
@@ -436,7 +324,7 @@ namespace rei::media {
             auto signs = std::array<std::int32_t, 4>{};
             for (auto i = 0uz; i < signs.size(); i++) {
                 const auto value = static_cast<std::int32_t>(
-                    big_endian<std::uint32_t>(tkhd.data, matrix + (positions[i] * 4)));
+                    detail::big_endian<std::uint32_t>(tkhd.data, matrix + (positions[i] * 4)));
                 signs[i] = (value > 0 ? 1 : 0) - (value < 0 ? 1 : 0);
             }
 
@@ -475,14 +363,14 @@ namespace rei::media {
 
             const auto count = table->size() / width;
             const auto duration_of = [&](std::size_t entry) -> std::uint64_t {
-                return wide ? big_endian<std::uint64_t>(*table, entry * width)
-                            : big_endian<std::uint32_t>(*table, entry * width);
+                return wide ? detail::big_endian<std::uint64_t>(*table, entry * width)
+                            : detail::big_endian<std::uint32_t>(*table, entry * width);
             };
             const auto start_of = [&](std::size_t entry) -> media::ticks {
-                return wide
-                           ? static_cast<media::ticks>(big_endian<std::uint64_t>(*table, (entry * width) + 8))
-                           : static_cast<std::int32_t>(
-                                 big_endian<std::uint32_t>(*table, (entry * width) + 4));
+                return wide ? static_cast<media::ticks>(
+                                  detail::big_endian<std::uint64_t>(*table, (entry * width) + 8))
+                            : static_cast<std::int32_t>(
+                                  detail::big_endian<std::uint32_t>(*table, (entry * width) + 4));
             };
 
             auto empty = media::ticks{};
@@ -528,7 +416,7 @@ namespace rei::media {
                 return std::unexpected(checked.error());
             }
 
-            const auto count = std::size_t{big_endian<std::uint32_t>(sizes->data, 8)};
+            const auto count = std::size_t{detail::big_endian<std::uint32_t>(sizes->data, 8)};
             if (count > most_samples) {
                 return std::unexpected(rei::error{
                     media::error_code::limit_exceeded,
@@ -537,7 +425,7 @@ namespace rei::media {
                 });
             }
 
-            const auto constant = big_endian<std::uint32_t>(sizes->data, 4);
+            const auto constant = detail::big_endian<std::uint32_t>(sizes->data, 4);
             auto bits = std::to_integer<std::size_t>(sizes->data[7]);
             if (sizes != stz2) {
                 bits = constant == 0 ? 32 : 0;
@@ -572,10 +460,10 @@ namespace rei::media {
                     samples[i].size = std::to_integer<std::uint32_t>(table[i]);
                     break;
                 case 16:
-                    samples[i].size = big_endian<std::uint16_t>(table, i * 2);
+                    samples[i].size = detail::big_endian<std::uint16_t>(table, i * 2);
                     break;
                 default:
-                    samples[i].size = big_endian<std::uint32_t>(table, i * 4);
+                    samples[i].size = detail::big_endian<std::uint32_t>(table, i * 4);
                     break;
                 }
             }
@@ -592,8 +480,8 @@ namespace rei::media {
             auto next = 0uz;
             auto clock = media::ticks{};
             for (auto run = 0uz; run < stts->size() / 8; run++) {
-                const auto length = std::size_t{big_endian<std::uint32_t>(*stts, run * 8)};
-                const auto delta = big_endian<std::uint32_t>(*stts, (run * 8) + 4);
+                const auto length = std::size_t{detail::big_endian<std::uint32_t>(*stts, run * 8)};
+                const auto delta = detail::big_endian<std::uint32_t>(*stts, (run * 8) + 4);
                 if (length > count - next) {
                     return std::unexpected(rei::error{
                         media::error_code::invalid_data,
@@ -625,9 +513,9 @@ namespace rei::media {
 
                 next = 0;
                 for (auto run = 0uz; run < offsets->size() / 8; run++) {
-                    const auto length = std::size_t{big_endian<std::uint32_t>(*offsets, run * 8)};
+                    const auto length = std::size_t{detail::big_endian<std::uint32_t>(*offsets, run * 8)};
                     const auto offset =
-                        static_cast<std::int32_t>(big_endian<std::uint32_t>(*offsets, (run * 8) + 4));
+                        static_cast<std::int32_t>(detail::big_endian<std::uint32_t>(*offsets, (run * 8) + 4));
                     if (length > count - next) {
                         return std::unexpected(rei::error{
                             media::error_code::invalid_data,
@@ -678,11 +566,11 @@ namespace rei::media {
             const auto run_count = stsc->size() / 12;
             next = 0;
             for (auto run = 0uz; run < run_count; run++) {
-                const auto first = std::size_t{big_endian<std::uint32_t>(*stsc, run * 12)};
-                const auto per_chunk = std::size_t{big_endian<std::uint32_t>(*stsc, (run * 12) + 4)};
-                const auto description = big_endian<std::uint32_t>(*stsc, (run * 12) + 8);
+                const auto first = std::size_t{detail::big_endian<std::uint32_t>(*stsc, run * 12)};
+                const auto per_chunk = std::size_t{detail::big_endian<std::uint32_t>(*stsc, (run * 12) + 4)};
+                const auto description = detail::big_endian<std::uint32_t>(*stsc, (run * 12) + 8);
                 const auto last = run + 1 < run_count
-                                      ? std::size_t{big_endian<std::uint32_t>(*stsc, (run + 1) * 12)}
+                                      ? std::size_t{detail::big_endian<std::uint32_t>(*stsc, (run + 1) * 12)}
                                       : chunk_count + 1;
                 if ((run == 0 && first != 1) || first >= last || last > chunk_count + 1) {
                     return std::unexpected(rei::error{
@@ -700,8 +588,8 @@ namespace rei::media {
                 }
 
                 for (auto chunk = first - 1; chunk < last - 1; chunk++) {
-                    auto offset = width == 8 ? big_endian<std::uint64_t>(*starts, chunk * 8)
-                                             : big_endian<std::uint32_t>(*starts, chunk * 4);
+                    auto offset = width == 8 ? detail::big_endian<std::uint64_t>(*starts, chunk * 8)
+                                             : detail::big_endian<std::uint32_t>(*starts, chunk * 4);
                     for (auto i = 0uz; i < per_chunk; i++) {
                         if (next == count) {
                             return std::unexpected(rei::error{
@@ -741,7 +629,7 @@ namespace rei::media {
                 }
 
                 for (auto i = 0uz; i < keys->size() / 4; i++) {
-                    const auto number = std::size_t{big_endian<std::uint32_t>(*keys, i * 4)};
+                    const auto number = std::size_t{detail::big_endian<std::uint32_t>(*keys, i * 4)};
                     if (number == 0 || number > count) {
                         return std::unexpected(rei::error{
                             media::error_code::invalid_data,
@@ -808,7 +696,7 @@ namespace rei::media {
                 return std::unexpected(checked.error());
             }
 
-            const auto movie_scale = big_endian<std::uint32_t>(mvhd->data, movie_wide ? 20 : 12);
+            const auto movie_scale = detail::big_endian<std::uint32_t>(mvhd->data, movie_wide ? 20 : 12);
             if (movie_scale == 0) {
                 return std::unexpected(
                     rei::error{media::error_code::invalid_data, "the mvhd box has a timescale of 0"});
@@ -837,7 +725,7 @@ namespace rei::media {
                 if (auto checked = fields(*hdlr, 12); !checked) {
                     return std::unexpected(checked.error());
                 }
-                if (name_of(hdlr->data.subspan(8)) != "vide") {
+                if (detail::printable(hdlr->data.subspan(8, 4)) != "vide") {
                     continue;
                 }
 
@@ -882,7 +770,7 @@ namespace rei::media {
                     return std::unexpected(checked.error());
                 }
 
-                const auto media_scale = big_endian<std::uint32_t>(mdhd->data, media_wide ? 20 : 12);
+                const auto media_scale = detail::big_endian<std::uint32_t>(mdhd->data, media_wide ? 20 : 12);
                 if (media_scale == 0) {
                     return std::unexpected(
                         rei::error{media::error_code::invalid_data, "the mdhd box has a timescale of 0"});
