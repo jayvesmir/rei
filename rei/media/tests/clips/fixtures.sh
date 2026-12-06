@@ -9,26 +9,26 @@ encode="ffmpeg -hide_banner -loglevel error -y"
 
 make_clip() {
     case "$1" in
-    av1_8bit)
+    av1_8bit.mp4)
         $encode -f lavfi -i "testsrc2=size=176x144:rate=10:duration=2.4" \
             -vf "format=yuv420p" \
             -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
             av1_8bit.mp4
         ;;
-    av1_10bit)
+    av1_10bit.mp4)
         $encode -f lavfi -i "testsrc2=size=192x136:rate=10:duration=2.4" \
             -vf "setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p10le" \
             -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
             -movflags +faststart+write_colr \
             av1_10bit.mp4
         ;;
-    av1_odd)
+    av1_odd.mp4)
         $encode -f lavfi -i "testsrc2=size=116x68:rate=10:duration=2.4" \
             -vf "format=yuv420p" \
             -c:v libaom-av1 -cpu-used 8 -crf 50 -g 8 -keyint_min 8 \
             av1_odd.mp4
         ;;
-    av1_tools)
+    av1_tools.mp4)
         $encode -f lavfi -i "testsrc2=size=256x144:rate=10:duration=0.8" \
             -vf "format=yuv420p" \
             -c:v libaom-av1 -cpu-used 4 -crf 45 -g 8 -keyint_min 8 \
@@ -48,10 +48,10 @@ make_clip() {
         printf "file '%s'\n" "$scratch/tiles.mp4" "$scratch/superres.mp4" "$scratch/resilient.mp4" > "$scratch/parts"
         $encode -f concat -safe 0 -i "$scratch/parts" -c copy av1_tools.mp4
         ;;
-    av1_hidden_key | av1_lost_key)
-        python3 handwritten.py "$1"
+    av1_hidden_key.mp4 | av1_lost_key.mp4)
+        python3 handwritten.py "${1%.mp4}"
         ;;
-    h264_bframes)
+    h264_bframes.mp4)
         $encode -f lavfi -i "testsrc2=size=192x128:rate=30000/1001:duration=0.8" \
             -f lavfi -i "sine=frequency=440:duration=0.8" \
             -vf "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p" \
@@ -62,7 +62,7 @@ make_clip() {
         $encode -display_rotation:v:0 90 -i "$scratch/h264.mp4" -map 0:a -map 0:v -c copy -movflags +write_colr \
             h264_bframes.mp4
         ;;
-    h265_10bit)
+    h265_10bit.mp4)
         $encode -f lavfi -i "testsrc2=size=192x128:rate=25:duration=0.96" \
             -vf "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le" \
             -c:v libx265 -preset fast -crf 40 \
@@ -70,27 +70,51 @@ make_clip() {
             -tag:v hvc1 -movflags +negative_cts_offsets+write_colr \
             h265_10bit.mp4
         ;;
+    av1_cues_last.mkv)
+        $encode -i av1_8bit.mp4 -c copy av1_cues_last.mkv
+        ;;
+    av1_cues_first.webm)
+        $encode -i av1_10bit.mp4 -c copy -cues_to_front 1 av1_cues_first.webm
+        ;;
+    av1_live.webm)
+        gst-launch-1.0 -q filesrc location=av1_odd.mp4 ! qtdemux ! av1parse ! rtpgstpay ! rtpgstdepay ! \
+            capssetter caps="video/x-av1,framerate=(fraction)0/1" ! webmmux streamable=true ! fdsink > av1_live.webm
+        ;;
+    av1_groups.mkv)
+        gst-launch-1.0 -q filesrc location=av1_tools.mp4 ! qtdemux ! av1parse ! \
+            matroskamux version=1 timecodescale=100000 ! filesink location=av1_groups.mkv
+        ;;
+    h264_interleaved.mkv)
+        $encode -i h264_bframes.mp4 -map 0 -c copy h264_interleaved.mkv
+        ;;
+    h265_pq.mkv)
+        $encode -i h265_10bit.mp4 -c copy h265_pq.mkv
+        ;;
     esac
 }
 
 describe() {
-    ffprobe -v error -select_streams v:0 -show_entries packet=size,pts,dts,duration,flags \
-        -of compact=p=0 "$1.mp4" > "$scratch/probe"
-    ffmpeg -hide_banner -loglevel error -i "$1.mp4" -map 0:v:0 -c copy -f framecrc - > "$scratch/framecrc"
-    awk '/^#extradata/ { sub(/^0x/, "", $4); print $3 + 0, $4 }' "$scratch/framecrc" > "$1.config"
+    stem=${1%.*}
+    ffprobe -v error -fflags +nofillin -select_streams v:0 -show_entries packet=size,pts,dts,duration,flags \
+        -of compact=p=0 "$1" > "$scratch/probe"
+    ffmpeg -hide_banner -loglevel error -i "$1" -map 0:v:0 -c copy -f framecrc - > "$scratch/framecrc"
+    awk '/^#extradata/ { sub(/^0x/, "", $4); print $3 + 0, $4 }' "$scratch/framecrc" > "$stem.config"
     awk -F', *' '/^0,/ { sub(/^0x/, "", $6); print $6 }' "$scratch/framecrc" > "$scratch/checksums"
     paste -d '|' "$scratch/probe" "$scratch/checksums" |
         awk -F'|' '{
             for (i = 1; i < NF; i++) { split($i, field, "="); value[field[1]] = field[2] }
             printf "%s %s %s %s %d %s\n", value["size"], value["pts"], value["dts"], value["duration"],
                 substr(value["flags"], 1, 1) == "K", $NF
-        }' > "$1.packets"
-    $encode -noautorotate -i "$1.mp4" -map 0:v:0 -fps_mode passthrough \
-        -f framemd5 "$1.framemd5"
+        }' > "$stem.packets"
+    case "$1" in
+    *.mp4)
+        $encode -noautorotate -i "$1" -map 0:v:0 -fps_mode passthrough -f framemd5 "$stem.framemd5"
+        ;;
+    esac
 }
 
 trace() {
-    ffmpeg -hide_banner -loglevel trace -i "$1.mp4" -map 0:v:0 -c copy -bsf:v trace_headers -f null - 2>&1 |
+    ffmpeg -hide_banner -loglevel trace -i "$1" -map 0:v:0 -c copy -bsf:v trace_headers -f null - 2>&1 |
         sed -n 's/^\[trace_headers @ 0x[0-9a-f]*\] //p' |
         awk '
             BEGIN {
@@ -113,23 +137,25 @@ trace() {
                 if ($2 == "obu_type") print "obu", ($NF in types) ? types[$NF] : "reserved"
                 if (!($2 in skipped)) print $2, $NF
             }
-        ' > "$1.headers"
+        ' > "${1%.*}.headers"
 }
 
 if [ $# -eq 0 ]; then
-    set -- av1_8bit av1_10bit av1_odd av1_tools av1_hidden_key av1_lost_key h264_bframes h265_10bit
+    set -- av1_8bit.mp4 av1_10bit.mp4 av1_odd.mp4 av1_tools.mp4 av1_hidden_key.mp4 av1_lost_key.mp4 \
+        h264_bframes.mp4 h265_10bit.mp4 av1_cues_last.mkv av1_cues_first.webm av1_live.webm av1_groups.mkv \
+        h264_interleaved.mkv h265_pq.mkv
 fi
 
 for name in "$@"; do
-    if [ ! -e "$name.mp4" ]; then
+    if [ ! -e "$name" ]; then
         make_clip "$name"
     fi
 
     case "$name" in
-    av1_hidden_key | av1_lost_key)
+    av1_hidden_key.mp4 | av1_lost_key.mp4)
         trace "$name"
         ;;
-    av1_*)
+    av1_*.mp4)
         describe "$name"
         trace "$name"
         ;;
