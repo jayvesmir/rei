@@ -19,6 +19,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/media/image/core.hpp"
+#include "rei/media/image/yuv.hpp"
 
 namespace rei::media {
     enum class matrix : std::uint8_t { identity = 0, bt709 = 1, unspecified = 2, bt601 = 6, bt2020 = 9 };
@@ -91,6 +92,11 @@ namespace rei::media {
         { reader.seek(time) } -> std::same_as<std::expected<void, rei::error>>;
     };
 
+    template <typename DemuxerType>
+    concept file_demuxer = media::track_reader<DemuxerType> && requires(const std::filesystem::path& file) {
+        { DemuxerType::open(file) } -> std::same_as<std::expected<DemuxerType, rei::error>>;
+    };
+
     template <typename ContainerType>
     concept readable_container =
         std::default_initializable<ContainerType> && media::track_reader<typename ContainerType::reader> &&
@@ -136,6 +142,10 @@ namespace rei::media {
     };
 
     auto convert(const media::frame& source, media::pixels destination) -> std::expected<void, rei::error>;
+
+    namespace detail {
+        [[nodiscard]] auto yuv_planes(const media::frame_info& info) noexcept -> yuv::planes;
+    } // namespace detail
 
     template <typename CodecType>
     concept video_codec = std::default_initializable<CodecType> &&

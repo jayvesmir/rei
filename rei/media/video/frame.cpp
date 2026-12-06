@@ -116,6 +116,38 @@ namespace rei::media {
         });
     }
 
+    auto detail::yuv_planes(const media::frame_info& info) noexcept -> yuv::planes {
+        auto depth = std::uint8_t{8};
+        if (info.format == media::frame_format::p010) {
+            depth = 10;
+        } else if (info.format == media::frame_format::p012) {
+            depth = 12;
+        }
+
+        auto matrix = yuv::matrix::bt601;
+        if (info.matrix == media::matrix::identity) {
+            matrix = yuv::matrix::identity;
+        } else if (info.matrix == media::matrix::bt709) {
+            matrix = yuv::matrix::bt709;
+        } else if (info.matrix == media::matrix::bt2020) {
+            matrix = yuv::matrix::bt2020;
+        }
+
+        return {
+            .width = info.width,
+            .height = info.height,
+            .depth = depth,
+            .layout = yuv::layout::yuv420,
+            .matrix = matrix,
+            .full_range = info.range == media::range::full,
+            .y = {},
+            .u = {},
+            .v = {},
+            .interleaved = true,
+            .high_bits = depth > 8,
+        };
+    }
+
     auto convert(const media::frame& source, media::pixels destination) -> std::expected<void, rei::error> {
         const auto& info = source.info();
         if (auto fits = detail::check(destination, "destination"); !fits) {
@@ -133,39 +165,13 @@ namespace rei::media {
             });
         }
 
-        auto depth = std::uint8_t{8};
-        if (info.format == media::frame_format::p010) {
-            depth = 10;
-        } else if (info.format == media::frame_format::p012) {
-            depth = 12;
-        }
-
-        auto matrix = yuv::matrix::bt601;
-        if (info.matrix == media::matrix::identity) {
-            matrix = yuv::matrix::identity;
-        } else if (info.matrix == media::matrix::bt709) {
-            matrix = yuv::matrix::bt709;
-        } else if (info.matrix == media::matrix::bt2020) {
-            matrix = yuv::matrix::bt2020;
-        }
-
         const auto luma = source.luma();
         const auto chroma = source.chroma();
-        yuv::convert(
-            {
-                .width = info.width,
-                .height = info.height,
-                .depth = depth,
-                .layout = yuv::layout::yuv420,
-                .matrix = matrix,
-                .full_range = info.range == media::range::full,
-                .y = {.data = luma.data, .stride = luma.stride},
-                .u = {.data = chroma.data, .stride = chroma.stride},
-                .v = {.data = chroma.data, .stride = chroma.stride},
-                .interleaved = true,
-                .high_bits = depth > 8,
-            },
-            destination);
+        auto planes = detail::yuv_planes(info);
+        planes.y = {.data = luma.data, .stride = luma.stride};
+        planes.u = {.data = chroma.data, .stride = chroma.stride};
+        planes.v = planes.u;
+        yuv::convert(planes, destination);
         return {};
     }
 } // namespace rei::media
