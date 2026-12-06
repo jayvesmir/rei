@@ -25,17 +25,7 @@ namespace rei::media::yuv {
         template <typename OutputType> using stored_tag = portable::Repartition<OutputType, floats>;
 
         struct kernel {
-            float luma_scale;
-            float luma_offset;
-            float red_luma;
-            float red_chroma;
-            float red_offset;
-            float green_blue;
-            float green_red;
-            float green_offset;
-            float blue_luma;
-            float blue_chroma;
-            float blue_offset;
+            yuv::coefficients weights;
             float maximum;
             float top;
             bool color;
@@ -54,51 +44,12 @@ namespace rei::media::yuv {
         };
 
         auto kernel_of(const yuv::planes& source, const media::pixels& destination) noexcept -> kernel {
-            const auto identity = source.matrix == yuv::matrix::identity;
-            const auto shift = source.depth - 8;
             const auto stored = source.high_bits ? static_cast<float>(1U << (16 - source.depth)) : 1.0f;
             const auto maximum = static_cast<float>((1U << source.depth) - 1) * stored;
-            const auto luma_bias = source.full_range ? 0.0f : static_cast<float>(16 << shift) * stored;
-            const auto luma_range = source.full_range ? maximum : static_cast<float>(219 << shift) * stored;
-            const auto chroma_bias =
-                identity ? luma_bias : static_cast<float>(1 << (source.depth - 1)) * stored;
-            const auto chroma_range =
-                identity || source.full_range ? luma_range : static_cast<float>(224 << shift) * stored;
-            const auto weight = source.layout == yuv::layout::yuv444 ? 1.0f : 16.0f;
-            const auto luma_scale = 1.0f / luma_range;
-            const auto luma_offset = -luma_bias / luma_range;
-            const auto chroma_scale = 1.0f / (weight * chroma_range);
-            const auto chroma_offset = -chroma_bias / chroma_range;
-
-            auto coefficients = std::pair{0.299f, 0.114f};
-            if (source.matrix == yuv::matrix::bt709) {
-                coefficients = {0.2126f, 0.0722f};
-            } else if (source.matrix == yuv::matrix::bt2020) {
-                coefficients = {0.2627f, 0.0593f};
-            }
-
-            const auto [red, blue] = coefficients;
-            const auto green = 1.0f - red - blue;
-            const auto red_cr = identity ? 1.0f : 2.0f * (1.0f - red);
-            const auto blue_cb = identity ? 1.0f : 2.0f * (1.0f - blue);
-            const auto green_cb = identity ? 0.0f : 2.0f * blue * (1.0f - blue) / green;
-            const auto green_cr = identity ? 0.0f : 2.0f * red * (1.0f - red) / green;
-            const auto chroma_luma = identity ? 0.0f : luma_scale;
-            const auto chroma_base = identity ? 0.0f : luma_offset;
-
             const auto output = detail::layout_of(destination.info.format);
+
             return {
-                .luma_scale = luma_scale,
-                .luma_offset = luma_offset,
-                .red_luma = chroma_luma,
-                .red_chroma = red_cr * chroma_scale,
-                .red_offset = chroma_base + (red_cr * chroma_offset),
-                .green_blue = green_cb * chroma_scale,
-                .green_red = green_cr * chroma_scale,
-                .green_offset = luma_offset - ((green_cb + green_cr) * chroma_offset),
-                .blue_luma = chroma_luma,
-                .blue_chroma = blue_cb * chroma_scale,
-                .blue_offset = chroma_base + (blue_cb * chroma_offset),
+                .weights = yuv::coefficients_of(source),
                 .maximum = maximum,
                 .top = output.sample_bytes == 2 ? 65535.0f : 255.0f,
                 .color = output.color && source.layout != yuv::layout::monochrome,
@@ -178,26 +129,26 @@ namespace rei::media::yuv {
             if (settings.color) {
                 const auto blue_chroma = chroma(row.blue_samples, row.blue_sums);
                 const auto red_chroma = chroma(row.red_samples, row.red_sums);
-                const auto red_value =
-                    portable::MulAdd(luma, portable::Set(lanes, settings.red_luma),
-                                     portable::MulAdd(red_chroma, portable::Set(lanes, settings.red_chroma),
-                                                      portable::Set(lanes, settings.red_offset)));
+                const auto red_value = portable::MulAdd(
+                    luma, portable::Set(lanes, settings.weights.red_luma),
+                    portable::MulAdd(red_chroma, portable::Set(lanes, settings.weights.red_chroma),
+                                     portable::Set(lanes, settings.weights.red_offset)));
                 const auto green_value = portable::MulAdd(
-                    luma, portable::Set(lanes, settings.luma_scale),
-                    portable::NegMulAdd(red_chroma, portable::Set(lanes, settings.green_red),
-                                        portable::NegMulAdd(blue_chroma,
-                                                            portable::Set(lanes, settings.green_blue),
-                                                            portable::Set(lanes, settings.green_offset))));
-                const auto blue_value =
-                    portable::MulAdd(luma, portable::Set(lanes, settings.blue_luma),
-                                     portable::MulAdd(blue_chroma, portable::Set(lanes, settings.blue_chroma),
-                                                      portable::Set(lanes, settings.blue_offset)));
+                    luma, portable::Set(lanes, settings.weights.luma_scale),
+                    portable::NegMulAdd(
+                        red_chroma, portable::Set(lanes, settings.weights.green_red),
+                        portable::NegMulAdd(blue_chroma, portable::Set(lanes, settings.weights.green_blue),
+                                            portable::Set(lanes, settings.weights.green_offset))));
+                const auto blue_value = portable::MulAdd(
+                    luma, portable::Set(lanes, settings.weights.blue_luma),
+                    portable::MulAdd(blue_chroma, portable::Set(lanes, settings.weights.blue_chroma),
+                                     portable::Set(lanes, settings.weights.blue_offset)));
                 red = rounded(red_value);
                 green = rounded(green_value);
                 blue = rounded(blue_value);
             } else {
-                red = rounded(portable::MulAdd(luma, portable::Set(lanes, settings.luma_scale),
-                                               portable::Set(lanes, settings.luma_offset)));
+                red = rounded(portable::MulAdd(luma, portable::Set(lanes, settings.weights.luma_scale),
+                                               portable::Set(lanes, settings.weights.luma_offset)));
                 green = red;
                 blue = red;
             }
@@ -433,6 +384,53 @@ namespace rei::media::yuv {
             }
         }
     } // namespace
+
+    auto coefficients_of(const yuv::planes& source) noexcept -> yuv::coefficients {
+        const auto identity = source.matrix == yuv::matrix::identity;
+        const auto shift = source.depth - 8;
+        const auto stored = source.high_bits ? static_cast<float>(1U << (16 - source.depth)) : 1.0f;
+        const auto maximum = static_cast<float>((1U << source.depth) - 1) * stored;
+        const auto luma_bias = source.full_range ? 0.0f : static_cast<float>(16 << shift) * stored;
+        const auto luma_range = source.full_range ? maximum : static_cast<float>(219 << shift) * stored;
+        const auto chroma_bias = identity ? luma_bias : static_cast<float>(1 << (source.depth - 1)) * stored;
+        const auto chroma_range =
+            identity || source.full_range ? luma_range : static_cast<float>(224 << shift) * stored;
+        const auto weight = source.layout == yuv::layout::yuv444 ? 1.0f : 16.0f;
+        const auto luma_scale = 1.0f / luma_range;
+        const auto luma_offset = -luma_bias / luma_range;
+        const auto chroma_scale = 1.0f / (weight * chroma_range);
+        const auto chroma_offset = -chroma_bias / chroma_range;
+
+        auto coefficients = std::pair{0.299f, 0.114f};
+        if (source.matrix == yuv::matrix::bt709) {
+            coefficients = {0.2126f, 0.0722f};
+        } else if (source.matrix == yuv::matrix::bt2020) {
+            coefficients = {0.2627f, 0.0593f};
+        }
+
+        const auto [red, blue] = coefficients;
+        const auto green = 1.0f - red - blue;
+        const auto red_cr = identity ? 1.0f : 2.0f * (1.0f - red);
+        const auto blue_cb = identity ? 1.0f : 2.0f * (1.0f - blue);
+        const auto green_cb = identity ? 0.0f : 2.0f * blue * (1.0f - blue) / green;
+        const auto green_cr = identity ? 0.0f : 2.0f * red * (1.0f - red) / green;
+        const auto chroma_luma = identity ? 0.0f : luma_scale;
+        const auto chroma_base = identity ? 0.0f : luma_offset;
+
+        return {
+            .luma_scale = luma_scale,
+            .luma_offset = luma_offset,
+            .red_luma = chroma_luma,
+            .red_chroma = red_cr * chroma_scale,
+            .red_offset = chroma_base + (red_cr * chroma_offset),
+            .green_blue = green_cb * chroma_scale,
+            .green_red = green_cr * chroma_scale,
+            .green_offset = luma_offset - ((green_cb + green_cr) * chroma_offset),
+            .blue_luma = chroma_luma,
+            .blue_chroma = blue_cb * chroma_scale,
+            .blue_offset = chroma_base + (blue_cb * chroma_offset),
+        };
+    }
 
     auto convert(const yuv::planes& source, const media::pixels& destination) -> void {
         const auto wide = detail::layout_of(destination.info.format).sample_bytes == 2;

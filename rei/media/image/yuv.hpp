@@ -38,5 +38,20 @@ namespace rei::media::yuv {
         bool high_bits{false};
     };
 
+    struct coefficients {
+        float luma_scale;
+        float luma_offset;
+        float red_luma;
+        float red_chroma;
+        float red_offset;
+        float green_blue;
+        float green_red;
+        float green_offset;
+        float blue_luma;
+        float blue_chroma;
+        float blue_offset;
+    };
+
+    [[nodiscard]] auto coefficients_of(const yuv::planes& source) noexcept -> yuv::coefficients;
     auto convert(const yuv::planes& source, const media::pixels& destination) -> void;
 } // namespace rei::media::yuv
