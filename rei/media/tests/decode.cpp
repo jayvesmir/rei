@@ -7,6 +7,7 @@
 #include <expected>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -29,17 +30,18 @@
 #include "rei/gpu/tests/gate.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/media/error_code.hpp"
+#include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
+#include "rei/media/vk/session.hpp"
 #include "rei/media/vk/texture.hpp"
 #include "rei/media/vk/video.hpp"
 
 namespace rei::media::tests {
     namespace {
-        using demuxer = media::basic_demuxer<media::mp4>;
 
         class media_video : public testing::Test {
           private:
@@ -52,7 +54,6 @@ namespace rei::media::tests {
             std::shared_ptr<media_video::log> m_log{std::make_shared<media_video::log>()};
             std::optional<gpu::vk::instance> m_instance;
             std::optional<gpu::vk::device> m_device;
-            bool m_decodes{};
 
           protected:
             auto SetUp() -> void override {
@@ -90,8 +91,6 @@ namespace rei::media::tests {
                 }
                 ASSERT_TRUE(device) << device.error();
 
-                m_decodes = device->video_decode_queue() &&
-                            device->has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME);
                 m_instance = std::move(*instance);
                 m_device = std::move(*device);
             }
@@ -107,7 +106,17 @@ namespace rei::media::tests {
 
             [[nodiscard]] auto instance() const -> const gpu::vk::instance& { return *m_instance; }
             [[nodiscard]] auto device() const -> const gpu::vk::device& { return *m_device; }
-            [[nodiscard]] auto decodes() const -> bool { return m_decodes; }
+            [[nodiscard]] auto decodes(std::string_view clip) const -> bool {
+                const auto codec = clip.substr(0, clip.find('_'));
+                auto extension = std::string_view{VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME};
+                if (codec == "h264") {
+                    extension = VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME;
+                } else if (codec == "h265") {
+                    extension = VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME;
+                }
+
+                return m_device->video_decode_queue() && m_device->has_extension(extension);
+            }
 
             [[nodiscard]] auto take_trace() -> std::vector<std::string> {
                 const auto lock = std::scoped_lock{m_log->mutex};
@@ -179,6 +188,18 @@ namespace rei::media::tests {
 
             return {across, down};
         }
+
+        constexpr auto fixtures = std::to_array<std::string_view>({
+            "av1_8bit",
+            "av1_10bit",
+            "av1_odd",
+            "av1_tools",
+            "h264_bframes",
+            "h264_tools",
+            "h264_open",
+            "h265_10bit",
+            "h265_tools",
+        });
 
         auto md5(std::span<const std::byte> bytes) -> std::string {
             const auto digest = crypto::hash<crypto::hash_function::md5>(bytes);
@@ -268,56 +289,102 @@ namespace rei::media::tests {
             EXPECT_EQ(sum(*held), expected.back()) << "a frame held across seeks keeps its picture";
         }
 
-        auto packets_of(std::string_view name) -> std::pair<media::video_stream, std::vector<media::packet>> {
-            auto opened = demuxer::open(fixture(std::string{name} + ".mp4"));
-            EXPECT_TRUE(opened) << opened.error();
-            if (!opened) {
-                return {};
-            }
+        template <typename CodecType>
+        auto check_slots(const typename media::vk::detail::vulkan_codec<CodecType>::picture& kept,
+                         const typename media::vk::detail::vulkan_codec<CodecType>::picture& dropped)
+            -> void {
+            namespace detail = media::vk::detail;
+            const auto codec_slot = typename detail::vulkan_codec<CodecType>::slot{};
+            const auto extent = VkExtent2D{.width = 64, .height = 64};
+            const auto step =
+                [&](std::uint8_t slot, const typename detail::vulkan_codec<CodecType>::picture& codec,
+                    std::initializer_list<std::uint8_t> references) -> detail::decode_step<CodecType> {
+                return {
+                    .output = nullptr,
+                    .slot = slot,
+                    .extent = extent,
+                    .setup = codec_slot,
+                    .references =
+                        references |
+                        std::views::transform([&](std::uint8_t used) -> detail::reference<CodecType> {
+                            return {.slot = used, .codec = codec_slot};
+                        }) |
+                        std::ranges::to<std::vector>(),
+                    .codec = codec,
+                };
+            };
+            const auto settle = [&](std::span<const std::optional<VkExtent2D>> active,
+                                    std::initializer_list<detail::decode_step<CodecType>> steps)
+                -> std::expected<std::vector<std::optional<VkExtent2D>>, rei::error> {
+                return detail::slots_after<CodecType>(active, std::span{steps.begin(), steps.size()}, extent,
+                                                      extent);
+            };
 
-            auto packets = std::vector<media::packet>{};
-            while (true) {
-                auto packet = opened->read();
-                EXPECT_TRUE(packet) << packet.error();
-                if (!packet || !*packet) {
-                    return {opened->video(), std::move(packets)};
-                }
+            const auto empty = std::vector<std::optional<VkExtent2D>>(4);
+            const auto settled =
+                settle(empty, {step(0, kept, {}), step(1, dropped, {0}), step(2, kept, {0})});
+            ASSERT_TRUE(settled) << settled.error();
+            EXPECT_EQ(std::ranges::count_if(*settled, &std::optional<VkExtent2D>::has_value), 2);
+            EXPECT_FALSE((*settled)[1]) << "a picture decoded without reference setup leaves its slot empty";
 
-                packets.push_back(std::move(**packet));
-            }
+            EXPECT_TRUE(has_error(settle(*settled, {step(3, kept, {1})}), media::error_code::invalid_data,
+                                  "refers to reference slot 1, which holds no reference picture"));
+            EXPECT_TRUE(
+                has_error(settle(*settled, {step(3, kept, {0}), step(0, dropped, {}), step(1, kept, {0})}),
+                          media::error_code::invalid_data,
+                          "refers to reference slot 0, which holds no reference picture"))
+                << "a non-reference picture empties the slot it goes into, for the steps after it too";
+            EXPECT_TRUE(has_error(settle(empty, {step(0, kept, {0})}), media::error_code::invalid_data,
+                                  "refers to reference slot 0"));
+            EXPECT_TRUE(has_error(settle(empty, {step(4, kept, {})}), media::error_code::invalid_data,
+                                  "goes into reference slot 4, and the session has 4"));
         }
     } // namespace
 
-    TEST_F(media_video, decodes_every_av1_fixture_to_its_checksums) {
-        if (!decodes()) {
-            GTEST_SKIP() << "the device has no video decode queue for AV1";
-        }
+    TEST_F(media_video, decodes_every_fixture_to_its_checksums_in_presentation_order) {
+        auto decoded = 0uz;
+        for (const std::string_view name : fixtures) {
+            if (!decodes(name)) {
+                continue;
+            }
 
-        for (const std::string_view name : {"av1_8bit", "av1_10bit", "av1_odd", "av1_tools"}) {
-            const auto [stream, packets] = packets_of(name);
+            const auto [stream, packets] = read_clip(std::string{name} + ".mp4");
             ASSERT_FALSE(packets.empty()) << name;
 
             auto decoder = media::vk::video_decoder::make(device(), stream);
             ASSERT_TRUE(decoder) << name << ": " << decoder.error();
 
             auto sums = std::vector<std::string>{};
+            auto times = std::vector<std::pair<media::ticks, std::optional<media::ticks>>>{};
+            const auto take = [&](const std::vector<media::vk::frame>& frames) -> void {
+                for (const auto& frame : frames) {
+                    times.emplace_back(frame.time(), frame.duration());
+                    const auto planes = media::vk::read(device(), frame);
+                    ASSERT_TRUE(planes) << name << " at " << frame.time() << ": " << planes.error();
+                    EXPECT_EQ(planes->time(), frame.time()) << name;
+                    sums.push_back(md5(planar(*planes)));
+                }
+            };
             for (const auto& packet : packets) {
                 const auto frames = decoder->decode(packet);
                 ASSERT_TRUE(frames) << name << " at " << packet.time << ": " << frames.error();
-                for (const auto& frame : *frames) {
-                    EXPECT_EQ(frame.time(), packet.time) << name;
-                    EXPECT_EQ(frame.duration(), packet.duration) << name;
-
-                    const auto planes = media::vk::read(device(), frame);
-                    ASSERT_TRUE(planes) << name << " at " << packet.time << ": " << planes.error();
-                    EXPECT_EQ(planes->time(), packet.time) << name;
-                    sums.push_back(md5(planar(*planes)));
-                }
+                take(*frames);
             }
+            const auto rest = decoder->flush();
+            ASSERT_TRUE(rest) << name << ": " << rest.error();
+            take(*rest);
 
             const auto expected = expected_checksums(name);
             ASSERT_FALSE(expected.empty()) << name;
             EXPECT_EQ(sums, expected) << name;
+
+            auto shown = packets | std::views::transform([](const media::packet& packet) -> auto {
+                             return std::pair{packet.time, packet.duration};
+                         }) |
+                         std::ranges::to<std::vector>();
+            std::ranges::sort(shown);
+            EXPECT_EQ(times, shown) << name << ": a frame carries the time and duration of its packet";
+            decoded++;
 
             const auto trace = take_trace();
             EXPECT_FALSE(std::ranges::any_of(
@@ -328,15 +395,18 @@ namespace rei::media::tests {
                        line.contains("releases");
             })) << name;
         }
+        if (decoded == 0) {
+            GTEST_SKIP() << "the device decodes none of the fixtures' codecs";
+        }
     }
 
     TEST_F(media_video, a_texture_of_every_fixture_frame_is_what_convert_gives_within_one_code_value) {
-        if (!decodes()) {
-            GTEST_SKIP() << "the device has no video decode queue for AV1";
-        }
+        for (const std::string_view name : fixtures) {
+            if (!decodes(name)) {
+                continue;
+            }
 
-        for (const std::string_view name : {"av1_8bit", "av1_10bit", "av1_odd", "av1_tools"}) {
-            const auto [stream, packets] = packets_of(name);
+            const auto [stream, packets] = read_clip(std::string{name} + ".mp4");
             auto decoder = media::vk::video_decoder::make(device(), stream);
             ASSERT_TRUE(decoder) << name << ": " << decoder.error();
 
@@ -346,7 +416,7 @@ namespace rei::media::tests {
                 const auto frames = decoder->decode(packet);
                 ASSERT_TRUE(frames) << name << ": " << frames.error();
                 for (const auto& frame : *frames) {
-                    const auto texture = media::vk::texture(device(), frame);
+                    const auto texture = media::vk::texture(device(), frame, {.orient = false});
                     ASSERT_TRUE(texture) << name << ": " << texture.error();
                     const auto wide = frame.info().format != media::frame_format::nv12;
                     EXPECT_EQ(texture->format(),
@@ -376,7 +446,7 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_video, a_texture_takes_the_asked_format_usage_and_the_stream_s_orientation) {
-        if (!decodes()) {
+        if (!decodes("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
@@ -391,7 +461,7 @@ namespace rei::media::tests {
             ASSERT_EQ(stored, turn.values) << "the test's own turn " << std::to_underlying(turn.orientation);
         }
 
-        auto [stream, packets] = packets_of("av1_odd");
+        auto [stream, packets] = read_clip("av1_odd.mp4");
         for (const auto& turn : turns) {
             stream.orientation = turn.orientation;
             auto decoder = media::vk::video_decoder::make(device(), stream);
@@ -481,11 +551,11 @@ namespace rei::media::tests {
 
     TEST_F(media_video,
            a_texture_comes_out_whole_when_its_frame_is_dropped_at_once_and_the_picture_decoded_again) {
-        if (!decodes()) {
+        if (!decodes("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
-        const auto [stream, packets] = packets_of("av1_8bit");
+        const auto [stream, packets] = read_clip("av1_8bit.mp4");
         auto expected = std::vector<media::image>{};
         {
             auto decoder = media::vk::video_decoder::make(device(), stream);
@@ -555,11 +625,21 @@ namespace rei::media::tests {
     TEST_F(media_video, a_video_walks_every_fixture_to_its_checksums_and_seeks_to_the_frame_on_screen) {
         static_assert(media::vk::frame_decoder<media::vk::video_decoder>);
 
-        if (!decodes()) {
-            GTEST_SKIP() << "the device has no video decode queue for AV1";
-        }
+        for (const std::string_view name : {
+                 "av1_8bit",
+                 "av1_10bit",
+                 "av1_odd",
+                 "av1_tools",
+                 "h264_bframes",
+                 "h264_tools",
+                 "h264_open",
+                 "h265_10bit",
+                 "h265_tools",
+             }) {
+            if (!decodes(name)) {
+                continue;
+            }
 
-        for (const std::string_view name : {"av1_8bit", "av1_10bit", "av1_odd", "av1_tools"}) {
             walk_and_seek(device(), std::string{name} + ".mp4", expected_checksums(name));
 
             auto opened = media::vk::video::open(device(), fixture(std::string{name} + ".mp4"));
@@ -578,7 +658,7 @@ namespace rei::media::tests {
             auto texture = std::optional<gpu::vk::image>{};
             {
                 auto gated = gpu::tests::gate{device(), device().queue()};
-                auto made = media::vk::texture(device(), **first);
+                auto made = media::vk::texture(device(), **first, {.orient = false});
                 ASSERT_TRUE(made) << made.error();
                 texture = *std::move(made);
                 first->reset();
@@ -598,26 +678,70 @@ namespace rei::media::tests {
 
     TEST_F(media_video,
            a_matroska_clip_walks_to_its_mp4_twins_checksums_and_seeks_with_or_without_durations) {
-        if (!decodes()) {
-            GTEST_SKIP() << "the device has no video decode queue for AV1";
-        }
-
         for (const auto& [file, twin] : std::to_array<std::pair<std::string_view, std::string_view>>({
                  {"av1_cues_last.mkv", "av1_8bit"},
                  {"av1_cues_first.webm", "av1_10bit"},
                  {"av1_live.webm", "av1_odd"},
                  {"av1_groups.mkv", "av1_tools"},
+                 {"h264_interleaved.mkv", "h264_bframes"},
+                 {"h265_pq.mkv", "h265_10bit"},
              })) {
+            if (!decodes(twin)) {
+                continue;
+            }
+
             walk_and_seek(device(), file, expected_checksums(twin));
         }
     }
 
+    TEST_F(media_video, an_h264_idr_picture_with_new_parameter_sets_first_shows_the_pictures_still_waiting) {
+        if (!decodes("h264")) {
+            GTEST_SKIP() << "the device has no video decode queue for H.264";
+        }
+
+        const auto first = read_clip("h264_bframes.mp4");
+        const auto second = read_clip("h264_tools.mp4");
+        auto decoder = media::vk::video_decoder::make(device(), first.video);
+        ASSERT_TRUE(decoder) << decoder.error();
+
+        auto sums = std::vector<std::string>{};
+        auto sizes = std::vector<std::pair<std::uint32_t, std::uint32_t>>{};
+        const auto take =
+            [&](const std::expected<std::vector<media::vk::frame>, rei::error>& frames) -> void {
+            ASSERT_TRUE(frames) << frames.error();
+            for (const auto& frame : *frames) {
+                const auto planes = media::vk::read(device(), frame);
+                ASSERT_TRUE(planes) << planes.error();
+                sums.push_back(md5(planar(*planes)));
+                sizes.emplace_back(frame.info().width, frame.info().height);
+            }
+        };
+
+        for (const auto& packet : first.packets) {
+            take(decoder->decode(packet));
+        }
+        const auto waiting = sums.size();
+        take(decoder->decode(joined({avc_sets(second.video.config), second.packets.front().data})));
+        for (const auto& packet : std::span{second.packets}.subspan(1)) {
+            take(decoder->decode(packet));
+        }
+        take(decoder->flush());
+
+        auto expected = expected_checksums("h264_bframes");
+        EXPECT_LT(waiting, expected.size()) << "the first clip leaves pictures waiting for output";
+        expected.append_range(expected_checksums("h264_tools"));
+        EXPECT_EQ(sums, expected);
+        ASSERT_EQ(sizes.size(), expected.size());
+        EXPECT_EQ(sizes[first.packets.size() - 1], std::pair(192U, 128U));
+        EXPECT_EQ(sizes[first.packets.size()], std::pair(176U, 112U));
+    }
+
     TEST_F(media_video, frames_held_unread_keep_their_pictures_and_a_frame_shown_again_is_a_second_handle) {
-        if (!decodes()) {
+        if (!decodes("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
-        const auto [stream, packets] = packets_of("av1_8bit");
+        const auto [stream, packets] = read_clip("av1_8bit.mp4");
         auto front = media::av1::decoder::make(stream);
         ASSERT_TRUE(front) << front.error();
 
@@ -682,12 +806,12 @@ namespace rei::media::tests {
 
     TEST_F(media_video,
            frames_outlive_a_reset_a_new_session_and_their_decoder_destroyed_with_decodes_running) {
-        if (!decodes()) {
+        if (!decodes("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
-        const auto [stream, packets] = packets_of("av1_8bit");
-        const auto deeper = packets_of("av1_10bit");
+        const auto [stream, packets] = read_clip("av1_8bit.mp4");
+        const auto deeper = read_clip("av1_10bit.mp4");
         const auto expected = expected_checksums("av1_8bit");
         const auto deeper_expected = expected_checksums("av1_10bit");
 
@@ -715,7 +839,7 @@ namespace rei::media::tests {
             keep(packets[9], expected[9]);
 
             for (auto i = 0uz; i < 4; i++) {
-                keep(deeper.second[i], deeper_expected[i]);
+                keep(deeper.packets[i], deeper_expected[i]);
             }
             EXPECT_EQ(kept.back().first.info().format, media::frame_format::p010)
                 << "a 10-bit sequence after an 8-bit one gets a session of its own";
@@ -729,11 +853,11 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_video, a_damaged_packet_is_an_error_and_decoding_resumes_at_the_next_key_frame) {
-        if (!decodes()) {
+        if (!decodes("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
-        const auto [stream, packets] = packets_of("av1_8bit");
+        const auto [stream, packets] = read_clip("av1_8bit.mp4");
         const auto expected = expected_checksums("av1_8bit");
         auto decoder = media::vk::video_decoder::make(device(), stream);
         ASSERT_TRUE(decoder) << decoder.error();
@@ -769,11 +893,11 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_video, decode_waits_for_the_oldest_decode_only_while_four_are_running) {
-        if (!decodes()) {
+        if (!decodes("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
-        const auto [stream, packets] = packets_of("av1_8bit");
+        const auto [stream, packets] = read_clip("av1_8bit.mp4");
         auto decoder = media::vk::video_decoder::make(device(), stream);
         ASSERT_TRUE(decoder) << decoder.error();
 
@@ -810,7 +934,7 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_video, what_a_device_cant_decode_is_refused_by_name_before_anything_is_made) {
-        const auto [stream, packets] = packets_of("av1_8bit");
+        const auto [stream, packets] = read_clip("av1_8bit.mp4");
         const auto plain = gpu::vk::device::make(instance(), {.name = "plain"});
         ASSERT_TRUE(plain) << plain.error();
         EXPECT_TRUE(has_error(media::vk::video_decoder::supports(*plain, stream),
@@ -819,15 +943,26 @@ namespace rei::media::tests {
                               media::error_code::not_supported, "was made without a video decode queue"));
 
         auto foreign = stream;
-        foreign.codec = "h264";
+        foreign.codec = "vp9";
         EXPECT_TRUE(has_error(media::vk::video_decoder::make(device(), foreign),
-                              media::error_code::unknown_format, "av1"));
+                              media::error_code::unknown_format, "av1, h264"));
 
-        if (!decodes()) {
+        if (!decodes("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
         EXPECT_TRUE(media::vk::video_decoder::supports(device(), stream));
+
+        const auto wide = media::video_stream{
+            .codec = "h264",
+            .config = bytes_from({1, 100, 0, 30, 0xff, 0xe0, 0}),
+            .frames = {.width = 8192, .height = 4352},
+        };
+        if (decodes("h264")) {
+            EXPECT_TRUE(has_error(media::vk::video_decoder::supports(device(), wide),
+                                  media::error_code::not_supported,
+                                  "decodes h264 from 64x64 up to 4096x4096"));
+        }
 
         const auto deep = media::video_stream{
             .codec = "av1",
@@ -840,5 +975,57 @@ namespace rei::media::tests {
         EXPECT_TRUE(has_error(media::vk::video_decoder::make(device(), huge),
                               media::error_code::not_supported,
                               "and the stream's frames are up to 16384x8704"));
+    }
+    static_assert(
+        media::vk::detail::vulkan_codec<media::h265>::every_slot &&
+            !media::vk::detail::vulkan_codec<media::h264>::every_slot &&
+            !media::vk::detail::vulkan_codec<media::av1>::every_slot,
+        "H.265 sessions declare the device's DPB slots: RADV sizes the HEVC context from maxDpbSlots, and a "
+        "tall tiled stream overran it with fewer than 17");
+
+    TEST(media_vk_session,
+         a_slot_holds_a_reference_only_after_reference_setup_and_other_references_are_refused) {
+        {
+            SCOPED_TRACE("av1");
+            const auto refreshing = StdVideoDecodeAV1PictureInfo{.refresh_frame_flags = 1};
+            const auto showing = StdVideoDecodeAV1PictureInfo{.refresh_frame_flags = 0};
+            const auto kept = VkVideoDecodeAV1PictureInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
+                .pStdPictureInfo = &refreshing,
+            };
+            const auto dropped = VkVideoDecodeAV1PictureInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
+                .pStdPictureInfo = &showing,
+            };
+            check_slots<media::av1>(kept, dropped);
+        }
+        {
+            SCOPED_TRACE("h264");
+            const auto reference = StdVideoDecodeH264PictureInfo{.flags = {.is_reference = 1}};
+            const auto other = StdVideoDecodeH264PictureInfo{.flags = {.is_reference = 0}};
+            const auto kept = VkVideoDecodeH264PictureInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR,
+                .pStdPictureInfo = &reference,
+            };
+            const auto dropped = VkVideoDecodeH264PictureInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR,
+                .pStdPictureInfo = &other,
+            };
+            check_slots<media::h264>(kept, dropped);
+        }
+        {
+            SCOPED_TRACE("h265");
+            const auto reference = StdVideoDecodeH265PictureInfo{.flags = {.IsReference = 1}};
+            const auto other = StdVideoDecodeH265PictureInfo{.flags = {.IsReference = 0}};
+            const auto kept = VkVideoDecodeH265PictureInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR,
+                .pStdPictureInfo = &reference,
+            };
+            const auto dropped = VkVideoDecodeH265PictureInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR,
+                .pStdPictureInfo = &other,
+            };
+            check_slots<media::h265>(kept, dropped);
+        }
     }
 } // namespace rei::media::tests
