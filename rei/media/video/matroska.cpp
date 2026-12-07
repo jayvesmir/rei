@@ -1,12 +1,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -33,14 +35,24 @@ namespace rei::media {
         constexpr auto most_cues = std::size_t{1} << 22;
         constexpr auto farthest = std::uint64_t{1} << 62;
         constexpr auto nanoseconds_per_second = std::uint64_t{1'000'000'000};
+        constexpr auto tick = std::uint64_t{1'000'000};
+        constexpr auto ticks_per_second = nanoseconds_per_second / tick;
+        constexpr auto long_size = std::uint64_t{1} << 56;
+        constexpr auto unknown_size = long_size | (long_size - 1);
+        constexpr auto cluster_id_length = std::uint64_t{4};
+        constexpr auto long_size_length = 8uz;
+        constexpr auto application = std::string_view{"rei"};
+        constexpr auto document_type = std::string_view{"matroska"};
 
         enum class element_id : std::uint32_t {
             void_element = 0xEC,
             ebml = 0x1A45DFA3,
+            ebml_version = 0x4286,
             ebml_read_version = 0x42F7,
             max_id_length = 0x42F2,
             max_size_length = 0x42F3,
             doc_type = 0x4282,
+            doc_type_version = 0x4287,
             doc_type_read_version = 0x4285,
             segment = 0x18538067,
             seek_head = 0x114D9B74,
@@ -50,9 +62,12 @@ namespace rei::media {
             info = 0x1549A966,
             timestamp_scale = 0x2AD7B1,
             duration = 0x4489,
+            muxing_app = 0x4D80,
+            writing_app = 0x5741,
             tracks = 0x1654AE6B,
             track_entry = 0xAE,
             track_number = 0xD7,
+            track_uid = 0x73C5,
             track_type = 0x83,
             codec_id = 0x86,
             codec_private = 0x63A2,
@@ -1153,6 +1168,74 @@ namespace rei::media {
                 }
             }
         }
+
+        auto put(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
+            for (auto i = width; i > 0; i--) {
+                into.push_back(static_cast<std::byte>((value >> (8 * (i - 1))) & 0xff));
+            }
+        }
+
+        auto put_head(std::vector<std::byte>& into, element_id identity, std::optional<std::uint64_t> size)
+            -> void {
+            const auto code = std::to_underlying(identity);
+            put(into, code, static_cast<std::size_t>(std::bit_width(code) + 7) / 8);
+            if (!size) {
+                put(into, unknown_size, long_size_length);
+                return;
+            }
+
+            auto length = 1uz;
+            while (*size >= (std::uint64_t{1} << (7 * length)) - 1) {
+                length++;
+            }
+
+            put(into, *size | (std::uint64_t{1} << (7 * length)), length);
+        }
+
+        auto framed(element_id identity, std::initializer_list<std::span<const std::byte>> parts)
+            -> std::vector<std::byte> {
+            auto size = 0uz;
+            for (const auto part : parts) {
+                size += part.size();
+            }
+
+            auto bytes = std::vector<std::byte>{};
+            put_head(bytes, identity, size);
+            for (const auto part : parts) {
+                bytes.append_range(part);
+            }
+
+            return bytes;
+        }
+
+        auto number(element_id identity, std::uint64_t value, std::optional<std::size_t> width = std::nullopt)
+            -> std::vector<std::byte> {
+            const auto length =
+                width.value_or(std::max(1uz, static_cast<std::size_t>(std::bit_width(value) + 7) / 8));
+            auto bytes = std::vector<std::byte>{};
+            put_head(bytes, identity, length);
+            put(bytes, value, length);
+            return bytes;
+        }
+
+        auto void_like(std::span<const std::byte> replaced) -> std::vector<std::byte> {
+            return framed(element_id::void_element, {std::vector<std::byte>(replaced.size() - 2)});
+        }
+
+        auto seek_entry(element_id target, std::uint64_t position) -> std::vector<std::byte> {
+            return framed(element_id::seek, {
+                                                number(element_id::seek_id, std::to_underlying(target)),
+                                                number(element_id::seek_position, position, long_size_length),
+                                            });
+        }
+
+        auto seal(media::file_sink& sink, const cue& cluster, std::uint64_t end)
+            -> std::expected<void, rei::error> {
+            auto size = std::vector<std::byte>{};
+            put(size, (end - cluster.offset - cluster_id_length - long_size_length) | long_size,
+                long_size_length);
+            return sink.write(cluster.offset + cluster_id_length, size);
+        }
     } // namespace
 
     struct matroska::reader::state {
@@ -1553,5 +1636,350 @@ namespace rei::media {
             .cues = std::move(index),
             .place = {.offset = start, .cluster = std::nullopt},
         })};
+    }
+
+    struct matroska::writer::state {
+        media::file_sink sink;
+        media::time_base base;
+        std::uint64_t segment;
+        std::uint64_t cues_room;
+        std::uint64_t duration_room;
+        std::uint64_t default_duration_room;
+        std::uint64_t end;
+        std::optional<cue> cluster;
+        std::vector<std::byte> cues;
+        std::size_t cue_points;
+        std::optional<media::ticks> last;
+        std::optional<media::ticks> frame_duration;
+        std::vector<std::byte> block;
+        bool closed;
+    };
+
+    matroska::writer::writer(std::unique_ptr<writer::state> state) noexcept : m_state(std::move(state)) {}
+    matroska::writer::writer(writer&& other) noexcept = default;
+    auto matroska::writer::operator=(writer&& other) noexcept -> writer& = default;
+    matroska::writer::~writer() = default;
+
+    auto matroska::writer::write(const media::packet& packet) -> std::expected<void, rei::error> {
+        auto& current = *m_state;
+        if (current.closed) {
+            return std::unexpected(
+                rei::error{media::error_code::invalid_argument, "the Matroska writer is closed"});
+        }
+        if (packet.time < 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the packet's time is {} ticks, before the stream's start, which Matroska can't hold",
+                    packet.time),
+            });
+        }
+        if (packet.duration && *packet.duration < 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the packet's duration is {} ticks", *packet.duration),
+            });
+        }
+
+        if (packet.data.size() > largest_frame) {
+            return std::unexpected(rei::error{
+                media::error_code::limit_exceeded,
+                std::format("the packet holds {} bytes, more than the {} rei reads in a block",
+                            packet.data.size(), largest_frame),
+            });
+        }
+
+        const auto shown = packet.duration.value_or(0);
+        if (shown > std::numeric_limits<media::ticks>::max() - packet.time ||
+            current.base.to_duration(packet.time + shown) == std::chrono::nanoseconds::max()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the packet ends {} + {} ticks into the stream, past the 292 years rei's times hold",
+                    packet.time, shown),
+            });
+        }
+
+        auto uniform = packet.duration;
+        if (current.last && current.frame_duration != packet.duration) {
+            uniform.reset();
+        }
+        if (uniform != current.frame_duration) {
+            const auto frame = uniform.transform([&](media::ticks ticks) -> media::ticks {
+                return detail::scale(ticks, std::uint64_t{current.base.numerator} * nanoseconds_per_second,
+                                     current.base.denominator, detail::rounding::nearest);
+            });
+            auto stated = void_like(number(element_id::default_duration, 0, long_size_length));
+            if (frame && *frame > 0) {
+                stated = number(element_id::default_duration, static_cast<std::uint64_t>(*frame),
+                                long_size_length);
+            }
+            if (auto written = current.sink.write(current.default_duration_room, stated); !written) {
+                return written;
+            }
+
+            current.frame_duration = uniform;
+        }
+
+        const auto time = detail::scale(packet.time, std::uint64_t{current.base.numerator} * ticks_per_second,
+                                        current.base.denominator, detail::rounding::nearest);
+        const auto offset = current.cluster ? time - current.cluster->time : media::ticks{};
+        const auto fresh = !current.cluster || packet.key ||
+                           std::cmp_greater_equal(offset, ticks_per_second) ||
+                           offset < std::numeric_limits<std::int16_t>::min();
+        if (fresh && current.cluster) {
+            if (auto sealed = seal(current.sink, *current.cluster, current.end); !sealed) {
+                return sealed;
+            }
+
+            current.cluster.reset();
+        }
+
+        auto& block = current.block;
+        block.clear();
+        if (!current.cluster) {
+            put_head(block, element_id::cluster, std::nullopt);
+            block.append_range(number(element_id::timestamp, static_cast<std::uint64_t>(time)));
+        }
+
+        put_head(block, element_id::simple_block, packet.data.size() + 4);
+        put(block, 0x81, 1);
+        put(block, static_cast<std::uint16_t>(fresh ? media::ticks{} : offset), 2);
+        put(block, packet.key ? 0x80 : 0x00, 1);
+        block.append_range(packet.data);
+        if (auto written = current.sink.write(current.end, block); !written) {
+            return written;
+        }
+
+        if (fresh) {
+            current.cluster = cue{.time = time, .offset = current.end};
+        }
+        if (packet.key) {
+            const auto point =
+                framed(element_id::cue_point,
+                       {
+                           number(element_id::cue_time, static_cast<std::uint64_t>(time)),
+                           framed(element_id::cue_track_positions,
+                                  {
+                                      number(element_id::cue_track, 1),
+                                      number(element_id::cue_cluster_position, current.end - current.segment),
+                                  }),
+                       });
+            if (current.cue_points < most_cues && current.cues.size() + point.size() <= largest_element) {
+                current.cues.append_range(point);
+                current.cue_points++;
+            }
+        }
+
+        const auto end = packet.time + shown;
+        current.end += block.size();
+        current.last = current.last ? std::max(*current.last, end) : end;
+        return {};
+    }
+
+    auto matroska::writer::close() -> std::expected<void, rei::error> {
+        auto& current = *m_state;
+        if (current.closed) {
+            return std::unexpected(
+                rei::error{media::error_code::invalid_argument, "the Matroska writer is closed"});
+        }
+
+        current.closed = true;
+        if (current.cluster) {
+            if (auto sealed = seal(current.sink, *current.cluster, current.end); !sealed) {
+                return sealed;
+            }
+        }
+
+        if (!current.cues.empty()) {
+            const auto index = framed(element_id::cues, {current.cues});
+            if (auto written = current.sink.write(current.end, index); !written) {
+                return written;
+            }
+            if (auto pointed = current.sink.write(
+                    current.cues_room, seek_entry(element_id::cues, current.end - current.segment));
+                !pointed) {
+                return pointed;
+            }
+
+            current.end += index.size();
+        }
+
+        const auto length = current.last.transform([&](media::ticks end) -> media::ticks {
+            return detail::scale(end, std::uint64_t{current.base.numerator} * ticks_per_second,
+                                 current.base.denominator, detail::rounding::nearest);
+        });
+        if (length && *length > 0) {
+            const auto duration =
+                number(element_id::duration, std::bit_cast<std::uint64_t>(static_cast<double>(*length)),
+                       long_size_length);
+            if (auto written = current.sink.write(current.duration_room, duration); !written) {
+                return written;
+            }
+        }
+
+        auto size = std::vector<std::byte>{};
+        put(size, (current.end - current.segment) | long_size, long_size_length);
+        return current.sink.write(current.segment - long_size_length, size);
+    }
+
+    auto matroska::create(media::file_sink sink, const media::video_stream& stream)
+        -> std::expected<matroska::writer, rei::error> {
+        const auto kind = std::ranges::find(codecs, stream.codec, &codec_entry::codec);
+        if (kind == codecs.end()) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the stream's codec is \"{}\", rei writes av1, h264 and h265 into Matroska",
+                            detail::printable(std::as_bytes(std::span{stream.codec}))),
+            });
+        }
+
+        const auto format = detail::frame_format_of(kind->codec, stream.config);
+        if (!format) {
+            return std::unexpected(format.error());
+        }
+
+        const auto& frames = stream.frames;
+        if (*format != frames.format) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the stream's frame format isn't the one its {} record describes", kind->codec),
+            });
+        }
+        if (frames.width == 0 || frames.height == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the stream's frames are {}x{}", frames.width, frames.height),
+            });
+        }
+        if (stream.time_base.numerator == 0 || stream.time_base.denominator == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the stream's time base is {}/{}", stream.time_base.numerator,
+                            stream.time_base.denominator),
+            });
+        }
+
+        const auto pose = std::ranges::find_if(
+            poses, [&](const auto& entry) -> bool { return std::get<2>(entry) == stream.orientation; });
+        if (pose == poses.end()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the stream's orientation is {}, none of the eight rei names",
+                            std::to_underlying(stream.orientation)),
+            });
+        }
+
+        auto colour = std::vector<std::byte>{};
+        if (frames.color.primaries != media::primaries::unspecified) {
+            colour.append_range(number(element_id::primaries, std::to_underlying(frames.color.primaries)));
+        }
+        if (frames.color.transfer != media::transfer::unspecified) {
+            colour.append_range(
+                number(element_id::transfer_characteristics, std::to_underlying(frames.color.transfer)));
+        }
+        if (frames.matrix != media::matrix::unspecified) {
+            colour.append_range(number(element_id::matrix_coefficients, std::to_underlying(frames.matrix)));
+        }
+        if (!colour.empty() || frames.range == media::range::full) {
+            colour.append_range(number(element_id::range, frames.range == media::range::full ? 2 : 1));
+        }
+
+        const auto projection =
+            stream.orientation == media::orientation::upright
+                ? std::vector<std::byte>{}
+                : framed(element_id::projection,
+                         {
+                             number(element_id::projection_type, 0),
+                             number(element_id::projection_pose_yaw,
+                                    std::bit_cast<std::uint64_t>(std::get<0>(*pose)), long_size_length),
+                             number(element_id::projection_pose_roll,
+                                    std::bit_cast<std::uint64_t>(std::get<1>(*pose)), long_size_length),
+                         });
+        const auto video =
+            framed(element_id::video,
+                   {
+                       number(element_id::pixel_width, frames.width),
+                       number(element_id::pixel_height, frames.height),
+                       colour.empty() ? std::vector<std::byte>{} : framed(element_id::colour, {colour}),
+                       projection,
+                   });
+
+        const auto duration_room = void_like(number(element_id::duration, 0, long_size_length));
+        const auto info = framed(element_id::info,
+                                 {
+                                     number(element_id::timestamp_scale, tick),
+                                     framed(element_id::muxing_app, {std::as_bytes(std::span{application})}),
+                                     framed(element_id::writing_app, {std::as_bytes(std::span{application})}),
+                                     duration_room,
+                                 });
+
+        const auto default_duration_room =
+            void_like(number(element_id::default_duration, 0, long_size_length));
+        const auto entry = framed(element_id::track_entry,
+                                  {
+                                      number(element_id::track_number, 1),
+                                      number(element_id::track_uid, 1),
+                                      number(element_id::track_type, 1),
+                                      framed(element_id::codec_id, {std::as_bytes(std::span{kind->id})}),
+                                      framed(element_id::codec_private, {stream.config}),
+                                      video,
+                                      default_duration_room,
+                                  });
+        if (entry.size() > largest_element) {
+            return std::unexpected(rei::error{
+                media::error_code::limit_exceeded,
+                std::format("the stream's config of {} bytes makes a Tracks element over the {} rei reads",
+                            stream.config.size(), largest_element),
+            });
+        }
+
+        const auto tracks = framed(element_id::tracks, {entry});
+
+        const auto cues_room = void_like(seek_entry(element_id::cues, 0));
+        auto seeks = framed(element_id::seek_head,
+                            {seek_entry(element_id::info, 0), seek_entry(element_id::tracks, 0), cues_room});
+        seeks = framed(element_id::seek_head, {
+                                                  seek_entry(element_id::info, seeks.size()),
+                                                  seek_entry(element_id::tracks, seeks.size() + info.size()),
+                                                  cues_room,
+                                              });
+
+        auto header = framed(element_id::ebml,
+                             {
+                                 number(element_id::ebml_version, 1),
+                                 number(element_id::ebml_read_version, 1),
+                                 number(element_id::max_id_length, 4),
+                                 number(element_id::max_size_length, 8),
+                                 framed(element_id::doc_type, {std::as_bytes(std::span{document_type})}),
+                                 number(element_id::doc_type_version, 4),
+                                 number(element_id::doc_type_read_version, 2),
+                             });
+        put_head(header, element_id::segment, std::nullopt);
+        const auto segment = header.size();
+        header.append_range(seeks);
+        header.append_range(info);
+        header.append_range(tracks);
+        if (auto written = sink.write(0, header); !written) {
+            return std::unexpected(written.error());
+        }
+
+        auto state = std::make_unique<matroska::writer::state>(matroska::writer::state{
+            .sink = std::move(sink),
+            .base = stream.time_base,
+            .segment = segment,
+            .cues_room = segment + seeks.size() - cues_room.size(),
+            .duration_room = segment + seeks.size() + info.size() - duration_room.size(),
+            .default_duration_room = header.size() - default_duration_room.size(),
+            .end = header.size(),
+            .cluster = std::nullopt,
+            .cues = {},
+            .cue_points = 0,
+            .last = std::nullopt,
+            .frame_duration = std::nullopt,
+            .block = {},
+            .closed = false,
+        });
+        return matroska::writer{std::move(state)};
     }
 } // namespace rei::media
