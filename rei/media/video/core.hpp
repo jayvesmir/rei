@@ -85,6 +85,24 @@ namespace rei::media {
         auto read(std::uint64_t offset, std::span<std::byte> into) -> std::expected<std::size_t, rei::error>;
     };
 
+    template <typename SinkType>
+    concept byte_sink = std::movable<SinkType> &&
+                        requires(SinkType& sink, std::uint64_t offset, std::span<const std::byte> bytes) {
+                            { sink.write(offset, bytes) } -> std::same_as<std::expected<void, rei::error>>;
+                        };
+
+    class file_sink {
+      private:
+        std::ofstream m_file;
+
+        explicit file_sink(std::ofstream file) noexcept;
+
+      public:
+        static auto create(const std::filesystem::path& file) -> std::expected<media::file_sink, rei::error>;
+
+        auto write(std::uint64_t offset, std::span<const std::byte> bytes) -> std::expected<void, rei::error>;
+    };
+
     template <typename ReaderType>
     concept track_reader = std::movable<ReaderType> && requires(ReaderType& reader, media::ticks time) {
         { std::as_const(reader).video() } noexcept -> std::same_as<const media::video_stream&>;
@@ -106,6 +124,30 @@ namespace rei::media {
             {
                 container.open(std::move(source))
             } -> std::same_as<std::expected<typename ContainerType::reader, rei::error>>;
+        };
+
+    template <typename WriterType>
+    concept track_writer =
+        std::movable<WriterType> && requires(WriterType& writer, const media::packet& packet) {
+            { writer.write(packet) } -> std::same_as<std::expected<void, rei::error>>;
+            { writer.close() } -> std::same_as<std::expected<void, rei::error>>;
+        };
+
+    template <typename MuxerType>
+    concept file_muxer = media::track_writer<MuxerType> &&
+                         requires(const std::filesystem::path& file, const media::video_stream& stream) {
+                             {
+                                 MuxerType::create(file, stream)
+                             } -> std::same_as<std::expected<MuxerType, rei::error>>;
+                         };
+
+    template <typename ContainerType>
+    concept writable_container =
+        std::default_initializable<ContainerType> && media::track_writer<typename ContainerType::writer> &&
+        requires(const ContainerType& container, media::file_sink sink, const media::video_stream& stream) {
+            {
+                container.create(std::move(sink), stream)
+            } -> std::same_as<std::expected<typename ContainerType::writer, rei::error>>;
         };
 
     struct frame_plane {
@@ -144,7 +186,11 @@ namespace rei::media {
     auto convert(const media::frame& source, media::pixels destination) -> std::expected<void, rei::error>;
 
     namespace detail {
+        enum class rounding : std::uint8_t { down, up, nearest };
+
         [[nodiscard]] auto yuv_planes(const media::frame_info& info) noexcept -> yuv::planes;
+        [[nodiscard]] auto scale(std::int64_t value, std::uint64_t multiplier, std::uint64_t divisor,
+                                 detail::rounding mode) noexcept -> std::int64_t;
     } // namespace detail
 
     template <typename CodecType>
@@ -224,5 +270,35 @@ namespace rei::media {
             return std::visit(
                 [&](auto& reader) -> std::expected<void, rei::error> { return reader.seek(time); }, m_reader);
         }
+    };
+
+    template <media::writable_container ContainerType> class basic_muxer {
+      private:
+        using writer = ContainerType::writer;
+
+        writer m_writer;
+
+        explicit basic_muxer(writer created) : m_writer(std::move(created)) {}
+
+      public:
+        static auto create(const std::filesystem::path& file, const media::video_stream& stream)
+            -> std::expected<basic_muxer, rei::error> {
+            auto sink = media::file_sink::create(file);
+            if (!sink) {
+                return std::unexpected(std::move(sink).error());
+            }
+
+            const auto container = ContainerType{};
+            return container.create(std::move(*sink), stream)
+                .transform([](writer created) -> basic_muxer { return basic_muxer{std::move(created)}; })
+                .transform_error(
+                    [&](const rei::error& error) -> rei::error { return detail::in_file(error, file); });
+        }
+
+        auto write(const media::packet& packet) -> std::expected<void, rei::error> {
+            return m_writer.write(packet);
+        }
+
+        auto close() -> std::expected<void, rei::error> { return m_writer.close(); }
     };
 } // namespace rei::media
