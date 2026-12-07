@@ -239,6 +239,26 @@ cc_library(
 )
 
 cc_library(
+    name = "h264",
+    include_prefix = "media",
+
+    srcs = ["video/h264.cpp"],
+
+    hdrs = ["video/h264.hpp"],
+
+    deps = [
+        ":error",
+        ":video_core",
+        ":video_detail",
+        "//rei/core:error",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "vk_core",
     include_prefix = "media",
 
