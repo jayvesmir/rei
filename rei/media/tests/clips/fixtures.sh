@@ -62,6 +62,20 @@ make_clip() {
         $encode -display_rotation:v:0 90 -i "$scratch/h264.mp4" -map 0:a -map 0:v -c copy -movflags +write_colr \
             h264_bframes.mp4
         ;;
+    h264_tools.mp4)
+        $encode -f lavfi -i "testsrc2=size=176x112:rate=25:duration=0.4" \
+            -vf "format=yuv420p" \
+            -c:v libx264 -preset fast -crf 38 -g 4 -keyint_min 4 -sc_threshold 0 -bf 0 \
+            -x264-params "slices=3:cabac=0:ref=3:weightp=2:cqm4iy=$(seq -s, 8 2 38):cqm8p=$(awk 'BEGIN { for (i = 0; i < 64; i++) printf "%s%d", i ? "," : "", 10 + (i % 13) * 3 }')" \
+            h264_tools.mp4
+        ;;
+    h264_open.mp4)
+        $encode -f lavfi -i "testsrc2=size=176x112:rate=25:duration=1" \
+            -vf "format=yuv420p" \
+            -c:v libx264 -preset medium -crf 38 \
+            -x264-params "open-gop=1:keyint=10:min-keyint=10:scenecut=0:bframes=3" \
+            h264_open.mp4
+        ;;
     h265_10bit.mp4)
         $encode -f lavfi -i "testsrc2=size=192x128:rate=25:duration=0.96" \
             -vf "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le" \
@@ -69,6 +83,13 @@ make_clip() {
             -x265-params "log-level=error:keyint=8:min-keyint=8:scenecut=0:bframes=3:open-gop=0" \
             -tag:v hvc1 -movflags +negative_cts_offsets+write_colr \
             h265_10bit.mp4
+        ;;
+    h265_tools.mp4)
+        $encode -f lavfi -i "testsrc2=size=176x112:rate=25:duration=1" \
+            -vf "format=yuv420p" \
+            -c:v libx265 -preset fast -crf 34 \
+            -x265-params "log-level=error:keyint=10:min-keyint=10:scenecut=0:open-gop=1:bframes=3:b-pyramid=1:ref=4:slices=2:scaling-list=default:weightp=1" \
+            -tag:v hvc1 h265_tools.mp4
         ;;
     av1_cues_last.mkv)
         $encode -i av1_8bit.mp4 -c copy av1_cues_last.mkv
@@ -140,9 +161,34 @@ trace() {
         ' > "${1%.*}.headers"
 }
 
+trace_nal() {
+    ffmpeg -hide_banner -loglevel trace -i "$1" -map 0:v:0 -c copy -bsf:v trace_headers -f null - 2>&1 |
+        sed -n 's/^\[trace_headers @ 0x[0-9a-f]*\] //p' |
+        awk '
+            BEGIN {
+                units["Video Parameter Set"] = "vps"
+                units["Sequence Parameter Set"] = "sps"
+                units["Picture Parameter Set"] = "pps"
+                units["Slice Header"] = "slice"
+                units["Slice Segment Header"] = "slice"
+                split("forbidden_zero_bit rbsp_stop_one_bit rbsp_alignment_zero_bit cabac_alignment_one_bit " \
+                    "alignment_bit_equal_to_one alignment_bit_equal_to_zero", names, " ")
+                for (i in names) skipped[names[i]] = 1
+            }
+            /^Extradata$/ { print "extradata"; next }
+            /^Packet: / { print "packet", $2; next }
+            $1 !~ /^[0-9]+$/ && !/^nal_unit_type: / && !/ left at end of / {
+                unit = ($0 in units) ? units[$0] : "other"
+                print "unit", unit
+                next
+            }
+            $1 ~ /^[0-9]+$/ && $(NF - 1) == "=" && unit != "other" && !($2 in skipped) { print $2, $NF }
+        ' > "${1%.*}.headers"
+}
+
 if [ $# -eq 0 ]; then
     set -- av1_8bit.mp4 av1_10bit.mp4 av1_odd.mp4 av1_tools.mp4 av1_hidden_key.mp4 av1_lost_key.mp4 \
-        h264_bframes.mp4 h265_10bit.mp4 av1_cues_last.mkv av1_cues_first.webm av1_live.webm av1_groups.mkv \
+        h264_bframes.mp4 h264_tools.mp4 h264_open.mp4 h265_10bit.mp4 h265_tools.mp4 av1_cues_last.mkv av1_cues_first.webm av1_live.webm av1_groups.mkv \
         h264_interleaved.mkv h265_pq.mkv
 fi
 
@@ -158,6 +204,10 @@ for name in "$@"; do
     av1_*.mp4)
         describe "$name"
         trace "$name"
+        ;;
+    h264_*.mp4 | h265_*.mp4)
+        describe "$name"
+        trace_nal "$name"
         ;;
     *)
         describe "$name"
