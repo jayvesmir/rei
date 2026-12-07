@@ -8,6 +8,7 @@
 #include <expected>
 #include <filesystem>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -215,10 +216,29 @@ namespace rei::media::vk {
         DecoderType m_decoder;
         std::deque<vk::frame> m_ready;
         std::optional<media::ticks> m_target;
+        std::optional<media::ticks> m_start;
+        std::optional<media::ticks> m_backed_from;
         std::optional<vk::frame> m_held;
 
         basic_video(DemuxerType demuxer, DecoderType decoder) noexcept
             : m_demuxer(std::move(demuxer)), m_decoder(std::move(decoder)) {}
+
+        auto _back_up() -> std::expected<bool, rei::error> {
+            if (!m_start || *m_start > *m_target || *m_start == std::numeric_limits<media::ticks>::min() ||
+                (m_backed_from && *m_start >= *m_backed_from)) {
+                return false;
+            }
+
+            m_backed_from = std::exchange(m_start, std::nullopt);
+            if (auto sought = m_demuxer.seek(*m_backed_from - 1); !sought) {
+                return std::unexpected(std::move(sought).error());
+            }
+
+            m_decoder.reset();
+            m_ready.clear();
+            m_held.reset();
+            return true;
+        }
 
       public:
         static auto open(const gpu::vk::device& device, const std::filesystem::path& file,
@@ -251,6 +271,15 @@ namespace rei::media::vk {
                         m_held = std::move(frame);
                         continue;
                     }
+                    if (!m_held) {
+                        const auto backed = _back_up();
+                        if (!backed) {
+                            return std::unexpected(backed.error());
+                        }
+                        if (*backed) {
+                            continue;
+                        }
+                    }
 
                     m_target.reset();
                     if (!m_held) {
@@ -265,12 +294,34 @@ namespace rei::media::vk {
                 if (!packet) {
                     return std::unexpected(std::move(packet).error());
                 }
+                if (*packet && m_target && !m_start) {
+                    m_start = (*packet)->time;
+                }
+                if (*packet && m_target && !m_held && (*packet)->key && (*packet)->time > *m_target) {
+                    const auto backed = _back_up();
+                    if (!backed) {
+                        return std::unexpected(backed.error());
+                    }
+                    if (*backed) {
+                        continue;
+                    }
+                }
 
                 auto frames = *packet ? m_decoder.decode(**packet) : m_decoder.flush();
                 if (!frames) {
                     return std::unexpected(std::move(frames).error());
                 }
                 if (!*packet && frames->empty()) {
+                    if (m_target && !m_held) {
+                        const auto backed = _back_up();
+                        if (!backed) {
+                            return std::unexpected(backed.error());
+                        }
+                        if (*backed) {
+                            continue;
+                        }
+                    }
+
                     const auto target = std::exchange(m_target, std::nullopt);
                     auto last = std::exchange(m_held, std::nullopt);
                     if (last && last->duration() && target && last->time() + *last->duration() <= *target) {
@@ -294,6 +345,8 @@ namespace rei::media::vk {
             m_ready.clear();
             m_held.reset();
             m_target = target;
+            m_start.reset();
+            m_backed_from.reset();
             return {};
         }
     };
