@@ -22,6 +22,7 @@
 #include "rei/media/image/core.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/detail.hpp"
 
 namespace rei::media {
     namespace {
@@ -56,91 +57,6 @@ namespace rei::media {
             STD_VIDEO_AV1_FRAME_RESTORATION_TYPE_WIENER,
             STD_VIDEO_AV1_FRAME_RESTORATION_TYPE_SGRPROJ,
         });
-
-        class bit_reader {
-          private:
-            std::span<const std::byte> m_bytes;
-            std::size_t m_position{};
-
-          public:
-            explicit bit_reader(std::span<const std::byte> bytes) noexcept : m_bytes(bytes) {}
-
-            [[nodiscard]] auto position() const noexcept -> std::size_t { return m_position; }
-            [[nodiscard]] auto overran() const noexcept -> bool { return m_position > m_bytes.size() * 8; }
-
-            auto bits(std::uint32_t count) noexcept -> std::uint32_t {
-                auto value = std::uint32_t{};
-                for (auto i = std::uint32_t{}; i < count; i++) {
-                    const auto byte = m_position / 8;
-                    const auto bit =
-                        byte < m_bytes.size()
-                            ? (std::to_integer<std::uint32_t>(m_bytes[byte]) >> (7 - (m_position % 8))) & 1
-                            : 0;
-                    value = (value << 1) | bit;
-                    m_position++;
-                }
-
-                return value;
-            }
-
-            auto flag() noexcept -> bool { return bits(1) != 0; }
-
-            auto signed_bits(std::uint32_t count) noexcept -> std::int32_t {
-                const auto value = static_cast<std::int32_t>(bits(count));
-                const auto sign = std::int32_t{1} << (count - 1);
-                return (value & sign) != 0 ? value - (2 * sign) : value;
-            }
-
-            auto uvlc() noexcept -> std::uint32_t {
-                auto zeros = 0uz;
-                while (!flag() && !overran()) {
-                    zeros++;
-                }
-                if (zeros >= 32) {
-                    return std::numeric_limits<std::uint32_t>::max();
-                }
-
-                const auto width = static_cast<std::uint32_t>(zeros);
-                return bits(width) + ((std::uint32_t{1} << width) - 1);
-            }
-
-            auto non_symmetric(std::uint32_t count) noexcept -> std::uint32_t {
-                if (count == 0) {
-                    return 0;
-                }
-
-                const auto width = static_cast<std::uint32_t>(std::bit_width(count));
-                const auto threshold = (std::uint32_t{1} << width) - count;
-                const auto value = bits(width - 1);
-                if (value < threshold) {
-                    return value;
-                }
-
-                return (value << 1) - threshold + bits(1);
-            }
-
-            auto zero_padding() noexcept -> bool {
-                auto clear = true;
-                while (m_position % 8 != 0) {
-                    clear = !flag() && clear;
-                }
-
-                return clear;
-            }
-
-            auto trailing(std::size_t end) noexcept -> bool {
-                if (m_position >= end || !flag()) {
-                    return false;
-                }
-
-                auto clear = true;
-                while (m_position < end) {
-                    clear = !flag() && clear;
-                }
-
-                return clear;
-            }
-        };
 
         struct obu {
             std::uint32_t type;
@@ -339,7 +255,8 @@ namespace rei::media {
             return unit;
         }
 
-        auto read_sequence_header(bit_reader& reader, const obu& unit, const media::frame_info& container)
+        auto read_sequence_header(detail::bit_reader& reader, const obu& unit,
+                                  const media::frame_info& container)
             -> std::expected<parsed_sequence, rei::error> {
             const auto where = std::format("the sequence header at offset {}", unit.offset);
             auto parsed = parsed_sequence{};
@@ -393,7 +310,7 @@ namespace rei::media {
                     timing.time_scale = reader.bits(32);
                     timing.flags.equal_picture_interval = reader.bits(1);
                     if (timing.flags.equal_picture_interval != 0) {
-                        timing.num_ticks_per_picture_minus_1 = reader.uvlc();
+                        timing.num_ticks_per_picture_minus_1 = reader.golomb();
                     }
                     if (timing.num_units_in_display_tick == 0 || timing.time_scale == 0 ||
                         timing.num_ticks_per_picture_minus_1 == std::numeric_limits<std::uint32_t>::max()) {
@@ -594,37 +511,25 @@ namespace rei::media {
             }
             parsed.described.tier = static_cast<std::uint8_t>(tier);
 
-            const auto unspecified_primaries = container.color.primaries == media::primaries::unspecified;
-            const auto unspecified_transfer = container.color.transfer == media::transfer::unspecified;
-            const auto unspecified_matrix = container.matrix == media::matrix::unspecified;
-            const auto coded_range =
-                color.flags.color_range != 0 ? media::range::full : media::range::limited;
-            parsed.described.frames = media::frame_info{
-                .width = header.max_frame_width_minus_1 + 1U,
-                .height = header.max_frame_height_minus_1 + 1U,
-                .format = color.BitDepth == 10 ? media::frame_format::p010 : media::frame_format::nv12,
-                .color =
-                    {
-                        .primaries = unspecified_primaries
-                                         ? static_cast<media::primaries>(color.color_primaries)
-                                         : container.color.primaries,
-                        .transfer = unspecified_transfer
-                                        ? static_cast<media::transfer>(color.transfer_characteristics)
-                                        : container.color.transfer,
-                    },
-                .matrix = unspecified_matrix ? static_cast<media::matrix>(color.matrix_coefficients)
-                                             : container.matrix,
-                .range = unspecified_primaries && unspecified_transfer && unspecified_matrix
-                             ? coded_range
-                             : container.range,
-            };
+            parsed.described.frames =
+                detail::coded_colour(container,
+                                     {
+                                         static_cast<std::uint32_t>(color.color_primaries),
+                                         static_cast<std::uint32_t>(color.transfer_characteristics),
+                                         static_cast<std::uint32_t>(color.matrix_coefficients),
+                                     },
+                                     color.flags.color_range != 0);
+            parsed.described.frames.width = header.max_frame_width_minus_1 + 1U;
+            parsed.described.frames.height = header.max_frame_height_minus_1 + 1U;
+            parsed.described.frames.format =
+                color.BitDepth == 10 ? media::frame_format::p010 : media::frame_format::nv12;
 
             return parsed;
         }
 
         auto sequence_from(const obu& unit, const media::frame_info& container)
             -> std::expected<parsed_sequence, rei::error> {
-            auto reader = bit_reader{unit.payload};
+            auto reader = detail::bit_reader{unit.payload};
             auto parsed = read_sequence_header(reader, unit, container);
             if (reader.overran()) {
                 return std::unexpected(rei::error{
@@ -638,8 +543,8 @@ namespace rei::media {
             return parsed;
         }
 
-        auto read_superres(bit_reader& reader, frame_header& frame, const StdVideoAV1SequenceHeader& header)
-            -> void {
+        auto read_superres(detail::bit_reader& reader, frame_header& frame,
+                           const StdVideoAV1SequenceHeader& header) -> void {
             auto& info = frame.decode.info;
             info.flags.use_superres = header.flags.enable_superres != 0 ? reader.bits(1) : 0;
 
@@ -654,8 +559,9 @@ namespace rei::media {
             frame.mi_rows = 2 * ((frame.frame_height + 7) >> 3);
         }
 
-        auto read_frame_size(bit_reader& reader, frame_header& frame, const StdVideoAV1SequenceHeader& header,
-                             std::string_view where) -> std::expected<void, rei::error> {
+        auto read_frame_size(detail::bit_reader& reader, frame_header& frame,
+                             const StdVideoAV1SequenceHeader& header, std::string_view where)
+            -> std::expected<void, rei::error> {
             frame.upscaled_width = header.max_frame_width_minus_1 + 1U;
             frame.frame_height = header.max_frame_height_minus_1 + 1U;
             if (frame.decode.info.flags.frame_size_override_flag != 0) {
@@ -677,7 +583,7 @@ namespace rei::media {
             return {};
         }
 
-        auto read_render_size(bit_reader& reader, frame_header& frame) -> void {
+        auto read_render_size(detail::bit_reader& reader, frame_header& frame) -> void {
             frame.decode.info.flags.render_and_frame_size_different = reader.bits(1);
             frame.render_width = frame.upscaled_width;
             frame.render_height = frame.frame_height;
@@ -768,8 +674,9 @@ namespace rei::media {
             return {};
         }
 
-        auto read_tile_info(bit_reader& reader, frame_header& frame, const StdVideoAV1SequenceHeader& header,
-                            std::string_view where) -> std::expected<void, rei::error> {
+        auto read_tile_info(detail::bit_reader& reader, frame_header& frame,
+                            const StdVideoAV1SequenceHeader& header, std::string_view where)
+            -> std::expected<void, rei::error> {
             auto& decode = frame.decode;
             auto& info = decode.tile_info;
             const auto large = header.flags.use_128x128_superblock != 0;
@@ -883,8 +790,8 @@ namespace rei::media {
             return {};
         }
 
-        auto read_quantization(bit_reader& reader, frame_header& frame, const StdVideoAV1ColorConfig& color)
-            -> void {
+        auto read_quantization(detail::bit_reader& reader, frame_header& frame,
+                               const StdVideoAV1ColorConfig& color) -> void {
             auto& quantization = frame.decode.quantization;
             const auto delta = [&] -> std::int8_t {
                 return reader.flag() ? static_cast<std::int8_t>(reader.signed_bits(7)) : std::int8_t{};
@@ -910,7 +817,7 @@ namespace rei::media {
             }
         }
 
-        auto read_segmentation(bit_reader& reader, frame_header& frame) -> void {
+        auto read_segmentation(detail::bit_reader& reader, frame_header& frame) -> void {
             auto& info = frame.decode.info;
             auto& segmentation = frame.decode.segmentation;
             info.flags.segmentation_enabled = reader.bits(1);
@@ -951,7 +858,7 @@ namespace rei::media {
             }
         }
 
-        auto read_loop_filter(bit_reader& reader, frame_header& frame, history& past) -> void {
+        auto read_loop_filter(detail::bit_reader& reader, frame_header& frame, history& past) -> void {
             auto& filter = frame.decode.loop_filter;
             if (frame.coded_lossless || frame.decode.info.flags.allow_intrabc != 0) {
                 std::ranges::copy(default_ref_deltas, std::begin(filter.loop_filter_ref_deltas));
@@ -993,8 +900,8 @@ namespace rei::media {
             }
         }
 
-        auto read_cdef(bit_reader& reader, frame_header& frame, const StdVideoAV1SequenceHeader& header)
-            -> void {
+        auto read_cdef(detail::bit_reader& reader, frame_header& frame,
+                       const StdVideoAV1SequenceHeader& header) -> void {
             auto& cdef = frame.decode.cdef;
             if (frame.coded_lossless || frame.decode.info.flags.allow_intrabc != 0 ||
                 header.flags.enable_cdef == 0) {
@@ -1011,7 +918,7 @@ namespace rei::media {
             }
         }
 
-        auto read_restoration(bit_reader& reader, frame_header& frame,
+        auto read_restoration(detail::bit_reader& reader, frame_header& frame,
                               const StdVideoAV1SequenceHeader& header) -> void {
             auto& info = frame.decode.info;
             auto& restoration = frame.decode.loop_restoration;
@@ -1044,8 +951,8 @@ namespace rei::media {
             restoration.LoopRestorationSize[2] = restoration.LoopRestorationSize[1];
         }
 
-        auto read_skip_mode(bit_reader& reader, frame_header& frame, const StdVideoAV1SequenceHeader& header,
-                            const history& past) -> void {
+        auto read_skip_mode(detail::bit_reader& reader, frame_header& frame,
+                            const StdVideoAV1SequenceHeader& header, const history& past) -> void {
             auto& info = frame.decode.info;
             if (frame.intra || info.flags.reference_select == 0 || header.flags.enable_order_hint == 0) {
                 return;
@@ -1091,7 +998,7 @@ namespace rei::media {
             info.flags.skip_mode_present = reader.bits(1);
         }
 
-        auto read_global_motion(bit_reader& reader, frame_header& frame,
+        auto read_global_motion(detail::bit_reader& reader, frame_header& frame,
                                 const StdVideoAV1GlobalMotion& previous) -> void {
             auto& motion = frame.decode.global_motion;
             for (auto name = std::uint32_t{1}; name < STD_VIDEO_AV1_NUM_REF_FRAMES; name++) {
@@ -1188,8 +1095,9 @@ namespace rei::media {
             }
         }
 
-        auto read_film_grain(bit_reader& reader, frame_header& frame, const StdVideoAV1SequenceHeader& header,
-                             const history& past, std::string_view where) -> std::expected<void, rei::error> {
+        auto read_film_grain(detail::bit_reader& reader, frame_header& frame,
+                             const StdVideoAV1SequenceHeader& header, const history& past,
+                             std::string_view where) -> std::expected<void, rei::error> {
             auto& info = frame.decode.info;
             auto& grain = frame.decode.film_grain;
             if (header.flags.film_grain_params_present == 0 || (!frame.show_frame && !frame.showable_frame)) {
@@ -1320,7 +1228,7 @@ namespace rei::media {
             return {};
         }
 
-        auto read_frame_header(bit_reader& reader, const obu& unit, const av1::sequence& sequence,
+        auto read_frame_header(detail::bit_reader& reader, const obu& unit, const av1::sequence& sequence,
                                const sequence_syntax& syntax, history& past)
             -> std::expected<frame_header, rei::error> {
             const auto& header = sequence.header;
@@ -1713,7 +1621,7 @@ namespace rei::media {
             return frame;
         }
 
-        auto read_tile_group(bit_reader& reader, const obu& unit, frame_header& frame,
+        auto read_tile_group(detail::bit_reader& reader, const obu& unit, frame_header& frame,
                              std::uint32_t& next_tile) -> std::expected<bool, rei::error> {
             const auto where = std::format("the tile group in the OBU at offset {}", unit.offset);
             const auto tiles =
@@ -1995,7 +1903,7 @@ namespace rei::media {
                     skipping = false;
                     seen_frame_header = true;
                     const auto& sequence = pending ? pending->described : *current.sequence;
-                    auto reader = bit_reader{unit->payload};
+                    auto reader = detail::bit_reader{unit->payload};
                     auto parsed = read_frame_header(reader, *unit, sequence, syntax, current.past);
                     if (reader.overran()) {
                         return std::unexpected(rei::error{
@@ -2117,7 +2025,7 @@ namespace rei::media {
                         });
                     }
 
-                    auto reader = bit_reader{unit->payload};
+                    auto reader = detail::bit_reader{unit->payload};
                     const auto complete = read_tile_group(reader, *unit, *frame, next_tile);
                     if (!complete) {
                         return std::unexpected(complete.error());

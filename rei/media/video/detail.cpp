@@ -10,6 +10,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/media/error_code.hpp"
@@ -41,6 +43,77 @@ namespace rei::media::detail {
         coloured.matrix = static_cast<media::matrix>(points[2]);
         coloured.range = full ? media::range::full : media::range::limited;
         return coloured;
+    }
+
+    auto coded_colour(const media::frame_info& container, std::array<std::uint32_t, 3> points,
+                      bool full) noexcept -> media::frame_info {
+        const auto unspecified_primaries = container.color.primaries == media::primaries::unspecified;
+        const auto unspecified_transfer = container.color.transfer == media::transfer::unspecified;
+        const auto unspecified_matrix = container.matrix == media::matrix::unspecified;
+
+        auto coloured = container;
+        coloured.color = {
+            .primaries =
+                unspecified_primaries ? static_cast<media::primaries>(points[0]) : container.color.primaries,
+            .transfer =
+                unspecified_transfer ? static_cast<media::transfer>(points[1]) : container.color.transfer,
+        };
+        coloured.matrix = unspecified_matrix ? static_cast<media::matrix>(points[2]) : container.matrix;
+        if (unspecified_primaries && unspecified_transfer && unspecified_matrix) {
+            coloured.range = full ? media::range::full : media::range::limited;
+        }
+
+        return coloured;
+    }
+
+    auto read_avc_record(std::span<const std::byte> record) -> std::expected<avc_record, rei::error> {
+        if (record.size() < 6) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the avcC record has {} bytes, too few for its fields", record.size()),
+            });
+        }
+
+        auto read = avc_record{
+            .profile = std::to_integer<std::uint32_t>(record[1]),
+            .length_size = (std::to_integer<std::uint32_t>(record[4]) & 0x03) + 1,
+            .sequences = {},
+            .pictures = {},
+            .rest = record.subspan(5),
+        };
+        const auto take = [&](std::vector<std::span<const std::byte>>& sets,
+                              std::size_t mask) -> std::expected<void, rei::error> {
+            const auto overrun = rei::error{
+                media::error_code::invalid_data,
+                std::format("the avcC record's parameter sets run past its {} bytes", record.size()),
+            };
+            if (read.rest.empty()) {
+                return std::unexpected(overrun);
+            }
+
+            const auto count = std::to_integer<std::size_t>(read.rest[0]) & mask;
+            read.rest = read.rest.subspan(1);
+            for (auto i = 0uz; i < count; i++) {
+                const auto size =
+                    read.rest.size() < 2 ? 0uz : detail::big_endian<std::uint16_t>(read.rest, 0);
+                if (read.rest.size() < 2 || read.rest.size() - 2 < size) {
+                    return std::unexpected(overrun);
+                }
+
+                sets.push_back(read.rest.subspan(2, size));
+                read.rest = read.rest.subspan(2 + size);
+            }
+
+            return {};
+        };
+        if (auto taken = take(read.sequences, 0x1f).and_then([&] -> std::expected<void, rei::error> {
+                return take(read.pictures, 0xff);
+            });
+            !taken) {
+            return std::unexpected(taken.error());
+        }
+
+        return read;
     }
 
     auto frame_format_of(std::string_view codec, std::span<const std::byte> record)
@@ -81,47 +154,24 @@ namespace rei::media::detail {
             luma_depth = (std::to_integer<std::uint32_t>(record[17]) & 0x07) + 8;
             chroma_depth = (std::to_integer<std::uint32_t>(record[18]) & 0x07) + 8;
         } else {
-            if (auto checked = fields("avcC", 6); !checked) {
-                return std::unexpected(checked.error());
+            const auto read = detail::read_avc_record(record);
+            if (!read) {
+                return std::unexpected(read.error());
             }
 
-            auto rest = record.subspan(5);
-            for (const auto mask : {std::size_t{0x1f}, std::size_t{0xff}}) {
-                if (rest.empty()) {
-                    return std::unexpected(rei::error{
-                        media::error_code::invalid_data,
-                        std::format("the avcC record's parameter sets run past its {} bytes", record.size()),
-                    });
-                }
-
-                const auto count = std::to_integer<std::size_t>(rest[0]) & mask;
-                rest = rest.subspan(1);
-                for (auto i = 0uz; i < count; i++) {
-                    if (rest.size() < 2 || rest.size() - 2 < detail::big_endian<std::uint16_t>(rest, 0)) {
-                        return std::unexpected(rei::error{
-                            media::error_code::invalid_data,
-                            std::format("the avcC record's parameter sets run past its {} bytes",
-                                        record.size()),
-                        });
-                    }
-
-                    rest = rest.subspan(2uz + detail::big_endian<std::uint16_t>(rest, 0));
-                }
-            }
-
-            const auto profile = std::to_integer<std::uint32_t>(record[1]);
-            const auto extended = !std::ranges::contains(std::array<std::uint32_t, 3>{66, 77, 88}, profile);
-            if (extended && rest.size() >= 4) {
-                chroma_format = std::to_integer<std::uint32_t>(rest[0]) & 0x03;
-                luma_depth = (std::to_integer<std::uint32_t>(rest[1]) & 0x07) + 8;
-                chroma_depth = (std::to_integer<std::uint32_t>(rest[2]) & 0x07) + 8;
-            } else if (extended && profile != 100) {
+            const auto extended =
+                !std::ranges::contains(std::array<std::uint32_t, 3>{66, 77, 88}, read->profile);
+            if (extended && read->rest.size() >= 4) {
+                chroma_format = std::to_integer<std::uint32_t>(read->rest[0]) & 0x03;
+                luma_depth = (std::to_integer<std::uint32_t>(read->rest[1]) & 0x07) + 8;
+                chroma_depth = (std::to_integer<std::uint32_t>(read->rest[2]) & 0x07) + 8;
+            } else if (extended && read->profile != 100) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format(
                         "the avcC record of this h264 stream (profile {}) doesn't give its chroma format "
                         "and bit depth",
-                        profile),
+                        read->profile),
                 });
             }
         }
@@ -149,5 +199,146 @@ namespace rei::media::detail {
             media::frame_format::p012,
         });
         return formats[(luma_depth - 8) / 2];
+    }
+
+    syntax_reader::syntax_reader(std::span<const std::byte> bytes, std::string where) noexcept
+        : m_bits(bytes), m_where(std::move(where)) {}
+
+    auto syntax_reader::bits(std::string_view name, std::uint32_t count, std::uint32_t low,
+                             std::uint32_t high) -> std::uint32_t {
+        const auto value = m_bits.bits(count);
+        if (value >= low && value <= high) {
+            return value;
+        }
+
+        fail(rei::error{
+            media::error_code::invalid_data,
+            std::format("{} has {} {}, outside {} to {}", m_where, name, value, low, high),
+        });
+        return std::clamp(value, low, high);
+    }
+
+    auto syntax_reader::golomb(std::string_view name, std::uint32_t high) -> std::uint32_t {
+        const auto value = m_bits.golomb();
+        if (value <= high) {
+            return value;
+        }
+
+        fail(rei::error{
+            media::error_code::invalid_data,
+            std::format("{} has {} {}, more than {}", m_where, name, value, high),
+        });
+        return high;
+    }
+
+    auto syntax_reader::signed_golomb(std::string_view name, std::int32_t low, std::int32_t high)
+        -> std::int32_t {
+        const auto value = m_bits.signed_golomb();
+        if (value >= low && value <= high) {
+            return static_cast<std::int32_t>(value);
+        }
+
+        fail(rei::error{
+            media::error_code::invalid_data,
+            std::format("{} has {} {}, outside {} to {}", m_where, name, value, low, high),
+        });
+        return static_cast<std::int32_t>(std::clamp<std::int64_t>(value, low, high));
+    }
+
+    auto syntax_reader::fail(rei::error error) -> void {
+        if (!m_error) {
+            m_error = std::move(error);
+        }
+    }
+
+    auto syntax_reader::finish() -> std::expected<void, rei::error> {
+        if (m_bits.overran()) {
+            return std::unexpected(rei::error{
+                media::error_code::truncated,
+                std::format("{} ends before its last field", m_where),
+            });
+        }
+        if (m_error) {
+            return std::unexpected(*m_error);
+        }
+
+        return {};
+    }
+
+    auto syntax_reader::finish_trailing() -> std::expected<void, rei::error> {
+        return finish().and_then([&] -> std::expected<void, rei::error> {
+            if (m_bits.more_data() || !m_bits.flag()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("{} doesn't end in its trailing bits after {} bits", m_where,
+                                m_bits.position()),
+                });
+            }
+
+            return {};
+        });
+    }
+
+    auto nal_units(std::span<const std::byte> data, std::uint32_t length_size)
+        -> std::expected<std::vector<detail::nal_unit>, rei::error> {
+        constexpr auto most_units = 8192uz;
+
+        auto units = std::vector<detail::nal_unit>{};
+        for (auto offset = 0uz; offset < data.size();) {
+            if (units.size() == most_units) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the packet holds more than {} NAL units", most_units),
+                });
+            }
+            if (data.size() - offset < length_size) {
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the packet ends inside the length of the NAL unit at offset {}", offset),
+                });
+            }
+
+            auto size = 0uz;
+            for (const auto byte : data.subspan(offset, length_size)) {
+                size = (size << 8) | std::to_integer<std::size_t>(byte);
+            }
+            offset += length_size;
+            if (size == 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the NAL unit at offset {} is empty", offset - length_size),
+                });
+            }
+            if (size > data.size() - offset) {
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the NAL unit at offset {} is {} bytes, more than the {} left in the packet",
+                                offset - length_size, size, data.size() - offset),
+                });
+            }
+
+            units.push_back({.offset = offset, .bytes = data.subspan(offset, size)});
+            offset += size;
+        }
+
+        return units;
+    }
+
+    auto unescaped(std::span<const std::byte> bytes, std::size_t limit) -> std::vector<std::byte> {
+        auto plain = std::vector<std::byte>{};
+        plain.reserve(std::min(bytes.size(), limit));
+
+        auto zeros = 0uz;
+        for (auto i = 0uz; i < bytes.size() && plain.size() < limit; i++) {
+            if (zeros >= 2 && bytes[i] == std::byte{0x03}) {
+                zeros = 0;
+                continue;
+            }
+
+            zeros = bytes[i] == std::byte{} ? zeros + 1 : 0;
+            plain.push_back(bytes[i]);
+        }
+
+        return plain;
     }
 } // namespace rei::media::detail
