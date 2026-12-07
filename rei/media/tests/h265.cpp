@@ -1,0 +1,1479 @@
+#include <algorithm>
+#include <array>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <functional>
+#include <map>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <vk_video/vulkan_video_codec_h265std_decode.h>
+
+#include "gtest/gtest.h"
+
+#include "rei/core/error.hpp"
+#include "rei/media/error_code.hpp"
+#include "rei/media/tests/clips.hpp"
+#include "rei/media/tests/support.hpp"
+#include "rei/media/video/core.hpp"
+#include "rei/media/video/h265.hpp"
+
+namespace rei::media::tests {
+    namespace {
+        static_assert(media::video_codec<media::h265>);
+        static_assert(std::movable<media::h265::decoder> && !std::copyable<media::h265::decoder>);
+
+        constexpr auto h265_clips = std::to_array<std::string_view>({"h265_10bit", "h265_tools"});
+
+        using sequence_field = std::function<std::int64_t(const media::h265::sequence&, const element&)>;
+        using set_field = std::function<std::int64_t(const media::h265::picture_set&, const element&)>;
+
+        constexpr auto levels =
+            std::to_array<std::int64_t>({30, 60, 63, 90, 93, 120, 123, 150, 153, 156, 180, 183, 186});
+
+        const auto video_fields = std::map<std::string_view, sequence_field>{
+            {
+                "general_tier_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.profile.flags.general_tier_flag;
+                },
+            },
+            {
+                "general_profile_idc",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.profile.general_profile_idc;
+                },
+            },
+            {
+                "general_progressive_source_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.profile.flags.general_progressive_source_flag;
+                },
+            },
+            {
+                "general_interlaced_source_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.profile.flags.general_interlaced_source_flag;
+                },
+            },
+            {
+                "general_non_packed_constraint_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.profile.flags.general_non_packed_constraint_flag;
+                },
+            },
+            {
+                "general_frame_only_constraint_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.profile.flags.general_frame_only_constraint_flag;
+                },
+            },
+            {
+                "general_level_idc",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return levels.at(seq.video.profile.general_level_idc);
+                },
+            },
+            {
+                "vps_video_parameter_set_id",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.vps_video_parameter_set_id;
+                },
+            },
+            {
+                "vps_max_sub_layers_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.vps_max_sub_layers_minus1;
+                },
+            },
+            {
+                "vps_temporal_id_nesting_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.flags.vps_temporal_id_nesting_flag;
+                },
+            },
+            {
+                "vps_sub_layer_ordering_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.flags.vps_sub_layer_ordering_info_present_flag;
+                },
+            },
+            {
+                "vps_max_dec_pic_buffering_minus1",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.video.buffering.max_dec_pic_buffering_minus1[coded.indices.at(0)];
+                },
+            },
+            {
+                "vps_max_num_reorder_pics",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.video.buffering.max_num_reorder_pics[coded.indices.at(0)];
+                },
+            },
+            {
+                "vps_max_latency_increase_plus1",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.video.buffering.max_latency_increase_plus1[coded.indices.at(0)];
+                },
+            },
+            {
+                "vps_timing_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.flags.vps_timing_info_present_flag;
+                },
+            },
+            {
+                "vps_num_units_in_tick",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.vps_num_units_in_tick;
+                },
+            },
+            {
+                "vps_time_scale",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.video.header.vps_time_scale; },
+            },
+            {
+                "vps_poc_proportional_to_timing_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.flags.vps_poc_proportional_to_timing_flag;
+                },
+            },
+            {
+                "vps_num_ticks_poc_diff_one_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.video.header.vps_num_ticks_poc_diff_one_minus1;
+                },
+            },
+        };
+
+        const auto sequence_fields = std::map<std::string_view, sequence_field>{
+            {
+                "general_tier_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.profile.flags.general_tier_flag;
+                },
+            },
+            {
+                "general_profile_idc",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.profile.general_profile_idc; },
+            },
+            {
+                "general_progressive_source_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.profile.flags.general_progressive_source_flag;
+                },
+            },
+            {
+                "general_interlaced_source_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.profile.flags.general_interlaced_source_flag;
+                },
+            },
+            {
+                "general_non_packed_constraint_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.profile.flags.general_non_packed_constraint_flag;
+                },
+            },
+            {
+                "general_frame_only_constraint_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.profile.flags.general_frame_only_constraint_flag;
+                },
+            },
+            {
+                "general_level_idc",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return levels.at(seq.profile.general_level_idc);
+                },
+            },
+            {
+                "sps_video_parameter_set_id",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.sps_video_parameter_set_id;
+                },
+            },
+            {
+                "sps_max_sub_layers_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.sps_max_sub_layers_minus1;
+                },
+            },
+            {
+                "sps_temporal_id_nesting_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sps_temporal_id_nesting_flag;
+                },
+            },
+            {
+                "sps_seq_parameter_set_id",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.sps_seq_parameter_set_id;
+                },
+            },
+            {
+                "chroma_format_idc",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.chroma_format_idc; },
+            },
+            {
+                "separate_colour_plane_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.separate_colour_plane_flag;
+                },
+            },
+            {
+                "pic_width_in_luma_samples",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.pic_width_in_luma_samples;
+                },
+            },
+            {
+                "pic_height_in_luma_samples",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.pic_height_in_luma_samples;
+                },
+            },
+            {
+                "conformance_window_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.conformance_window_flag;
+                },
+            },
+            {
+                "conf_win_left_offset",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.conf_win_left_offset; },
+            },
+            {
+                "conf_win_right_offset",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.conf_win_right_offset; },
+            },
+            {
+                "conf_win_top_offset",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.conf_win_top_offset; },
+            },
+            {
+                "conf_win_bottom_offset",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.conf_win_bottom_offset;
+                },
+            },
+            {
+                "bit_depth_luma_minus8",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.bit_depth_luma_minus8; },
+            },
+            {
+                "bit_depth_chroma_minus8",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.bit_depth_chroma_minus8;
+                },
+            },
+            {
+                "log2_max_pic_order_cnt_lsb_minus4",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_max_pic_order_cnt_lsb_minus4;
+                },
+            },
+            {
+                "sps_sub_layer_ordering_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sps_sub_layer_ordering_info_present_flag;
+                },
+            },
+            {
+                "sps_max_dec_pic_buffering_minus1",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.buffering.max_dec_pic_buffering_minus1[coded.indices.at(0)];
+                },
+            },
+            {
+                "sps_max_num_reorder_pics",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.buffering.max_num_reorder_pics[coded.indices.at(0)];
+                },
+            },
+            {
+                "sps_max_latency_increase_plus1",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.buffering.max_latency_increase_plus1[coded.indices.at(0)];
+                },
+            },
+            {
+                "log2_min_luma_coding_block_size_minus3",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_min_luma_coding_block_size_minus3;
+                },
+            },
+            {
+                "log2_diff_max_min_luma_coding_block_size",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_diff_max_min_luma_coding_block_size;
+                },
+            },
+            {
+                "log2_min_luma_transform_block_size_minus2",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_min_luma_transform_block_size_minus2;
+                },
+            },
+            {
+                "log2_diff_max_min_luma_transform_block_size",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_diff_max_min_luma_transform_block_size;
+                },
+            },
+            {
+                "max_transform_hierarchy_depth_inter",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.max_transform_hierarchy_depth_inter;
+                },
+            },
+            {
+                "max_transform_hierarchy_depth_intra",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.max_transform_hierarchy_depth_intra;
+                },
+            },
+            {
+                "scaling_list_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.scaling_list_enabled_flag;
+                },
+            },
+            {
+                "sps_scaling_list_data_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sps_scaling_list_data_present_flag;
+                },
+            },
+            {
+                "amp_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.amp_enabled_flag;
+                },
+            },
+            {
+                "sample_adaptive_offset_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sample_adaptive_offset_enabled_flag;
+                },
+            },
+            {
+                "pcm_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pcm_enabled_flag;
+                },
+            },
+            {
+                "pcm_sample_bit_depth_luma_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.pcm_sample_bit_depth_luma_minus1;
+                },
+            },
+            {
+                "pcm_sample_bit_depth_chroma_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.pcm_sample_bit_depth_chroma_minus1;
+                },
+            },
+            {
+                "log2_min_pcm_luma_coding_block_size_minus3",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_min_pcm_luma_coding_block_size_minus3;
+                },
+            },
+            {
+                "log2_diff_max_min_pcm_luma_coding_block_size",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_diff_max_min_pcm_luma_coding_block_size;
+                },
+            },
+            {
+                "pcm_loop_filter_disabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pcm_loop_filter_disabled_flag;
+                },
+            },
+            {
+                "num_short_term_ref_pic_sets",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.num_short_term_ref_pic_sets;
+                },
+            },
+            {
+                "long_term_ref_pics_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.long_term_ref_pics_present_flag;
+                },
+            },
+            {
+                "num_long_term_ref_pics_sps",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.num_long_term_ref_pics_sps;
+                },
+            },
+            {
+                "lt_ref_pic_poc_lsb_sps",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.long_term.lt_ref_pic_poc_lsb_sps[coded.indices.at(0)];
+                },
+            },
+            {
+                "used_by_curr_pic_lt_sps_flag",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return (seq.long_term.used_by_curr_pic_lt_sps_flag >> coded.indices.at(0)) & 1U;
+                },
+            },
+            {
+                "sps_temporal_mvp_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sps_temporal_mvp_enabled_flag;
+                },
+            },
+            {
+                "strong_intra_smoothing_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.strong_intra_smoothing_enabled_flag;
+                },
+            },
+            {
+                "vui_parameters_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.vui_parameters_present_flag;
+                },
+            },
+            {
+                "sps_extension_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sps_extension_present_flag;
+                },
+            },
+            {
+                "sps_range_extension_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sps_range_extension_flag;
+                },
+            },
+            {
+                "sps_scc_extension_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sps_scc_extension_flag;
+                },
+            },
+            {
+                "aspect_ratio_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.aspect_ratio_info_present_flag;
+                },
+            },
+            {
+                "aspect_ratio_idc",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.aspect_ratio_idc; },
+            },
+            {
+                "sar_width",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.sar_width; },
+            },
+            {
+                "sar_height",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.sar_height; },
+            },
+            {
+                "overscan_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.overscan_info_present_flag;
+                },
+            },
+            {
+                "overscan_appropriate_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.overscan_appropriate_flag;
+                },
+            },
+            {
+                "video_signal_type_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.video_signal_type_present_flag;
+                },
+            },
+            {
+                "video_format",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.video_format; },
+            },
+            {
+                "video_full_range_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.video_full_range_flag;
+                },
+            },
+            {
+                "colour_description_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.colour_description_present_flag;
+                },
+            },
+            {
+                "colour_primaries",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.colour_primaries; },
+            },
+            {
+                "transfer_characteristics",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.transfer_characteristics; },
+            },
+            {
+                "matrix_coefficients",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.matrix_coeffs; },
+            },
+            {
+                "chroma_loc_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.chroma_loc_info_present_flag;
+                },
+            },
+            {
+                "chroma_sample_loc_type_top_field",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.chroma_sample_loc_type_top_field;
+                },
+            },
+            {
+                "chroma_sample_loc_type_bottom_field",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.chroma_sample_loc_type_bottom_field;
+                },
+            },
+            {
+                "neutral_chroma_indication_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.neutral_chroma_indication_flag;
+                },
+            },
+            {
+                "field_seq_flag",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.flags.field_seq_flag; },
+            },
+            {
+                "frame_field_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.frame_field_info_present_flag;
+                },
+            },
+            {
+                "default_display_window_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.default_display_window_flag;
+                },
+            },
+            {
+                "def_disp_win_left_offset",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.def_disp_win_left_offset; },
+            },
+            {
+                "def_disp_win_right_offset",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.def_disp_win_right_offset;
+                },
+            },
+            {
+                "def_disp_win_top_offset",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.def_disp_win_top_offset; },
+            },
+            {
+                "def_disp_win_bottom_offset",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.def_disp_win_bottom_offset;
+                },
+            },
+            {
+                "vui_timing_info_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.vui_timing_info_present_flag;
+                },
+            },
+            {
+                "vui_num_units_in_tick",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.vui_num_units_in_tick; },
+            },
+            {
+                "vui_time_scale",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.vui_time_scale; },
+            },
+            {
+                "vui_poc_proportional_to_timing_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.vui_poc_proportional_to_timing_flag;
+                },
+            },
+            {
+                "vui_num_ticks_poc_diff_one_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.vui_num_ticks_poc_diff_one_minus1;
+                },
+            },
+            {
+                "vui_hrd_parameters_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.vui_hrd_parameters_present_flag;
+                },
+            },
+            {
+                "bitstream_restriction_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.bitstream_restriction_flag;
+                },
+            },
+            {
+                "tiles_fixed_structure_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.tiles_fixed_structure_flag;
+                },
+            },
+            {
+                "motion_vectors_over_pic_boundaries_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.motion_vectors_over_pic_boundaries_flag;
+                },
+            },
+            {
+                "restricted_ref_pic_lists_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.flags.restricted_ref_pic_lists_flag;
+                },
+            },
+            {
+                "min_spatial_segmentation_idc",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.min_spatial_segmentation_idc;
+                },
+            },
+            {
+                "max_bytes_per_pic_denom",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.vui.max_bytes_per_pic_denom; },
+            },
+            {
+                "max_bits_per_min_cu_denom",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.max_bits_per_min_cu_denom;
+                },
+            },
+            {
+                "log2_max_mv_length_horizontal",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.log2_max_mv_length_horizontal;
+                },
+            },
+            {
+                "log2_max_mv_length_vertical",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.vui.log2_max_mv_length_vertical;
+                },
+            },
+        };
+
+        const auto set_fields = std::map<std::string_view, set_field>{
+            {
+                "pps_pic_parameter_set_id",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.pps_pic_parameter_set_id;
+                },
+            },
+            {
+                "pps_seq_parameter_set_id",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.pps_seq_parameter_set_id;
+                },
+            },
+            {
+                "dependent_slice_segments_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.dependent_slice_segments_enabled_flag;
+                },
+            },
+            {
+                "output_flag_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.output_flag_present_flag;
+                },
+            },
+            {
+                "num_extra_slice_header_bits",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.num_extra_slice_header_bits;
+                },
+            },
+            {
+                "sign_data_hiding_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.sign_data_hiding_enabled_flag;
+                },
+            },
+            {
+                "cabac_init_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.cabac_init_present_flag;
+                },
+            },
+            {
+                "num_ref_idx_l0_default_active_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.num_ref_idx_l0_default_active_minus1;
+                },
+            },
+            {
+                "num_ref_idx_l1_default_active_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.num_ref_idx_l1_default_active_minus1;
+                },
+            },
+            {
+                "init_qp_minus26",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.init_qp_minus26; },
+            },
+            {
+                "constrained_intra_pred_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.constrained_intra_pred_flag;
+                },
+            },
+            {
+                "transform_skip_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.transform_skip_enabled_flag;
+                },
+            },
+            {
+                "cu_qp_delta_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.cu_qp_delta_enabled_flag;
+                },
+            },
+            {
+                "diff_cu_qp_delta_depth",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.diff_cu_qp_delta_depth;
+                },
+            },
+            {
+                "pps_cb_qp_offset",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.pps_cb_qp_offset; },
+            },
+            {
+                "pps_cr_qp_offset",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.pps_cr_qp_offset; },
+            },
+            {
+                "pps_slice_chroma_qp_offsets_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pps_slice_chroma_qp_offsets_present_flag;
+                },
+            },
+            {
+                "weighted_pred_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.weighted_pred_flag;
+                },
+            },
+            {
+                "weighted_bipred_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.weighted_bipred_flag;
+                },
+            },
+            {
+                "transquant_bypass_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.transquant_bypass_enabled_flag;
+                },
+            },
+            {
+                "tiles_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.tiles_enabled_flag;
+                },
+            },
+            {
+                "entropy_coding_sync_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.entropy_coding_sync_enabled_flag;
+                },
+            },
+            {
+                "num_tile_columns_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.num_tile_columns_minus1;
+                },
+            },
+            {
+                "num_tile_rows_minus1",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.num_tile_rows_minus1; },
+            },
+            {
+                "uniform_spacing_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.uniform_spacing_flag;
+                },
+            },
+            {
+                "loop_filter_across_tiles_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.loop_filter_across_tiles_enabled_flag;
+                },
+            },
+            {
+                "pps_loop_filter_across_slices_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pps_loop_filter_across_slices_enabled_flag;
+                },
+            },
+            {
+                "deblocking_filter_control_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.deblocking_filter_control_present_flag;
+                },
+            },
+            {
+                "deblocking_filter_override_enabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.deblocking_filter_override_enabled_flag;
+                },
+            },
+            {
+                "pps_deblocking_filter_disabled_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pps_deblocking_filter_disabled_flag;
+                },
+            },
+            {
+                "pps_beta_offset_div2",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.pps_beta_offset_div2; },
+            },
+            {
+                "pps_tc_offset_div2",
+                [](const auto& seq, const auto&) -> std::int64_t { return seq.header.pps_tc_offset_div2; },
+            },
+            {
+                "pps_scaling_list_data_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pps_scaling_list_data_present_flag;
+                },
+            },
+            {
+                "lists_modification_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.lists_modification_present_flag;
+                },
+            },
+            {
+                "log2_parallel_merge_level_minus2",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.log2_parallel_merge_level_minus2;
+                },
+            },
+            {
+                "slice_segment_header_extension_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.slice_segment_header_extension_present_flag;
+                },
+            },
+            {
+                "pps_extension_present_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pps_extension_present_flag;
+                },
+            },
+            {
+                "pps_range_extension_flag",
+                [](const auto& seq, const auto&) -> std::int64_t {
+                    return seq.header.flags.pps_range_extension_flag;
+                },
+            },
+            {
+                "column_width_minus1",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.header.column_width_minus1[coded.indices.at(0)];
+                },
+            },
+            {
+                "row_height_minus1",
+                [](const auto& seq, const auto& coded) -> std::int64_t {
+                    return seq.header.row_height_minus1[coded.indices.at(0)];
+                },
+            },
+        };
+
+        constexpr auto not_held = std::to_array<std::string_view>({
+            "nal_unit_type",
+            "nuh_layer_id",
+            "nuh_temporal_id_plus1",
+            "general_profile_space",
+            "general_profile_compatibility_flag",
+            "general_reserved_zero_7bits",
+            "general_reserved_zero_35bits",
+            "general_reserved_zero_43bits",
+            "general_one_picture_only_constraint_flag",
+            "general_inbld_flag",
+            "general_reserved_zero_bit",
+            "vps_base_layer_internal_flag",
+            "vps_base_layer_available_flag",
+            "vps_max_layers_minus1",
+            "vps_reserved_0xffff_16bits",
+            "vps_max_layer_id",
+            "vps_num_layer_sets_minus1",
+            "vps_extension_flag",
+            "first_slice_segment_in_pic_flag",
+            "no_output_of_prior_pics_flag",
+            "slice_segment_address",
+            "dependent_slice_segment_flag",
+            "slice_type",
+            "num_negative_pics",
+            "num_positive_pics",
+            "delta_poc_s0_minus1",
+            "used_by_curr_pic_s0_flag",
+            "delta_poc_s1_minus1",
+            "used_by_curr_pic_s1_flag",
+            "slice_temporal_mvp_enabled_flag",
+            "slice_sao_luma_flag",
+            "slice_sao_chroma_flag",
+            "num_ref_idx_active_override_flag",
+            "num_ref_idx_l0_active_minus1",
+            "num_ref_idx_l1_active_minus1",
+            "mvd_l1_zero_flag",
+            "collocated_from_l0_flag",
+            "collocated_ref_idx",
+            "luma_log2_weight_denom",
+            "delta_chroma_log2_weight_denom",
+            "luma_weight_l0_flag",
+            "chroma_weight_l0_flag",
+            "delta_luma_weight_l0",
+            "luma_offset_l0",
+            "delta_chroma_weight_l0",
+            "delta_chroma_offset_l0",
+            "five_minus_max_num_merge_cand",
+            "slice_qp_delta",
+            "slice_loop_filter_across_slices_enabled_flag",
+            "num_entry_point_offsets",
+            "offset_len_minus1",
+            "entry_point_offset_minus1",
+        });
+
+        auto check(const unit& coded_unit, const std::map<std::string_view, sequence_field>& fields,
+                   const media::h265::sequence& sequence) -> void {
+            for (const auto& coded : coded_unit.elements) {
+                SCOPED_TRACE(coded.name);
+                const auto field = fields.find(coded.name);
+                if (field != fields.end()) {
+                    EXPECT_EQ(field->second(sequence, coded), coded.value);
+                } else {
+                    EXPECT_TRUE(std::ranges::contains(not_held, coded.name))
+                        << "no table entry for this element";
+                }
+            }
+        }
+
+        auto check_set(const unit& coded_unit, const media::h265::sequence& sequence) -> void {
+            const auto set_id = value_of(coded_unit, "pps_pic_parameter_set_id").value_or(-1);
+            const auto set = std::ranges::find_if(
+                sequence.picture_sets, [&](const media::h265::picture_set& each) -> bool {
+                    return std::cmp_equal(each.header.pps_pic_parameter_set_id, set_id);
+                });
+            ASSERT_NE(set, sequence.picture_sets.end()) << "PPS " << set_id;
+
+            for (const auto& coded : coded_unit.elements) {
+                SCOPED_TRACE(coded.name);
+                const auto field = set_fields.find(coded.name);
+                if (field != set_fields.end()) {
+                    EXPECT_EQ(field->second(*set, coded), coded.value);
+                } else {
+                    EXPECT_TRUE(std::ranges::contains(not_held, coded.name))
+                        << "no table entry for this element";
+                }
+            }
+        }
+
+        auto golomb_bits(std::int64_t value) -> std::int64_t {
+            return (2 * static_cast<std::int64_t>(std::bit_width(static_cast<std::uint64_t>(value + 1)))) - 1;
+        }
+
+        auto with_byte(media::video_stream stream, std::size_t offset, std::uint8_t value)
+            -> media::video_stream {
+            stream.config[offset] = std::byte{value};
+            return stream;
+        }
+    } // namespace
+
+    TEST(media_h265, fills_the_std_structures_with_every_element_the_trace_holds) {
+        for (const auto name : h265_clips) {
+            SCOPED_TRACE(name);
+            const auto read = read_clip(std::string{name} + ".mp4");
+            const auto headers = read_trace(name);
+            auto decoder = media::h265::decoder::make(read.video);
+            ASSERT_TRUE(decoder) << decoder.error();
+            ASSERT_TRUE(decoder->sequence());
+
+            const auto check_unit = [&](const unit& coded_unit,
+                                        const media::h265::sequence& sequence) -> void {
+                if (coded_unit.type == "vps") {
+                    check(coded_unit, video_fields, sequence);
+                } else if (coded_unit.type == "sps") {
+                    check(coded_unit, sequence_fields, sequence);
+                } else if (coded_unit.type == "pps") {
+                    check_set(coded_unit, sequence);
+                }
+            };
+            for (const auto& coded_unit : headers.extradata) {
+                check_unit(coded_unit, *decoder->sequence());
+            }
+
+            ASSERT_EQ(headers.packets.size(), read.packets.size());
+            for (auto i = 0uz; i < read.packets.size(); i++) {
+                SCOPED_TRACE(std::format("packet {}", i));
+                const auto made = decoder->decode(read.packets[i]);
+                ASSERT_TRUE(made) << made.error();
+
+                const auto decode = std::ranges::find_if(
+                    *made, &std::optional<media::h265::decode>::has_value, &media::h265::picture::decode);
+                ASSERT_NE(decode, made->end()) << "every packet holds one picture";
+                const auto& info = decode->decode->info;
+                const auto& sequence = *decoder->sequence();
+                const auto lsb_mask = (1 << (sequence.header.log2_max_pic_order_cnt_lsb_minus4 + 4)) - 1;
+                auto segments = 0uz;
+                for (const auto& coded_unit : headers.packets[i]) {
+                    check_unit(coded_unit, sequence);
+                    if (coded_unit.type != "slice") {
+                        continue;
+                    }
+
+                    segments++;
+                    EXPECT_EQ(value_of(coded_unit, "slice_pic_parameter_set_id"),
+                              info.pps_pic_parameter_set_id);
+                    EXPECT_EQ(value_of(coded_unit, "slice_pic_order_cnt_lsb").value_or(0),
+                              info.PicOrderCntVal & lsb_mask);
+                    if (const auto chosen = value_of(coded_unit, "short_term_ref_pic_set_sps_flag")) {
+                        EXPECT_EQ(*chosen, info.flags.short_term_ref_pic_set_sps_flag);
+                    }
+                    for (const auto& coded : coded_unit.elements) {
+                        const auto held = coded.name == "slice_pic_parameter_set_id" ||
+                                          coded.name == "slice_pic_order_cnt_lsb" ||
+                                          coded.name == "short_term_ref_pic_set_sps_flag";
+                        EXPECT_TRUE(held || std::ranges::contains(not_held, coded.name))
+                            << "no table entry for " << coded.name;
+                    }
+                }
+                EXPECT_EQ(decode->decode->slices.size(), segments);
+            }
+        }
+    }
+
+    TEST(media_h265, references_order_counts_and_output_follow_a_model_replayed_from_the_trace) {
+        for (const auto name : h265_clips) {
+            SCOPED_TRACE(name);
+            const auto read = read_clip(std::string{name} + ".mp4");
+            const auto headers = read_trace(name);
+            auto decoder = media::h265::decoder::make(read.video);
+            ASSERT_TRUE(decoder) << decoder.error();
+
+            auto decoded_orders = std::set<std::int64_t>{};
+            auto owners = std::array<std::optional<std::int32_t>, 17>{};
+            auto results = std::vector<std::vector<media::h265::picture>>{};
+            for (auto i = 0uz; i < read.packets.size(); i++) {
+                SCOPED_TRACE(std::format("packet {}", i));
+                auto made = decoder->decode(read.packets[i]);
+                ASSERT_TRUE(made) << made.error();
+
+                const auto& slice = *std::ranges::find(headers.packets[i], "slice", &unit::type);
+                const auto nal_type = value_of(slice, "nal_unit_type").value();
+                for (const auto& picture : *made) {
+                    if (!picture.decode) {
+                        continue;
+                    }
+
+                    const auto& info = picture.decode->info;
+                    const auto order = info.PicOrderCntVal;
+                    EXPECT_EQ(info.flags.IrapPicFlag, nal_type >= 16 && nal_type <= 23);
+                    EXPECT_EQ(info.flags.IdrPicFlag, nal_type == 19 || nal_type == 20);
+                    ASSERT_EQ(value_of(slice, "short_term_ref_pic_set_sps_flag").value_or(0), 0)
+                        << "the model knows sets coded in the slice only";
+                    EXPECT_EQ(value_of(slice, "inter_ref_pic_set_prediction_flag").value_or(0), 0)
+                        << "the model knows sets without prediction only";
+
+                    auto before = std::vector<std::int64_t>{};
+                    auto after = std::vector<std::int64_t>{};
+                    auto listed = std::set<std::int64_t>{};
+                    auto bits = std::int64_t{};
+                    if (nal_type != 19 && nal_type != 20) {
+                        const auto negative = value_of(slice, "num_negative_pics").value_or(0);
+                        const auto positive = value_of(slice, "num_positive_pics").value_or(0);
+                        bits = golomb_bits(negative) + golomb_bits(positive);
+                        auto delta = std::int64_t{};
+                        for (auto j = 0; j < negative; j++) {
+                            const auto step =
+                                value_of(slice, "delta_poc_s0_minus1", static_cast<std::size_t>(j)).value();
+                            delta -= step + 1;
+                            bits += golomb_bits(step) + 1;
+                            listed.insert(order + delta);
+                            if (value_of(slice, "used_by_curr_pic_s0_flag", static_cast<std::size_t>(j)) ==
+                                1) {
+                                before.push_back(order + delta);
+                            }
+                        }
+                        delta = 0;
+                        for (auto j = 0; j < positive; j++) {
+                            const auto step =
+                                value_of(slice, "delta_poc_s1_minus1", static_cast<std::size_t>(j)).value();
+                            delta += step + 1;
+                            bits += golomb_bits(step) + 1;
+                            listed.insert(order + delta);
+                            if (value_of(slice, "used_by_curr_pic_s1_flag", static_cast<std::size_t>(j)) ==
+                                1) {
+                                after.push_back(order + delta);
+                            }
+                        }
+                    }
+                    EXPECT_EQ(info.NumBitsForSTRefPicSetInSlice, bits);
+
+                    const auto orders_of =
+                        [&](std::span<const std::uint8_t> slots) -> std::vector<std::int64_t> {
+                        return slots | std::views::take_while([](std::uint8_t slot) -> bool {
+                                   return slot != STD_VIDEO_H265_NO_REFERENCE_PICTURE;
+                               }) |
+                               std::views::transform([&](std::uint8_t slot) -> std::int64_t {
+                                   return owners.at(slot).value_or(-1);
+                               }) |
+                               std::ranges::to<std::vector>();
+                    };
+                    EXPECT_EQ(orders_of(info.RefPicSetStCurrBefore), before);
+                    EXPECT_EQ(orders_of(info.RefPicSetStCurrAfter), after);
+                    EXPECT_EQ(orders_of(info.RefPicSetLtCurr), std::vector<std::int64_t>{});
+
+                    auto expected = std::set<std::int64_t>{};
+                    std::ranges::set_intersection(listed, decoded_orders,
+                                                  std::inserter(expected, expected.end()));
+                    EXPECT_EQ(picture.decode->references |
+                                  std::views::transform(
+                                      [&](const media::h265::reference& reference) -> std::int64_t {
+                                          EXPECT_EQ(owners.at(reference.slot), reference.info.PicOrderCntVal);
+                                          return reference.info.PicOrderCntVal;
+                                      }) |
+                                  std::ranges::to<std::set>(),
+                              expected);
+
+                    if (nal_type == 19 || nal_type == 20) {
+                        decoded_orders.clear();
+                    }
+                    decoded_orders.insert(order);
+                    owners.at(picture.slot) = order;
+                }
+
+                results.push_back(*std::move(made));
+            }
+            results.push_back(decoder->flush());
+
+            auto times =
+                read.packets | std::views::transform(&media::packet::time) | std::ranges::to<std::vector>();
+            std::ranges::sort(times);
+            EXPECT_EQ(shown_times(results, read.packets), times)
+                << "every picture comes out once, in presentation order";
+        }
+    }
+
+    TEST(media_h265,
+         takes_parameter_sets_from_the_record_or_the_stream_and_starts_a_new_sequence_at_an_irap_picture) {
+        const auto tools = read_clip("h265_tools.mp4");
+        const auto deep = read_clip("h265_10bit.mp4");
+        auto configured = media::h265::decoder::make(tools.video);
+        ASSERT_TRUE(configured) << configured.error();
+        EXPECT_EQ(configured->sequence()->frames.format, media::frame_format::nv12);
+
+        auto bare_stream = tools.video;
+        bare_stream.config.resize(23);
+        bare_stream.config[22] = std::byte{};
+        auto bare = media::h265::decoder::make(bare_stream);
+        ASSERT_TRUE(bare) << bare.error();
+        EXPECT_FALSE(bare->sequence());
+        EXPECT_TRUE(has_error(bare->decode(tools.packets[0]), media::error_code::invalid_data,
+                              "refers to PPS 0, which the stream hasn't sent"));
+
+        const auto sets = hevc_sets(tools.video.config);
+        const auto from_config = configured->decode(tools.packets[0]);
+        const auto from_stream = bare->decode(joined({sets, tools.packets[0].data}));
+        ASSERT_TRUE(from_config) << from_config.error();
+        ASSERT_TRUE(from_stream) << from_stream.error();
+        EXPECT_FALSE(from_config->front().new_sequence);
+        EXPECT_TRUE(from_stream->front().new_sequence);
+        const auto repeated = bare->decode(joined({sets, tools.packets[1].data}));
+        ASSERT_TRUE(repeated) << repeated.error();
+        EXPECT_FALSE(repeated->front().new_sequence) << "sets sent again unchanged change nothing";
+
+        const auto switched =
+            configured->decode(joined({hevc_sets(deep.video.config), deep.packets[0].data}));
+        ASSERT_TRUE(switched) << switched.error();
+        EXPECT_TRUE(switched->front().new_sequence);
+        EXPECT_EQ(configured->sequence()->frames.format, media::frame_format::p010);
+        EXPECT_TRUE(std::ranges::any_of(*switched, [](const media::h265::picture& picture) -> bool {
+            return picture.shown && !picture.decode;
+        })) << "the IDR picture first gives what the earlier sequence left waiting";
+
+        EXPECT_TRUE(has_error(configured->decode(joined({deep.packets[1].data, sets})),
+                              media::error_code::invalid_data, "follows the picture's slices"));
+    }
+
+    TEST(media_h265, refuses_other_profiles_and_bad_records_and_skips_other_layers) {
+        const auto read = read_clip("h265_tools.mp4");
+        const auto& config = read.video.config;
+        auto offset = 23uz;
+        auto profile_at = 0uz;
+        for (auto array = 0U; array < std::to_integer<std::uint32_t>(config[22]); array++) {
+            const auto type = std::to_integer<std::uint32_t>(config[offset]) & 0x3f;
+            const auto count = (std::to_integer<std::size_t>(config[offset + 1]) << 8) |
+                               std::to_integer<std::size_t>(config[offset + 2]);
+            offset += 3;
+            for (auto i = 0uz; i < count; i++) {
+                const auto size = (std::to_integer<std::size_t>(config[offset]) << 8) |
+                                  std::to_integer<std::size_t>(config[offset + 1]);
+                if (type == 33) {
+                    profile_at = offset + 2 + 3;
+                }
+                offset += 2 + size;
+            }
+        }
+        ASSERT_NE(profile_at, 0uz);
+        const auto profile = std::to_integer<std::uint8_t>(config[profile_at]) & 0xe0;
+        const auto window = std::span{config}.subspan(profile_at + 11, 6);
+        const auto level_at =
+            profile_at + 11 +
+            static_cast<std::size_t>(std::ranges::find(window, std::byte{30}) - window.begin());
+        ASSERT_LT(level_at, profile_at + 17) << "level 1 sits after the flags and their escape bytes";
+
+        const auto refused =
+            std::to_array<std::tuple<media::video_stream, media::error_code, std::string_view>>({
+                {
+                    with_byte(with_byte(read.video, profile_at, profile | 4), profile_at + 1, 0x08),
+                    media::error_code::not_supported,
+                    "general_profile_idc 4 and no compatibility flag",
+                },
+                {
+                    with_byte(with_byte(read.video, profile_at, profile | 9), profile_at + 1, 0x08),
+                    media::error_code::not_supported,
+                    "general_profile_idc 9 and no compatibility flag",
+                },
+                {with_byte(read.video, level_at, 7), media::error_code::invalid_data, "general_level_idc 7"},
+                {with_byte(read.video, level_at, 255), media::error_code::not_supported, "is level 8.5"},
+                {with_byte(read.video, 0, 2), media::error_code::not_supported, "version 2"},
+                {with_byte(read.video, 21, 0xfe), media::error_code::invalid_data, "3-byte lengths"},
+                {
+                    {.codec = "h265", .config = bytes_from({1, 1}), .frames = {}},
+                    media::error_code::invalid_data,
+                    "the hvcC record has 2 bytes",
+                },
+                {
+                    {.codec = "h264", .config = config, .frames = {}},
+                    media::error_code::invalid_argument,
+                    "the stream is h264, not h265",
+                },
+            });
+        for (const auto& [stream, code, mentioned] : refused) {
+            SCOPED_TRACE(mentioned);
+            EXPECT_TRUE(has_error(media::h265::decoder::make(stream), code, mentioned));
+        }
+        EXPECT_TRUE(media::h265::decoder::make(with_byte(read.video, profile_at, profile | 4)))
+            << "general_profile_idc 4 with Main's compatibility flag set conforms to Main";
+
+        auto layered = read.packets[0].data | std::views::drop(4) | std::ranges::to<std::vector>();
+        layered[1] |= std::byte{0x08};
+        auto plain = media::h265::decoder::make(read.video);
+        auto with_layer = media::h265::decoder::make(read.video);
+        ASSERT_TRUE(plain && with_layer);
+        const auto expected = plain->decode(read.packets[0]);
+        const auto skipped = with_layer->decode(joined({length_prefixed(layered), read.packets[0].data}));
+        ASSERT_TRUE(expected && skipped) << (skipped ? expected.error() : skipped.error());
+        EXPECT_EQ(skipped->size(), expected->size()) << "a NAL unit of another layer is skipped";
+        EXPECT_EQ(skipped->front().decode->slices.size(), expected->front().decode->slices.size());
+    }
+
+    TEST(media_h265, reports_cut_off_packets_and_resumes_at_the_next_irap_picture) {
+        const auto read = read_clip("h265_10bit.mp4");
+        const auto next_irap = 8uz;
+        const auto later = std::span{read.packets}.subspan(next_irap);
+        auto fresh = media::h265::decoder::make(read.video);
+        ASSERT_TRUE(fresh) << fresh.error();
+        const auto expected = shown_times(decoded(*fresh, later), later);
+        const auto& damaged = read.packets[3];
+
+        auto cut = 0uz;
+        for (auto length = 1uz; length < damaged.data.size(); length++) {
+            auto packet = damaged;
+            packet.data.resize(length);
+            auto decoder = media::h265::decoder::make(read.video);
+            ASSERT_TRUE(decoder);
+            for (auto i = 0uz; i < 3; i++) {
+                ASSERT_TRUE(decoder->decode(read.packets[i]));
+            }
+            const auto made = decoder->decode(packet);
+            if (made) {
+                continue;
+            }
+
+            cut++;
+            EXPECT_TRUE(made.error().code() == media::error_code::truncated ||
+                        made.error().code() == media::error_code::invalid_data)
+                << length << ": " << made.error();
+            for (auto i = 4uz; i < next_irap; i++) {
+                const auto skipped = decoder->decode(read.packets[i]);
+                EXPECT_TRUE(skipped && skipped->empty()) << "packet " << i;
+            }
+            EXPECT_EQ(shown_times(decoded(*decoder, later), later), expected);
+        }
+        EXPECT_GT(cut, damaged.data.size() * 9 / 10);
+    }
+
+    TEST(media_h265,
+         starting_at_a_cra_picture_drops_its_rasl_pictures_and_decodes_the_rest_as_a_full_decode_does) {
+        const auto read = read_clip("h265_tools.mp4");
+        const auto headers = read_trace("h265_tools");
+        const auto cra =
+            std::ranges::find_if(headers.packets,
+                                 [](const std::vector<unit>& units) -> bool {
+                                     return value_of(*std::ranges::find(units, "slice", &unit::type),
+                                                     "nal_unit_type") == 21;
+                                 }) -
+            headers.packets.begin();
+        ASSERT_LT(cra, std::ssize(read.packets));
+
+        auto full = media::h265::decoder::make(read.video);
+        ASSERT_TRUE(full) << full.error();
+        auto orders = std::map<std::size_t, std::int32_t>{};
+        for (auto i = 0uz; i < read.packets.size(); i++) {
+            const auto made = full->decode(read.packets[i]);
+            ASSERT_TRUE(made) << made.error();
+            for (const auto& picture : *made) {
+                if (picture.decode) {
+                    orders[i] = picture.decode->info.PicOrderCntVal;
+                }
+            }
+        }
+
+        const auto from = static_cast<std::size_t>(cra);
+        const auto rest = std::span{read.packets}.subspan(from);
+        for (const auto restart : {false, true}) {
+            SCOPED_TRACE(restart ? "after reset()" : "a fresh decoder");
+            auto decoder = media::h265::decoder::make(read.video);
+            ASSERT_TRUE(decoder) << decoder.error();
+            if (restart) {
+                ASSERT_TRUE(decoder->decode(read.packets[0]));
+                decoder->reset();
+            }
+
+            const auto results = decoded(*decoder, rest);
+            auto dropped = 0uz;
+            auto later_irap = false;
+            auto times = std::vector<media::ticks>{};
+            for (auto i = 0uz; i < rest.size(); i++) {
+                const auto& units = headers.packets[from + i];
+                const auto type =
+                    value_of(*std::ranges::find(units, "slice", &unit::type), "nal_unit_type").value();
+                later_irap = later_irap || (i > 0 && type >= 16 && type <= 23);
+                const auto decode =
+                    std::ranges::find_if(results[i], &std::optional<media::h265::decode>::has_value,
+                                         &media::h265::picture::decode);
+                if ((type == 8 || type == 9) && !later_irap) {
+                    EXPECT_EQ(decode, results[i].end())
+                        << "a RASL picture of the first CRA is dropped, packet " << from + i;
+                    dropped++;
+                    continue;
+                }
+
+                ASSERT_NE(decode, results[i].end()) << "packet " << from + i;
+                EXPECT_EQ(decode->decode->info.PicOrderCntVal, orders.at(from + i)) << "packet " << from + i;
+                times.push_back(rest[i].time);
+            }
+            EXPECT_GT(dropped, 0uz) << "the clip has RASL pictures after its first CRA";
+            std::ranges::sort(times);
+            EXPECT_EQ(shown_times(results, rest), times);
+        }
+    }
+    TEST(media_h265,
+         a_sub_layer_non_reference_picture_that_a_higher_sub_layer_uses_is_set_up_as_a_reference) {
+        const auto unit_header = [](std::uint32_t type, std::uint32_t temporal_id) -> bit_writer {
+            auto writer = bit_writer{};
+            writer.bits(type << 1, 8).bits(temporal_id + 1, 8);
+            return writer;
+        };
+        const auto profile_tier_level = [](bit_writer& writer) -> void {
+            writer.bits(1, 8).bits(0x60000000, 32).bits(9, 4).bits(0, 32).bits(0, 12).bits(30, 8).bits(0, 16);
+        };
+
+        auto video = unit_header(32, 0);
+        video.bits(0, 4).bits(3, 2).bits(0, 6).bits(1, 3).bits(0, 1).bits(0xffff, 16);
+        profile_tier_level(video);
+        video.bits(1, 1).golomb(2).golomb(0).golomb(0).golomb(2).golomb(0).golomb(0);
+        video.bits(0, 6).golomb(0).bits(0, 2);
+
+        auto sequence = unit_header(33, 0);
+        sequence.bits(0, 4).bits(1, 3).bits(0, 1);
+        profile_tier_level(sequence);
+        sequence.golomb(0).golomb(1).golomb(64).golomb(64).bits(0, 1).golomb(0).golomb(0).golomb(4);
+        sequence.bits(1, 1).golomb(2).golomb(0).golomb(0).golomb(2).golomb(0).golomb(0);
+        sequence.golomb(0).golomb(3).golomb(0).golomb(3).golomb(0).golomb(0).bits(0, 4);
+        sequence.golomb(0).bits(0, 5);
+
+        auto set = unit_header(34, 0);
+        set.golomb(0).golomb(0).bits(0, 7).golomb(0).golomb(0).golomb(0).bits(0, 3).golomb(0).golomb(0);
+        set.bits(0, 10).golomb(0).bits(0, 2);
+
+        auto idr = unit_header(19, 0);
+        idr.bits(1, 1).bits(0, 1).golomb(0).golomb(2).bits(0xff, 8);
+        auto lower = unit_header(0, 0);
+        lower.bits(1, 1).golomb(0).golomb(1).bits(1, 8).bits(0, 1).golomb(1).golomb(0).golomb(0).bits(1, 1);
+        lower.bits(0xff, 8);
+        auto higher = unit_header(1, 1);
+        higher.bits(1, 1).golomb(0).golomb(1).bits(2, 8).bits(0, 1).golomb(2).golomb(0);
+        higher.golomb(0).bits(1, 1).golomb(0).bits(1, 1).bits(0xff, 8);
+
+        auto first = media::packet{};
+        for (auto unit : {video.nal(), sequence.nal(), set.nal(), idr.nal()}) {
+            first.data.append_range(length_prefixed(unit));
+        }
+        const auto packets = std::to_array<media::packet>({
+            first,
+            {.data = length_prefixed(lower.nal())},
+            {.data = length_prefixed(higher.nal())},
+        });
+        auto record = std::vector<std::byte>(23);
+        record[0] = std::byte{1};
+        record[21] = std::byte{0x03};
+        const auto stream = media::video_stream{.codec = "h265", .config = record, .frames = {}};
+
+        auto decoder = media::h265::decoder::make(stream);
+        ASSERT_TRUE(decoder) << decoder.error();
+        const auto results = decoded(*decoder, packets);
+        auto set_up = std::map<std::uint8_t, bool>{};
+        auto lower_slot = std::optional<std::uint8_t>{};
+        for (auto i = 0uz; i < packets.size(); i++) {
+            const auto made = std::ranges::find_if(results[i], &std::optional<media::h265::decode>::has_value,
+                                                   &media::h265::picture::decode);
+            ASSERT_NE(made, results[i].end()) << "packet " << i;
+            const auto& decode = *made->decode;
+            for (const auto& reference : decode.references) {
+                EXPECT_TRUE(set_up.at(reference.slot))
+                    << "packet " << i << " refers to slot " << int{reference.slot}
+                    << ", which a picture set up without IsReference";
+            }
+            if (i == 1) {
+                lower_slot = made->slot;
+            }
+            if (i == 2) {
+                EXPECT_EQ(decode.info.RefPicSetStCurrBefore[0], lower_slot)
+                    << "the TRAIL_N picture of sub-layer 0 is the first reference of the sub-layer 1 picture";
+            }
+            set_up[made->slot] = decode.info.flags.IsReference != 0;
+        }
+    }
+} // namespace rei::media::tests

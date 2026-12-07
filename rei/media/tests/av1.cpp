@@ -27,6 +27,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/media/error_code.hpp"
+#include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
@@ -34,7 +35,6 @@
 
 namespace rei::media::tests {
     namespace {
-        using demuxer = media::basic_demuxer<media::mp4>;
         using pictures = std::vector<media::av1::picture>;
 
         static_assert(media::video_codec<media::av1>);
@@ -48,100 +48,6 @@ namespace rei::media::tests {
             "av1_hidden_key",
             "av1_lost_key",
         });
-
-        struct clip {
-            media::video_stream video;
-            std::vector<media::packet> packets;
-        };
-
-        struct element {
-            std::string name;
-            std::vector<std::size_t> indices;
-            std::int64_t value{};
-        };
-
-        struct coded_size {
-            std::uint32_t width{};
-            std::uint32_t height{};
-            std::uint32_t upscaled{};
-            std::uint32_t columns{};
-            std::uint32_t rows{};
-        };
-
-        struct unit {
-            std::string type;
-            std::vector<element> elements;
-            std::optional<coded_size> size;
-        };
-
-        struct trace {
-            std::vector<unit> extradata;
-            std::vector<std::vector<unit>> packets;
-        };
-
-        auto read_clip(std::string_view name) -> clip {
-            auto opened = demuxer::open(fixture(std::string{name} + ".mp4"));
-            EXPECT_TRUE(opened) << opened.error();
-            if (!opened) {
-                return {};
-            }
-
-            auto read = clip{.video = opened->video(), .packets = {}};
-            while (true) {
-                auto packet = opened->read();
-                EXPECT_TRUE(packet) << packet.error();
-                if (!packet || !*packet) {
-                    return read;
-                }
-
-                read.packets.push_back(std::move(**packet));
-            }
-        }
-
-        auto read_trace(std::string_view name) -> trace {
-            auto lines = std::ifstream{fixture(std::string{name} + ".headers")};
-            auto read = trace{};
-            auto in_extradata = false;
-            const auto units = [&] -> std::vector<unit>& {
-                return in_extradata ? read.extradata : read.packets.back();
-            };
-
-            for (auto line = std::string{}; std::getline(lines, line);) {
-                auto words = std::istringstream{line};
-                auto first = std::string{};
-                words >> first;
-                if (first == "extradata") {
-                    in_extradata = true;
-                } else if (first == "packet") {
-                    in_extradata = false;
-                    read.packets.emplace_back();
-                } else if (first == "obu") {
-                    auto type = std::string{};
-                    words >> type;
-                    units().push_back({.type = type, .elements = {}});
-                } else if (first == "size") {
-                    std::ranges::replace(line, 'x', ' ');
-                    auto numbers = std::istringstream{line};
-                    auto size = coded_size{};
-                    auto label = std::string{};
-                    auto render = std::uint32_t{};
-                    numbers >> label >> size.width >> size.height >> label >> size.upscaled >> label >>
-                        render >> render >> label >> size.rows >> label >> size.columns;
-                    units().back().size = size;
-                } else {
-                    auto parsed = element{.name = first.substr(0, first.find('[')), .indices = {}};
-                    for (auto bracket = first.find('['); bracket != std::string::npos;
-                         bracket = first.find('[', bracket + 1)) {
-                        parsed.indices.push_back(std::stoul(first.substr(bracket + 1)));
-                    }
-
-                    words >> parsed.value;
-                    units().back().elements.push_back(std::move(parsed));
-                }
-            }
-
-            return read;
-        }
 
         auto decoded(media::av1::decoder& decoder, std::span<const media::packet> packets)
             -> std::vector<pictures> {
@@ -1238,29 +1144,6 @@ namespace rei::media::tests {
             }
         }
 
-        auto value_of(const unit& coded_unit, std::string_view name, std::size_t index = 0)
-            -> std::optional<std::int64_t> {
-            const auto found = std::ranges::find_if(coded_unit.elements, [&](const element& coded) -> bool {
-                return coded.name == name && (coded.indices.empty() || coded.indices[0] == index);
-            });
-            return found == coded_unit.elements.end() ? std::nullopt : std::optional{found->value};
-        }
-
-        auto bytes_from(std::initializer_list<std::uint8_t> values) -> std::vector<std::byte> {
-            return values |
-                   std::views::transform([](std::uint8_t value) -> std::byte { return std::byte{value}; }) |
-                   std::ranges::to<std::vector>();
-        }
-
-        auto joined(std::initializer_list<std::span<const std::byte>> parts) -> media::packet {
-            auto packet = media::packet{};
-            for (const auto part : parts) {
-                packet.data.append_range(part);
-            }
-
-            return packet;
-        }
-
         auto with_bit(std::vector<std::byte> config, std::size_t position) -> media::video_stream {
             config[4 + (position / 8)] |= static_cast<std::byte>(0x80 >> (position % 8));
             return {.codec = "av1", .config = std::move(config), .frames = {}};
@@ -1270,7 +1153,7 @@ namespace rei::media::tests {
     TEST(media_av1, fills_the_std_structures_with_every_element_the_trace_holds) {
         for (const auto name : av1_clips) {
             SCOPED_TRACE(name);
-            const auto read = read_clip(name);
+            const auto read = read_clip(std::string{name} + ".mp4");
             const auto headers = read_trace(name);
             auto decoder = media::av1::decoder::make(read.video);
             ASSERT_TRUE(decoder) << decoder.error();
@@ -1340,7 +1223,7 @@ namespace rei::media::tests {
     TEST(media_av1, references_order_hints_output_and_tiles_follow_a_model_replayed_from_the_trace) {
         for (const auto name : av1_clips) {
             SCOPED_TRACE(name);
-            const auto read = read_clip(name);
+            const auto read = read_clip(std::string{name} + ".mp4");
             const auto headers = read_trace(name);
             auto decoder = media::av1::decoder::make(read.video);
             ASSERT_TRUE(decoder) << decoder.error();
@@ -1452,7 +1335,7 @@ namespace rei::media::tests {
     }
 
     TEST(media_av1, makes_a_decoder_from_the_config_record_or_from_the_stream_and_refuses_other_codecs) {
-        const auto read = read_clip("av1_8bit");
+        const auto read = read_clip("av1_8bit.mp4");
         auto configured = media::av1::decoder::make(read.video);
         ASSERT_TRUE(configured) << configured.error();
         ASSERT_TRUE(configured->sequence());
@@ -1510,7 +1393,7 @@ namespace rei::media::tests {
     }
 
     TEST(media_av1, starts_a_new_sequence_only_where_a_coded_video_sequence_may_start) {
-        const auto tools = read_clip("av1_tools");
+        const auto tools = read_clip("av1_tools.mp4");
         auto decoder = media::av1::decoder::make(tools.video);
         ASSERT_TRUE(decoder) << decoder.error();
 
@@ -1529,8 +1412,8 @@ namespace rei::media::tests {
         EXPECT_EQ(changes, (std::vector<std::size_t>{8, 20}));
         EXPECT_EQ(superres, (std::vector<bool>{true, false}));
 
-        const auto eight = read_clip("av1_8bit");
-        const auto ten = read_clip("av1_10bit");
+        const auto eight = read_clip("av1_8bit.mp4");
+        const auto ten = read_clip("av1_10bit.mp4");
         const auto in_force = std::span{eight.video.config}.subspan(4);
         const auto other = std::span{ten.video.config}.subspan(4);
         auto repeated = media::av1::decoder::make(eight.video);
@@ -1555,7 +1438,7 @@ namespace rei::media::tests {
     }
 
     TEST(media_av1, refuses_other_profiles_monochrome_spatial_layers_large_frames_and_tile_lists) {
-        const auto read = read_clip("av1_8bit");
+        const auto read = read_clip("av1_8bit.mp4");
         const auto& config = read.video.config;
         const auto refused =
             std::to_array<std::tuple<media::video_stream, media::error_code, std::string_view>>({
@@ -1579,7 +1462,7 @@ namespace rei::media::tests {
     }
 
     TEST(media_av1, reports_cut_off_and_corrupted_packets_and_resumes_at_the_next_key_frame) {
-        const auto read = read_clip("av1_tools");
+        const auto read = read_clip("av1_tools.mp4");
         const auto first_key = 0uz;
         const auto next_key = 8uz;
         auto fresh = media::av1::decoder::make(read.video);
@@ -1635,7 +1518,7 @@ namespace rei::media::tests {
     }
 
     TEST(media_av1, a_hidden_key_frame_ends_the_wait_once_it_is_shown_unless_a_dropped_frame_replaced_it) {
-        const auto hidden = read_clip("av1_hidden_key");
+        const auto hidden = read_clip("av1_hidden_key.mp4");
         auto decoder = media::av1::decoder::make(hidden.video);
         ASSERT_TRUE(decoder) << decoder.error();
         const auto resumed = decoded(*decoder, std::span{hidden.packets}.subspan(3));
@@ -1659,7 +1542,7 @@ namespace rei::media::tests {
             std::ranges::all_of(after.decode->reference_slots,
                                 [&](std::optional<std::uint8_t> slot) -> bool { return slot == key.slot; }));
 
-        const auto lost = read_clip("av1_lost_key");
+        const auto lost = read_clip("av1_lost_key.mp4");
         auto waiting = media::av1::decoder::make(lost.video);
         ASSERT_TRUE(waiting) << waiting.error();
         const auto kept = decoded(*waiting, std::span{lost.packets}.subspan(2));
@@ -1677,7 +1560,7 @@ namespace rei::media::tests {
     }
 
     TEST(media_av1, reset_forgets_the_references_and_waits_for_the_next_key_frame) {
-        const auto read = read_clip("av1_8bit");
+        const auto read = read_clip("av1_8bit.mp4");
         auto decoder = media::av1::decoder::make(read.video);
         auto fresh = media::av1::decoder::make(read.video);
         ASSERT_TRUE(decoder && fresh);
