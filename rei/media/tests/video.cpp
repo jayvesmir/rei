@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <charconv>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <ios>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -80,6 +82,7 @@ namespace rei::media::tests {
         using namespace std::chrono_literals;
         using demuxer = media::basic_demuxer<media::mp4>;
         using both = media::basic_demuxer<media::mp4, media::matroska>;
+        using muxer = media::basic_muxer<media::matroska>;
         using timing =
             std::tuple<media::ticks, std::optional<media::ticks>, std::optional<media::ticks>, bool>;
 
@@ -87,6 +90,10 @@ namespace rei::media::tests {
         static_assert(media::readable_container<media::mp4> && media::readable_container<media::matroska> &&
                       media::readable_container<elsewhere::still>);
         static_assert(std::movable<both> && !std::copyable<both>);
+        static_assert(media::byte_sink<media::file_sink> && !std::copyable<media::file_sink>);
+        static_assert(media::writable_container<media::matroska> && !media::writable_container<media::mp4>);
+        static_assert(media::file_muxer<muxer> && !media::file_muxer<media::matroska::writer> &&
+                      !std::copyable<muxer>);
 
         constexpr auto stored = std::to_array<std::uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14});
 
@@ -192,6 +199,23 @@ namespace rei::media::tests {
             EXPECT_TRUE(output.good()) << path;
 
             return path;
+        }
+
+        auto contents(const std::filesystem::path& path) -> std::vector<std::byte> {
+            auto input = std::ifstream{path, std::ios::binary};
+            const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{input}, {}};
+            return std::as_bytes(std::span{bytes}) | std::ranges::to<std::vector>();
+        }
+
+        auto muxed(const std::filesystem::path& path, const media::video_stream& stream,
+                   std::span<const media::packet> packets) -> muxer {
+            auto created = muxer::create(path, stream);
+            EXPECT_TRUE(created) << created.error();
+            for (const auto& packet : packets) {
+                EXPECT_TRUE(created->write(packet));
+            }
+
+            return *std::move(created);
         }
 
         template <typename DemuxerType> auto drained(DemuxerType& opened) -> std::vector<media::packet> {
@@ -452,6 +476,8 @@ namespace rei::media::tests {
             constexpr auto doc_type = std::uint32_t{0x4282};
             constexpr auto doc_type_read_version = std::uint32_t{0x4285};
             constexpr auto segment = std::uint32_t{0x18538067};
+            constexpr auto seek_id = std::uint32_t{0x53AB};
+            constexpr auto seek_position = std::uint32_t{0x53AC};
             constexpr auto info = std::uint32_t{0x1549A966};
             constexpr auto timestamp_scale = std::uint32_t{0x2AD7B1};
             constexpr auto duration = std::uint32_t{0x4489};
@@ -1395,5 +1421,392 @@ namespace rei::media::tests {
             mkv::joined({field(mkv::tracks, 4), field(0x01, 1), field(std::uint64_t{1} << 27, 7)}));
         EXPECT_TRUE(has_error(both::open(written("huge.mkv", huge)), media::error_code::limit_exceeded,
                               "is 134217728 bytes, more than the 67108864 rei reads"));
+    }
+
+    TEST(media_muxer, copies_every_fixture_into_matroska_and_reads_back_its_stream_and_packets) {
+        const auto rounded = [](media::ticks value, std::uint64_t multiplier,
+                                std::uint64_t divisor) -> media::ticks {
+            return static_cast<media::ticks>(
+                ((2 * static_cast<std::uint64_t>(value) * multiplier) + divisor) / (2 * divisor));
+        };
+
+        auto names = fixtures | std::views::transform(&fixture_stream::name) | std::ranges::to<std::vector>();
+        names.append_range(
+            std::to_array<std::string_view>({"av1_tools.mp4", "av1_hidden_key.mp4", "av1_lost_key.mp4"}));
+        for (const auto name : names) {
+            SCOPED_TRACE(name);
+            auto source = both::open(fixture(name));
+            ASSERT_TRUE(source) << source.error();
+
+            const auto original = source->video();
+            const auto packets = drained(*source);
+            const auto path = scratch() / "copy.mkv";
+            ASSERT_TRUE(muxed(path, original, packets).close());
+
+            auto copy = both::open(path);
+            ASSERT_TRUE(copy) << copy.error();
+            const auto& video = copy->video();
+            EXPECT_EQ(copy->format(), "matroska");
+            EXPECT_EQ(video.codec, original.codec);
+            EXPECT_EQ(video.config, original.config);
+            EXPECT_EQ(video.frames.width, original.frames.width);
+            EXPECT_EQ(video.frames.height, original.frames.height);
+            EXPECT_EQ(video.frames.format, original.frames.format);
+            EXPECT_EQ(video.frames.color, original.frames.color);
+            EXPECT_EQ(video.frames.matrix, original.frames.matrix);
+            EXPECT_EQ(video.frames.range, original.frames.range);
+            EXPECT_EQ(video.orientation, original.orientation);
+            EXPECT_EQ(video.time_base.numerator, 1U);
+            EXPECT_EQ(video.time_base.denominator, 1000U);
+
+            const auto base = original.time_base;
+            const auto milliseconds = [&](media::ticks ticks) -> media::ticks {
+                return rounded(ticks, base.numerator * std::uint64_t{1000}, base.denominator);
+            };
+            const auto first = packets.front().duration;
+            const auto shared = std::ranges::all_of(
+                packets, [&](const media::packet& packet) -> bool { return packet.duration == first; });
+            const auto duration = first.and_then([&](media::ticks ticks) -> std::optional<media::ticks> {
+                if (!shared) {
+                    return std::nullopt;
+                }
+
+                return rounded(
+                    rounded(ticks, base.numerator * std::uint64_t{1'000'000'000}, base.denominator), 1,
+                    1'000'000);
+            });
+            const auto end = std::ranges::max(
+                packets | std::views::transform([](const media::packet& packet) -> media::ticks {
+                    return packet.time + packet.duration.value_or(0);
+                }));
+            EXPECT_EQ(video.duration, milliseconds(end));
+
+            const auto copied = drained(*copy);
+            EXPECT_EQ(timings(copied),
+                      packets | std::views::transform([&](const media::packet& packet) -> timing {
+                          return {milliseconds(packet.time), std::nullopt, duration, packet.key};
+                      }) | std::ranges::to<std::vector>());
+            EXPECT_EQ(copied | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>(),
+                      packets | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>());
+        }
+    }
+
+    TEST(
+        media_matroska,
+        leaves_a_file_that_reads_whole_with_the_frame_duration_shared_so_far_until_close_adds_cues_and_sizes) {
+        auto source = both::open(fixture("h264_bframes.mp4"));
+        ASSERT_TRUE(source) << source.error();
+        const auto packets = drained(*source);
+        const auto unclosed = scratch() / "unclosed.mkv";
+        const auto closed = scratch() / "closed.mkv";
+        {
+            auto writing = muxed(unclosed, source->video(), packets);
+            auto early = both::open(unclosed);
+            ASSERT_TRUE(early) << early.error();
+            EXPECT_EQ(drained(*early).size(), packets.size());
+        }
+        ASSERT_TRUE(muxed(closed, source->video(), packets).close());
+
+        const auto after =
+            [](std::span<const std::byte> file,
+               std::span<const std::byte> marker) -> std::optional<std::pair<std::size_t, std::uint64_t>> {
+            const auto found = std::ranges::search(file, marker);
+            const auto end = static_cast<std::size_t>(found.end() - file.begin());
+            if (found.empty() || file.size() - end < 8) {
+                return std::nullopt;
+            }
+
+            auto value = std::uint64_t{};
+            for (const auto byte : file.subspan(end, 8)) {
+                value = (value << 8) | std::to_integer<std::uint64_t>(byte);
+            }
+
+            return std::pair{end + 8, value};
+        };
+        const auto cues = field(mkv::cues, 4);
+        const auto cues_entry = mkv::joined({
+            field(mkv::seek_id, 2),
+            field(0x84, 1),
+            cues,
+            field(mkv::seek_position, 2),
+            field(0x88, 1),
+        });
+        const auto left_bytes = contents(unclosed);
+        const auto unsized = after(left_bytes, field(mkv::segment, 4));
+        ASSERT_TRUE(unsized.has_value());
+        EXPECT_EQ(unsized->second, std::uint64_t{0x01ff'ffff'ffff'ffff});
+        EXPECT_FALSE(after(left_bytes, cues_entry).has_value());
+        EXPECT_FALSE(std::ranges::contains_subrange(left_bytes, cues));
+
+        const auto closed_bytes = contents(closed);
+        const auto segment = after(closed_bytes, field(mkv::segment, 4));
+        const auto pointed = after(closed_bytes, cues_entry);
+        ASSERT_TRUE(segment.has_value());
+        ASSERT_TRUE(pointed.has_value());
+        EXPECT_EQ(segment->second,
+                  std::uint64_t{0x0100'0000'0000'0000} | (closed_bytes.size() - segment->first));
+        ASSERT_LT(segment->first + pointed->second, closed_bytes.size());
+        EXPECT_TRUE(std::ranges::starts_with(
+            std::span{closed_bytes}.subspan(segment->first + pointed->second), cues));
+
+        auto left = both::open(unclosed);
+        auto finished = both::open(closed);
+        ASSERT_TRUE(left) << left.error();
+        ASSERT_TRUE(finished) << finished.error();
+        EXPECT_FALSE(left->video().duration.has_value());
+        EXPECT_EQ(finished->video().duration, 801);
+
+        const auto read = drained(*left);
+        EXPECT_EQ(timings(read), timings(drained(*finished)));
+        EXPECT_EQ(read.size(), packets.size());
+        EXPECT_EQ(read.front().duration, 33);
+        EXPECT_EQ(read | std::views::filter([](const media::packet& packet) -> bool { return packet.key; }) |
+                      std::views::transform(&media::packet::time) | std::ranges::to<std::vector>(),
+                  (std::vector<media::ticks>{0, 267, 534}));
+
+        const auto lands = [](both& opened) -> void {
+            for (const auto& [target, landing] : std::to_array<std::pair<media::ticks, media::ticks>>({
+                     {800, 534},
+                     {533, 267},
+                     {267, 267},
+                     {266, 0},
+                     {-5, 0},
+                 })) {
+                ASSERT_TRUE(opened.seek(target));
+                EXPECT_EQ(opened.read()->value().time, landing) << target;
+            }
+        };
+        lands(*left);
+        lands(*finished);
+
+        const auto durations =
+            [](const std::filesystem::path& path) -> std::vector<std::optional<media::ticks>> {
+            auto opened = both::open(path);
+            EXPECT_TRUE(opened) << opened.error();
+            if (!opened) {
+                return {};
+            }
+
+            return drained(*opened) | std::views::transform(&media::packet::duration) |
+                   std::ranges::to<std::vector>();
+        };
+        const auto shared = std::vector<std::optional<media::ticks>>(packets.size(), 33);
+        const auto none = std::vector<std::optional<media::ticks>>(packets.size());
+
+        auto varied = packets;
+        varied[12].duration = 1000;
+        const auto changing = scratch() / "changing.mkv";
+        auto writer = muxed(changing, source->video(), std::span{varied}.first(12));
+        EXPECT_EQ(durations(changing), std::span{shared}.first(12) | std::ranges::to<std::vector>());
+        for (const auto& packet : std::span{varied}.subspan(12)) {
+            ASSERT_TRUE(writer.write(packet));
+        }
+        EXPECT_EQ(durations(changing), none);
+        ASSERT_TRUE(writer.close());
+        EXPECT_EQ(durations(changing), none);
+
+        auto late = packets;
+        late.front().duration.reset();
+        const auto undated = scratch() / "undated.mkv";
+        ASSERT_TRUE(muxed(undated, source->video(), late).close());
+        EXPECT_EQ(durations(undated), none);
+        EXPECT_EQ(durations(closed), shared);
+    }
+
+    TEST(media_matroska,
+         starts_a_cluster_at_key_frames_after_a_second_and_past_the_block_offset_and_rounds_times) {
+        const auto clusters = [](std::span<const std::byte> file) -> std::vector<media::ticks> {
+            const auto head = field(mkv::cluster, 4);
+            auto times = std::vector<media::ticks>{};
+            for (auto rest = file; !rest.empty();) {
+                const auto found = std::ranges::search(rest, head);
+                if (found.empty()) {
+                    return times;
+                }
+
+                const auto timestamp = rest.subspan(static_cast<std::size_t>(found.end() - rest.begin()) + 8);
+                const auto width = std::to_integer<std::size_t>(timestamp[1]) & 0x7f;
+                auto time = media::ticks{};
+                for (const auto byte : timestamp.subspan(2, width)) {
+                    time = (time << 8) | std::to_integer<media::ticks>(byte);
+                }
+
+                times.push_back(time);
+                rest = timestamp.subspan(2 + width);
+            }
+
+            return times;
+        };
+        const auto stream = media::video_stream{
+            .codec = "av1",
+            .config = words({0x81000c00}),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 2000},
+        };
+        const auto made =
+            [](std::initializer_list<std::pair<media::ticks, bool>> times) -> std::vector<media::packet> {
+            return times |
+                   std::views::transform([](const std::pair<media::ticks, bool>& time) -> media::packet {
+                       return {.data = field(0x0102, 2), .time = time.first, .key = time.second};
+                   }) |
+                   std::ranges::to<std::vector>();
+        };
+
+        const auto path = scratch() / "clusters.mkv";
+        ASSERT_TRUE(muxed(path, stream,
+                          made({
+                              {0, true},
+                              {1, false},
+                              {3, false},
+                              {1998, false},
+                              {2000, false},
+                              {2100, true},
+                              {2050, false},
+                              {90000, false},
+                              {24464, false},
+                              {24462, false},
+                              {24463, false},
+                          }))
+                        .close());
+        EXPECT_EQ(clusters(contents(path)), (std::vector<media::ticks>{0, 1000, 1050, 45000, 12231}));
+
+        auto opened = both::open(path);
+        ASSERT_TRUE(opened) << opened.error();
+        EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{
+                                                 {0, std::nullopt, std::nullopt, true},
+                                                 {1, std::nullopt, std::nullopt, false},
+                                                 {2, std::nullopt, std::nullopt, false},
+                                                 {999, std::nullopt, std::nullopt, false},
+                                                 {1000, std::nullopt, std::nullopt, false},
+                                                 {1050, std::nullopt, std::nullopt, true},
+                                                 {1025, std::nullopt, std::nullopt, false},
+                                                 {45000, std::nullopt, std::nullopt, false},
+                                                 {12232, std::nullopt, std::nullopt, false},
+                                                 {12231, std::nullopt, std::nullopt, false},
+                                                 {12232, std::nullopt, std::nullopt, false},
+                                             }));
+
+        auto skewed = stream;
+        skewed.time_base = {.numerator = 0xffffffff, .denominator = 0xfffffffb};
+        ASSERT_TRUE(muxed(path, skewed, made({{std::int64_t{1} << 32, true}})).close());
+        auto far = both::open(path);
+        ASSERT_TRUE(far) << far.error();
+        EXPECT_EQ(far->read()->value().time, 4'294'967'300'000);
+    }
+
+    TEST(media_matroska,
+         refuses_streams_and_packets_it_cannot_write_by_name_and_goes_on_after_a_refused_packet) {
+        const auto stream = media::video_stream{
+            .codec = "av1",
+            .config = words({0x81000c00}),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 1000},
+        };
+        const auto changed = [&](auto change) -> media::video_stream {
+            auto altered = stream;
+            change(altered);
+            return altered;
+        };
+        const auto path = scratch() / "refused.mkv";
+        const auto refusals =
+            std::to_array<std::tuple<media::video_stream, media::error_code, std::string_view>>({
+                {
+                    changed([](media::video_stream& altered) -> void { altered.codec = "vp9"; }),
+                    media::error_code::not_supported,
+                    "the stream's codec is \"vp9\", rei writes av1, h264 and h265 into Matroska",
+                },
+                {
+                    changed(
+                        [](media::video_stream& altered) -> void { altered.config = words({0x81000000}); }),
+                    media::error_code::not_supported,
+                    "the av1 stream is 4:4:4, rei reads 4:2:0 video only",
+                },
+                {
+                    changed([](media::video_stream& altered) -> void {
+                        altered.frames.format = media::frame_format::p010;
+                    }),
+                    media::error_code::invalid_argument,
+                    "the stream's frame format isn't the one its av1 record describes",
+                },
+                {
+                    changed([](media::video_stream& altered) -> void { altered.frames.width = 0; }),
+                    media::error_code::invalid_argument,
+                    "the stream's frames are 0x48",
+                },
+                {
+                    changed([](media::video_stream& altered) -> void { altered.time_base.denominator = 0; }),
+                    media::error_code::invalid_argument,
+                    "the stream's time base is 1/0",
+                },
+                {
+                    changed([](media::video_stream& altered) -> void {
+                        altered.orientation = static_cast<media::orientation>(0);
+                    }),
+                    media::error_code::invalid_argument,
+                    "the stream's orientation is 0, none of the eight rei names",
+                },
+            });
+        for (const auto& [refused, code, mentioned] : refusals) {
+            EXPECT_TRUE(has_error(muxer::create(path, refused), code, mentioned));
+        }
+
+        const auto garbled = muxer::create(
+            path, changed([](media::video_stream& altered) -> void { altered.codec = "\x1b[2J"; }));
+        EXPECT_TRUE(has_error(garbled, media::error_code::not_supported, "codec is \"?[2J\""));
+        EXPECT_FALSE(garbled.error().detail().contains('\x1b'));
+
+        auto writer = muxer::create(path, stream);
+        ASSERT_TRUE(writer) << writer.error();
+        const auto key = media::packet{.data = field(0x0102, 2), .time = 40, .key = true};
+        EXPECT_TRUE(has_error(writer->write({.time = -1}), media::error_code::invalid_argument,
+                              "the packet's time is -1 ticks, before the stream's start"));
+        EXPECT_TRUE(has_error(writer->write({.time = 0, .duration = -5}), media::error_code::invalid_argument,
+                              "the packet's duration is -5 ticks"));
+        EXPECT_TRUE(
+            has_error(writer->write({.time = 1, .duration = std::numeric_limits<media::ticks>::max()}),
+                      media::error_code::invalid_argument, "past the 292 years rei's times hold"));
+        EXPECT_TRUE(has_error(writer->write({.time = std::numeric_limits<media::ticks>::max() / 1000}),
+                              media::error_code::invalid_argument, "past the 292 years rei's times hold"));
+        ASSERT_TRUE(writer->write(key));
+        ASSERT_TRUE(writer->close());
+        EXPECT_TRUE(has_error(writer->write(key), media::error_code::invalid_argument,
+                              "the Matroska writer is closed"));
+        EXPECT_TRUE(
+            has_error(writer->close(), media::error_code::invalid_argument, "the Matroska writer is closed"));
+
+        auto opened = both::open(path);
+        ASSERT_TRUE(opened) << opened.error();
+        EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{{40, std::nullopt, std::nullopt, true}}));
+    }
+
+    TEST(media_muxer, writes_its_file_at_positions_as_it_goes_and_names_the_file_in_its_errors) {
+        const auto path = written("sink.bin", text("0123456789"));
+        {
+            auto sink = media::file_sink::create(path);
+            ASSERT_TRUE(sink) << sink.error();
+            EXPECT_TRUE(contents(path).empty());
+            ASSERT_TRUE(sink->write(0, text("abcdef")));
+            ASSERT_TRUE(sink->write(2, text("XY")));
+            EXPECT_EQ(contents(path), text("abXYef"));
+            ASSERT_TRUE(sink->write(6, text("gh")));
+        }
+        EXPECT_EQ(contents(path), text("abXYefgh"));
+
+        const auto stream = media::video_stream{
+            .codec = "av1",
+            .config = words({0x81000c00}),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 1000},
+        };
+        const auto missing = scratch() / "missing" / "copy.mkv";
+        EXPECT_TRUE(has_error(media::file_sink::create(scratch()), std::errc::is_a_directory,
+                              "failed to create " + scratch().string()));
+        EXPECT_TRUE(has_error(muxer::create(missing, stream), std::errc::no_such_file_or_directory,
+                              "failed to create " + missing.string()));
+
+        auto vp9 = stream;
+        vp9.codec = "vp9";
+        EXPECT_TRUE(has_error(muxer::create(scratch() / "vp9.mkv", vp9), media::error_code::not_supported,
+                              (scratch() / "vp9.mkv").string() + ": the stream's codec is \"vp9\""));
     }
 } // namespace rei::media::tests
