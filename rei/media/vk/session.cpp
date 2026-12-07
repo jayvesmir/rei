@@ -39,17 +39,17 @@ namespace rei::media::vk::detail {
             std::optional<gpu::vk::ticket> ticket;
         };
 
-        struct profile {
-            VkVideoDecodeAV1ProfileInfoKHR codec;
+        template <session_codec CodecType> struct profile {
+            typename vulkan_codec<CodecType>::profile codec;
             VkVideoProfileInfoKHR info;
             VkVideoProfileListInfoKHR list;
 
-            explicit profile(const detail::session_shape& shape) noexcept
+            explicit profile(const detail::session_shape<CodecType>& shape) noexcept
                 : codec(shape.codec),
                   info{
                       .sType = VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR,
                       .pNext = &codec,
-                      .videoCodecOperation = VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR,
+                      .videoCodecOperation = vulkan_codec<CodecType>::operation,
                       .chromaSubsampling = VK_VIDEO_CHROMA_SUBSAMPLING_420_BIT_KHR,
                       .lumaBitDepth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
                       .chromaBitDepth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR,
@@ -59,7 +59,6 @@ namespace rei::media::vk::detail {
                       .profileCount = 1,
                       .pProfiles = &info,
                   } {
-                codec.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR;
                 codec.pNext = nullptr;
                 if (shape.format == media::frame_format::p010) {
                     info.lumaBitDepth = VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR;
@@ -77,6 +76,7 @@ namespace rei::media::vk::detail {
         struct plan {
             VkFormat output{};
             VkFormat reference{};
+            std::uint32_t slots{};
             VkExtent2D minimum{};
             VkExtent2D image{};
             VkDeviceSize size_alignment{1};
@@ -121,11 +121,6 @@ namespace rei::media::vk::detail {
             return VK_FORMAT_UNDEFINED;
         }
 
-        auto level_name(StdVideoAV1Level level) -> std::string {
-            const auto index = static_cast<std::uint32_t>(std::to_underlying(level));
-            return std::format("{}.{}", 2 + (index / 4), index % 4);
-        }
-
         auto aligned(std::uint32_t value, std::uint32_t alignment) noexcept -> std::uint32_t {
             const auto step = std::max(alignment, 1U);
             return ((value + step - 1) / step) * step;
@@ -142,7 +137,9 @@ namespace rei::media::vk::detail {
             };
         }
 
-        auto video_formats(const gpu::vk::device& device, const profile& wanted, VkImageUsageFlags usage)
+        template <session_codec CodecType>
+        auto video_formats(const gpu::vk::device& device, const profile<CodecType>& wanted,
+                           VkImageUsageFlags usage)
             -> std::expected<std::vector<VkVideoFormatPropertiesKHR>, VkResult> {
             const auto& raw = device.instance().raw();
             const auto asked = VkPhysicalDeviceVideoFormatInfoKHR{
@@ -179,12 +176,13 @@ namespace rei::media::vk::detail {
                    result == VK_ERROR_VIDEO_STD_VERSION_NOT_SUPPORTED_KHR;
         }
 
-        auto plan_for(const gpu::vk::device& device, const profile& wanted,
-                      const detail::session_shape& shape) -> std::expected<plan, rei::error> {
+        template <session_codec CodecType>
+        auto plan_for(const gpu::vk::device& device, const profile<CodecType>& wanted,
+                      const detail::session_shape<CodecType>& shape) -> std::expected<plan, rei::error> {
+            using codec_type = vulkan_codec<CodecType>;
             const auto& name = device.physical().name;
+            const auto codec = CodecType::name();
             const auto depth = depth_of(shape.format);
-            const auto grain =
-                std::string_view{shape.codec.filmGrainSupport == VK_TRUE ? " with film grain" : ""};
 
             if (!device.video_decode_queue()) {
                 return std::unexpected(rei::error{
@@ -195,19 +193,18 @@ namespace rei::media::vk::detail {
                         name),
                 });
             }
-            if (!device.has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            if (!device.has_extension(codec_type::extension)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' has no decoder for av1: its video decode queue lacks {}", name,
-                                VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME),
+                    std::format("'{}' has no decoder for {}: its video decode queue lacks {}", name, codec,
+                                codec_type::extension),
                 });
             }
 
-            auto av1 =
-                VkVideoDecodeAV1CapabilitiesKHR{.sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR};
+            auto offered = typename codec_type::capabilities{.sType = codec_type::capabilities_type};
             auto decode = VkVideoDecodeCapabilitiesKHR{
                 .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR,
-                .pNext = &av1,
+                .pNext = &offered,
             };
             auto capabilities = VkVideoCapabilitiesKHR{
                 .sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR,
@@ -218,34 +215,31 @@ namespace rei::media::vk::detail {
             if (refuses(asked)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' has no decoder for av1 at {} bits{}", name, depth, grain),
+                    std::format("'{}' has no decoder for {} at {} bits{}", name, codec, depth,
+                                codec_type::variant(shape.codec)),
                 });
             }
             if (asked != VK_SUCCESS) {
                 return std::unexpected(vulkan_failure(asked, "vkGetPhysicalDeviceVideoCapabilitiesKHR"));
             }
 
-            const auto header = VkExtensionProperties{
-                .extensionName = VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_EXTENSION_NAME,
-                .specVersion = VK_STD_VULKAN_VIDEO_CODEC_AV1_DECODE_SPEC_VERSION,
-            };
+            const auto header = codec_type::header;
             if (std::string_view{capabilities.stdHeaderVersion.extensionName} !=
                     std::string_view{header.extensionName} ||
                 capabilities.stdHeaderVersion.specVersion < header.specVersion) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' takes av1's Std header at version {:#x}, older than the {:#x} rei was "
+                    std::format("'{}' takes {}'s Std header at version {:#x}, older than the {:#x} rei was "
                                 "built with",
-                                name, capabilities.stdHeaderVersion.specVersion, header.specVersion),
+                                name, codec, capabilities.stdHeaderVersion.specVersion, header.specVersion),
                 });
             }
             if ((decode.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR) == 0) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format(
-                        "'{}' decodes av1 only into an output that is also the reference picture, and "
-                        "rei decodes into an output distinct from it",
-                        name),
+                    std::format("'{}' decodes {} only into an output that is also the reference picture, and "
+                                "rei decodes into an output distinct from it",
+                                name, codec),
                 });
             }
             if (capabilities.maxDpbSlots < shape.slots ||
@@ -253,8 +247,8 @@ namespace rei::media::vk::detail {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format(
-                        "'{}' keeps {} reference pictures with {} active for av1, which needs {} and {}",
-                        name, capabilities.maxDpbSlots, capabilities.maxActiveReferencePictures, shape.slots,
+                        "'{}' keeps {} reference pictures with {} active for {}, which needs {} and {}", name,
+                        capabilities.maxDpbSlots, capabilities.maxActiveReferencePictures, codec, shape.slots,
                         shape.references),
                 });
             }
@@ -266,16 +260,17 @@ namespace rei::media::vk::detail {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format(
-                        "'{}' decodes av1 from {}x{} up to {}x{}, and the stream's frames are up to {}x{}",
-                        name, smallest.width, smallest.height, largest.width, largest.height,
+                        "'{}' decodes {} from {}x{} up to {}x{}, and the stream's frames are up to {}x{}",
+                        name, codec, smallest.width, smallest.height, largest.width, largest.height,
                         shape.extent.width, shape.extent.height),
                 });
             }
-            if (shape.level && std::to_underlying(*shape.level) > std::to_underlying(av1.maxLevel)) {
+            const auto most = codec_type::max_level(offered);
+            if (shape.level && std::to_underlying(*shape.level) > std::to_underlying(most)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' decodes av1 up to level {}, and the stream is level {}", name,
-                                level_name(av1.maxLevel), level_name(*shape.level)),
+                    std::format("'{}' decodes {} up to level {}, and the stream is level {}", name, codec,
+                                codec_type::level_name(most), codec_type::level_name(*shape.level)),
                 });
             }
 
@@ -299,9 +294,9 @@ namespace rei::media::vk::detail {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format(
-                        "'{}' offers no {}-bit av1 output picture that is optimal, mutable in format and "
+                        "'{}' offers no {}-bit {} output picture that is optimal, mutable in format and "
                         "usable as video_decode_dst, transfer_src and sampled at once",
-                        name, depth),
+                        name, depth, codec),
                 });
             }
 
@@ -321,7 +316,7 @@ namespace rei::media::vk::detail {
             if (!reference) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' offers no optimal {}-bit av1 reference picture", name, depth),
+                    std::format("'{}' offers no optimal {}-bit {} reference picture", name, depth, codec),
                 });
             }
 
@@ -329,6 +324,7 @@ namespace rei::media::vk::detail {
             return plan{
                 .output = output->format,
                 .reference = *reference,
+                .slots = codec_type::every_slot ? capabilities.maxDpbSlots : shape.slots,
                 .minimum = smallest,
                 .image =
                     {
@@ -341,11 +337,50 @@ namespace rei::media::vk::detail {
         }
     } // namespace
 
-    struct video_session::state {
+    template <session_codec CodecType>
+    auto slots_after(std::span<const std::optional<VkExtent2D>> active,
+                     std::span<const detail::decode_step<CodecType>> steps, VkExtent2D minimum,
+                     VkExtent2D limit) -> std::expected<std::vector<std::optional<VkExtent2D>>, rei::error> {
+        auto after = std::vector(active.begin(), active.end());
+        for (const auto& step : steps) {
+            if (step.slot >= after.size()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("a picture goes into reference slot {}, and the session has {}", step.slot,
+                                after.size()),
+                });
+            }
+            if (step.extent.width > limit.width || step.extent.height > limit.height ||
+                step.extent.width < minimum.width || step.extent.height < minimum.height) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("a frame is {}x{}, and the session decodes from {}x{} up to {}x{}",
+                                step.extent.width, step.extent.height, minimum.width, minimum.height,
+                                limit.width, limit.height),
+                });
+            }
+            for (const auto& reference : step.references) {
+                if (reference.slot >= after.size() || reference.slot == step.slot || !after[reference.slot]) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("a picture refers to reference slot {}, which holds no reference picture",
+                                    reference.slot),
+                    });
+                }
+            }
+
+            after[step.slot] =
+                vulkan_codec<CodecType>::activates(step.codec) ? std::optional{step.extent} : std::nullopt;
+        }
+
+        return after;
+    }
+
+    template <session_codec CodecType> struct video_session<CodecType>::state {
         gpu::vk::device device;
         gpu::vk::queue queue;
-        detail::session_shape shape;
-        profile wanted;
+        detail::session_shape<CodecType> shape;
+        profile<CodecType> wanted;
         plan chosen;
         std::string name;
         VkVideoSessionKHR session{};
@@ -359,7 +394,7 @@ namespace rei::media::vk::detail {
         std::optional<gpu::vk::ticket> last;
         bool restarting{true};
 
-        state(gpu::vk::device device, gpu::vk::queue queue, const detail::session_shape& shape,
+        state(gpu::vk::device device, gpu::vk::queue queue, const detail::session_shape<CodecType>& shape,
               const plan& chosen, std::string_view name)
             : device(std::move(device)), queue(std::move(queue)), shape(shape), wanted(shape), chosen(chosen),
               name(name), extents(shape.slots) {}
@@ -495,25 +530,32 @@ namespace rei::media::vk::detail {
         }
     };
 
-    video_session::video_session(std::unique_ptr<video_session::state> state) noexcept
+    template <session_codec CodecType>
+    video_session<CodecType>::video_session(std::unique_ptr<video_session::state> state) noexcept
         : m_state(std::move(state)) {}
 
-    video_session::video_session(video_session&& other) noexcept = default;
+    template <session_codec CodecType>
+    video_session<CodecType>::video_session(video_session&& other) noexcept = default;
 
-    auto video_session::operator=(video_session&& other) noexcept -> video_session& = default;
+    template <session_codec CodecType>
+    auto video_session<CodecType>::operator=(video_session&& other) noexcept -> video_session& = default;
 
-    video_session::~video_session() = default;
+    template <session_codec CodecType> video_session<CodecType>::~video_session() = default;
 
-    auto video_session::check(const gpu::vk::device& device, const detail::session_shape& shape)
+    template <session_codec CodecType>
+    auto video_session<CodecType>::check(const gpu::vk::device& device,
+                                         const detail::session_shape<CodecType>& shape)
         -> std::expected<void, rei::error> {
-        const auto wanted = profile{shape};
+        const auto wanted = profile<CodecType>{shape};
         return plan_for(device, wanted, shape).transform([](const plan&) -> void {});
     }
 
-    auto video_session::make(const gpu::vk::device& device, const detail::session_shape& shape,
-                             std::string_view name) -> std::expected<video_session, rei::error> {
+    template <session_codec CodecType>
+    auto video_session<CodecType>::make(const gpu::vk::device& device,
+                                        const detail::session_shape<CodecType>& shape, std::string_view name)
+        -> std::expected<video_session, rei::error> {
         const auto planned = [&] -> std::expected<plan, rei::error> {
-            const auto wanted = profile{shape};
+            const auto wanted = profile<CodecType>{shape};
             return plan_for(device, wanted, shape);
         }();
         if (!planned) {
@@ -532,7 +574,7 @@ namespace rei::media::vk::detail {
             .pictureFormat = planned->output,
             .maxCodedExtent = shape.extent,
             .referencePictureFormat = planned->reference,
-            .maxDpbSlots = shape.slots,
+            .maxDpbSlots = planned->slots,
             .maxActiveReferencePictures = shape.references,
             .pStdHeaderVersion = &self.chosen.header,
         };
@@ -565,23 +607,24 @@ namespace rei::media::vk::detail {
         return video_session{std::move(made)};
     }
 
-    auto video_session::fits(const detail::session_shape& shape) const noexcept -> bool {
+    template <session_codec CodecType>
+    auto video_session<CodecType>::fits(const detail::session_shape<CodecType>& shape) const noexcept
+        -> bool {
         const auto& self = *m_state;
         const auto& had = self.shape;
 
-        return had.codec.stdProfile == shape.codec.stdProfile &&
-               (had.codec.filmGrainSupport == VK_TRUE || shape.codec.filmGrainSupport != VK_TRUE) &&
-               had.format == shape.format && shape.extent.width <= had.extent.width &&
-               shape.extent.height <= had.extent.height && shape.slots <= had.slots &&
-               shape.references <= had.references;
+        return vulkan_codec<CodecType>::compatible(had.codec, shape.codec) && had.format == shape.format &&
+               shape.extent.width <= had.extent.width && shape.extent.height <= had.extent.height &&
+               shape.slots <= had.slots && shape.references <= had.references;
     }
 
-    auto video_session::idle() const -> bool {
+    template <session_codec CodecType> auto video_session<CodecType>::idle() const -> bool {
         const auto& self = *m_state;
         return !self.last || self.device.done(*self.last);
     }
 
-    auto video_session::parameters(const VkVideoDecodeAV1SessionParametersCreateInfoKHR& codec)
+    template <session_codec CodecType>
+    auto video_session<CodecType>::parameters(const typename vulkan_codec<CodecType>::parameters& codec)
         -> std::expected<void, rei::error> {
         auto& self = *m_state;
 
@@ -608,7 +651,8 @@ namespace rei::media::vk::detail {
         return {};
     }
 
-    auto video_session::output() -> std::expected<std::shared_ptr<gpu::vk::image>, rei::error> {
+    template <session_codec CodecType>
+    auto video_session<CodecType>::output() -> std::expected<std::shared_ptr<gpu::vk::image>, rei::error> {
         auto& self = *m_state;
 
         const auto unused =
@@ -638,10 +682,19 @@ namespace rei::media::vk::detail {
         return self.pool.emplace_back(std::make_shared<gpu::vk::image>(*std::move(made)));
     }
 
-    auto video_session::decode(std::span<const std::byte> data, std::span<const detail::decode_step> steps)
+    template <session_codec CodecType>
+    auto video_session<CodecType>::decode(std::span<const std::byte> data,
+                                          std::span<const detail::decode_step<CodecType>> steps)
         -> std::expected<gpu::vk::ticket, rei::error> {
         auto& self = *m_state;
         const auto& raw = self.device.raw();
+
+        const auto before =
+            self.restarting ? std::vector<std::optional<VkExtent2D>>(self.extents.size()) : self.extents;
+        auto settled = detail::slots_after(std::span{before}, steps, self.chosen.minimum, self.shape.extent);
+        if (!settled) {
+            return std::unexpected(std::move(settled).error());
+        }
 
         std::erase_if(self.retired,
                       [&](const std::pair<VkVideoSessionParametersKHR, gpu::vk::ticket>& old) -> bool {
@@ -686,39 +739,9 @@ namespace rei::media::vk::detail {
             commands.claim(*step.output);
         }
 
-        auto active =
-            self.restarting ? std::vector<std::optional<VkExtent2D>>(self.extents.size()) : self.extents;
-        const auto& limit = self.shape.extent;
-        const auto& minimum = self.chosen.minimum;
+        auto active = before;
         const VkImageView dpb = self.references->view().handle();
         for (const auto& step : steps) {
-            if (step.slot >= active.size()) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_data,
-                    std::format("a picture goes into reference slot {}, and the session has {}", step.slot,
-                                active.size()),
-                });
-            }
-            if (step.extent.width > limit.width || step.extent.height > limit.height ||
-                step.extent.width < minimum.width || step.extent.height < minimum.height) {
-                return std::unexpected(rei::error{
-                    media::error_code::not_supported,
-                    std::format("a frame is {}x{}, and the session decodes from {}x{} up to {}x{}",
-                                step.extent.width, step.extent.height, minimum.width, minimum.height,
-                                limit.width, limit.height),
-                });
-            }
-            for (const auto& reference : step.references) {
-                if (reference.slot >= active.size() || reference.slot == step.slot ||
-                    !active[reference.slot]) {
-                    return std::unexpected(rei::error{
-                        media::error_code::invalid_data,
-                        std::format("a picture refers to reference slot {}, which holds no decoded picture",
-                                    reference.slot),
-                    });
-                }
-            }
-
             commands.barrier({
                 {
                     .target = *self.references,
@@ -792,7 +815,8 @@ namespace rei::media::vk::detail {
             const auto end = VkVideoEndCodingInfoKHR{.sType = VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR};
             raw.vkCmdEndVideoCodingKHR(recording, &end);
 
-            active[step.slot] = step.extent;
+            active[step.slot] =
+                vulkan_codec<CodecType>::activates(step.codec) ? std::optional{step.extent} : std::nullopt;
         }
 
         const auto graphics = self.device.queue();
@@ -806,7 +830,7 @@ namespace rei::media::vk::detail {
             return std::unexpected(ticket.error());
         }
 
-        self.extents = std::move(active);
+        self.extents = *std::move(settled);
         self.restarting = false;
         self.last = *ticket;
         stream.ticket = *ticket;
@@ -814,7 +838,24 @@ namespace rei::media::vk::detail {
         return *ticket;
     }
 
-    auto video_session::restart() noexcept -> void {
+    template <session_codec CodecType> auto video_session<CodecType>::restart() noexcept -> void {
         m_state->restarting = true;
     }
+
+    template auto slots_after<media::av1>(std::span<const std::optional<VkExtent2D>> active,
+                                          std::span<const detail::decode_step<media::av1>> steps,
+                                          VkExtent2D minimum, VkExtent2D limit)
+        -> std::expected<std::vector<std::optional<VkExtent2D>>, rei::error>;
+    template auto slots_after<media::h264>(std::span<const std::optional<VkExtent2D>> active,
+                                           std::span<const detail::decode_step<media::h264>> steps,
+                                           VkExtent2D minimum, VkExtent2D limit)
+        -> std::expected<std::vector<std::optional<VkExtent2D>>, rei::error>;
+    template auto slots_after<media::h265>(std::span<const std::optional<VkExtent2D>> active,
+                                           std::span<const detail::decode_step<media::h265>> steps,
+                                           VkExtent2D minimum, VkExtent2D limit)
+        -> std::expected<std::vector<std::optional<VkExtent2D>>, rei::error>;
+
+    template class video_session<media::av1>;
+    template class video_session<media::h264>;
+    template class video_session<media::h265>;
 } // namespace rei::media::vk::detail

@@ -23,6 +23,8 @@
 #include "rei/media/image/core.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/h264.hpp"
+#include "rei/media/video/h265.hpp"
 #include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
 
@@ -104,6 +106,8 @@ namespace rei::media::vk {
         };
 
         extern template class codec_decoder<media::av1>;
+        extern template class codec_decoder<media::h264>;
+        extern template class codec_decoder<media::h265>;
     } // namespace detail
 
     template <media::video_codec... CodecTypes>
@@ -187,7 +191,7 @@ namespace rei::media::vk {
         }
     };
 
-    using video_decoder = vk::basic_video_decoder<media::av1>;
+    using video_decoder = vk::basic_video_decoder<media::av1, media::h264, media::h265>;
 
     [[nodiscard]] auto read(const gpu::vk::device& device, const vk::frame& frame)
         -> std::expected<media::frame, rei::error>;

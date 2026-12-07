@@ -328,15 +328,35 @@ vk_shaders(
 )
 
 cc_library(
+    name = "vk_session",
+    include_prefix = "media",
+
+    srcs = ["vk/session.cpp"],
+
+    hdrs = ["vk/session.hpp"],
+
+    deps = [
+        ":av1",
+        ":error",
+        ":h264",
+        ":h265",
+        ":video_core",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/gpu:vk_error",
+        "@volk",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "vk_video",
     include_prefix = "media",
 
-    srcs = [
-        "vk/session.hpp",
-
-        "vk/session.cpp",
-        "vk/video.cpp",
-    ],
+    srcs = ["vk/video.cpp"],
 
     hdrs = ["vk/video.hpp"],
 
@@ -344,11 +364,14 @@ cc_library(
         ":av1",
         ":error",
         ":frame_shaders",
+        ":h264",
+        ":h265",
         ":image_core",
         ":matroska",
         ":mp4",
         ":video_core",
         ":vk_core",
+        ":vk_session",
         ":yuv",
         "//rei/core:error",
         "//rei/gpu:vk",
