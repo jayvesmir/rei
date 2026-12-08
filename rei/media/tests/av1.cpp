@@ -1581,4 +1581,283 @@ namespace rei::media::tests {
                 return std::ranges::equal(left, right, same);
             }));
     }
+
+    TEST(media_av1,
+         an_encoder_plans_key_frames_at_its_interval_when_asked_and_after_a_reset_and_p_frames_on_the_last) {
+        const auto read = read_clip("av1_8bit.mp4");
+        const auto parsed = media::av1::decoder::make(read.video);
+        ASSERT_TRUE(parsed && parsed->sequence());
+        const auto hints = 1U << (parsed->sequence()->header.order_hint_bits_minus_1 + 1U);
+        const auto header = std::span{read.video.config}.subspan(4);
+
+        auto encoder =
+            media::av1::encoder::make({.key_interval = 5}, header, {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(encoder) << encoder.error();
+        EXPECT_EQ(encoder->interval(), 5U);
+
+        auto held = std::array<std::uint8_t, 8>{};
+        auto last_key = 0uz;
+        auto wrapped = false;
+        for (auto i = 0uz; i < 300; i++) {
+            SCOPED_TRACE(std::format("frame {}", i));
+            const auto forced = i == 7 || i == 9;
+            if (i == 200) {
+                encoder->reset();
+            }
+
+            const auto plan = encoder->plan(forced);
+            const auto key = i == 0 || forced || i == 200 || i - last_key == 5;
+            last_key = key ? i : last_key;
+            const auto slot = static_cast<std::uint8_t>(i % 2);
+            const auto hint = static_cast<std::uint8_t>(i % hints);
+            wrapped = wrapped || (i > 0 && hint == 0);
+
+            const auto& info = plan.info;
+            EXPECT_EQ(plan.time, static_cast<media::ticks>(i));
+            EXPECT_EQ(plan.key, key);
+            EXPECT_EQ(plan.slot, slot);
+            EXPECT_EQ(plan.reference,
+                      key ? std::nullopt : std::optional{static_cast<std::uint8_t>(slot ^ 1U)});
+            EXPECT_EQ(info.frame_type, key ? STD_VIDEO_AV1_FRAME_TYPE_KEY : STD_VIDEO_AV1_FRAME_TYPE_INTER);
+            EXPECT_EQ(info.order_hint, hint);
+            EXPECT_EQ(info.refresh_frame_flags, key ? 0xffU : 1U << slot);
+            EXPECT_EQ(info.primary_ref_frame, key ? STD_VIDEO_AV1_PRIMARY_REF_NONE : 0U);
+            EXPECT_EQ(info.flags.error_resilient_mode, key ? 1U : 0U);
+            EXPECT_EQ(info.flags.show_frame, 1U);
+            EXPECT_EQ(info.flags.showable_frame, key ? 0U : 1U);
+            EXPECT_EQ(info.flags.frame_size_override_flag, 0U);
+            EXPECT_EQ(info.flags.segmentation_enabled, 0U);
+            EXPECT_TRUE(std::ranges::equal(info.ref_order_hint, held)) << "the hints the eight entries hold";
+            if (!key) {
+                EXPECT_TRUE(std::ranges::all_of(info.ref_frame_idx, [&](std::int8_t index) -> bool {
+                    return index == (slot ^ 1);
+                })) << "every reference name is the frame before";
+            }
+            EXPECT_EQ(plan.setup.frame_type, info.frame_type);
+            EXPECT_EQ(plan.setup.OrderHint, hint);
+            EXPECT_EQ(info.pQuantization, nullptr);
+
+            for (auto entry = 0uz; entry < held.size(); entry++) {
+                held[entry] = ((info.refresh_frame_flags >> entry) & 1U) != 0 ? hint : held[entry];
+            }
+        }
+        EXPECT_TRUE(wrapped) << "the order hints wrap at " << hints;
+
+        for (const auto& [tick, interval] : std::to_array<std::pair<media::time_base, std::uint32_t>>({
+                 {{.numerator = 1001, .denominator = 30000}, 60},
+                 {{.numerator = 1, .denominator = 60}, 120},
+                 {{.numerator = 1, .denominator = 25}, 50},
+                 {{.numerator = 3, .denominator = 1}, 1},
+             })) {
+            const auto made = media::av1::encoder::make({}, header, tick);
+            ASSERT_TRUE(made) << made.error();
+            EXPECT_EQ(made->interval(), interval)
+                << "two seconds' worth of frames at " << tick.numerator << "/" << tick.denominator;
+        }
+    }
+
+    TEST(media_av1, an_encoder_describes_its_stream_with_the_record_a_reader_gives_for_the_same_header) {
+        auto described = 0uz;
+        for (const std::string_view file : {
+                 "av1_8bit.mp4",
+                 "av1_10bit.mp4",
+                 "av1_odd.mp4",
+                 "av1_tools.mp4",
+                 "av1_groups.mkv",
+                 "av1_live.webm",
+             }) {
+            SCOPED_TRACE(file);
+            const auto read = read_clip(file);
+            const auto tick = media::time_base{.numerator = 1001, .denominator = 30000};
+            const auto encoder = media::av1::encoder::make({}, std::span{read.video.config}.subspan(4), tick);
+            ASSERT_TRUE(encoder) << encoder.error();
+
+            auto bare = read.video;
+            bare.frames = {
+                .color =
+                    {
+                        .primaries = media::primaries::unspecified,
+                        .transfer = media::transfer::unspecified,
+                    },
+                .matrix = media::matrix::unspecified,
+            };
+            const auto parsed = media::av1::decoder::make(bare);
+            ASSERT_TRUE(parsed && parsed->sequence());
+            const auto& expected = parsed->sequence()->frames;
+
+            const auto& stream = encoder->stream();
+            EXPECT_EQ(stream.codec, "av1");
+            EXPECT_EQ(stream.config, read.video.config);
+            EXPECT_EQ(stream.frames.width, expected.width);
+            EXPECT_EQ(stream.frames.height, expected.height);
+            EXPECT_EQ(stream.frames.format, expected.format);
+            EXPECT_EQ(stream.frames.color, expected.color);
+            EXPECT_EQ(stream.frames.matrix, expected.matrix);
+            EXPECT_EQ(stream.frames.range, expected.range);
+            EXPECT_EQ(stream.orientation, media::orientation::upright);
+            EXPECT_EQ(stream.time_base.numerator, tick.numerator);
+            EXPECT_EQ(stream.time_base.denominator, tick.denominator);
+            EXPECT_FALSE(stream.duration);
+            described++;
+        }
+        EXPECT_EQ(described, 6uz);
+    }
+
+    TEST(media_av1, an_encoder_maps_quality_onto_the_q_index_range_and_refuses_settings_by_name) {
+        const auto read = read_clip("av1_8bit.mp4");
+        const auto header = std::span{read.video.config}.subspan(4);
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        const auto index = [&](const media::av1& settings, std::uint32_t lowest,
+                               std::uint32_t highest) -> std::optional<std::uint32_t> {
+            const auto made = media::av1::encoder::make(settings, header, tick);
+            EXPECT_TRUE(made) << made.error();
+            return made ? made->q_index(lowest, highest) : std::nullopt;
+        };
+
+        EXPECT_EQ(index({.quality = 0}, 1, 255), 255U);
+        EXPECT_EQ(index({.quality = 50}, 1, 255), 128U);
+        EXPECT_EQ(index({}, 1, 255), 64U) << "the default quality, 75";
+        EXPECT_EQ(index({.quality = 100}, 1, 255), 1U);
+        EXPECT_EQ(index({.quality = 0}, 20, 200), 200U);
+        EXPECT_EQ(index({.quality = 100}, 20, 200), 20U);
+        EXPECT_EQ(index({.quality = 80, .bitrate = 4'000'000}, 1, 255), std::nullopt)
+            << "a bitrate hands the q index to rate control";
+
+        auto previous = 256U;
+        for (auto quality = 0U; quality <= 100; quality++) {
+            const auto chosen = index({.quality = static_cast<std::uint8_t>(quality)}, 1, 255).value_or(0);
+            EXPECT_LE(chosen, previous) << "quality " << quality;
+            previous = chosen;
+        }
+
+        const auto refused = std::to_array<std::tuple<media::av1, media::time_base, std::string_view>>({
+            {{.quality = 101}, tick, "av1's quality goes from 0 to 100, and 101 was asked"},
+            {{.bitrate = 0}, tick, "av1's bitrate is at least 1 bit a second, and 0 was asked"},
+            {{.key_interval = 0}, tick, "av1's key frame interval is at least 1 frame, and 0 was asked"},
+            {{}, {.numerator = 0, .denominator = 30}, "a frame lasts 0/30 s, which is no time"},
+        });
+        for (const auto& [settings, given, mentioned] : refused) {
+            EXPECT_TRUE(has_error(media::av1::encoder::make(settings, header, given),
+                                  media::error_code::invalid_argument, mentioned));
+        }
+
+        EXPECT_TRUE(has_error(media::av1::encoder::make({}, {}, tick), media::error_code::invalid_data,
+                              "the encoder's sequence header is empty"));
+        EXPECT_TRUE(has_error(media::av1::encoder::make({}, bytes_from({0x12, 0x00}), tick),
+                              media::error_code::invalid_data,
+                              "begins with an OBU of type 2, not a sequence header"));
+        EXPECT_TRUE(has_error(media::av1::encoder::make({}, header.first(header.size() - 1), tick),
+                              media::error_code::truncated,
+                              "in the encoder's sequence header, the OBU at offset 0"));
+
+        const auto written = [](bool hints) -> std::vector<std::byte> {
+            auto bits = std::vector<bool>{};
+            const auto put = [&](std::uint32_t value, std::uint32_t count) -> void {
+                for (auto i = count; i > 0; i--) {
+                    bits.push_back(((value >> (i - 1)) & 1U) != 0);
+                }
+            };
+            put(0, 29);
+            put(8, 4);
+            put(6, 4);
+            put(319, 9);
+            put(127, 7);
+            put(0, 8);
+            put(hints ? 4 : 0, hints ? 3 : 1);
+            put(0, 2);
+            put(6, hints ? 3 : 0);
+            put(0, 11);
+            put(1, 1);
+            put(0, (8 - (bits.size() % 8)) % 8);
+
+            auto obu = bytes_from({0x0a, static_cast<std::uint8_t>(bits.size() / 8)});
+            for (auto i = 0uz; i < bits.size(); i += 8) {
+                auto value = 0U;
+                for (auto bit = i; bit < i + 8; bit++) {
+                    value = (value << 1) | (bits[bit] ? 1U : 0U);
+                }
+                obu.push_back(static_cast<std::byte>(value));
+            }
+
+            return obu;
+        };
+
+        const auto plain = media::av1::encoder::make({}, written(true), tick);
+        ASSERT_TRUE(plain) << plain.error();
+        EXPECT_EQ(plain->stream().config, joined({bytes_from({0x81, 0x00, 0x0c, 0x00}), written(true)}).data);
+        EXPECT_EQ(plain->stream().frames.width, 320U);
+        EXPECT_EQ(plain->stream().frames.height, 128U);
+        EXPECT_TRUE(has_error(media::av1::encoder::make({}, written(false), tick),
+                              media::error_code::not_supported,
+                              "has enable_order_hint 0, reduced_still_picture_header 0 and "
+                              "frame_id_numbers_present_flag 0, and rei plans frames with order hints"));
+    }
+
+    TEST(media_av1,
+         an_encoder_frames_each_packet_as_a_reader_gives_it_with_the_sequence_header_on_key_frames) {
+        const auto read = read_clip("av1_8bit.mp4");
+        const auto header = std::span{read.video.config}.subspan(4);
+        auto encoder = media::av1::encoder::make({}, header, {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto key = encoder->plan(false);
+        const auto inter = encoder->plan(false);
+        const auto& coded = read.packets[1].data;
+
+        auto unsized = std::vector<std::byte>{};
+        for (auto offset = 0uz; offset < coded.size();) {
+            const auto first = std::to_integer<std::uint32_t>(coded[offset]);
+            const auto extended = (first & 0x04) != 0;
+            ASSERT_NE(first & 0x02, 0U) << "the reader's packet has a size field";
+            auto size = 0uz;
+            auto cursor = offset + (extended ? 2uz : 1uz);
+            for (auto shift = 0uz;; shift += 7) {
+                const auto part = std::to_integer<std::size_t>(coded[cursor++]);
+                size |= (part & 0x7f) << shift;
+                if ((part & 0x80) == 0) {
+                    break;
+                }
+            }
+
+            if (cursor + size < coded.size()) {
+                unsized.append_range(std::span{coded}.subspan(offset, cursor + size - offset));
+            } else {
+                unsized.push_back(static_cast<std::byte>(first & ~0x02U));
+                if (extended) {
+                    unsized.push_back(coded[offset + 1]);
+                }
+                unsized.append_range(std::span{coded}.subspan(cursor, size));
+            }
+            offset = cursor + size;
+        }
+        ASSERT_LT(unsized.size(), coded.size());
+
+        const auto as_is = encoder->packet(coded, inter);
+        ASSERT_TRUE(as_is) << as_is.error();
+        EXPECT_EQ(as_is->data, coded);
+        EXPECT_EQ(as_is->time, 1);
+        EXPECT_EQ(as_is->duration, 1);
+        EXPECT_FALSE(as_is->decode_time);
+        EXPECT_FALSE(as_is->key);
+
+        const auto sized = encoder->packet(unsized, inter);
+        ASSERT_TRUE(sized) << sized.error();
+        EXPECT_EQ(sized->data, coded) << "the last OBU, without a size field, gets one";
+        const auto delimited = encoder->packet(joined({bytes_from({0x12, 0x00}), unsized}).data, inter);
+        ASSERT_TRUE(delimited) << delimited.error();
+        EXPECT_EQ(delimited->data, coded) << "temporal delimiters are left out";
+
+        const auto keyed = encoder->packet(coded, key);
+        ASSERT_TRUE(keyed) << keyed.error();
+        EXPECT_EQ(keyed->data, joined({header, coded}).data);
+        EXPECT_TRUE(keyed->key);
+        EXPECT_EQ(keyed->time, 0);
+
+        EXPECT_TRUE(has_error(encoder->packet({}, inter), media::error_code::invalid_data,
+                              "the encoded frame at time 1 has 0 bytes and no frame OBU"));
+        EXPECT_TRUE(has_error(encoder->packet(bytes_from({0x12, 0x00, 0x7a, 0x01, 0x00}), inter),
+                              media::error_code::invalid_data, "has 5 bytes and no frame OBU"));
+        EXPECT_TRUE(has_error(encoder->packet(std::span{coded}.first(coded.size() - 1), inter),
+                              media::error_code::truncated,
+                              "in the encoded frame at time 1, the OBU at offset 967"));
+    }
 } // namespace rei::media::tests
