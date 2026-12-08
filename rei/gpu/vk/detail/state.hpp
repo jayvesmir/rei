@@ -421,6 +421,7 @@ namespace rei::gpu::vk {
         vk::format format{vk::format::undefined};
         vk::extent extent{};
         VkImageSubresourceRange range{};
+        std::optional<std::uint32_t> plane;
         std::string name;
         bool own{};
 

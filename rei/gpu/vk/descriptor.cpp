@@ -17,6 +17,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
+#include "rei/gpu/vk/detail/formats.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
 
@@ -148,7 +149,7 @@ namespace rei::gpu::vk {
                                                            storing ? "storage" : "sampled"));
                     }
 
-                    if (view->handle == VK_NULL_HANDLE) {
+                    if (!view->plane && !detail::info_of(image->format).planes.empty()) {
                         return std::unexpected(
                             std::format("binding {}: shaders read {} one plane at a time, so "
                                         "write a view of one of its planes",

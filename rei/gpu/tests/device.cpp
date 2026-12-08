@@ -21,6 +21,7 @@
 #include "rei/core/tests.hpp"
 #include "rei/gpu/tests/shaders/lanes.hpp"
 #include "rei/gpu/tests/shaders/numbered.hpp"
+#include "rei/gpu/tests/shaders/planes.hpp"
 #include "rei/gpu/tests/support.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/gpu/vk/raw.hpp"
@@ -1223,6 +1224,57 @@ namespace rei::gpu::tests {
             }))
             << "the take of the unused picture, the refused release, the take that acquires and the two "
                "hidden releases, in order";
+    }
+
+    TEST_F(vulkan, a_sampled_decode_output_read_whole_by_a_shader_is_refused_by_name) {
+        const auto made = vk::device::make(instance(), {.video_decode = true, .name = "video"});
+        ASSERT_TRUE(made) << made.error();
+
+        if (!made->video_decode_queue() || !made->has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+
+        const auto profiles = av1_main{};
+        const auto format =
+            decode_format(instance(), *made, profiles.list, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+                          VK_IMAGE_USAGE_SAMPLED_BIT);
+        if (!format) {
+            GTEST_SKIP() << "the device's AV1 output can't be sampled";
+        }
+
+        const auto frame =
+            vk::image::make(*made, {
+                                       .format = *format,
+                                       .extent = {.width = 256, .height = 256},
+                                       .usage = vk::image_usage::video_decode_dst | vk::image_usage::sampled,
+                                       .video_profiles = profiles.list,
+                                       .name = "frame",
+                                   });
+        const auto samples = vk::buffer::make(
+            *made, {.size = 64, .usage = vk::buffer_usage::storage_buffer, .name = "samples"});
+        ASSERT_TRUE(frame) << "making a sampled output picture: " << frame.error();
+        ASSERT_TRUE(samples) << samples.error();
+        const auto chroma = vk::image_view::make(*frame, {.plane = 1});
+        ASSERT_TRUE(chroma) << chroma.error();
+
+        const auto shader = shaders::planes::compute();
+        ASSERT_TRUE(shader) << shader.error();
+        const auto layout =
+            vk::set_layout::make(*made, {.bindings = shaders::planes::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layout) << layout.error();
+        const auto pipeline = vk::compute_pipeline::make(*made, {.shader = *shader, .sets = {*layout}});
+        ASSERT_TRUE(pipeline) << pipeline.error();
+
+        auto commands = made->queue().record("whole");
+        {
+            auto pass = commands.compute();
+            pass.bind(*pipeline);
+            pass.push_descriptors(
+                shaders::planes::set_0{.luma = frame->view(), .chroma = *chroma, .samples = *samples});
+        }
+        EXPECT_TRUE(has_error(made->queue().submit(std::move(commands)), vk::error_code::invalid_argument,
+                              "binding 0: shaders read image 'frame' one plane at a time, so write a view of "
+                              "one of its planes"));
     }
 
     TEST_F(vulkan, a_claim_drops_contents_and_a_pending_release_on_one_family_and_refuses_by_name) {

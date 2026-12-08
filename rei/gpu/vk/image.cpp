@@ -484,6 +484,7 @@ namespace rei::gpu::vk {
         state->format = image->format;
         state->extent = image->extent_of(range.baseMipLevel);
         state->range = range;
+        state->plane = plane;
         state->name = std::move(name);
         state->own = own;
 
