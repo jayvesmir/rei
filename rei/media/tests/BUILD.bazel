@@ -46,6 +46,40 @@ diff_test(
     }),
 )
 
+slang_shader(
+    name = "picture_spirv",
+
+    srcs = ["//rei/media:vk/picture.slang"],
+    out = "picture.spv",
+
+    target = "spirv",
+    opts = [
+        "-fvk-use-entrypoint-name",
+        "-matrix-layout-column-major",
+    ],
+
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
+diff_test(
+    name = "picture_shader",
+    size = "small",
+
+    file1 = ":picture_spirv",
+    file2 = "//rei/media:vk/picture.spv",
+    failure_message = "rei/media/vk/picture.spv isn't what rei/media/vk/picture.slang compiles to; refresh it with: " +
+                      "bazel build //rei/media/tests:picture_spirv && " +
+                      "install -m 644 bazel-bin/rei/media/tests/picture.spv rei/media/vk/picture.spv",
+
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
 cc_test(
     name = "tests",
     size = "small",
@@ -212,6 +246,7 @@ cc_test(
     srcs = [
         "clips.hpp",
         "decode.cpp",
+        "encode.cpp",
         "support.hpp",
     ],
 
