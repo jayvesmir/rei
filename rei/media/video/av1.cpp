@@ -2070,6 +2070,46 @@ namespace rei::media {
 
             return pictures;
         }
+
+        auto framed(std::span<const std::byte> data, std::vector<std::byte>& into)
+            -> std::expected<std::size_t, rei::error> {
+            auto frames = 0uz;
+            for (auto offset = 0uz; offset < data.size();) {
+                const auto unit = read_obu(data, offset);
+                if (!unit) {
+                    return std::unexpected(unit.error());
+                }
+
+                offset += unit->length;
+                if (unit->type == obu_temporal_delimiter) {
+                    continue;
+                }
+                if (unit->type == obu_frame || unit->type == obu_frame_header) {
+                    frames++;
+                }
+
+                const auto header = data.subspan(unit->offset, unit->extended ? 2uz : 1uz);
+                if ((std::to_integer<std::uint32_t>(header[0]) & 0x02) != 0) {
+                    into.append_range(data.subspan(unit->offset, unit->length));
+                    continue;
+                }
+
+                into.push_back(header[0] | std::byte{0x02});
+                into.append_range(header.subspan(1));
+                for (auto size = unit->payload.size();; size >>= 7) {
+                    const auto low = static_cast<std::byte>(size & 0x7f);
+                    if (size < 0x80) {
+                        into.push_back(low);
+                        break;
+                    }
+
+                    into.push_back(low | std::byte{0x80});
+                }
+                into.append_range(unit->payload);
+            }
+
+            return frames;
+        }
     } // namespace
 
     struct av1::decoder::state {
@@ -2179,6 +2219,245 @@ namespace rei::media {
 
     auto av1::decoder::reset() noexcept -> void {
         m_state->current.past = history{};
+    }
+
+    struct av1::encoder::state {
+        av1 settings;
+        media::video_stream stream;
+        std::vector<std::byte> header;
+        std::uint32_t interval;
+        std::uint32_t hints;
+        media::ticks next{};
+        std::optional<std::uint32_t> since_key{};
+        std::array<std::uint8_t, STD_VIDEO_AV1_NUM_REF_FRAMES> held{};
+    };
+
+    av1::encoder::encoder(std::unique_ptr<encoder::state> state) noexcept : m_state(std::move(state)) {}
+    av1::encoder::encoder(encoder&& other) noexcept = default;
+    auto av1::encoder::operator=(encoder&& other) noexcept -> encoder& = default;
+    av1::encoder::~encoder() = default;
+
+    auto av1::encoder::make(const av1& settings, std::span<const std::byte> sequence_header,
+                            media::time_base tick) -> std::expected<encoder, rei::error> {
+        if (settings.quality > 100) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("av1's quality goes from 0 to 100, and {} was asked", settings.quality),
+            });
+        }
+        if (settings.bitrate == 0U) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "av1's bitrate is at least 1 bit a second, and 0 was asked",
+            });
+        }
+        if (settings.key_interval == 0U) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "av1's key frame interval is at least 1 frame, and 0 was asked",
+            });
+        }
+        if (tick.numerator == 0 || tick.denominator == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("a frame lasts {}/{} s, which is no time", tick.numerator, tick.denominator),
+            });
+        }
+        if (sequence_header.empty()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the encoder's sequence header is empty",
+            });
+        }
+
+        const auto unit = read_obu(sequence_header, 0);
+        if (!unit) {
+            return std::unexpected(rei::error{
+                unit.error().code(),
+                "in the encoder's sequence header, " + unit.error().detail(),
+                unit.error().location(),
+            });
+        }
+        if (unit->type != obu_sequence_header) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format(
+                    "the encoder's sequence header begins with an OBU of type {}, not a sequence header",
+                    unit->type),
+            });
+        }
+
+        const auto unspecified = media::frame_info{
+            .color = {.primaries = media::primaries::unspecified, .transfer = media::transfer::unspecified},
+            .matrix = media::matrix::unspecified,
+        };
+        auto parsed = sequence_from(*unit, unspecified);
+        if (!parsed) {
+            return std::unexpected(rei::error{
+                parsed.error().code(),
+                "in the encoder's sequence header, " + parsed.error().detail(),
+                parsed.error().location(),
+            });
+        }
+
+        const auto& sequence = parsed->described;
+        const auto& header = sequence.header;
+        if (header.flags.enable_order_hint == 0 || header.flags.reduced_still_picture_header != 0 ||
+            header.flags.frame_id_numbers_present_flag != 0) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the encoder's sequence header has enable_order_hint {}, "
+                            "reduced_still_picture_header {} and frame_id_numbers_present_flag {}, and rei "
+                            "plans frames with order hints, full headers and no frame ids",
+                            header.flags.enable_order_hint, header.flags.reduced_still_picture_header,
+                            header.flags.frame_id_numbers_present_flag),
+            });
+        }
+
+        auto framed_header = std::vector<std::byte>{};
+        if (auto kept = framed(sequence_header, framed_header); !kept) {
+            return std::unexpected(rei::error{
+                kept.error().code(),
+                "in the encoder's sequence header, " + kept.error().detail(),
+                kept.error().location(),
+            });
+        }
+
+        const auto& color = sequence.color;
+        const auto level = sequence.level
+                               .transform([](StdVideoAV1Level known) -> std::uint32_t {
+                                   return static_cast<std::uint32_t>(std::to_underlying(known));
+                               })
+                               .value_or(31);
+        auto config = std::vector<std::byte>{
+            std::byte{0x81},
+            static_cast<std::byte>((header.seq_profile << 5) | level),
+            static_cast<std::byte>((sequence.tier << 7) | ((color.BitDepth > 8 ? 1U : 0U) << 6) |
+                                   ((color.BitDepth == 12 ? 1U : 0U) << 5) | (color.flags.mono_chrome << 4) |
+                                   (color.subsampling_x << 3) | (color.subsampling_y << 2) |
+                                   color.chroma_sample_position),
+            std::byte{},
+        };
+        config.append_range(framed_header);
+
+        const auto two_seconds =
+            ((2 * std::uint64_t{tick.denominator}) + (tick.numerator / 2)) / tick.numerator;
+        const auto interval = settings.key_interval.value_or(
+            static_cast<std::uint32_t>(std::clamp<std::uint64_t>(two_seconds, 1, 0xffff'ffff)));
+
+        return encoder{std::make_unique<encoder::state>(encoder::state{
+            .settings = settings,
+            .stream =
+                {
+                    .codec = std::string{av1::name()},
+                    .config = std::move(config),
+                    .frames = sequence.frames,
+                    .orientation = media::orientation::upright,
+                    .time_base = tick,
+                    .duration = std::nullopt,
+                },
+            .header = std::move(framed_header),
+            .interval = interval,
+            .hints = header.order_hint_bits_minus_1 + 1U,
+        })};
+    }
+
+    auto av1::encoder::stream() const noexcept -> const media::video_stream& {
+        return m_state->stream;
+    }
+
+    auto av1::encoder::interval() const noexcept -> std::uint32_t {
+        return m_state->interval;
+    }
+
+    auto av1::encoder::q_index(std::uint32_t lowest, std::uint32_t highest) const noexcept
+        -> std::optional<std::uint32_t> {
+        if (m_state->settings.bitrate) {
+            return std::nullopt;
+        }
+
+        const auto span = std::max(highest, lowest) - lowest;
+        return lowest + span - (((m_state->settings.quality * span) + 50) / 100);
+    }
+
+    auto av1::encoder::plan(bool key) -> av1::plan {
+        auto& self = *m_state;
+        const auto time = self.next++;
+        const auto keyed = key || !self.since_key || *self.since_key >= self.interval;
+        const auto slot = static_cast<std::uint8_t>(time % 2);
+        const auto hint = static_cast<std::uint8_t>(time % (std::int64_t{1} << self.hints));
+        const auto previous = static_cast<std::uint8_t>(slot ^ 1U);
+        const auto& frames = self.stream.frames;
+
+        auto made = av1::plan{
+            .time = time,
+            .key = keyed,
+            .slot = slot,
+            .reference = keyed ? std::nullopt : std::optional{previous},
+            .info =
+                {
+                    .frame_type = keyed ? STD_VIDEO_AV1_FRAME_TYPE_KEY : STD_VIDEO_AV1_FRAME_TYPE_INTER,
+                    .order_hint = hint,
+                    .primary_ref_frame =
+                        keyed ? std::uint8_t{STD_VIDEO_AV1_PRIMARY_REF_NONE} : std::uint8_t{0},
+                    .refresh_frame_flags = keyed ? std::uint8_t{0xff} : static_cast<std::uint8_t>(1U << slot),
+                    .render_width_minus_1 = static_cast<std::uint16_t>(frames.width - 1),
+                    .render_height_minus_1 = static_cast<std::uint16_t>(frames.height - 1),
+                    .TxMode = STD_VIDEO_AV1_TX_MODE_SELECT,
+                },
+            .setup =
+                {
+                    .frame_type = keyed ? STD_VIDEO_AV1_FRAME_TYPE_KEY : STD_VIDEO_AV1_FRAME_TYPE_INTER,
+                    .OrderHint = hint,
+                },
+        };
+        made.info.flags.error_resilient_mode = keyed ? 1U : 0U;
+        made.info.flags.show_frame = 1;
+        made.info.flags.showable_frame = keyed ? 0U : 1U;
+        std::ranges::copy(self.held, std::begin(made.info.ref_order_hint));
+        std::ranges::fill(made.info.ref_frame_idx,
+                          keyed ? std::int8_t{} : static_cast<std::int8_t>(previous));
+
+        for (auto entry = 0uz; entry < self.held.size(); entry++) {
+            if (((made.info.refresh_frame_flags >> entry) & 1U) != 0) {
+                self.held[entry] = hint;
+            }
+        }
+        self.since_key = keyed ? 1U : *self.since_key + 1;
+
+        return made;
+    }
+
+    auto av1::encoder::packet(std::span<const std::byte> coded, const av1::plan& planned) const
+        -> std::expected<media::packet, rei::error> {
+        auto data = planned.key ? m_state->header : std::vector<std::byte>{};
+        const auto frames = framed(coded, data);
+        if (!frames) {
+            return std::unexpected(rei::error{
+                frames.error().code(),
+                std::format("in the encoded frame at time {}, {}", planned.time, frames.error().detail()),
+                frames.error().location(),
+            });
+        }
+        if (*frames == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the encoded frame at time {} has {} bytes and no frame OBU", planned.time,
+                            coded.size()),
+            });
+        }
+
+        return media::packet{
+            .data = std::move(data),
+            .time = planned.time,
+            .decode_time = std::nullopt,
+            .duration = 1,
+            .key = planned.key,
+        };
+    }
+
+    auto av1::encoder::reset() noexcept -> void {
+        m_state->since_key.reset();
     }
 
     auto av1::name() noexcept -> std::string_view {

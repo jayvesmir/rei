@@ -1,20 +1,27 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
 #include <vk_video/vulkan_video_codec_av1std_decode.h>
+#include <vk_video/vulkan_video_codec_av1std_encode.h>
 
 #include "rei/core/error.hpp"
 #include "rei/media/video/core.hpp"
 
 namespace rei::media {
     struct av1 {
+        std::uint8_t quality{75};
+        std::optional<std::uint32_t> bitrate{};
+        std::optional<std::uint32_t> key_interval{};
+
         struct sequence {
             StdVideoAV1SequenceHeader header{};
             StdVideoAV1ColorConfig color{};
@@ -80,6 +87,41 @@ namespace rei::media {
 
             [[nodiscard]] auto sequence() const noexcept -> const std::optional<av1::sequence>&;
             auto decode(const media::packet& packet) -> std::expected<std::vector<av1::picture>, rei::error>;
+            auto reset() noexcept -> void;
+        };
+
+        struct plan {
+            media::ticks time{};
+            bool key{};
+            std::uint8_t slot{};
+            std::optional<std::uint8_t> reference{};
+            StdVideoEncodeAV1PictureInfo info{};
+            StdVideoEncodeAV1ReferenceInfo setup{};
+        };
+
+        class encoder {
+          private:
+            struct state;
+
+            std::unique_ptr<encoder::state> m_state;
+
+            explicit encoder(std::unique_ptr<encoder::state> state) noexcept;
+
+          public:
+            encoder(encoder&& other) noexcept;
+            auto operator=(encoder&& other) noexcept -> encoder&;
+            ~encoder();
+
+            static auto make(const av1& settings, std::span<const std::byte> sequence_header,
+                             media::time_base tick) -> std::expected<encoder, rei::error>;
+
+            [[nodiscard]] auto stream() const noexcept -> const media::video_stream&;
+            [[nodiscard]] auto interval() const noexcept -> std::uint32_t;
+            [[nodiscard]] auto q_index(std::uint32_t lowest, std::uint32_t highest) const noexcept
+                -> std::optional<std::uint32_t>;
+            auto plan(bool key) -> av1::plan;
+            auto packet(std::span<const std::byte> coded, const av1::plan& planned) const
+                -> std::expected<media::packet, rei::error>;
             auto reset() noexcept -> void;
         };
 
