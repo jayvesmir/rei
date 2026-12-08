@@ -62,13 +62,21 @@ namespace rei::gpu::vk {
             }
 
             const auto coloring = usage == vk::image_usage::color_attachment;
-            const auto format = detail::info_of(image->format);
+            const auto format = detail::info_of(view.format);
             const auto wanted = resolving ? std::optional<std::uint32_t>{1} : samples;
 
             if (!vk::has(image->usage, usage)) {
                 self.fail(vk::error_code::invalid_argument,
                           std::format("{}: its usage lacks {}", call(),
                                       coloring ? "color_attachment" : "depth_stencil_attachment"));
+                return nullptr;
+            }
+            if (const auto planes = detail::info_of(image->format).planes.size(); planes > 0 && !view.plane) {
+                self.fail(
+                    vk::error_code::invalid_argument,
+                    std::format("{}: a pass renders into {} one plane at a time, so render into a view of "
+                                "one of its {} planes",
+                                call(), detail::quoted(image->name, "image"), planes));
                 return nullptr;
             }
             if ((format.aspects & (coloring ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT)) == 0) {
@@ -116,12 +124,12 @@ namespace rei::gpu::vk {
             }
 
             const auto& clear = target.clear;
-            scope.formats.color.push_back(image->format);
+            scope.formats.color.push_back(attachment.m_state->format);
             scope.targets.push_back({
                 .image = image,
                 .range = attachment.m_state->range,
                 .needed = vk::access::color_attachment,
-                .overwritten = target.load != vk::load_op::load,
+                .overwritten = target.load != vk::load_op::load && !attachment.m_state->plane,
                 .wrote = true,
             });
             colors.push_back({

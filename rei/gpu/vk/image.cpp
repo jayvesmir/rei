@@ -40,12 +40,21 @@ namespace rei::gpu::vk {
         constexpr auto flag_names = std::to_array<std::pair<VkImageCreateFlags, std::string_view>>({
             {VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, "cube_compatible"},
             {VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, "mutable_format"},
+            {VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, "extended_usage"},
         });
 
-        auto mutable_format(const vk::image_options& options) noexcept -> bool {
+        auto extended_usage(const vk::image_options& options) noexcept -> bool {
             return !detail::info_of(options.format).planes.empty() &&
+                   vk::has(options.usage, vk::image_usage::video_encode_src) &&
                    (vk::has(options.usage, vk::image_usage::sampled) ||
-                    vk::has(options.usage, vk::image_usage::storage));
+                    vk::has(options.usage, vk::image_usage::storage) ||
+                    vk::has(options.usage, vk::image_usage::color_attachment));
+        }
+
+        auto mutable_format(const vk::image_options& options) noexcept -> bool {
+            return extended_usage(options) || (!detail::info_of(options.format).planes.empty() &&
+                                               (vk::has(options.usage, vk::image_usage::sampled) ||
+                                                vk::has(options.usage, vk::image_usage::storage)));
         }
 
         auto check(const vk::device& device, const vk::image_options& options)
@@ -481,7 +490,7 @@ namespace rei::gpu::vk {
         state->device = image->device;
         state->image = image;
         state->image_name = image->name;
-        state->format = image->format;
+        state->format = chosen.value_or(image->format);
         state->extent = image->extent_of(range.baseMipLevel);
         state->range = range;
         state->plane = plane;
@@ -501,7 +510,7 @@ namespace rei::gpu::vk {
         auto view_usage = usage;
         if (plane) {
             const auto& part = format.planes[*plane];
-            state->format = part.format;
+            state->format = chosen.value_or(part.format);
             state->extent.width /= part.width_divisor;
             state->extent.height /= part.height_divisor;
             viewed.aspectMask = static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_PLANE_0_BIT << *plane);
@@ -509,17 +518,39 @@ namespace rei::gpu::vk {
         } else if (!format.planes.empty()) {
             view_usage &= ~shaders;
         }
-        if (chosen) {
-            state->format = *chosen;
+
+        if (image->extended_usage && plane) {
+            auto supported = VkFormatProperties{};
+            context.instance.raw().vkGetPhysicalDeviceFormatProperties(
+                context.physical.handle, static_cast<VkFormat>(state->format), &supported);
+            const auto served = std::to_array<std::pair<VkImageUsageFlags, VkFormatFeatureFlags>>({
+                {VK_IMAGE_USAGE_SAMPLED_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT},
+                {VK_IMAGE_USAGE_STORAGE_BIT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT},
+                {VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT},
+            });
+
+            view_usage = 0;
+            for (const auto& [use, feature] : served) {
+                if ((usage & use) != 0 && (supported.optimalTilingFeatures & feature) != 0) {
+                    view_usage |= use;
+                }
+            }
+        } else if (image->extended_usage) {
+            view_usage &= video;
         }
 
+        state->usage = static_cast<vk::image_usage>(view_usage);
         if ((view_usage & viewable) == 0) {
             if (own) {
                 return vk::image_view{std::move(state)};
             }
 
             auto reason = std::format("the usage of {} allows no view", detail::quoted(image->name, "image"));
-            if (plane) {
+            if (plane && image->extended_usage) {
+                reason = std::format("{} serves none of the usages {} has for plane {}",
+                                     detail::info_of(state->format).name,
+                                     detail::quoted(image->name, "image"), *plane);
+            } else if (plane) {
                 reason = std::format("a plane is viewed for shaders, and {} has neither the sampled nor the "
                                      "storage usage",
                                      detail::quoted(image->name, "image"));
@@ -591,6 +622,7 @@ namespace rei::gpu::vk {
         state->samples = options.samples;
         state->cube = options.cube;
         state->mutable_format = mutable_format(options);
+        state->extended_usage = extended_usage(options);
         state->home = home;
         state->name = options.name;
 
@@ -652,6 +684,9 @@ namespace rei::gpu::vk {
         }
         if (mutable_format(options)) {
             flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        }
+        if (extended_usage(options)) {
+            flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
         }
 
         const auto info = VkImageCreateInfo{

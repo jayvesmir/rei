@@ -392,6 +392,7 @@ namespace rei::gpu::vk {
         std::uint32_t samples{1};
         bool cube{};
         bool mutable_format{};
+        bool extended_usage{};
         vk::access home{vk::access::manual};
         std::string name;
         std::weak_ptr<vk::swapchain::generation> swapchain;
@@ -422,6 +423,7 @@ namespace rei::gpu::vk {
         vk::extent extent{};
         VkImageSubresourceRange range{};
         std::optional<std::uint32_t> plane;
+        vk::image_usage usage{};
         std::string name;
         bool own{};
 
