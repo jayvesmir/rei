@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -6,6 +8,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -595,6 +598,298 @@ namespace rei::media::vk {
             }
         };
 
+        struct av1_level {
+            StdVideoAV1Level level;
+            std::uint64_t picture;
+            std::uint32_t width;
+            std::uint32_t height;
+            std::uint64_t samples;
+            std::uint64_t bitrate;
+        };
+
+        constexpr auto av1_levels = std::to_array<av1_level>({
+            {
+                .level = STD_VIDEO_AV1_LEVEL_2_0,
+                .picture = 147456,
+                .width = 2048,
+                .height = 1152,
+                .samples = 4423680,
+                .bitrate = 1'500'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_2_1,
+                .picture = 278784,
+                .width = 2816,
+                .height = 1584,
+                .samples = 8363520,
+                .bitrate = 3'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_3_0,
+                .picture = 665856,
+                .width = 4352,
+                .height = 2448,
+                .samples = 19975680,
+                .bitrate = 6'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_3_1,
+                .picture = 1065024,
+                .width = 5504,
+                .height = 3096,
+                .samples = 31950720,
+                .bitrate = 10'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_4_0,
+                .picture = 2359296,
+                .width = 6144,
+                .height = 3456,
+                .samples = 70778880,
+                .bitrate = 12'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_4_1,
+                .picture = 2359296,
+                .width = 6144,
+                .height = 3456,
+                .samples = 141557760,
+                .bitrate = 20'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_5_0,
+                .picture = 8912896,
+                .width = 8192,
+                .height = 4352,
+                .samples = 267386880,
+                .bitrate = 30'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_5_1,
+                .picture = 8912896,
+                .width = 8192,
+                .height = 4352,
+                .samples = 534773760,
+                .bitrate = 40'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_5_2,
+                .picture = 8912896,
+                .width = 8192,
+                .height = 4352,
+                .samples = 1069547520,
+                .bitrate = 60'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_5_3,
+                .picture = 8912896,
+                .width = 8192,
+                .height = 4352,
+                .samples = 1069547520,
+                .bitrate = 60'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_6_0,
+                .picture = 35651584,
+                .width = 16384,
+                .height = 8704,
+                .samples = 1069547520,
+                .bitrate = 60'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_6_1,
+                .picture = 35651584,
+                .width = 16384,
+                .height = 8704,
+                .samples = 2139095040,
+                .bitrate = 100'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_6_2,
+                .picture = 35651584,
+                .width = 16384,
+                .height = 8704,
+                .samples = 4278190080,
+                .bitrate = 160'000'000,
+            },
+            {
+                .level = STD_VIDEO_AV1_LEVEL_6_3,
+                .picture = 35651584,
+                .width = 16384,
+                .height = 8704,
+                .samples = 4278190080,
+                .bitrate = 160'000'000,
+            },
+        });
+
+        template <typename CodecType> struct encode_chains;
+
+        template <> struct encode_chains<media::av1> {
+            static auto profile() noexcept -> VkVideoEncodeAV1ProfileInfoKHR {
+                return {
+                    .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PROFILE_INFO_KHR,
+                    .stdProfile = STD_VIDEO_AV1_PROFILE_MAIN,
+                };
+            }
+
+            static auto level(VkExtent2D extent, const vk::frame_rate& rate,
+                              std::optional<std::uint32_t> bitrate) noexcept -> StdVideoAV1Level {
+                const auto picture = std::uint64_t{extent.width} * extent.height;
+                const auto fits = std::ranges::find_if(av1_levels, [&](const av1_level& limits) -> bool {
+                    return picture <= limits.picture && extent.width <= limits.width &&
+                           extent.height <= limits.height &&
+                           picture * rate.numerator <= limits.samples * rate.denominator &&
+                           bitrate.value_or(0) <= limits.bitrate;
+                });
+
+                return fits == av1_levels.end() ? STD_VIDEO_AV1_LEVEL_7_3 : fits->level;
+            }
+
+            struct parameter_chain {
+                StdVideoAV1ColorConfig color;
+                StdVideoAV1SequenceHeader header;
+                StdVideoEncodeAV1OperatingPointInfo point;
+                VkVideoEncodeAV1SessionParametersCreateInfoKHR info;
+
+                parameter_chain(VkExtent2D extent, StdVideoAV1Level level) noexcept
+                    : color{
+                          .flags = {.color_description_present_flag = 1},
+                          .BitDepth = 8,
+                          .subsampling_x = 1,
+                          .subsampling_y = 1,
+                          .color_primaries = STD_VIDEO_AV1_COLOR_PRIMARIES_BT_709,
+                          .transfer_characteristics = STD_VIDEO_AV1_TRANSFER_CHARACTERISTICS_BT_709,
+                          .matrix_coefficients = STD_VIDEO_AV1_MATRIX_COEFFICIENTS_BT_709,
+                          .chroma_sample_position = STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN,
+                      },
+                      header{
+                          .flags = {.enable_order_hint = 1},
+                          .seq_profile = STD_VIDEO_AV1_PROFILE_MAIN,
+                          .frame_width_bits_minus_1 =
+                              static_cast<std::uint8_t>(std::max(std::bit_width(extent.width - 1), 1) - 1),
+                          .frame_height_bits_minus_1 =
+                              static_cast<std::uint8_t>(std::max(std::bit_width(extent.height - 1), 1) - 1),
+                          .max_frame_width_minus_1 = static_cast<std::uint16_t>(extent.width - 1),
+                          .max_frame_height_minus_1 = static_cast<std::uint16_t>(extent.height - 1),
+                          .order_hint_bits_minus_1 = 7,
+                          .seq_force_integer_mv = STD_VIDEO_AV1_SELECT_INTEGER_MV,
+                          .seq_force_screen_content_tools = 0,
+                      },
+                      point{
+                          .operating_point_idc = 0,
+                          .seq_level_idx = static_cast<std::uint8_t>(level),
+                          .seq_tier = 0,
+                      },
+                      info{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR,
+                          .pStdSequenceHeader = &header,
+                          .stdOperatingPointCount = 1,
+                          .pStdOperatingPoints = &point,
+                      } {
+                    header.pColorConfig = &color;
+                }
+
+                parameter_chain(const parameter_chain& other) = delete;
+                auto operator=(const parameter_chain& other) -> parameter_chain& = delete;
+            };
+
+            struct picture_chain {
+                StdVideoAV1Quantization quantization;
+                StdVideoAV1LoopFilter loop_filter;
+                StdVideoAV1CDEF cdef;
+                StdVideoAV1LoopRestoration restoration;
+                StdVideoAV1GlobalMotion motion;
+                StdVideoEncodeAV1PictureInfo info;
+                StdVideoEncodeAV1ReferenceInfo setup_info;
+                StdVideoEncodeAV1ReferenceInfo reference_info;
+                VkVideoEncodeAV1PictureInfoKHR picture;
+                VkVideoEncodeAV1DpbSlotInfoKHR setup;
+                VkVideoEncodeAV1DpbSlotInfoKHR reference;
+
+                picture_chain(const media::av1::plan& plan, std::optional<std::uint32_t> q_index,
+                              const StdVideoEncodeAV1ReferenceInfo& referenced) noexcept
+                    : quantization{.base_q_idx = static_cast<std::uint8_t>(q_index.value_or(0))},
+                      loop_filter{.loop_filter_ref_deltas = {1, 0, 0, 0, -1, 0, -1, -1}}, cdef{},
+                      restoration{}, motion{}, info(plan.info), setup_info(plan.setup),
+                      reference_info(referenced),
+                      picture{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PICTURE_INFO_KHR,
+                          .predictionMode = plan.key
+                                                ? VK_VIDEO_ENCODE_AV1_PREDICTION_MODE_INTRA_ONLY_KHR
+                                                : VK_VIDEO_ENCODE_AV1_PREDICTION_MODE_SINGLE_REFERENCE_KHR,
+                          .rateControlGroup = plan.key
+                                                  ? VK_VIDEO_ENCODE_AV1_RATE_CONTROL_GROUP_INTRA_KHR
+                                                  : VK_VIDEO_ENCODE_AV1_RATE_CONTROL_GROUP_PREDICTIVE_KHR,
+                          .constantQIndex = q_index.value_or(0),
+                          .pStdPictureInfo = &info,
+                      },
+                      setup{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_DPB_SLOT_INFO_KHR,
+                          .pStdReferenceInfo = &setup_info,
+                      },
+                      reference{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_DPB_SLOT_INFO_KHR,
+                          .pStdReferenceInfo = &reference_info,
+                      } {
+                    info.pQuantization = &quantization;
+                    info.pLoopFilter = &loop_filter;
+                    info.pCDEF = &cdef;
+                    info.pLoopRestoration = &restoration;
+                    info.pGlobalMotion = &motion;
+                    std::ranges::fill(picture.referenceNameSlotIndices, -1);
+                    if (plan.reference) {
+                        picture.referenceNameSlotIndices[0] = *plan.reference;
+                    }
+                }
+
+                picture_chain(const picture_chain& other) = delete;
+                auto operator=(const picture_chain& other) -> picture_chain& = delete;
+            };
+
+            struct rate_chain {
+                VkVideoEncodeAV1RateControlLayerInfoKHR codec_layer;
+                VkVideoEncodeRateControlLayerInfoKHR layer;
+                VkVideoEncodeAV1RateControlInfoKHR codec;
+                VkVideoEncodeRateControlInfoKHR info;
+
+                rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
+                           const vk::frame_rate& rate, std::uint32_t interval) noexcept
+                    : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_RATE_CONTROL_LAYER_INFO_KHR},
+                      layer{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR,
+                          .pNext = &codec_layer,
+                          .averageBitrate = bitrate.value_or(0),
+                          .maxBitrate = std::min(std::uint64_t{bitrate.value_or(0)} * 2, most),
+                          .frameRateNumerator = rate.numerator,
+                          .frameRateDenominator = rate.denominator,
+                      },
+                      codec{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_RATE_CONTROL_INFO_KHR,
+                          .flags = VK_VIDEO_ENCODE_AV1_RATE_CONTROL_REGULAR_GOP_BIT_KHR,
+                          .gopFrameCount = interval,
+                          .keyFramePeriod = interval,
+                          .consecutiveBipredictiveFrameCount = 0,
+                          .temporalLayerCount = 1,
+                      },
+                      info{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR,
+                          .rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR,
+                      } {
+                    if (bitrate) {
+                        info.pNext = &codec;
+                        info.rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR;
+                        info.layerCount = 1;
+                        info.pLayers = &layer;
+                        info.virtualBufferSizeInMs = 1000;
+                        info.initialVirtualBufferSizeInMs = 750;
+                    }
+                }
+
+                rate_chain(const rate_chain& other) = delete;
+                auto operator=(const rate_chain& other) -> rate_chain& = delete;
+            };
+        };
+
         auto fits_picture(const vk::frame& frame) -> std::expected<void, rei::error> {
             const auto& info = frame.info();
             const auto extent = frame.image().extent();
@@ -1163,4 +1458,282 @@ namespace rei::media::vk {
 
         return made;
     }
+
+    template <media::video_codec CodecType> struct basic_video_encoder<CodecType>::state {
+        using plan_type = decltype(std::declval<typename CodecType::encoder&>().plan(false));
+        using setup_type = decltype(std::declval<plan_type>().setup);
+        using chains = encode_chains<CodecType>;
+
+        struct job {
+            plan_type plan;
+            std::size_t output;
+            gpu::vk::ticket ticket;
+            bool dropped;
+        };
+
+        gpu::vk::device device;
+        VkExtent2D extent;
+        typename CodecType::encoder front;
+        detail::encode_session<CodecType> session;
+        detail::picture_pass pass;
+        std::unique_ptr<typename chains::rate_chain> rate;
+        std::optional<std::uint32_t> q_index;
+        std::string name;
+        std::array<setup_type, 2> slots{};
+        std::deque<job> running{};
+        std::vector<media::packet> ready{};
+
+        [[nodiscard]] auto free() const -> std::optional<std::size_t> {
+            return detail::free_output(running | std::views::transform(&job::output) |
+                                       std::ranges::to<std::vector>());
+        }
+
+        auto finish() -> std::expected<void, rei::error> {
+            const auto done = std::move(running.front());
+            running.pop_front();
+
+            auto made =
+                session.read(done.output)
+                    .and_then(
+                        [&](const std::vector<std::byte>& coded) -> std::expected<media::packet, rei::error> {
+                            return front.packet(coded, done.plan);
+                        });
+            if (!made) {
+                for (auto& later : running) {
+                    later.dropped = true;
+                }
+                front.reset();
+                return std::unexpected(rei::error{
+                    made.error().code(),
+                    std::format(
+                        "the frame at time {} wasn't encoded, and the {} after it are lost with it: {}",
+                        done.plan.time, running.size(), made.error().detail()),
+                    made.error().location(),
+                });
+            }
+
+            ready.push_back(*std::move(made));
+            return {};
+        }
+
+        auto collect(bool all) -> std::expected<void, rei::error> {
+            while (!running.empty()) {
+                const auto& oldest = running.front();
+                if (!device.done(oldest.ticket)) {
+                    if (!all && free()) {
+                        break;
+                    }
+                    if (auto waited = device.wait(oldest.ticket); !waited) {
+                        return waited;
+                    }
+                }
+                if (oldest.dropped) {
+                    running.pop_front();
+                    continue;
+                }
+                if (auto finished = finish(); !finished) {
+                    return finished;
+                }
+            }
+
+            return {};
+        }
+    };
+
+    template <media::video_codec CodecType>
+    basic_video_encoder<CodecType>::basic_video_encoder(
+        std::unique_ptr<basic_video_encoder::state> state) noexcept
+        : m_state(std::move(state)) {}
+
+    template <media::video_codec CodecType>
+    basic_video_encoder<CodecType>::basic_video_encoder(basic_video_encoder&& other) noexcept = default;
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::operator=(basic_video_encoder&& other) noexcept
+        -> basic_video_encoder& = default;
+
+    template <media::video_codec CodecType> basic_video_encoder<CodecType>::~basic_video_encoder() = default;
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::supports(const gpu::vk::device& device,
+                                                  const vk::video_encoder_options& options,
+                                                  const CodecType& settings)
+        -> std::expected<void, rei::error> {
+        using chains = encode_chains<CodecType>;
+
+        if (options.rate.numerator == 0 || options.rate.denominator == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("an encoder takes a frame rate of {}/{} frames a second, which is none",
+                            options.rate.numerator, options.rate.denominator),
+            });
+        }
+
+        const auto extent = VkExtent2D{.width = options.width, .height = options.height};
+        return detail::encode_session<CodecType>::check(
+            device, {
+                        .codec = chains::profile(),
+                        .extent = extent,
+                        .level = chains::level(extent, options.rate, settings.bitrate),
+                        .bitrate = settings.bitrate,
+                    });
+    }
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::make(const gpu::vk::device& device,
+                                              const vk::video_encoder_options& options,
+                                              const CodecType& settings)
+        -> std::expected<basic_video_encoder, rei::error> {
+        using chains = encode_chains<CodecType>;
+
+        if (auto supported = supports(device, options, settings); !supported) {
+            return std::unexpected(std::move(supported).error());
+        }
+
+        const auto extent = VkExtent2D{.width = options.width, .height = options.height};
+        const auto level = chains::level(extent, options.rate, settings.bitrate);
+        const auto name = options.name.empty() ? std::string{CodecType::name()} : options.name;
+        auto session = detail::encode_session<CodecType>::make(device,
+                                                               {
+                                                                   .codec = chains::profile(),
+                                                                   .extent = extent,
+                                                                   .level = level,
+                                                                   .bitrate = settings.bitrate,
+                                                               },
+                                                               name);
+        if (!session) {
+            return std::unexpected(std::move(session).error());
+        }
+
+        const auto requested = typename chains::parameter_chain{extent, level};
+        const auto header = session->parameters(requested.info);
+        if (!header) {
+            return std::unexpected(header.error());
+        }
+
+        const auto divisor = std::gcd(options.rate.numerator, options.rate.denominator);
+        auto front = CodecType::encoder::make(settings, *header,
+                                              {
+                                                  .numerator = options.rate.denominator / divisor,
+                                                  .denominator = options.rate.numerator / divisor,
+                                              });
+        if (!front) {
+            return std::unexpected(std::move(front).error());
+        }
+
+        const auto& frames = front->stream().frames;
+        if (frames.width != options.width || frames.height != options.height) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("'{}' codes {} frames of {}x{} where {}x{} was asked", device.physical().name,
+                            CodecType::name(), frames.width, frames.height, options.width, options.height),
+            });
+        }
+
+        auto pass = detail::picture_pass::make(device);
+        if (!pass) {
+            return std::unexpected(std::move(pass).error());
+        }
+
+        const auto& offered = session->capabilities();
+        const auto q_index = front->q_index(offered.minQIndex, offered.maxQIndex);
+        auto rate = std::make_unique<typename chains::rate_chain>(settings.bitrate, session->most_bitrate(),
+                                                                  options.rate, front->interval());
+
+        return basic_video_encoder{
+            std::make_unique<basic_video_encoder::state>(basic_video_encoder::state{
+                .device = device,
+                .extent = extent,
+                .front = *std::move(front),
+                .session = *std::move(session),
+                .pass = *std::move(pass),
+                .rate = std::move(rate),
+                .q_index = q_index,
+                .name = name,
+            }),
+        };
+    }
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::stream() const noexcept -> const media::video_stream& {
+        return m_state->front.stream();
+    }
+
+    template <media::video_codec CodecType> auto basic_video_encoder<CodecType>::busy() const -> bool {
+        const auto& self = *m_state;
+        return !self.free() && !self.device.done(self.running.front().ticket);
+    }
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::encode(const gpu::vk::image& picture,
+                                                const vk::encode_options& options)
+        -> std::expected<std::vector<media::packet>, rei::error> {
+        using chains = encode_chains<CodecType>;
+        using job = typename state::job;
+        using setup_type = typename state::setup_type;
+
+        auto& self = *m_state;
+        const auto size = picture.extent();
+        if (size.width != self.extent.width || size.height != self.extent.height) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the picture is {}x{}, and the encoder's frames are {}x{}", size.width,
+                            size.height, self.extent.width, self.extent.height),
+            });
+        }
+        if (auto collected = self.collect(false); !collected) {
+            return std::unexpected(std::move(collected).error());
+        }
+
+        const auto output = *self.free();
+        const auto& input = self.session.input(output);
+        const auto graphics = self.device.queue();
+        auto commands = graphics.record(std::format("picture {}", self.name));
+        if (auto recorded = self.pass.record(commands, picture, input); !recorded) {
+            return std::unexpected(std::move(recorded).error());
+        }
+        commands.release(input.image, *self.device.video_encode_queue());
+        if (auto converted = graphics.submit(std::move(commands)); !converted) {
+            return std::unexpected(std::move(converted).error());
+        }
+
+        const auto plan = self.front.plan(options.key);
+        const auto chain = typename chains::picture_chain{
+            plan,
+            self.q_index,
+            plan.reference ? self.slots[*plan.reference] : setup_type{},
+        };
+        const auto step = detail::encode_step<CodecType>{
+            .output = output,
+            .slot = plan.slot,
+            .setup = chain.setup,
+            .reference = plan.reference ? std::optional{detail::encode_reference<CodecType>{
+                                              .slot = *plan.reference,
+                                              .codec = chain.reference,
+                                          },}
+                                        : std::nullopt,
+            .codec = chain.picture,
+        };
+        const auto ticket = self.session.encode(step, self.rate->info);
+        if (!ticket) {
+            self.front.reset();
+            return std::unexpected(ticket.error());
+        }
+
+        self.slots[plan.slot] = plan.setup;
+        self.running.push_back(job{.plan = plan, .output = output, .ticket = *ticket, .dropped = false});
+        return std::exchange(self.ready, {});
+    }
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::flush() -> std::expected<std::vector<media::packet>, rei::error> {
+        auto& self = *m_state;
+        if (auto collected = self.collect(true); !collected) {
+            return std::unexpected(std::move(collected).error());
+        }
+
+        return std::exchange(self.ready, {});
+    }
+
+    template class basic_video_encoder<media::av1>;
 } // namespace rei::media::vk

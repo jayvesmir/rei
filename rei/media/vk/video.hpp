@@ -4,6 +4,7 @@
 #include <chrono>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <expected>
 #include <filesystem>
@@ -352,4 +353,50 @@ namespace rei::media::vk {
     };
 
     using video = vk::basic_video<media::basic_demuxer<media::mp4, media::matroska>, vk::video_decoder>;
+
+    struct frame_rate {
+        std::uint32_t numerator{30};
+        std::uint32_t denominator{1};
+    };
+
+    struct video_encoder_options {
+        std::uint32_t width{};
+        std::uint32_t height{};
+        vk::frame_rate rate{};
+        std::string name{};
+    };
+
+    struct encode_options {
+        bool key{false};
+    };
+
+    template <media::video_codec CodecType> class basic_video_encoder {
+      private:
+        struct state;
+
+        std::unique_ptr<basic_video_encoder::state> m_state;
+
+        explicit basic_video_encoder(std::unique_ptr<basic_video_encoder::state> state) noexcept;
+
+      public:
+        static auto supports(const gpu::vk::device& device, const vk::video_encoder_options& options,
+                             const CodecType& settings = {}) -> std::expected<void, rei::error>;
+        static auto make(const gpu::vk::device& device, const vk::video_encoder_options& options,
+                         const CodecType& settings = {}) -> std::expected<basic_video_encoder, rei::error>;
+
+        basic_video_encoder(basic_video_encoder&& other) noexcept;
+        auto operator=(basic_video_encoder&& other) noexcept -> basic_video_encoder&;
+        ~basic_video_encoder();
+
+        [[nodiscard]] auto stream() const noexcept -> const media::video_stream&;
+        [[nodiscard]] auto busy() const -> bool;
+
+        auto encode(const gpu::vk::image& picture, const vk::encode_options& options = {})
+            -> std::expected<std::vector<media::packet>, rei::error>;
+        auto flush() -> std::expected<std::vector<media::packet>, rei::error>;
+    };
+
+    extern template class basic_video_encoder<media::av1>;
+
+    using video_encoder = vk::basic_video_encoder<media::av1>;
 } // namespace rei::media::vk
