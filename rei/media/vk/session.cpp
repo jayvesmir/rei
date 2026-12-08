@@ -26,6 +26,7 @@
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/media/error_code.hpp"
+#include "rei/media/vk/picture_shaders.hpp"
 #include "rei/media/vk/session.hpp"
 
 namespace rei::media::vk::detail {
@@ -33,6 +34,9 @@ namespace rei::media::vk::detail {
         constexpr auto output_usage = gpu::vk::image_usage::video_decode_dst |
                                       gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled;
         constexpr auto smallest_bitstream = std::uint64_t{1} << 18;
+        constexpr auto encode_slots = 2U;
+        constexpr auto input_usage = gpu::vk::image_usage::video_encode_src | gpu::vk::image_usage::storage |
+                                     gpu::vk::image_usage::transfer_src;
 
         struct bitstream {
             gpu::vk::buffer buffer;
@@ -859,4 +863,751 @@ namespace rei::media::vk::detail {
     template class video_session<media::av1>;
     template class video_session<media::h264>;
     template class video_session<media::h265>;
+
+    auto free_output(std::span<const std::size_t> running) noexcept -> std::optional<std::size_t> {
+        for (auto output = 0uz; output < encode_outputs; output++) {
+            if (!std::ranges::contains(running, output)) {
+                return output;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    auto check_feedback(const std::array<std::uint64_t, 3>& results, std::uint64_t capacity)
+        -> std::expected<void, rei::error> {
+        const auto [offset, size, status] = results;
+        if (static_cast<std::int64_t>(status) ==
+            VK_QUERY_RESULT_STATUS_INSUFFICIENT_BITSTREAM_BUFFER_RANGE_KHR) {
+            return std::unexpected(rei::error{
+                media::error_code::limit_exceeded,
+                std::format("the encoded picture didn't fit its bitstream buffer of {} bytes", capacity),
+            });
+        }
+        if (static_cast<std::int64_t>(status) != VK_QUERY_RESULT_STATUS_COMPLETE_KHR) {
+            return std::unexpected(rei::error{
+                gpu::vk::error_code::driver_error,
+                std::format("the encode ended with query status {}", static_cast<std::int64_t>(status)),
+            });
+        }
+        if (offset > capacity || size > capacity - offset) {
+            return std::unexpected(rei::error{
+                media::error_code::limit_exceeded,
+                std::format("the encoder reports {} bytes at offset {} in a bitstream buffer of {} bytes",
+                            size, offset, capacity),
+            });
+        }
+
+        return {};
+    }
+
+    auto input_picture::make(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
+                             VkExtent2D extent, std::string_view name)
+        -> std::expected<input_picture, rei::error> {
+        auto image =
+            gpu::vk::image::make(device, {
+                                             .format = gpu::vk::format::g8_b8r8_2plane_420_unorm,
+                                             .extent = {.width = extent.width, .height = extent.height},
+                                             .usage = input_usage,
+                                             .video_profiles = profiles,
+                                             .name = std::string{name},
+                                         });
+        if (!image) {
+            return std::unexpected(std::move(image).error());
+        }
+
+        auto luma = gpu::vk::image_view::make(*image, {.plane = 0, .name = std::format("{} luma", name)});
+        if (!luma) {
+            return std::unexpected(std::move(luma).error());
+        }
+        auto chroma = gpu::vk::image_view::make(*image, {.plane = 1, .name = std::format("{} chroma", name)});
+        if (!chroma) {
+            return std::unexpected(std::move(chroma).error());
+        }
+
+        return input_picture{
+            .image = *std::move(image),
+            .luma = *std::move(luma),
+            .chroma = *std::move(chroma),
+        };
+    }
+
+    picture_pass::picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline) noexcept
+        : m_layout(std::move(layout)), m_pipeline(std::move(pipeline)) {}
+
+    auto picture_pass::make(const gpu::vk::device& device) -> std::expected<picture_pass, rei::error> {
+        namespace shaders = detail::picture_shaders;
+
+        auto layout = gpu::vk::set_layout::make(device, {
+                                                            .bindings = shaders::set_0::bindings(),
+                                                            .pushed = true,
+                                                            .name = "input picture planes",
+                                                        });
+        if (!layout) {
+            return std::unexpected(std::move(layout).error());
+        }
+
+        const auto shader = shaders::compute();
+        if (!shader) {
+            return std::unexpected(shader.error());
+        }
+
+        return gpu::vk::compute_pipeline::make(device,
+                                               {
+                                                   .shader = *shader,
+                                                   .sets = {*layout},
+                                                   .push_constant_size = sizeof(shaders::constants),
+                                                   .name = "picture to input picture",
+                                               })
+            .transform([&](gpu::vk::compute_pipeline made) -> picture_pass {
+                return picture_pass{*std::move(layout), std::move(made)};
+            });
+    }
+
+    auto picture_pass::record(gpu::vk::commands& commands, const gpu::vk::image& source,
+                              const detail::input_picture& picture) const -> std::expected<void, rei::error> {
+        namespace shaders = detail::picture_shaders;
+
+        const auto format = source.format();
+        const auto encoded =
+            format == gpu::vk::format::r8g8b8a8_unorm || format == gpu::vk::format::b8g8r8a8_unorm;
+        const auto decoded =
+            format == gpu::vk::format::r8g8b8a8_srgb || format == gpu::vk::format::b8g8r8a8_srgb;
+        if (!encoded && !decoded) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the picture is in VkFormat {}, and an encoder takes r8g8b8a8 or b8g8r8a8 pictures, "
+                    "unorm or srgb",
+                    std::to_underlying(format)),
+            });
+        }
+
+        const auto extent = picture.image.extent();
+        commands.claim(picture.image);
+        {
+            auto pass = commands.compute({.name = "input picture"});
+            pass.bind(m_pipeline);
+            pass.push_descriptors(
+                shaders::set_0{.source = source, .luma = picture.luma, .chroma = picture.chroma});
+            pass.push_constants(shaders::constants{.decodes = decoded ? 1U : 0U});
+            pass.dispatch((extent.width + 15) / 16, (extent.height + 15) / 16);
+        }
+
+        return {};
+    }
+
+    namespace {
+        template <typename CodecType> struct encode_plan {
+            typename encode_codec<CodecType>::capabilities codec;
+            VkExtensionProperties header;
+            VkFormat input;
+            VkFormat reference;
+            VkDeviceSize size_alignment;
+            std::uint64_t most_bitrate;
+        };
+
+        template <typename CodecType>
+        auto encode_plan_for(const gpu::vk::device& device, const profile<encode_codec<CodecType>>& wanted,
+                             const detail::encode_shape<CodecType>& shape)
+            -> std::expected<encode_plan<CodecType>, rei::error> {
+            using codec_type = encode_codec<CodecType>;
+            const auto& name = device.physical().name;
+            const auto codec = CodecType::name();
+            const auto [width, height] = shape.extent;
+
+            if (!device.video_encode_queue()) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "'{}' was made without a video encode queue: make the device with video_encode on "
+                        "a GPU whose driver encodes through Vulkan Video",
+                        name),
+                });
+            }
+            if (!device.has_extension(codec_type::extension)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' has no encoder for {}: its video encode queue lacks {}", name, codec,
+                                codec_type::extension),
+                });
+            }
+
+            auto offered = typename codec_type::capabilities{.sType = codec_type::capabilities_type};
+            auto encode = VkVideoEncodeCapabilitiesKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR,
+                .pNext = &offered,
+            };
+            auto capabilities = VkVideoCapabilitiesKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR,
+                .pNext = &encode,
+            };
+            const auto asked = device.instance().raw().vkGetPhysicalDeviceVideoCapabilitiesKHR(
+                device.physical().handle, &wanted.info, &capabilities);
+            if (refuses(asked)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' has no encoder for {} at 8 bits", name, codec),
+                });
+            }
+            if (asked != VK_SUCCESS) {
+                return std::unexpected(vulkan_failure(asked, "vkGetPhysicalDeviceVideoCapabilitiesKHR"));
+            }
+
+            const auto header = codec_type::header;
+            if (std::string_view{capabilities.stdHeaderVersion.extensionName} !=
+                    std::string_view{header.extensionName} ||
+                capabilities.stdHeaderVersion.specVersion < header.specVersion) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "'{}' takes {}'s encode Std header at version {:#x}, older than the {:#x} rei "
+                        "was built with",
+                        name, codec, capabilities.stdHeaderVersion.specVersion, header.specVersion),
+                });
+            }
+
+            const auto& smallest = capabilities.minCodedExtent;
+            const auto& largest = capabilities.maxCodedExtent;
+            if (width > largest.width || height > largest.height || width < smallest.width ||
+                height < smallest.height) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' encodes {} from {}x{} up to {}x{}, and {}x{} was asked", name, codec,
+                                smallest.width, smallest.height, largest.width, largest.height, width,
+                                height),
+                });
+            }
+
+            const auto coded = codec_type::alignment(offered);
+            const auto step = VkExtent2D{
+                .width = std::max({coded.width, encode.encodeInputPictureGranularity.width, 1U}),
+                .height = std::max({coded.height, encode.encodeInputPictureGranularity.height, 1U}),
+            };
+            if (width % step.width != 0 || height % step.height != 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' codes {} pictures in steps of {}x{}, and {}x{} is no multiple of them",
+                                name, codec, step.width, step.height, width, height),
+                });
+            }
+
+            if (capabilities.maxDpbSlots < encode_slots || capabilities.maxActiveReferencePictures < 1 ||
+                !codec_type::predicts(offered)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "'{}' keeps {} reference pictures with {} active for {}, and rei's P pictures "
+                        "need {} and a single reference to the last picture",
+                        name, capabilities.maxDpbSlots, capabilities.maxActiveReferencePictures, codec,
+                        encode_slots),
+                });
+            }
+
+            const auto mode = shape.bitrate ? VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR
+                                            : VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR;
+            if ((encode.rateControlModes & mode) == 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' offers no {} rate control for {}", name,
+                                shape.bitrate ? "variable" : "disabled", codec),
+                });
+            }
+            if (shape.bitrate > encode.maxBitrate) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' encodes {} at up to {} bits a second, and {} was asked", name, codec,
+                                encode.maxBitrate, *shape.bitrate),
+                });
+            }
+
+            const auto feedback = VkVideoEncodeFeedbackFlagsKHR{
+                VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BUFFER_OFFSET_BIT_KHR |
+                    VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BYTES_WRITTEN_BIT_KHR,
+            };
+            if ((encode.supportedEncodeFeedbackFlags & feedback) != feedback) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' reports no bitstream offset or no bytes written for {}", name, codec),
+                });
+            }
+
+            const auto most = codec_type::max_level(offered);
+            if (std::to_underlying(shape.level) > std::to_underlying(most)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' encodes {} up to level {}, and {}x{} needs level {}", name, codec,
+                                codec_type::level_name(most), width, height,
+                                codec_type::level_name(shape.level)),
+                });
+            }
+
+            const auto usage = static_cast<VkImageUsageFlags>(input_usage);
+            const auto inputs = video_formats(device, wanted.list, usage);
+            if (!inputs && !refuses(inputs.error())) {
+                return std::unexpected(
+                    vulkan_failure(inputs.error(), "vkGetPhysicalDeviceVideoFormatPropertiesKHR"));
+            }
+
+            const auto mutable_extended =
+                VkImageCreateFlags{VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT};
+            const auto offered_inputs = inputs.value_or(std::vector<VkVideoFormatPropertiesKHR>{});
+            const auto input =
+                std::ranges::find_if(offered_inputs, [&](const VkVideoFormatPropertiesKHR& format) -> bool {
+                    return format.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+                           format.imageType == VK_IMAGE_TYPE_2D &&
+                           format.imageTiling == VK_IMAGE_TILING_OPTIMAL &&
+                           (format.imageUsageFlags & usage) == usage &&
+                           (format.imageCreateFlags & mutable_extended) == mutable_extended;
+                });
+            if (input == offered_inputs.end()) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' offers no optimal NV12 input picture for {} that is mutable in format, "
+                                "has extended usage and serves video_encode_src, storage and transfer_src",
+                                name, codec),
+                });
+            }
+
+            const auto references =
+                video_formats(device, wanted.list, VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR);
+            if (!references && !refuses(references.error())) {
+                return std::unexpected(
+                    vulkan_failure(references.error(), "vkGetPhysicalDeviceVideoFormatPropertiesKHR"));
+            }
+
+            const auto offered_references = references.value_or(std::vector<VkVideoFormatPropertiesKHR>{});
+            const auto reference = std::ranges::find_if(
+                offered_references, [](const VkVideoFormatPropertiesKHR& format) -> bool {
+                    return format.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+                           format.imageType == VK_IMAGE_TYPE_2D &&
+                           format.imageTiling == VK_IMAGE_TILING_OPTIMAL;
+                });
+            if (reference == offered_references.end()) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' offers no optimal NV12 reference picture for {}", name, codec),
+                });
+            }
+
+            offered.pNext = nullptr;
+            return encode_plan<CodecType>{
+                .codec = offered,
+                .header = header,
+                .input = input->format,
+                .reference = reference->format,
+                .size_alignment = std::max<VkDeviceSize>(capabilities.minBitstreamBufferSizeAlignment, 1),
+                .most_bitrate = encode.maxBitrate,
+            };
+        }
+    } // namespace
+
+    template <typename CodecType> struct encode_session<CodecType>::state {
+        gpu::vk::device device;
+        gpu::vk::queue queue;
+        profile<encode_codec<CodecType>> wanted;
+        encode_plan<CodecType> chosen;
+        VkExtent2D extent;
+        std::string name;
+        VkVideoSessionKHR session{};
+        std::vector<VkDeviceMemory> memory;
+        VkVideoSessionParametersKHR parameters{};
+        VkQueryPool queries{};
+        std::optional<gpu::vk::image> references;
+        std::vector<detail::input_picture> inputs;
+        std::vector<gpu::vk::buffer> bitstreams;
+        std::optional<gpu::vk::ticket> last;
+        bool started{false};
+
+        state(gpu::vk::device device, gpu::vk::queue queue, const detail::encode_shape<CodecType>& shape,
+              const encode_plan<CodecType>& chosen, std::string_view name)
+            : device(std::move(device)), queue(std::move(queue)),
+              wanted(shape.codec, media::frame_format::nv12), chosen(chosen), extent(shape.extent),
+              name(name) {}
+
+        state(const state& other) = delete;
+        auto operator=(const state& other) -> state& = delete;
+
+        ~state() {
+            if (last && !device.done(*last)) {
+                std::ignore = device.wait(*last);
+            }
+
+            const auto& raw = device.raw();
+            if (queries != VK_NULL_HANDLE) {
+                raw.vkDestroyQueryPool(device.handle(), queries, nullptr);
+            }
+            if (parameters != VK_NULL_HANDLE) {
+                raw.vkDestroyVideoSessionParametersKHR(device.handle(), parameters, nullptr);
+            }
+            if (session != VK_NULL_HANDLE) {
+                raw.vkDestroyVideoSessionKHR(device.handle(), session, nullptr);
+            }
+            for (const VkDeviceMemory block : memory) {
+                raw.vkFreeMemory(device.handle(), block, nullptr);
+            }
+        }
+    };
+
+    template <typename CodecType>
+    encode_session<CodecType>::encode_session(std::unique_ptr<encode_session::state> state) noexcept
+        : m_state(std::move(state)) {}
+
+    template <typename CodecType>
+    encode_session<CodecType>::encode_session(encode_session&& other) noexcept = default;
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::operator=(encode_session&& other) noexcept -> encode_session& = default;
+
+    template <typename CodecType> encode_session<CodecType>::~encode_session() = default;
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::check(const gpu::vk::device& device,
+                                          const detail::encode_shape<CodecType>& shape)
+        -> std::expected<void, rei::error> {
+        const auto wanted = profile<encode_codec<CodecType>>{shape.codec, media::frame_format::nv12};
+        return encode_plan_for(device, wanted, shape).transform([](const encode_plan<CodecType>&) -> void {});
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::make(const gpu::vk::device& device,
+                                         const detail::encode_shape<CodecType>& shape, std::string_view name)
+        -> std::expected<encode_session, rei::error> {
+        const auto planned = [&] -> std::expected<encode_plan<CodecType>, rei::error> {
+            const auto wanted = profile<encode_codec<CodecType>>{shape.codec, media::frame_format::nv12};
+            return encode_plan_for(device, wanted, shape);
+        }();
+        if (!planned) {
+            return std::unexpected(planned.error());
+        }
+
+        auto made = std::make_unique<encode_session::state>(device, *device.video_encode_queue(), shape,
+                                                            *planned, name);
+        auto& self = *made;
+        const auto& raw = device.raw();
+
+        const auto info = VkVideoSessionCreateInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR,
+            .queueFamilyIndex = self.queue.family(),
+            .pVideoProfile = &self.wanted.info,
+            .pictureFormat = planned->input,
+            .maxCodedExtent = shape.extent,
+            .referencePictureFormat = planned->reference,
+            .maxDpbSlots = encode_slots,
+            .maxActiveReferencePictures = 1,
+            .pStdHeaderVersion = &self.chosen.header,
+        };
+        if (const auto result = raw.vkCreateVideoSessionKHR(device.handle(), &info, nullptr, &self.session);
+            result != VK_SUCCESS) {
+            return std::unexpected(vulkan_failure(result, "vkCreateVideoSessionKHR"));
+        }
+        if (auto bound = bind_memory(device, self.session, self.memory); !bound) {
+            return std::unexpected(std::move(bound).error());
+        }
+
+        const auto feedback = VkQueryPoolVideoEncodeFeedbackCreateInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR,
+            .pNext = &self.wanted.info,
+            .encodeFeedbackFlags = VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BUFFER_OFFSET_BIT_KHR |
+                                   VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BYTES_WRITTEN_BIT_KHR,
+        };
+        const auto pool = VkQueryPoolCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            .pNext = &feedback,
+            .queryType = VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR,
+            .queryCount = static_cast<std::uint32_t>(encode_outputs),
+        };
+        if (const auto result = raw.vkCreateQueryPool(device.handle(), &pool, nullptr, &self.queries);
+            result != VK_SUCCESS) {
+            return std::unexpected(vulkan_failure(result, "vkCreateQueryPool"));
+        }
+
+        auto references =
+            gpu::vk::image::make(device, {
+                                             .format = static_cast<gpu::vk::format>(planned->reference),
+                                             .extent =
+                                                 {
+                                                     .width = shape.extent.width,
+                                                     .height = shape.extent.height,
+                                                 },
+                                             .usage = gpu::vk::image_usage::video_encode_dpb,
+                                             .array_layers = encode_slots,
+                                             .video_profiles = self.wanted.list,
+                                             .name = std::format("{} references", name),
+                                         });
+        if (!references) {
+            return std::unexpected(std::move(references).error());
+        }
+        self.references = std::move(*references);
+
+        const auto raw_size = std::uint64_t{shape.extent.width} * shape.extent.height * 3 / 2;
+        const auto alignment = planned->size_alignment;
+        for (auto i = 0uz; i < encode_outputs; i++) {
+            auto input = detail::input_picture::make(device, self.wanted.list, shape.extent,
+                                                     std::format("{} input {}", name, i));
+            if (!input) {
+                return std::unexpected(std::move(input).error());
+            }
+            self.inputs.push_back(*std::move(input));
+
+            auto bitstream = gpu::vk::buffer::make(
+                device, {
+                            .size = ((raw_size + alignment - 1) / alignment) * alignment,
+                            .usage = gpu::vk::buffer_usage::video_encode_dst,
+                            .host = gpu::vk::host_access::read_write,
+                            .video_profiles = self.wanted.list,
+                            .name = std::format("{} bitstream {}", name, i),
+                        });
+            if (!bitstream) {
+                return std::unexpected(std::move(bitstream).error());
+            }
+            self.bitstreams.push_back(*std::move(bitstream));
+        }
+
+        return encode_session{std::move(made)};
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::capabilities() const noexcept -> const
+        typename encode_codec<CodecType>::capabilities& {
+        return m_state->chosen.codec;
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::most_bitrate() const noexcept -> std::uint64_t {
+        return m_state->chosen.most_bitrate;
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::input(std::size_t output) const noexcept -> const detail::input_picture& {
+        return m_state->inputs[output];
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::parameters(const typename encode_codec<CodecType>::parameters& codec)
+        -> std::expected<std::vector<std::byte>, rei::error> {
+        auto& self = *m_state;
+        const auto& raw = self.device.raw();
+
+        const auto info = VkVideoSessionParametersCreateInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR,
+            .pNext = &codec,
+            .videoSession = self.session,
+        };
+        VkVideoSessionParametersKHR made{};
+        if (const auto result =
+                raw.vkCreateVideoSessionParametersKHR(self.device.handle(), &info, nullptr, &made);
+            result != VK_SUCCESS) {
+            return std::unexpected(vulkan_failure(result, "vkCreateVideoSessionParametersKHR"));
+        }
+        if (self.parameters != VK_NULL_HANDLE) {
+            if (self.last) {
+                if (auto waited = self.device.wait(*self.last); !waited) {
+                    raw.vkDestroyVideoSessionParametersKHR(self.device.handle(), made, nullptr);
+                    return std::unexpected(std::move(waited).error());
+                }
+            }
+            raw.vkDestroyVideoSessionParametersKHR(self.device.handle(), self.parameters, nullptr);
+        }
+        self.parameters = made;
+
+        const auto asked = VkVideoEncodeSessionParametersGetInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR,
+            .videoSessionParameters = self.parameters,
+        };
+        auto overrides = VkVideoEncodeSessionParametersFeedbackInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR,
+        };
+        auto size = std::size_t{};
+        if (const auto result = raw.vkGetEncodedVideoSessionParametersKHR(self.device.handle(), &asked,
+                                                                          &overrides, &size, nullptr);
+            result != VK_SUCCESS) {
+            return std::unexpected(vulkan_failure(result, "vkGetEncodedVideoSessionParametersKHR"));
+        }
+
+        auto bytes = std::vector<std::byte>(size);
+        if (const auto result = raw.vkGetEncodedVideoSessionParametersKHR(self.device.handle(), &asked,
+                                                                          &overrides, &size, bytes.data());
+            result != VK_SUCCESS) {
+            return std::unexpected(vulkan_failure(result, "vkGetEncodedVideoSessionParametersKHR"));
+        }
+        bytes.resize(size);
+
+        return bytes;
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::encode(const detail::encode_step<CodecType>& step,
+                                           const VkVideoEncodeRateControlInfoKHR& rate)
+        -> std::expected<gpu::vk::ticket, rei::error> {
+        auto& self = *m_state;
+        const auto& raw = self.device.raw();
+        const auto& input = self.inputs[step.output];
+        const auto& bitstream = self.bitstreams[step.output];
+        const auto query = static_cast<std::uint32_t>(step.output);
+
+        if (self.parameters == VK_NULL_HANDLE) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "an encode before the session has parameters",
+            });
+        }
+
+        auto commands = self.queue.record(std::format("encode {}", self.name));
+        commands.acquire(input.image);
+        commands.barrier({
+            {
+                .target = input.image,
+                .from = gpu::vk::access::video_encode_src,
+                .to = gpu::vk::access::video_encode_src,
+            },
+            {
+                .target = *self.references,
+                .from = gpu::vk::access::video_encode_dpb,
+                .to = gpu::vk::access::video_encode_dpb,
+            },
+        });
+        const VkCommandBuffer recording = commands.handle();
+
+        const auto written = VkBufferMemoryBarrier2{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
+            .srcAccessMask = VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR,
+            .dstStageMask = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
+            .dstAccessMask = VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = bitstream.handle(),
+            .offset = 0,
+            .size = VK_WHOLE_SIZE,
+        };
+        const auto before = VkDependencyInfo{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .bufferMemoryBarrierCount = 1,
+            .pBufferMemoryBarriers = &written,
+        };
+        raw.vkCmdPipelineBarrier2(recording, &before);
+        raw.vkCmdResetQueryPool(recording, self.queries, query, 1);
+
+        const VkImageView dpb = self.references->view().handle();
+        auto resources = std::vector<VkVideoPictureResourceInfoKHR>{};
+        if (step.reference) {
+            resources.push_back(resource(dpb, step.reference->slot, self.extent));
+        }
+        resources.push_back(resource(dpb, step.slot, self.extent));
+
+        auto slots = std::vector<VkVideoReferenceSlotInfoKHR>{};
+        if (step.reference) {
+            slots.push_back({
+                .sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR,
+                .pNext = &step.reference->codec,
+                .slotIndex = step.reference->slot,
+                .pPictureResource = &resources.front(),
+            });
+        }
+        slots.push_back({
+            .sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR,
+            .pNext = &step.setup,
+            .slotIndex = -1,
+            .pPictureResource = &resources.back(),
+        });
+
+        const auto begin = VkVideoBeginCodingInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR,
+            .pNext = self.started ? &rate : nullptr,
+            .videoSession = self.session,
+            .videoSessionParameters = self.parameters,
+            .referenceSlotCount = static_cast<std::uint32_t>(slots.size()),
+            .pReferenceSlots = slots.data(),
+        };
+        raw.vkCmdBeginVideoCodingKHR(recording, &begin);
+
+        if (!self.started) {
+            const auto control = VkVideoCodingControlInfoKHR{
+                .sType = VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR,
+                .pNext = &rate,
+                .flags = VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR |
+                         VK_VIDEO_CODING_CONTROL_ENCODE_RATE_CONTROL_BIT_KHR,
+            };
+            raw.vkCmdControlVideoCodingKHR(recording, &control);
+        }
+
+        raw.vkCmdBeginQuery(recording, self.queries, query, 0);
+        auto setup = slots.back();
+        setup.slotIndex = step.slot;
+        const auto encode = VkVideoEncodeInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_INFO_KHR,
+            .pNext = &step.codec,
+            .dstBuffer = bitstream.handle(),
+            .dstBufferOffset = 0,
+            .dstBufferRange = bitstream.size(),
+            .srcPictureResource = resource(input.image.view().handle(), 0, self.extent),
+            .pSetupReferenceSlot = &setup,
+            .referenceSlotCount = step.reference ? 1U : 0U,
+            .pReferenceSlots = step.reference ? slots.data() : nullptr,
+        };
+        raw.vkCmdEncodeVideoKHR(recording, &encode);
+        raw.vkCmdEndQuery(recording, self.queries, query);
+
+        const auto end = VkVideoEndCodingInfoKHR{.sType = VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR};
+        raw.vkCmdEndVideoCodingKHR(recording, &end);
+
+        const auto readable = VkBufferMemoryBarrier2{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+            .srcStageMask = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
+            .srcAccessMask = VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR,
+            .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+            .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = bitstream.handle(),
+            .offset = 0,
+            .size = VK_WHOLE_SIZE,
+        };
+        const auto after = VkDependencyInfo{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .bufferMemoryBarrierCount = 1,
+            .pBufferMemoryBarriers = &readable,
+        };
+        raw.vkCmdPipelineBarrier2(recording, &after);
+        commands.release(input.image, self.device.queue());
+
+        const auto ticket = self.queue.submit(std::move(commands));
+        if (!ticket) {
+            return std::unexpected(ticket.error());
+        }
+
+        self.started = true;
+        self.last = *ticket;
+        return *ticket;
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::read(std::size_t output) const
+        -> std::expected<std::vector<std::byte>, rei::error> {
+        const auto& self = *m_state;
+        const auto& bitstream = self.bitstreams[output];
+
+        auto results = std::array<std::uint64_t, 3>{};
+        const auto result = self.device.raw().vkGetQueryPoolResults(
+            self.device.handle(), self.queries, static_cast<std::uint32_t>(output), 1, sizeof(results),
+            results.data(), sizeof(results), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_STATUS_BIT_KHR);
+        if (result != VK_SUCCESS) {
+            return std::unexpected(vulkan_failure(result, "vkGetQueryPoolResults"));
+        }
+
+        if (auto usable = detail::check_feedback(results, bitstream.size()); !usable) {
+            return std::unexpected(std::move(usable).error());
+        }
+
+        const auto [offset, size, status] = results;
+        auto bytes = std::vector<std::byte>(size);
+        if (auto copied = bitstream.read(bytes, offset); !copied) {
+            return std::unexpected(std::move(copied).error());
+        }
+
+        return bytes;
+    }
+
+    template class encode_session<media::av1>;
 } // namespace rei::media::vk::detail

@@ -5,6 +5,8 @@ load("//rei/gpu:vk/shaders.bzl", "vk_shaders")
 exports_files([
     "vk/frame.slang",
     "vk/frame.spv",
+    "vk/picture.slang",
+    "vk/picture.spv",
 ])
 
 cc_library(
@@ -327,6 +329,17 @@ vk_shaders(
     visibility = ["//visibility:private"],
 )
 
+vk_shaders(
+    name = "picture_shaders",
+
+    srcs = ["vk/picture.spv"],
+
+    namespace = "rei::media::vk::detail::picture_shaders",
+    out = "vk/picture_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
 cc_library(
     name = "vk_session",
     include_prefix = "media",
@@ -340,6 +353,7 @@ cc_library(
         ":error",
         ":h264",
         ":h265",
+        ":picture_shaders",
         ":video_core",
         "//rei/core:error",
         "//rei/gpu:vk",

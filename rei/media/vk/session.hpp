@@ -17,8 +17,11 @@
 #include <vulkan/vulkan_core.h>
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk/commands.hpp"
+#include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
+#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/h264.hpp"
@@ -284,4 +287,120 @@ namespace rei::media::vk::detail {
     extern template class video_session<media::av1>;
     extern template class video_session<media::h264>;
     extern template class video_session<media::h265>;
+
+    inline constexpr auto encode_outputs = 4uz;
+
+    [[nodiscard]] auto free_output(std::span<const std::size_t> running) noexcept
+        -> std::optional<std::size_t>;
+    [[nodiscard]] auto check_feedback(const std::array<std::uint64_t, 3>& results, std::uint64_t capacity)
+        -> std::expected<void, rei::error>;
+
+    struct input_picture {
+        gpu::vk::image image;
+        gpu::vk::image_view luma;
+        gpu::vk::image_view chroma;
+
+        static auto make(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
+                         VkExtent2D extent, std::string_view name)
+            -> std::expected<input_picture, rei::error>;
+    };
+
+    class picture_pass {
+      private:
+        gpu::vk::set_layout m_layout;
+        gpu::vk::compute_pipeline m_pipeline;
+
+        picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline) noexcept;
+
+      public:
+        static auto make(const gpu::vk::device& device) -> std::expected<picture_pass, rei::error>;
+
+        auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
+                    const detail::input_picture& picture) const -> std::expected<void, rei::error>;
+    };
+
+    template <typename CodecType> struct encode_codec;
+
+    template <> struct encode_codec<media::av1> {
+        using profile = VkVideoEncodeAV1ProfileInfoKHR;
+        using capabilities = VkVideoEncodeAV1CapabilitiesKHR;
+        using parameters = VkVideoEncodeAV1SessionParametersCreateInfoKHR;
+        using picture = VkVideoEncodeAV1PictureInfoKHR;
+        using slot = VkVideoEncodeAV1DpbSlotInfoKHR;
+        using level = StdVideoAV1Level;
+
+        static constexpr auto operation = VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR;
+        static constexpr auto capabilities_type = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_CAPABILITIES_KHR;
+        static constexpr auto extension = std::string_view{VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME};
+        static constexpr auto header = VkExtensionProperties{
+            .extensionName = VK_STD_VULKAN_VIDEO_CODEC_AV1_ENCODE_EXTENSION_NAME,
+            .specVersion = VK_STD_VULKAN_VIDEO_CODEC_AV1_ENCODE_SPEC_VERSION,
+        };
+
+        static auto max_level(const capabilities& offered) noexcept -> level { return offered.maxLevel; }
+
+        static auto level_name(level value) -> std::string {
+            return vulkan_codec<media::av1>::level_name(value);
+        }
+
+        static auto alignment(const capabilities& offered) noexcept -> VkExtent2D {
+            return offered.codedPictureAlignment;
+        }
+
+        static auto predicts(const capabilities& offered) noexcept -> bool {
+            return offered.maxSingleReferenceCount > 0 && (offered.singleReferenceNameMask & 1U) != 0;
+        }
+    };
+
+    template <typename CodecType> struct encode_shape {
+        typename encode_codec<CodecType>::profile codec;
+        VkExtent2D extent;
+        typename encode_codec<CodecType>::level level;
+        std::optional<std::uint32_t> bitrate;
+    };
+
+    template <typename CodecType> struct encode_reference {
+        std::uint8_t slot;
+        const typename encode_codec<CodecType>::slot& codec;
+    };
+
+    template <typename CodecType> struct encode_step {
+        std::size_t output;
+        std::uint8_t slot;
+        const typename encode_codec<CodecType>::slot& setup;
+        std::optional<detail::encode_reference<CodecType>> reference;
+        const typename encode_codec<CodecType>::picture& codec;
+    };
+
+    template <typename CodecType> class encode_session {
+      private:
+        struct state;
+
+        std::unique_ptr<encode_session::state> m_state;
+
+        explicit encode_session(std::unique_ptr<encode_session::state> state) noexcept;
+
+      public:
+        static auto check(const gpu::vk::device& device, const detail::encode_shape<CodecType>& shape)
+            -> std::expected<void, rei::error>;
+        static auto make(const gpu::vk::device& device, const detail::encode_shape<CodecType>& shape,
+                         std::string_view name) -> std::expected<encode_session, rei::error>;
+
+        encode_session(encode_session&& other) noexcept;
+        auto operator=(encode_session&& other) noexcept -> encode_session&;
+        ~encode_session();
+
+        [[nodiscard]] auto capabilities() const noexcept -> const
+            typename encode_codec<CodecType>::capabilities&;
+        [[nodiscard]] auto most_bitrate() const noexcept -> std::uint64_t;
+        [[nodiscard]] auto input(std::size_t output) const noexcept -> const detail::input_picture&;
+
+        auto parameters(const typename encode_codec<CodecType>::parameters& codec)
+            -> std::expected<std::vector<std::byte>, rei::error>;
+        auto encode(const detail::encode_step<CodecType>& step, const VkVideoEncodeRateControlInfoKHR& rate)
+            -> std::expected<gpu::vk::ticket, rei::error>;
+        auto read(std::size_t output) const -> std::expected<std::vector<std::byte>, rei::error>;
+    };
+
+    extern template class encode_session<media::av1>;
 } // namespace rei::media::vk::detail
