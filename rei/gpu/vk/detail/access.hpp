@@ -88,6 +88,9 @@ namespace rei::gpu::vk::detail {
         if ((family & VK_QUEUE_VIDEO_DECODE_BIT_KHR) != 0) {
             stages |= VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR;
         }
+        if ((family & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) != 0) {
+            stages |= VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR;
+        }
 
         return stages;
     }
@@ -160,6 +163,20 @@ namespace rei::gpu::vk::detail {
                 .stages = VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR,
                 .access = VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR | VK_ACCESS_2_VIDEO_DECODE_WRITE_BIT_KHR,
             };
+        case vk::access::video_encode_src:
+            return {
+                .name = "video_encode_src",
+                .layout = VK_IMAGE_LAYOUT_VIDEO_ENCODE_SRC_KHR,
+                .stages = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
+                .access = VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR,
+            };
+        case vk::access::video_encode_dpb:
+            return {
+                .name = "video_encode_dpb",
+                .layout = VK_IMAGE_LAYOUT_VIDEO_ENCODE_DPB_KHR,
+                .stages = VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR,
+                .access = VK_ACCESS_2_VIDEO_ENCODE_READ_BIT_KHR | VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR,
+            };
         case vk::access::present:
             return {
                 .name = "present",
@@ -209,6 +226,11 @@ namespace rei::gpu::vk::detail {
             (queue_stages & VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR) != 0) {
             home.stages |= VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR;
             home.access |= VK_ACCESS_2_VIDEO_DECODE_READ_BIT_KHR;
+        }
+        if (vk::has(usage, vk::buffer_usage::video_encode_dst) &&
+            (queue_stages & VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR) != 0) {
+            home.stages |= VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR;
+            home.access |= VK_ACCESS_2_VIDEO_ENCODE_WRITE_BIT_KHR;
         }
         if (host == vk::host_access::read_write) {
             home.stages |= VK_PIPELINE_STAGE_2_HOST_BIT;

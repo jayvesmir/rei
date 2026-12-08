@@ -42,13 +42,17 @@ namespace rei::gpu::vk {
                     std::format("{}: shader_device_address needs the feature buffer_device_address", what),
                 });
             }
-            if (vk::has(options.usage, vk::buffer_usage::video_decode_src) && !device.video_decode_queue()) {
+
+            const auto undecodable =
+                vk::has(options.usage, vk::buffer_usage::video_decode_src) && !device.video_decode_queue();
+            const auto unencodable =
+                vk::has(options.usage, vk::buffer_usage::video_encode_dst) && !device.video_encode_queue();
+            if (undecodable || unencodable) {
                 return std::unexpected(rei::error{
                     vk::error_code::missing_extension,
-                    std::format(
-                        "{}: a video usage needs a device with a video decode queue, and '{}' was made "
-                        "without one",
-                        what, device.physical().name),
+                    std::format("{}: a video usage needs a device with a video {} queue, and '{}' was made "
+                                "without one",
+                                what, undecodable ? "decode" : "encode", device.physical().name),
                 });
             }
 
@@ -79,7 +83,9 @@ namespace rei::gpu::vk {
         }
 
         const auto what = detail::quoted(options.name, "buffer");
-        const auto video = vk::has(options.usage, vk::buffer_usage::video_decode_src);
+        const auto decodes = vk::has(options.usage, vk::buffer_usage::video_decode_src);
+        const auto encodes = vk::has(options.usage, vk::buffer_usage::video_encode_dst);
+        const auto video = decodes || encodes;
         if (video && !options.video_profiles) {
             return std::unexpected(rei::error{
                 vk::error_code::invalid_argument,
@@ -100,10 +106,12 @@ namespace rei::gpu::vk {
         state->host = options.host;
         state->name = options.name;
 
-        auto families = std::vector<std::uint32_t>{};
-        if (video) {
-            for (const auto& queue : state->device->queues) {
-                families.push_back(queue->family);
+        const auto& context = *state->device;
+        auto families = std::vector<std::uint32_t>{context.queues.front()->family};
+        for (const auto& [used, role] :
+             {std::pair{decodes, context.video_decode}, std::pair{encodes, context.video_encode}}) {
+            if (used && role && !std::ranges::contains(families, context.queues[*role]->family)) {
+                families.push_back(context.queues[*role]->family);
             }
         }
 

@@ -22,6 +22,7 @@ namespace rei::gpu::vk {
         indirect_buffer = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
         shader_device_address = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
         video_decode_src = VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
+        video_encode_dst = VK_BUFFER_USAGE_VIDEO_ENCODE_DST_BIT_KHR,
     };
 
     enum class image_usage : std::uint32_t {
@@ -33,6 +34,8 @@ namespace rei::gpu::vk {
         depth_stencil_attachment = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
         video_decode_dst = VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
         video_decode_dpb = VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR,
+        video_encode_src = VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR,
+        video_encode_dpb = VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR,
     };
 
     enum class shader_stage : std::uint32_t {
@@ -190,6 +193,8 @@ namespace rei::gpu::vk {
         transfer_dst,
         video_decode_dst,
         video_decode_dpb,
+        video_encode_src,
+        video_encode_dpb,
         present,
         manual,
     };

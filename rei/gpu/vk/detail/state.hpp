@@ -321,6 +321,7 @@ namespace rei::gpu::vk {
         bool presenting{};
         std::vector<std::unique_ptr<vk::queue::state>> queues;
         std::optional<std::uint32_t> video_decode;
+        std::optional<std::uint32_t> video_encode;
 
         std::mutex mutex;
         std::condition_variable moved;

@@ -41,19 +41,26 @@ namespace rei::gpu::vk {
             vk::device_type::cpu,          vk::device_type::other,
         };
 
-        constexpr auto video_codecs =
-            std::to_array<std::pair<std::string_view, VkVideoCodecOperationFlagsKHR>>({
-                {VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR},
-                {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR},
-                {VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR},
-            });
+        using video_codecs = std::array<std::pair<std::string_view, VkVideoCodecOperationFlagsKHR>, 3>;
+
+        constexpr auto decoded_codecs = std::to_array<video_codecs::value_type>({
+            {VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR},
+            {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR},
+            {VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR},
+        });
+
+        constexpr auto encoded_codecs = std::to_array<video_codecs::value_type>({
+            {VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR},
+            {VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR},
+            {VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR},
+        });
 
         constexpr auto video_features = std::array{
             vk::feature::video_maintenance1_khr,
             vk::feature::video_maintenance2_khr,
         };
 
-        struct video_decoding {
+        struct video_role {
             std::uint32_t family;
             std::vector<std::string> extensions;
         };
@@ -64,16 +71,18 @@ namespace rei::gpu::vk {
             detail::device_properties properties;
             std::vector<VkQueueFamilyProperties> family_properties;
             std::uint32_t queue_family;
-            std::optional<std::uint32_t> video_family;
+            std::optional<std::uint32_t> decode_family;
+            std::optional<std::uint32_t> encode_family;
             std::vector<bool> features;
             std::vector<std::string> extensions;
         };
 
-        auto find_video_decoding(const volk::VolkInstanceTable& table, const vk::physical_device& physical,
-                                 std::span<const VkExtensionProperties> supported)
-            -> std::optional<video_decoding> {
+        auto find_video_role(const volk::VolkInstanceTable& table, const vk::physical_device& physical,
+                             std::span<const VkExtensionProperties> supported, VkQueueFlags role,
+                             std::string_view queue_extension, const video_codecs& codecs)
+            -> std::optional<video_role> {
             if (!detail::has_extension(supported, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME) ||
-                !detail::has_extension(supported, VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME)) {
+                !detail::has_extension(supported, queue_extension)) {
                 return std::nullopt;
             }
 
@@ -89,25 +98,25 @@ namespace rei::gpu::vk {
             table.vkGetPhysicalDeviceQueueFamilyProperties2(physical.handle, &count, families.data());
 
             for (auto i = 0U; i < count; i++) {
-                if ((families[i].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) == 0) {
+                if ((families[i].queueFamilyProperties.queueFlags & role) == 0) {
                     continue;
                 }
 
                 auto extensions = std::vector<std::string>{
                     VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
-                    VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+                    std::string{queue_extension},
                 };
-                auto decodes = false;
-                for (const auto& [name, operation] : video_codecs) {
+                auto serves = false;
+                for (const auto& [name, operation] : codecs) {
                     if ((videos[i].videoCodecOperations & operation) != 0 &&
                         detail::has_extension(supported, name)) {
                         extensions.emplace_back(name);
-                        decodes = true;
+                        serves = true;
                     }
                 }
 
-                if (decodes) {
-                    return video_decoding{.family = i, .extensions = std::move(extensions)};
+                if (serves) {
+                    return video_role{.family = i, .extensions = std::move(extensions)};
                 }
             }
 
@@ -172,8 +181,16 @@ namespace rei::gpu::vk {
                 return std::unexpected(supported.error());
             }
 
-            const auto video =
-                options.video_decode ? find_video_decoding(table, physical, *supported) : std::nullopt;
+            const auto decoding =
+                options.video_decode
+                    ? find_video_role(table, physical, *supported, VK_QUEUE_VIDEO_DECODE_BIT_KHR,
+                                      VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME, decoded_codecs)
+                    : std::nullopt;
+            const auto encoding =
+                options.video_encode
+                    ? find_video_role(table, physical, *supported, VK_QUEUE_VIDEO_ENCODE_BIT_KHR,
+                                      VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, encoded_codecs)
+                    : std::nullopt;
 
             const auto available = [&](const detail::extension_requirement& requirement) -> bool {
                 return requirement.is_instance ? std::ranges::contains(instance_extensions, requirement.name)
@@ -184,8 +201,12 @@ namespace rei::gpu::vk {
             wanted.append_range(options.require);
             const auto required = wanted.size();
             wanted.append_range(options.prefer);
-            if (video) {
+            if (decoding || encoding) {
                 wanted.append_range(video_features);
+            }
+            if (encoding &&
+                std::ranges::contains(encoding->extensions, VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME)) {
+                wanted.push_back(vk::feature::video_encode_av1_khr);
             }
 
             auto query = detail::feature_chain{};
@@ -203,7 +224,8 @@ namespace rei::gpu::vk {
                 .properties = shading,
                 .family_properties = families,
                 .queue_family = *family,
-                .video_family = video ? std::optional{video->family} : std::nullopt,
+                .decode_family = decoding ? std::optional{decoding->family} : std::nullopt,
+                .encode_family = encoding ? std::optional{encoding->family} : std::nullopt,
                 .features = std::vector<bool>(detail::feature_table.size()),
                 .extensions = {},
             };
@@ -238,8 +260,10 @@ namespace rei::gpu::vk {
             if (options.surface) {
                 extensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
             }
-            if (video) {
-                extensions.append_range(video->extensions);
+            for (const auto& role : {decoding, encoding}) {
+                if (role) {
+                    extensions.append_range(role->extensions);
+                }
             }
 
             for (const auto& name : extensions) {
@@ -542,9 +566,27 @@ namespace rei::gpu::vk {
         }
 
         auto families = std::vector<std::uint32_t>{chosen->queue_family};
-        if (chosen->video_family && *chosen->video_family != chosen->queue_family) {
-            families.push_back(*chosen->video_family);
-        }
+        auto names = std::vector<std::string_view>{"graphics queue"};
+        const auto index_of = [&](std::optional<std::uint32_t> family,
+                                  std::string_view name) -> std::optional<std::uint32_t> {
+            return family.transform([&](std::uint32_t found) -> std::uint32_t {
+                const auto known = std::ranges::find(families, found);
+                if (known != families.end()) {
+                    const auto index = static_cast<std::uint32_t>(known - families.begin());
+                    if (index != 0) {
+                        names[index] = "video queue";
+                    }
+
+                    return index;
+                }
+
+                families.push_back(found);
+                names.push_back(name);
+                return static_cast<std::uint32_t>(families.size() - 1);
+            });
+        };
+        const auto video_decode = index_of(chosen->decode_family, "video decode queue");
+        const auto video_encode = index_of(chosen->encode_family, "video encode queue");
 
         const auto priority = 1.0f;
         const auto queues = families |
@@ -579,14 +621,12 @@ namespace rei::gpu::vk {
 
         detail::load(state->table, state->handle);
         for (auto i = 0U; i < static_cast<std::uint32_t>(families.size()); i++) {
-            const auto name =
-                i == 0 ? std::string_view{"graphics queue"} : std::string_view{"video decode queue"};
             auto& queue = *state->queues.emplace_back(std::make_unique<vk::queue::state>(
-                *state, i, families[i], chosen->family_properties[families[i]].queueFlags, name));
+                *state, i, families[i], chosen->family_properties[families[i]].queueFlags, names[i]));
             state->table.vkGetDeviceQueue(state->handle, families[i], 0, &queue.handle);
         }
-        state->video_decode = chosen->video_family.transform(
-            [&](std::uint32_t family) -> std::uint32_t { return family == chosen->queue_family ? 0U : 1U; });
+        state->video_decode = video_decode;
+        state->video_encode = video_encode;
         state->limits = chosen->limits;
         state->properties = chosen->properties;
         state->features = std::move(chosen->features);
@@ -646,6 +686,12 @@ namespace rei::gpu::vk {
 
     auto device::video_decode_queue() const noexcept -> std::optional<vk::queue> {
         return m_state->video_decode.transform([&](std::uint32_t index) -> vk::queue {
+            return vk::queue{std::shared_ptr<queue::state>{m_state, m_state->queues[index].get()}};
+        });
+    }
+
+    auto device::video_encode_queue() const noexcept -> std::optional<vk::queue> {
+        return m_state->video_encode.transform([&](std::uint32_t index) -> vk::queue {
             return vk::queue{std::shared_ptr<queue::state>{m_state, m_state->queues[index].get()}};
         });
     }

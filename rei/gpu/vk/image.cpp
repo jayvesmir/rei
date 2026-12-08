@@ -33,6 +33,8 @@ namespace rei::gpu::vk {
             {vk::image_usage::depth_stencil_attachment, "depth_stencil_attachment"},
             {vk::image_usage::video_decode_dst, "video_decode_dst"},
             {vk::image_usage::video_decode_dpb, "video_decode_dpb"},
+            {vk::image_usage::video_encode_src, "video_encode_src"},
+            {vk::image_usage::video_encode_dpb, "video_encode_dpb"},
         });
 
         constexpr auto flag_names = std::to_array<std::pair<VkImageCreateFlags, std::string_view>>({
@@ -51,8 +53,10 @@ namespace rei::gpu::vk {
             const auto what = detail::quoted(options.name, "image");
             const auto& extent = options.extent;
             const auto usage = options.usage;
-            const auto video = vk::has(usage, vk::image_usage::video_decode_dst) ||
-                               vk::has(usage, vk::image_usage::video_decode_dpb);
+            const auto decodes = vk::has(usage, vk::image_usage::video_decode_dst) ||
+                                 vk::has(usage, vk::image_usage::video_decode_dpb);
+            const auto encodes = vk::has(usage, vk::image_usage::video_encode_src) ||
+                                 vk::has(usage, vk::image_usage::video_encode_dpb);
 
             if (options.format == vk::format::undefined) {
                 return std::unexpected(rei::error{
@@ -129,13 +133,13 @@ namespace rei::gpu::vk {
                 }
             }
 
-            if (video && !device.video_decode_queue()) {
+            const auto undecodable = decodes && !device.video_decode_queue();
+            if (undecodable || (encodes && !device.video_encode_queue())) {
                 return std::unexpected(rei::error{
                     vk::error_code::missing_extension,
-                    std::format(
-                        "{}: a video usage needs a device with a video decode queue, and '{}' was made "
-                        "without one",
-                        what, device.physical().name),
+                    std::format("{}: a video usage needs a device with a video {} queue, and '{}' was made "
+                                "without one",
+                                what, undecodable ? "decode" : "encode", device.physical().name),
                 });
             }
 
@@ -157,6 +161,10 @@ namespace rei::gpu::vk {
                     home = vk::access::video_decode_dpb;
                 } else if (vk::has(usage, vk::image_usage::video_decode_dst)) {
                     home = vk::access::video_decode_dst;
+                } else if (vk::has(usage, vk::image_usage::video_encode_dpb)) {
+                    home = vk::access::video_encode_dpb;
+                } else if (vk::has(usage, vk::image_usage::video_encode_src)) {
+                    home = vk::access::video_encode_src;
                 } else {
                     return std::unexpected(rei::error{
                         vk::error_code::invalid_argument,
@@ -202,6 +210,16 @@ namespace rei::gpu::vk {
                               ? ""
                               : "needs the video_decode_dpb usage";
                 break;
+            case vk::access::video_encode_src:
+                problem = vk::has(usage, vk::image_usage::video_encode_src)
+                              ? ""
+                              : "needs the video_encode_src usage";
+                break;
+            case vk::access::video_encode_dpb:
+                problem = vk::has(usage, vk::image_usage::video_encode_dpb)
+                              ? ""
+                              : "needs the video_encode_dpb usage";
+                break;
             case vk::access::manual:
                 problem = "";
                 break;
@@ -228,13 +246,20 @@ namespace rei::gpu::vk {
             return home;
         }
 
-        const auto decodes =
-            (detail::stages_of(device->queues[queue]->flags) & VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR) != 0;
+        const auto stages = detail::stages_of(device->queues[queue]->flags);
+        const auto decodes = (stages & VK_PIPELINE_STAGE_2_VIDEO_DECODE_BIT_KHR) != 0;
+        const auto encodes = (stages & VK_PIPELINE_STAGE_2_VIDEO_ENCODE_BIT_KHR) != 0;
         if (decodes && vk::has(usage, vk::image_usage::video_decode_dpb)) {
             return vk::access::video_decode_dpb;
         }
         if (decodes && vk::has(usage, vk::image_usage::video_decode_dst)) {
             return vk::access::video_decode_dst;
+        }
+        if (encodes && vk::has(usage, vk::image_usage::video_encode_dpb)) {
+            return vk::access::video_encode_dpb;
+        }
+        if (encodes && vk::has(usage, vk::image_usage::video_encode_src)) {
+            return vk::access::video_encode_src;
         }
 
         return std::nullopt;
@@ -463,9 +488,12 @@ namespace rei::gpu::vk {
         state->own = own;
 
         constexpr auto shaders = VkImageUsageFlags{VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
-        constexpr auto viewable =
-            shaders | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-            VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR | VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR;
+        constexpr auto video = VkImageUsageFlags{
+            VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR | VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR |
+                VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR | VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR,
+        };
+        constexpr auto viewable = shaders | video | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         const auto usage = static_cast<VkImageUsageFlags>(image->usage);
 
         auto viewed = range;
@@ -599,7 +627,9 @@ namespace rei::gpu::vk {
         }
 
         const auto video = vk::has(options.usage, vk::image_usage::video_decode_dst) ||
-                           vk::has(options.usage, vk::image_usage::video_decode_dpb);
+                           vk::has(options.usage, vk::image_usage::video_decode_dpb) ||
+                           vk::has(options.usage, vk::image_usage::video_encode_src) ||
+                           vk::has(options.usage, vk::image_usage::video_encode_dpb);
         if (video && !options.video_profiles) {
             return std::unexpected(rei::error{
                 vk::error_code::invalid_argument,
