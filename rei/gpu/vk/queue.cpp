@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <condition_variable>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -120,7 +119,9 @@ namespace rei::gpu::vk {
         }
 
         auto locks = std::vector<std::unique_lock<std::mutex>>{};
-        if (std::ranges::none_of(recorded.hand_overs, &commands::state::hand_over::takes)) {
+        if (std::ranges::none_of(recorded.hand_overs, [](const commands::state::hand_over& handed) -> bool {
+                return handed.takes || handed.claims;
+            })) {
             locks.emplace_back(queue.mutex);
         } else {
             for (const auto& each : device.queues) {
@@ -499,14 +500,12 @@ namespace rei::gpu::vk {
                 }) |
             std::ranges::to<std::vector>();
         {
-            auto device_lock = std::unique_lock{device.mutex};
+            const auto device_lock = std::scoped_lock{device.mutex};
             auto claimed = std::views::zip(recorded.hand_overs, handed_images) |
                            std::views::filter([](const auto& pair) -> bool {
                                return std::get<0>(pair).claims && std::get<1>(pair);
                            }) |
                            std::views::values;
-            device.moved.wait(device_lock,
-                              [&] -> bool { return std::ranges::none_of(claimed, &image::state::moving); });
 
             for (const auto& image : claimed) {
                 const auto here = image->holder == queue.index && !image->released;
@@ -536,7 +535,6 @@ namespace rei::gpu::vk {
 
             for (const auto& image : waiting_images) {
                 if (image && image->holder == queue.index && !image->moved_home) {
-                    image->moving = true;
                     fresh.push_back(image);
                 }
             }
@@ -552,9 +550,6 @@ namespace rei::gpu::vk {
             {
                 const auto device_lock = std::scoped_lock{device.mutex};
                 queue.new_images.append_range(waiting);
-                for (const auto& image : fresh) {
-                    image->moving = false;
-                }
                 for (const auto& claimed : claims) {
                     auto& image = *claimed.image;
                     if (image.holder == queue.index && !image.released) {
@@ -564,7 +559,6 @@ namespace rei::gpu::vk {
                     }
                 }
             }
-            device.moved.notify_all();
 
             return std::unexpected(std::move(error));
         };
@@ -711,7 +705,6 @@ namespace rei::gpu::vk {
             const auto device_lock = std::scoped_lock{device.mutex};
             for (const auto& image : fresh) {
                 image->moved_home = true;
-                image->moving = false;
             }
             for (const auto& incoming : arrivals) {
                 incoming.image->released.reset();
@@ -731,7 +724,6 @@ namespace rei::gpu::vk {
             }
         }
 
-        device.moved.notify_all();
         device.end_commands(recorded.serial, ticket, std::move(items));
         locks.clear();
 

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstddef>
@@ -10,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1572,6 +1574,71 @@ namespace rei::gpu::tests {
                              "submit copying: ticket 2",
                              "submit claiming: claims frame after ticket 2; ticket 1 on queue 1",
                          }));
+    }
+
+    TEST_F(vulkan, claims_racing_releases_on_the_other_queue_wait_for_them) {
+        const auto made = vk::device::make(instance(), {.video_decode = true, .name = "video"});
+        ASSERT_TRUE(made) << made.error();
+
+        const auto graphics = made->queue();
+        const auto decoding = made->video_decode_queue();
+        if (!decoding || !made->has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device has no video decode queue for AV1";
+        }
+        if (decoding->family() == graphics.family()) {
+            GTEST_SKIP() << "the graphics queue decodes video itself";
+        }
+
+        const auto profiles = av1_main{};
+        const auto format =
+            decode_format(instance(), *made, profiles.list, VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR,
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (!format) {
+            GTEST_SKIP() << "the device's AV1 output can't be read back by a copy";
+        }
+
+        const auto frame = vk::image::make(
+            *made, {
+                       .format = *format,
+                       .extent = {.width = 64, .height = 32},
+                       .usage = vk::image_usage::video_decode_dst | vk::image_usage::transfer_src,
+                       .video_profiles = profiles.list,
+                       .name = "frame",
+                   });
+        const auto readback = vk::buffer::make(
+            *made, {.size = 64 * 32, .usage = vk::buffer_usage::transfer_dst, .name = "readback"});
+        ASSERT_TRUE(frame) << "making the output picture: " << frame.error();
+        ASSERT_TRUE(readback) << readback.error();
+
+        constexpr auto rounds = 200U;
+        auto refused = std::atomic<std::uint32_t>{};
+        {
+            const auto reading = std::jthread([&] -> void {
+                for (auto round = 0U; round < rounds; round++) {
+                    auto commands = graphics.record("read");
+                    commands.claim(*frame);
+                    commands.copy(*frame, *readback, {.plane = 0});
+                    commands.release(*frame, *decoding);
+                    refused += graphics.submit(std::move(commands)) ? 0U : 1U;
+                }
+            });
+            for (auto round = 0U; round < rounds; round++) {
+                auto commands = decoding->record("decode");
+                commands.claim(*frame);
+                commands.barrier({
+                    {
+                        .target = *frame,
+                        .from = vk::access::video_decode_dst,
+                        .to = vk::access::video_decode_dst,
+                    },
+                });
+                commands.release(*frame, graphics);
+                refused += decoding->submit(std::move(commands)) ? 0U : 1U;
+            }
+        }
+        ASSERT_TRUE(made->wait_idle());
+        EXPECT_EQ(refused.load(), 0U)
+            << "a claim takes the picture from every state the other queue leaves it in";
     }
 
     TEST_F(vulkan,
