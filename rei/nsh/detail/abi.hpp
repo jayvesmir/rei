@@ -163,10 +163,21 @@ struct rei_nsh_key {
     rei_nsh_str text;
 };
 
+enum class rei_nsh_log_kind : std::int32_t {
+    temporary,
+    file,
+};
+
+struct rei_nsh_app_options {
+    rei_nsh_log_kind log_kind;
+    rei_nsh_str log_file;
+};
+
 struct rei_nsh_element;
 struct rei_nsh_style_slot;
 struct rei_nsh_headless;
 struct rei_nsh_items;
+struct rei_nsh_queue;
 
 struct rei_nsh_row {
     rei_nsh_node item;
@@ -180,6 +191,7 @@ struct rei_nsh_fallback {
 };
 
 auto rei_nsh_fail(rei_nsh_str text) -> void;
+auto rei_nsh_log_failure(rei_nsh_str text) -> void;
 
 auto rei_nsh_signal(rei_nsh_sink failure, rei_nsh_node* out, void* value, const rei_nsh_value_vt* vtable)
     -> std::int32_t;
@@ -311,6 +323,14 @@ auto rei_nsh_each(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn items,
 auto rei_nsh_item(rei_nsh_sink failure, rei_nsh_items* items, void* value, const rei_nsh_value_vt* vtable,
                   rei_nsh_key key) -> std::int32_t;
 
+auto rei_nsh_run_app(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options) -> std::int32_t;
+auto rei_nsh_run_in_memory(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options,
+                           std::uint16_t columns, std::uint16_t rows, rei_nsh_sink shown) -> std::int32_t;
+auto rei_nsh_quit(rei_nsh_sink failure) -> std::int32_t;
+auto rei_nsh_dispatcher(rei_nsh_sink failure, rei_nsh_queue** out) -> std::int32_t;
+auto rei_nsh_post(rei_nsh_sink failure, rei_nsh_queue* queue, rei_nsh_fn run) -> std::int32_t;
+auto rei_nsh_queue_free(rei_nsh_queue* queue) -> void;
+
 auto rei_nsh_headless_start(rei_nsh_sink failure, rei_nsh_headless** out, rei_nsh_fn root) -> std::int32_t;
 auto rei_nsh_headless_first_render(rei_nsh_sink failure, rei_nsh_headless* app) -> std::int32_t;
 auto rei_nsh_headless_wait_for(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
@@ -348,6 +368,7 @@ namespace rei::nsh::detail {
 
     using element_box = std::unique_ptr<rei_nsh_element, detail::deleter<rei_nsh_element_free>>;
     using headless_box = std::unique_ptr<rei_nsh_headless, detail::deleter<rei_nsh_headless_free>>;
+    using queue_box = std::unique_ptr<rei_nsh_queue, detail::deleter<rei_nsh_queue_free>>;
 
     template <typename T> struct unwrapped {
         using type = T;
@@ -415,25 +436,30 @@ namespace rei::nsh::detail {
 
     template <typename... Args> using operation = auto (*)(rei_nsh_sink, Args...) -> std::int32_t;
 
-    template <typename... Args>
-    [[nodiscard]] auto call(detail::operation<Args...> run, std::type_identity_t<Args>... args)
-        -> std::expected<void, rei::error> {
-        auto message = std::string{};
-        auto sink = rei_nsh_sink{
-            .data = &message,
+    inline auto sink_into(std::string& into) -> rei_nsh_sink {
+        return rei_nsh_sink{
+            .data = &into,
             .append = [](void* data, rei_nsh_str text) noexcept -> void {
                 static_cast<std::string*>(data)->append(text.data, text.size);
             },
         };
+    }
 
-        auto status = run(sink, args...);
+    template <typename... Args>
+    [[nodiscard]] auto call(detail::operation<Args...> run, std::type_identity_t<Args>... args)
+        -> std::expected<void, rei::error> {
+        auto message = std::string{};
+        auto status = run(detail::sink_into(message), args...);
         if (status == 0) {
             return {};
         }
 
-        static_assert(std::to_underlying(nsh::error_code::disposed) == 4 &&
+        static_assert(std::to_underlying(nsh::error_code::no_backend) == 1 &&
+                      std::to_underlying(nsh::error_code::platform) == 3 &&
+                      std::to_underlying(nsh::error_code::disposed) == 4 &&
                       std::to_underlying(nsh::error_code::off_engine_thread) == 5 &&
                       std::to_underlying(nsh::error_code::on_engine_thread) == 6 &&
+                      std::to_underlying(nsh::error_code::closed) == 7 &&
                       std::to_underlying(nsh::error_code::empty_element) == 8 &&
                       std::to_underlying(nsh::error_code::invalid_style) == 9 &&
                       std::to_underlying(nsh::error_code::failed) == 11 &&
@@ -504,6 +530,10 @@ namespace rei::nsh::detail {
     template <typename T> auto same_value(const void* left, const void* right) noexcept -> std::int32_t {
         auto compare = [&] -> bool { return *static_cast<const T*>(left) == *static_cast<const T*>(right); };
         auto same = detail::attempt(compare);
+        if (!same) {
+            auto text = "a comparison failed: " + detail::failure_text(same.error());
+            rei_nsh_log_failure(rei_nsh_str{.data = text.data(), .size = text.size()});
+        }
         if (!same && detail::kept != nullptr) {
             detail::kept->keep(std::move(same.error()));
         }

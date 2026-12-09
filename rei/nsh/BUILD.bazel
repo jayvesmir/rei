@@ -59,6 +59,7 @@ cc_library(
     include_prefix = "nsh",
 
     hdrs = [
+        "app.hpp",
         "base.hpp",
         "detail/abi.hpp",
         "element.hpp",
