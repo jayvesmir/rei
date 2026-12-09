@@ -21,7 +21,50 @@ cc_library(
     name = "nsh",
     include_prefix = "nsh",
 
-    hdrs = ["error_code.hpp"],
+    hdrs = [
+        "detail/abi.hpp",
+        "error_code.hpp",
+    ],
+
+    deps = [
+        ":bridge",
+        "//rei/core:error",
+    ],
+
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-lSystem",
+            "-lc",
+            "-lm",
+            "-liconv",
+            "-lobjc",
+            "-Wl,-framework,CoreFoundation",
+            "-Wl,-framework,Foundation",
+            "-Wl,-framework,IOSurface",
+            "-Wl,-framework,Security",
+        ],
+        "@platforms//os:windows": [
+            "kernel32.lib",
+            "ntdll.lib",
+            "userenv.lib",
+            "ws2_32.lib",
+            "dbghelp.lib",
+            "synchronization.lib",
+            "advapi32.lib",
+            "bcrypt.lib",
+            "legacy_stdio_definitions.lib",
+            "/defaultlib:msvcrt",
+        ],
+        "//conditions:default": [
+            "-lgcc_s",
+            "-lutil",
+            "-lrt",
+            "-lpthread",
+            "-lm",
+            "-ldl",
+            "-lc",
+        ],
+    }),
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
