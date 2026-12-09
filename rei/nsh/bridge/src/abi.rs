@@ -18,13 +18,16 @@ pub struct string_view {
 }
 
 impl string_view {
-    pub unsafe fn read(self) -> String {
+    pub unsafe fn bytes<'a>(self) -> &'a [u8] {
         if self.size == 0 {
-            return String::new();
+            return &[];
         }
 
-        let bytes = unsafe { std::slice::from_raw_parts(self.data, self.size) };
-        String::from_utf8_lossy(bytes).into_owned()
+        unsafe { std::slice::from_raw_parts(self.data, self.size) }
+    }
+
+    pub unsafe fn read(self) -> String {
+        String::from_utf8_lossy(unsafe { self.bytes() }).into_owned()
     }
 }
 
@@ -72,7 +75,7 @@ impl closure {
 
 static quiet_hook: Once = Once::new();
 
-pub fn raise(text: String) -> ! {
+pub fn install_hook() {
     quiet_hook.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -80,11 +83,15 @@ pub fn raise(text: String) -> ! {
                 .try_with(|flag| flag.replace(false))
                 .unwrap_or(false);
             if !own {
+                rei_nsh_backend::restore();
                 previous(info);
             }
         }));
     });
+}
 
+pub fn raise(text: String) -> ! {
+    install_hook();
     raising.set(true);
     std::panic::panic_any(text)
 }
@@ -148,9 +155,12 @@ impl borrowed {
 #[repr(i32)]
 #[derive(Clone, Copy)]
 pub enum status {
+    no_backend = 1,
+    platform = 3,
     disposed = 4,
     off_engine_thread = 5,
     on_engine_thread = 6,
+    closed = 7,
     empty_element = 8,
     invalid_style = 9,
     failed = 11,

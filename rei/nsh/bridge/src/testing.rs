@@ -1,10 +1,8 @@
 use std::{
-    cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, PoisonError},
 };
 
-use log::{Level, LevelFilter, Log, Metadata, Record};
 use nsh_core::geometry::{Point, Points};
 use nsh_core::platform::Os;
 use nsh_engine::EngineConfig;
@@ -12,6 +10,7 @@ use nsh_testing::{DragOptions, Headless, SCREEN_TEXT_LIMIT, screen_texts, window
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
 use crate::element::{bounds, closure_props, cpp_root, point, root_closure};
+use crate::journal::{class_record, install, unknown_classes};
 
 #[cfg(target_os = "macos")]
 const host: Os = Os::MacOs;
@@ -19,45 +18,6 @@ const host: Os = Os::MacOs;
 const host: Os = Os::Windows;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const host: Os = Os::Linux;
-
-const unknown_prefix: &str = "unknown classes: ";
-
-type class_record = Arc<Mutex<Vec<String>>>;
-
-thread_local! {
-    static unknown_classes: RefCell<Option<class_record>> = const { RefCell::new(None) };
-}
-
-struct class_log;
-
-impl Log for class_log {
-    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= Level::Warn && metadata.target().starts_with("nsh_core")
-    }
-
-    fn log(&self, record: &Record<'_>) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-
-        let text = record.args().to_string();
-        if !text.starts_with(unknown_prefix) {
-            return;
-        }
-
-        let _ = unknown_classes.try_with(|current| {
-            if let Some(seen) = current.borrow().as_ref() {
-                seen.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(text);
-            }
-        });
-    }
-
-    fn flush(&self) {}
-}
-
-static class_logger: class_log = class_log;
 
 pub struct headless_app {
     m_driver: Headless,
@@ -109,9 +69,7 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
             return Err((status::on_engine_thread, String::new()));
         }
 
-        if log::set_logger(&class_logger).is_ok() {
-            log::set_max_level(LevelFilter::Warn);
-        }
+        install();
 
         let unknown = class_record::default();
         let record = unknown.clone();
