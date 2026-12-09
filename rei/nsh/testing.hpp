@@ -1,11 +1,14 @@
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
 #include "rei/core/error.hpp"
+#include "rei/nsh/app.hpp"
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/element.hpp"
 #include "rei/nsh/error_code.hpp"
@@ -122,4 +125,17 @@ namespace rei::nsh::testing {
                                       rei_nsh_str{.data = url.data(), .size = url.size()}));
         }
     };
+
+    [[nodiscard]] inline auto run_in_memory(nsh::root made, std::uint16_t columns, std::uint16_t rows,
+                                            const nsh::app_options& options = {})
+        -> std::expected<std::string, rei::error> {
+        auto log_file = std::string{};
+        auto shown = std::string{};
+        return detail::take(made)
+            .and_then([&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_run_in_memory, closure, detail::options(options, log_file),
+                                    columns, rows, detail::sink_into(shown));
+            })
+            .transform([&] -> std::string { return std::move(shown); });
+    }
 } // namespace rei::nsh::testing
