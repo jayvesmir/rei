@@ -41,3 +41,23 @@ rust_library(
     }),
     visibility = ["//rei/nsh:__pkg__"],
 )
+
+rust_library(
+    name = "gtk",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["gtk.rs"],
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:libc",
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-linux",
+    ],
+
+    target_compatible_with = select({
+        "//rei/nsh:gtk": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)

@@ -17,7 +17,10 @@ pub struct launch {
 }
 
 fn missing() -> refusal {
-    refusal::no_backend("choose one with --@rei//rei/nsh:backend, tui for a terminal".to_owned())
+    refusal::no_backend(
+        "choose one with --@rei//rei/nsh:backend: tui for a terminal, gtk for a window on Linux"
+            .to_owned(),
+    )
 }
 
 pub fn run(_: Root, _: launch) -> Result<(), refusal> {

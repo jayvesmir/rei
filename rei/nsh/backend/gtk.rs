@@ -1,0 +1,60 @@
+#![allow(non_camel_case_types)]
+
+use nsh_core::element::Root;
+use nsh_platform_linux::{AppOptions, AppSource, gtk4, run_app};
+
+pub enum refusal {
+    no_backend(String),
+    not_main_thread(String),
+    platform(String),
+}
+
+pub struct launch {
+    pub title: Option<String>,
+    pub app_id: Option<String>,
+    pub size: Option<(i32, i32)>,
+}
+
+pub fn run(root: Root, given: launch) -> Result<(), refusal> {
+    if unsafe { libc::gettid() != libc::getpid() } {
+        return Err(refusal::not_main_thread(
+            "GTK runs on the process's main thread".to_owned(),
+        ));
+    }
+
+    let mut options = AppOptions::default();
+    if let Some(id) = given.app_id {
+        if !gtk4::gio::Application::id_is_valid(&id) {
+            return Err(refusal::platform(format!(
+                "`{id}` is not an application id GTK takes"
+            )));
+        }
+
+        options.app_id = id;
+    }
+    if let Some(title) = given.title {
+        options.title = title;
+    }
+    if let Some(size) = given.size {
+        options.size = size;
+    }
+
+    gtk4::init().map_err(|_| refusal::platform("GTK cannot open a display".to_owned()))?;
+    let ended = run_app(AppSource::Rust(root), options);
+    if ended != gtk4::glib::ExitCode::SUCCESS {
+        return Err(refusal::platform(format!(
+            "GTK's run ended with exit status {}",
+            ended.get()
+        )));
+    }
+
+    Ok(())
+}
+
+pub fn run_in_memory(_: Root, _: u16, _: u16) -> Result<String, refusal> {
+    Err(refusal::no_backend(
+        "an in-memory run needs the terminal backend, --@rei//rei/nsh:backend=tui".to_owned(),
+    ))
+}
+
+pub fn restore() {}
