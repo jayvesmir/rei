@@ -16,3 +16,28 @@ rust_library(
     }),
     visibility = ["//rei/nsh:__pkg__"],
 )
+
+rust_library(
+    name = "tui",
+    crate_name = "rei_nsh_backend",
+
+    srcs = glob(["tui/*.rs"]),
+    crate_root = "tui/lib.rs",
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-tui",
+        "@rei_nsh_crates//:ratatui-core",
+        "@rei_nsh_crates//:ratatui-crossterm",
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@rei_nsh_crates//:libc"],
+    }),
+
+    target_compatible_with = select({
+        "//rei/nsh:tui": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)
