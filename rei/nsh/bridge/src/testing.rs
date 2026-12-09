@@ -5,12 +5,13 @@ use std::{
 };
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
+use nsh_core::geometry::{Point, Points};
 use nsh_core::platform::Os;
 use nsh_engine::EngineConfig;
-use nsh_testing::{Headless, SCREEN_TEXT_LIMIT, screen_texts, windowed_root_with};
+use nsh_testing::{DragOptions, Headless, SCREEN_TEXT_LIMIT, screen_texts, windowed_root_with};
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
-use crate::element::{bounds, closure_props, cpp_root, root_closure};
+use crate::element::{bounds, closure_props, cpp_root, point, root_closure};
 
 #[cfg(target_os = "macos")]
 const host: Os = Os::MacOs;
@@ -270,6 +271,143 @@ pub unsafe extern "C" fn rei_nsh_headless_layout(
             unsafe { out.write(bounds::from(&laid.bounds)) };
             Ok(())
         })
+    })
+}
+
+/// # Safety
+/// `selector` and `text` view their `size` readable bytes. Called from outside nsh's callbacks,
+/// `app` is null or a live app that nothing else uses during the call; called from inside one,
+/// `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_type_text(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    text: string_view,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+    let text = unsafe { text.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.type_text(&selector, &text)
+                .map_err(|said| (status::step, said))
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_submit(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?
+            .step(|run| run.submit(&selector).map_err(|text| (status::step, text)))
+    })
+}
+
+/// # Safety
+/// `keys` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a live
+/// app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_press_key(
+    failure: sink,
+    app: *mut headless_app,
+    keys: string_view,
+) -> i32 {
+    let keys = unsafe { keys.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?
+            .step(|run| run.press_key(&keys).map_err(|text| (status::step, text)))
+    })
+}
+
+/// # Safety
+/// `keys` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a live
+/// app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_hold_keys(
+    failure: sink,
+    app: *mut headless_app,
+    keys: string_view,
+    down: bool,
+) -> i32 {
+    let keys = unsafe { keys.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.hold_keys(&keys, down)
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_scroll(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    distance: f32,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.scroll(&selector, Points(distance))
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_drag(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    offset: point,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+    let moved = Point {
+        x: Points(offset.x),
+        y: Points(offset.y),
+    };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.drag(&selector, moved, DragOptions::default())
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// `url` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a live
+/// app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_fail_images(
+    failure: sink,
+    app: *mut headless_app,
+    url: string_view,
+) -> i32 {
+    let url = unsafe { url.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?
+            .step(|run| run.fail_images(&url).map_err(|text| (status::step, text)))
     })
 }
 
