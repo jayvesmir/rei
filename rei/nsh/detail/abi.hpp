@@ -143,6 +143,10 @@ auto rei_nsh_headless_wait_for(rei_nsh_sink failure, rei_nsh_headless* app, rei_
     -> std::int32_t;
 auto rei_nsh_headless_press(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
     -> std::int32_t;
+auto rei_nsh_headless_long_press(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
+    -> std::int32_t;
+auto rei_nsh_headless_hover(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
+    -> std::int32_t;
 auto rei_nsh_headless_shows(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str text) -> std::int32_t;
 auto rei_nsh_headless_layout(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                              rei_nsh_bounds* out) -> std::int32_t;
