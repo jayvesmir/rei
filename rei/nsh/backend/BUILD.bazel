@@ -1,0 +1,18 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "none",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["none.rs"],
+    edition = "2024",
+
+    deps = ["@rei_nsh_crates//:nsh-core"],
+
+    target_compatible_with = select({
+        "//rei/nsh:auto": [],
+        "//rei/nsh:none": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)

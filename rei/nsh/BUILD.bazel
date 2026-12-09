@@ -1,6 +1,36 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
 load("//rei:copts.bzl", "CXXOPTS")
+
+string_flag(
+    name = "backend",
+    build_setting_default = "auto",
+    values = [
+        "auto",
+        "none",
+        "tui",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "auto",
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "none",
+    flag_values = {":backend": "none"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "tui",
+    flag_values = {":backend": "tui"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
 
 rust_static_library(
     name = "bridge",
@@ -16,7 +46,12 @@ rust_static_library(
         "@rei_nsh_crates//:nsh-core",
         "@rei_nsh_crates//:nsh-engine",
         "@rei_nsh_crates//:nsh-testing",
-    ],
+        "@rei_nsh_crates//:tokio",
+    ] + select({
+        ":auto": ["//rei/nsh/backend:none"],
+        ":none": ["//rei/nsh/backend:none"],
+        ":tui": ["//rei/nsh/backend:tui"],
+    }),
 )
 
 cc_library(
