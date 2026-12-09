@@ -24,6 +24,7 @@ cc_library(
     include_prefix = "nsh",
 
     hdrs = [
+        "base.hpp",
         "detail/abi.hpp",
         "element.hpp",
         "error_code.hpp",
