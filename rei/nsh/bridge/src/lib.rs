@@ -5,3 +5,4 @@ compile_error!("the bridge needs panic = \"unwind\": a failed callback reaches n
 
 mod abi;
 mod element;
+mod testing;
