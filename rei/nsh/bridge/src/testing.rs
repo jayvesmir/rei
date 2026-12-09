@@ -10,7 +10,7 @@ use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, SCREEN_TEXT_LIMIT, screen_texts, windowed_root_with};
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
-use crate::element::{bounds, cpp_root, root_closure, root_props};
+use crate::element::{bounds, closure_props, cpp_root, root_closure};
 
 #[cfg(target_os = "macos")]
 const host: Os = Os::MacOs;
@@ -116,7 +116,7 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
         let record = unknown.clone();
         let made = windowed_root_with::<cpp_root>(move || {
             unknown_classes.set(Some(record.clone()));
-            root_props(Some(root.clone()))
+            closure_props(Some(root.clone()))
         });
         let mut config = EngineConfig::new(made);
         config.environment.os = host;

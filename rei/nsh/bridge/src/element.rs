@@ -1,5 +1,6 @@
 use std::{
     ffi::c_void,
+    ops::Deref,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::null_mut,
     sync::Arc,
@@ -33,38 +34,76 @@ impl el {
     }
 }
 
+enum content {
+    builder(el),
+    region(AnyElement),
+}
+
+fn region_misuse() -> failure {
+    (
+        status::failed,
+        "a region of `when`, `each`, `dynamic` or `catch_error` takes no classes, styles, \
+         children or listeners"
+            .to_owned(),
+    )
+}
+
 pub struct el_box {
-    m_built: Option<el>,
+    m_content: Option<content>,
     m_styles: Vec<style_part>,
 }
 
 impl el_box {
     pub fn new(built: el) -> Self {
         Self {
-            m_built: Some(built),
+            m_content: Some(content::builder(built)),
+            m_styles: Vec::new(),
+        }
+    }
+
+    pub fn region(made: AnyElement) -> Self {
+        Self {
+            m_content: Some(content::region(made)),
             m_styles: Vec::new(),
         }
     }
 
     pub fn change(&mut self, change: impl FnOnce(el) -> el) -> Result<(), failure> {
-        let taken = self.m_built.take().ok_or(empty)?;
-        self.m_built = Some(change(taken));
-        Ok(())
+        match self.m_content.take().ok_or(empty)? {
+            content::builder(taken) => {
+                self.m_content = Some(content::builder(change(taken)));
+                Ok(())
+            }
+            content::region(_) => Err(region_misuse()),
+        }
     }
 
     pub fn add_style(&mut self, part: style_part) -> Result<(), failure> {
-        if self.m_built.is_none() {
-            return Err(empty);
+        match self.m_content {
+            Some(content::builder(_)) => {
+                self.m_styles.push(part);
+                Ok(())
+            }
+            Some(content::region(_)) => {
+                self.m_content = None;
+                Err(region_misuse())
+            }
+            None => Err(empty),
         }
-
-        self.m_styles.push(part);
-        Ok(())
     }
 
     pub fn give_away(self) -> Result<AnyElement, failure> {
-        let built = self.m_built.ok_or(empty)?;
-        Ok(styled(built, self.m_styles).into_any())
+        match self.m_content.ok_or(empty)? {
+            content::builder(built) => Ok(styled(built, self.m_styles).into_any()),
+            content::region(made) => Ok(made),
+        }
     }
+}
+
+pub fn handed_over(out: *mut el_box) -> AnyElement {
+    let made = (!out.is_null()).then(|| unsafe { Box::from_raw(out) });
+    made.and_then(|made| made.give_away().ok())
+        .expect("a builder that succeeded handed over an element")
 }
 
 #[repr(C)]
@@ -414,15 +453,17 @@ unsafe impl Send for root_closure {}
 unsafe impl Sync for root_closure {}
 
 #[derive(Clone)]
-pub struct root_props(pub Option<Arc<root_closure>>);
+pub struct closure_props<Shared>(pub Option<Shared>);
 
-impl PartialEq for root_props {
+pub type root_props = closure_props<Arc<root_closure>>;
+
+impl<Shared: Deref<Target: Sized>> PartialEq for closure_props<Shared> {
     fn eq(&self, other: &Self) -> bool {
-        self.0.as_ref().map(Arc::as_ptr) == other.0.as_ref().map(Arc::as_ptr)
+        self.0.as_deref().map(std::ptr::from_ref) == other.0.as_deref().map(std::ptr::from_ref)
     }
 }
 
-impl Props for root_props {
+impl<Shared: Clone + Deref<Target: Sized> + 'static> Props for closure_props<Shared> {
     fn spec(_: &mut TsTypes) -> Vec<PropSpec> {
         Vec::new()
     }
@@ -455,9 +496,6 @@ impl Component for cpp_root {
 
         let mut out: *mut el_box = null_mut();
         unsafe { root.0.call((&raw mut out).cast()) };
-
-        let made = (!out.is_null()).then(|| unsafe { Box::from_raw(out) });
-        made.and_then(|made| made.give_away().ok())
-            .expect("the root handed over an element")
+        handed_over(out)
     }
 }

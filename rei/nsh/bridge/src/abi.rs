@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::Once,
 };
 
 const message_limit: usize = 8192;
@@ -38,15 +39,42 @@ pub struct closure {
 }
 
 impl closure {
-    pub unsafe fn call(&self, arg: *mut c_void) {
+    pub unsafe fn attempt(&self, arg: *mut c_void) -> Result<(), String> {
         depth.set(depth.get() + 1);
         let failed = unsafe { (self.m_call)(self.m_data, arg) } != 0;
         depth.set(depth.get() - 1);
 
         if failed {
-            std::panic::panic_any(reported.take().unwrap_or_default());
+            return Err(reported.take().unwrap_or_default());
+        }
+
+        Ok(())
+    }
+
+    pub unsafe fn call(&self, arg: *mut c_void) {
+        if let Err(text) = unsafe { self.attempt(arg) } {
+            raise(text);
         }
     }
+}
+
+static quiet_hook: Once = Once::new();
+
+pub fn raise(text: String) -> ! {
+    quiet_hook.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let own = raising
+                .try_with(|flag| flag.replace(false))
+                .unwrap_or(false);
+            if !own {
+                previous(info);
+            }
+        }));
+    });
+
+    raising.set(true);
+    std::panic::panic_any(text)
 }
 
 impl Drop for closure {
@@ -58,6 +86,7 @@ impl Drop for closure {
 thread_local! {
     pub static depth: Cell<u32> = const { Cell::new(0) };
     static reported: Cell<Option<String>> = const { Cell::new(None) };
+    static raising: Cell<bool> = const { Cell::new(false) };
 }
 
 #[repr(C)]

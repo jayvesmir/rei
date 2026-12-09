@@ -7,11 +7,12 @@ use std::{
 };
 
 use nsh_core::prelude::{
-    Memo, Signal, SignalEquals, batch, cleanup, computed, effect, provide_context, signal,
-    signal_with, untracked, use_context,
+    Memo, ReadSignal, Signal, SignalEquals, batch, cleanup, computed, effect, provide_context,
+    signal, signal_with, untracked, use_context,
 };
 
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status};
+use crate::flow::each_item;
 
 #[repr(C)]
 pub struct value_vt {
@@ -51,12 +52,28 @@ impl Drop for cpp_value {
     }
 }
 
-type shared_value = Rc<cpp_value>;
+pub type shared_value = Rc<cpp_value>;
 
 #[derive(Clone, Copy)]
-enum node {
+pub enum node {
     signal(Signal<shared_value>),
     memo(Memo<shared_value>),
+    item(ReadSignal<each_item>),
+    index(ReadSignal<usize>),
+}
+
+enum seen {
+    value(shared_value),
+    index(usize),
+}
+
+fn seen_now(found: node) -> Option<seen> {
+    match found {
+        node::signal(source) => source.try_get().map(seen::value),
+        node::memo(source) => source.try_get().map(seen::value),
+        node::item(source) => source.try_get().map(|held| seen::value(held.value)),
+        node::index(source) => source.try_get().map(seen::index),
+    }
 }
 
 #[repr(C)]
@@ -138,7 +155,7 @@ fn engine_thread() -> Result<(), failure> {
     Ok(())
 }
 
-fn keep(made: node) -> handle {
+pub fn keep(made: node) -> handle {
     let kept = nodes.with(|table| table.borrow_mut().insert(made));
     cleanup(move || {
         let _ = nodes.try_with(|table| table.borrow_mut().free(kept));
@@ -155,15 +172,15 @@ fn find(kept: handle) -> Result<node, failure> {
 
 fn read(kept: handle, reader: &borrowed, tracked: bool) -> Result<(), failure> {
     let found = find(kept)?;
-    let current = match (found, tracked) {
-        (node::signal(source), true) => source.try_get(),
-        (node::signal(source), false) => untracked(|| source.try_get()),
-        (node::memo(source), true) => source.try_get(),
-        (node::memo(source), false) => untracked(|| source.try_get()),
+    let current = match tracked {
+        true => seen_now(found),
+        false => untracked(|| seen_now(found)),
     };
 
-    let current = current.ok_or((status::disposed, String::new()))?;
-    unsafe { reader.call(current.pointer()) };
+    match current.ok_or((status::disposed, String::new()))? {
+        seen::value(value) => unsafe { reader.call(value.pointer()) },
+        seen::index(mut index) => unsafe { reader.call((&raw mut index).cast()) },
+    }
     Ok(())
 }
 
@@ -243,7 +260,7 @@ pub unsafe extern "C" fn rei_nsh_write(
 
     guard(failure, || {
         let node::signal(source) = find(kept)? else {
-            return Err((status::failed, "a memo is not written".to_owned()));
+            return Err((status::failed, "only a signal is written".to_owned()));
         };
         if !source.try_set(Rc::new(written)) {
             return Err((status::disposed, String::new()));
