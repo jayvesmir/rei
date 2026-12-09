@@ -7,7 +7,8 @@ use std::{
 };
 
 use nsh_core::prelude::{
-    Memo, Signal, SignalEquals, batch, cleanup, computed, effect, signal, signal_with, untracked,
+    Memo, Signal, SignalEquals, batch, cleanup, computed, effect, provide_context, signal,
+    signal_with, untracked, use_context,
 };
 
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status};
@@ -292,6 +293,60 @@ pub unsafe extern "C" fn rei_nsh_untracked(failure: sink, run: borrowed) -> i32 
     guard(failure, || {
         engine_thread()?;
         untracked(|| unsafe { run.call(null_mut()) });
+        Ok(())
+    })
+}
+
+struct context_frame {
+    pub key: *const c_void,
+    pub value: shared_value,
+    pub parent: Option<Rc<context_frame>>,
+}
+
+/// # Safety
+/// `key` is the address that names the value's type, `value` is a value `vtable` drops, and
+/// `vtable` lives as long as the program.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_provide_context(
+    failure: sink,
+    key: *const c_void,
+    value: *mut c_void,
+    vtable: &'static value_vt,
+) -> i32 {
+    let provided = unsafe { cpp_value::new(value, vtable) };
+
+    guard(failure, || {
+        engine_thread()?;
+        let frame = context_frame {
+            key,
+            value: Rc::new(provided),
+            parent: use_context::<Rc<context_frame>>(),
+        };
+        provide_context(Rc::new(frame));
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `key` is the address that names the value's type, and `reader` takes a pointer to the value and
+/// must not unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_use_context(
+    failure: sink,
+    key: *const c_void,
+    reader: borrowed,
+) -> i32 {
+    guard(failure, || {
+        engine_thread()?;
+        let mut frame = use_context::<Rc<context_frame>>();
+        while let Some(at) = frame {
+            if std::ptr::eq(at.key, key) {
+                unsafe { reader.call(at.value.pointer()) };
+                return Ok(());
+            }
+            frame = at.parent.clone();
+        }
+
         Ok(())
     })
 }
