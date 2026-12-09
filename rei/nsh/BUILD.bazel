@@ -11,6 +11,7 @@ rust_static_library(
     edition = "2024",
 
     deps = [
+        "@rei_nsh_crates//:log",
         "@rei_nsh_crates//:nsh-core",
         "@rei_nsh_crates//:nsh-engine",
         "@rei_nsh_crates//:nsh-testing",

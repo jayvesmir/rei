@@ -9,6 +9,7 @@ path = "src/lib.rs"
 crate-type = ["staticlib"]
 
 [dependencies]
+log = "0.4"
 nsh-core = "=0.8.1"
 nsh-engine = { version = "=0.8.1", default-features = false }
 nsh-testing = { version = "=0.8.1", default-features = false }
