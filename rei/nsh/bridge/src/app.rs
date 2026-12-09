@@ -11,7 +11,7 @@ use nsh_testing::windowed_root_with;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::abi::{closure, depth, failure, guard, install_hook, sink, status, string_view};
-use crate::element::{closure_props, cpp_root, root_closure};
+use crate::element::{closure_props, cpp_root, root_closure, size};
 use crate::journal::run_journal;
 use crate::reactive::engine_thread;
 
@@ -23,10 +23,42 @@ pub enum log_kind {
     file = 1,
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum option_kind {
+    absent = 0,
+    given = 1,
+}
+
+#[repr(C)]
+pub struct text_option {
+    pub kind: option_kind,
+    pub text: string_view,
+}
+
+impl text_option {
+    pub unsafe fn read(&self) -> Option<String> {
+        match self.kind {
+            option_kind::absent => None,
+            option_kind::given => Some(unsafe { self.text.read() }),
+        }
+    }
+}
+
+#[repr(C)]
+pub struct size_option {
+    pub kind: option_kind,
+    pub size: size,
+}
+
 #[repr(C)]
 pub struct app_options {
     pub log_kind: log_kind,
     pub log_file: string_view,
+    pub title: text_option,
+    pub app_id: text_option,
+    pub size: size_option,
 }
 
 pub struct posted(pub closure);
@@ -38,7 +70,23 @@ pub type queue = UnboundedSender<posted>;
 fn refused(refusal: rei_nsh_backend::refusal) -> failure {
     match refusal {
         rei_nsh_backend::refusal::no_backend(text) => (status::no_backend, text),
+        rei_nsh_backend::refusal::not_main_thread(text) => (status::not_main_thread, text),
         rei_nsh_backend::refusal::platform(text) => (status::platform, text),
+    }
+}
+
+unsafe fn launch_of(options: &app_options) -> rei_nsh_backend::launch {
+    let given = &options.size;
+    rei_nsh_backend::launch {
+        title: unsafe { options.title.read() },
+        app_id: unsafe { options.app_id.read() },
+        size: match given.kind {
+            option_kind::absent => None,
+            option_kind::given => Some((
+                given.size.width.round() as i32,
+                given.size.height.round() as i32,
+            )),
+        },
     }
 }
 
@@ -83,7 +131,8 @@ fn running<T>(
 
 /// # Safety
 /// `root` is a closure whose argument is a writable `*mut el_box` and which may be sent to and
-/// shared with the engine's thread, and a `file` log of `options` views its `size` readable bytes.
+/// shared with the engine's thread, and a `file` log and each `given` text of `options` view their
+/// `size` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_run_app(
     failure: sink,
@@ -92,8 +141,11 @@ pub unsafe extern "C" fn rei_nsh_run_app(
 ) -> i32 {
     let made = app_root(root);
     let log = unsafe { log_path(&options) };
+    let window = unsafe { launch_of(&options) };
 
-    guard(failure, || running(made, log, rei_nsh_backend::run))
+    guard(failure, || {
+        running(made, log, |given| rei_nsh_backend::run(given, window))
+    })
 }
 
 /// # Safety

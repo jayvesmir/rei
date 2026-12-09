@@ -156,6 +156,7 @@ impl borrowed {
 #[derive(Clone, Copy)]
 pub enum status {
     no_backend = 1,
+    not_main_thread = 2,
     platform = 3,
     disposed = 4,
     off_engine_thread = 5,

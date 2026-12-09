@@ -17,7 +17,15 @@ use ratatui_crossterm::CrosstermBackend;
 pub enum refusal {
     #[allow(dead_code)]
     no_backend(String),
+    #[allow(dead_code)]
+    not_main_thread(String),
     platform(String),
+}
+
+pub struct launch {
+    pub title: Option<String>,
+    pub app_id: Option<String>,
+    pub size: Option<(i32, i32)>,
 }
 
 fn platform(failed: impl Display) -> refusal {
@@ -40,7 +48,7 @@ where
     run_app(terminal, view, poll).map_err(platform)
 }
 
-pub fn run(root: Root) -> Result<(), refusal> {
+pub fn run(root: Root, _: launch) -> Result<(), refusal> {
     let open = session::session::enter().map_err(platform)?;
 
     let mut options = AppOptions::default();
