@@ -9,8 +9,10 @@ use nsh_core::element::{
     AnyValue, Children, Component, NoEvent, PropError, PropSpec, Props, Scope, Slot, TsTypes,
 };
 use nsh_core::prelude::{
-    AnyElement, Interactive, IntoElement, ParentElement, Text, View, text, view,
+    AnyElement, Bounds, Interactive, IntoElement, MouseEvent, ParentElement, Points, PressEvent,
+    Text, View, text, view,
 };
+use nsh_core::{Point, keymap::Modifiers};
 
 use crate::abi::{closure, failure, guard, sink, status, string_view};
 use crate::style::{style_part, styled};
@@ -63,6 +65,103 @@ impl el_box {
         let built = self.m_built.ok_or(empty)?;
         Ok(styled(built, self.m_styles).into_any())
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl From<Point<Points>> for point {
+    fn from(at: Point<Points>) -> Self {
+        Self {
+            x: at.x.0,
+            y: at.y.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub cmd: bool,
+    pub alt_graph: bool,
+}
+
+impl From<Modifiers> for modifiers {
+    fn from(held: Modifiers) -> Self {
+        Self {
+            ctrl: held.ctrl,
+            alt: held.alt,
+            shift: held.shift,
+            cmd: held.cmd,
+            alt_graph: held.alt_graph,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct press_event {
+    pub position: point,
+    pub page_position: point,
+    pub modifiers: modifiers,
+    pub clicks: u32,
+}
+
+impl From<&PressEvent> for press_event {
+    fn from(event: &PressEvent) -> Self {
+        Self {
+            position: event.position.into(),
+            page_position: event.page_position.into(),
+            modifiers: event.modifiers.into(),
+            clicks: event.clicks,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct mouse_event {
+    pub position: point,
+    pub page_position: point,
+    pub modifiers: modifiers,
+}
+
+impl From<&MouseEvent> for mouse_event {
+    fn from(event: &MouseEvent) -> Self {
+        Self {
+            position: event.position.into(),
+            page_position: event.page_position.into(),
+            modifiers: event.modifiers.into(),
+        }
+    }
+}
+
+#[repr(C)]
+pub struct bounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl From<&Bounds<Points>> for bounds {
+    fn from(placed: &Bounds<Points>) -> Self {
+        Self {
+            x: placed.origin.x.0,
+            y: placed.origin.y.0,
+            width: placed.size.width.0,
+            height: placed.size.height.0,
+        }
+    }
+}
+
+fn hear<Event>(listener: &closure, mut event: Event) {
+    unsafe { listener.call((&raw mut event).cast()) }
 }
 
 /// # Safety
@@ -146,7 +245,8 @@ pub unsafe extern "C" fn rei_nsh_child(
 }
 
 /// # Safety
-/// `element` is null or a live element, and `listener` is a closure that takes no argument.
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// press_event`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_on_press(
     failure: sink,
@@ -156,11 +256,143 @@ pub unsafe extern "C" fn rei_nsh_on_press(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        element.ok_or(empty)?.change(|pressed| {
-            let listener = move || unsafe { listener.call(null_mut()) };
-            match pressed {
-                el::view(view) => el::view(view.on_press(listener)),
-                el::text(text) => el::text(text.on_press(listener)),
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
+            match built {
+                el::view(view) => el::view(view.on_press(heard)),
+                el::text(text) => el::text(text.on_press(heard)),
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// press_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_long_press(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
+            match built {
+                el::view(view) => el::view(view.on_long_press(heard)),
+                el::text(text) => el::text(text.on_long_press(heard)),
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// press_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_press_down(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
+            match built {
+                el::view(view) => el::view(view.on_press_down(heard)),
+                el::text(text) => el::text(text.on_press_down(heard)),
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// press_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_press_up(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
+            match built {
+                el::view(view) => el::view(view.on_press_up(heard)),
+                el::text(text) => el::text(text.on_press_up(heard)),
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// mouse_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_mouse_enter(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &MouseEvent| hear(&listener, mouse_event::from(event));
+            match built {
+                el::view(view) => el::view(view.on_mouse_enter(heard)),
+                el::text(text) => el::text(text.on_mouse_enter(heard)),
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// mouse_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_mouse_leave(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &MouseEvent| hear(&listener, mouse_event::from(event));
+            match built {
+                el::view(view) => el::view(view.on_mouse_leave(heard)),
+                el::text(text) => el::text(text.on_mouse_leave(heard)),
+            }
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// bounds`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_layout(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &Bounds<Points>| hear(&listener, bounds::from(event));
+            match built {
+                el::view(view) => el::view(view.on_layout(heard)),
+                el::text(text) => el::text(text.on_layout(heard)),
             }
         })
     })

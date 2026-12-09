@@ -10,7 +10,7 @@ use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, SCREEN_TEXT_LIMIT, screen_texts, windowed_root_with};
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
-use crate::element::{cpp_root, root_closure, root_props};
+use crate::element::{bounds, cpp_root, root_closure, root_props};
 
 #[cfg(target_os = "macos")]
 const host: Os = Os::MacOs;
@@ -57,14 +57,6 @@ impl Log for class_log {
 }
 
 static class_logger: class_log = class_log;
-
-#[repr(C)]
-pub struct bounds {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
 
 pub struct headless_app {
     m_driver: Headless,
@@ -188,6 +180,42 @@ pub unsafe extern "C" fn rei_nsh_headless_press(
 }
 
 /// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_long_press(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.long_press(&selector)
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_hover(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?
+            .step(|run| run.hover(&selector).map_err(|text| (status::step, text)))
+    })
+}
+
+/// # Safety
 /// `text` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a live
 /// app that nothing else uses during the call; called from inside one, `app` is not read.
 #[unsafe(no_mangle)]
@@ -239,15 +267,7 @@ pub unsafe extern "C" fn rei_nsh_headless_layout(
                     )
                 })?;
 
-            let placed = laid.bounds;
-            unsafe {
-                out.write(bounds {
-                    x: placed.origin.x.0,
-                    y: placed.origin.y.0,
-                    width: placed.size.width.0,
-                    height: placed.size.height.0,
-                })
-            };
+            unsafe { out.write(bounds::from(&laid.bounds)) };
             Ok(())
         })
     })
