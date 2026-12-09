@@ -11,6 +11,8 @@
 #include "rei/nsh/error_code.hpp"
 
 namespace rei::nsh::testing {
+    using bounds = rei_nsh_bounds;
+
     class headless {
       private:
         std::shared_ptr<detail::kept_errors> m_kept;
@@ -58,6 +60,13 @@ namespace rei::nsh::testing {
         [[nodiscard]] auto shows(std::string_view text) -> std::expected<void, rei::error> {
             return _step(detail::call(rei_nsh_headless_shows, m_app.get(),
                                       rei_nsh_str{.data = text.data(), .size = text.size()}));
+        }
+
+        [[nodiscard]] auto layout(std::string_view selector) -> std::expected<testing::bounds, rei::error> {
+            auto placed = testing::bounds{};
+            return _step(detail::call(rei_nsh_headless_layout, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}, &placed))
+                .transform([&] -> testing::bounds { return placed; });
         }
     };
 } // namespace rei::nsh::testing

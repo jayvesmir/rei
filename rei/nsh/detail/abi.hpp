@@ -60,6 +60,13 @@ struct rei_nsh_style_value {
     rei_nsh_str text;
 };
 
+struct rei_nsh_bounds {
+    float x;
+    float y;
+    float width;
+    float height;
+};
+
 struct rei_nsh_element;
 struct rei_nsh_style_slot;
 struct rei_nsh_headless;
@@ -101,6 +108,8 @@ auto rei_nsh_headless_wait_for(rei_nsh_sink failure, rei_nsh_headless* app, rei_
 auto rei_nsh_headless_press(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
     -> std::int32_t;
 auto rei_nsh_headless_shows(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str text) -> std::int32_t;
+auto rei_nsh_headless_layout(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                             rei_nsh_bounds* out) -> std::int32_t;
 auto rei_nsh_headless_free(rei_nsh_headless* app) -> void;
 }
 
