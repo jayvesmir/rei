@@ -1,0 +1,139 @@
+#pragma once
+
+#include <concepts>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+#include "rei/core/error.hpp"
+#include "rei/nsh/detail/abi.hpp"
+#include "rei/nsh/error_code.hpp"
+
+namespace rei::nsh {
+    template <typename Callable, typename T>
+    concept yields = std::invocable<Callable&> &&
+                     (std::convertible_to<std::invoke_result_t<Callable&>, T> ||
+                      std::convertible_to<std::invoke_result_t<Callable&>, std::expected<T, rei::error>>);
+
+    class element;
+
+    namespace detail {
+        inline auto hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
+    } // namespace detail
+
+    class element {
+      private:
+        detail::element_box m_box;
+        std::unique_ptr<rei::error> m_error;
+
+        template <typename Change> auto _apply(Change change) -> void {
+            if (m_error) {
+                return;
+            }
+
+            auto applied =
+                m_box ? change()
+                      : std::expected<void, rei::error>{std::unexpect, nsh::error_code::empty_element};
+            if (!applied) {
+                m_box.reset();
+                m_error = std::make_unique<rei::error>(std::move(applied.error()));
+            }
+        }
+
+        friend auto detail::hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
+
+      protected:
+        explicit element(std::expected<detail::element_box, rei::error> made) {
+            if (made) {
+                m_box = std::move(*made);
+            } else {
+                m_error = std::make_unique<rei::error>(std::move(made.error()));
+            }
+        }
+
+      public:
+        [[nodiscard]] auto error() const -> std::optional<rei::error> {
+            if (m_error) {
+                return *m_error;
+            }
+            if (!m_box) {
+                return rei::error{nsh::error_code::empty_element};
+            }
+
+            return std::nullopt;
+        }
+
+        template <typename Self> auto child(this Self&& self, nsh::element kid) -> Self {
+            self._apply([&] -> std::expected<void, rei::error> {
+                return detail::hand_over(std::move(kid))
+                    .and_then([&](detail::element_box given) -> std::expected<void, rei::error> {
+                        return detail::call(rei_nsh_child, self.m_box.get(), given.release());
+                    });
+            });
+
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, yields<void> Listener>
+        auto on_press(this Self&& self, Listener listener) -> Self {
+            self._apply([&] -> std::expected<void, rei::error> {
+                auto pressed = detail::closure(
+                    [listener = std::move(listener)](auto) mutable -> std::expected<void, rei::error> {
+                        if constexpr (std::is_void_v<std::invoke_result_t<Listener&>>) {
+                            listener();
+                            return {};
+                        } else {
+                            return listener();
+                        }
+                    });
+
+                return detail::call(rei_nsh_on_press, self.m_box.get(), pressed);
+            });
+
+            return std::forward<Self>(self);
+        }
+    };
+
+    class view : public nsh::element {
+      private:
+      public:
+        view() : nsh::element(detail::make<detail::element_box>(rei_nsh_view)) {}
+    };
+
+    class text : public nsh::element {
+      private:
+      public:
+        explicit text(std::string_view content)
+            : nsh::element(detail::make<detail::element_box>(
+                  rei_nsh_text, rei_nsh_str{.data = content.data(), .size = content.size()})) {}
+    };
+
+    inline auto detail::hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error> {
+        if (made.m_error) {
+            return std::unexpected(std::move(*made.m_error));
+        }
+        if (!made.m_box) {
+            return std::unexpected(rei::error{nsh::error_code::empty_element});
+        }
+
+        return std::move(made.m_box);
+    }
+
+    namespace detail {
+        template <yields<nsh::element> Root>
+        auto root(Root root, std::shared_ptr<detail::kept_errors> errors) -> rei_nsh_fn {
+            return detail::closure([root = std::move(root), errors = std::move(errors)](
+                                       void* out) mutable -> std::expected<void, rei::error> {
+                detail::kept = errors.get();
+                return std::expected<nsh::element, rei::error>{root()}
+                    .and_then(detail::hand_over)
+                    .transform([out](detail::element_box made) -> void {
+                        *static_cast<rei_nsh_element**>(out) = made.release();
+                    });
+            });
+        }
+    } // namespace detail
+} // namespace rei::nsh

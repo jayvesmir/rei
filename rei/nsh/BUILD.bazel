@@ -23,7 +23,9 @@ cc_library(
 
     hdrs = [
         "detail/abi.hpp",
+        "element.hpp",
         "error_code.hpp",
+        "nsh.hpp",
     ],
 
     deps = [
