@@ -4,6 +4,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -11,13 +12,9 @@
 #include "rei/core/error.hpp"
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/error_code.hpp"
+#include "rei/nsh/signal.hpp"
 
 namespace rei::nsh {
-    template <typename Callable, typename T>
-    concept yields = std::invocable<Callable&> &&
-                     (std::convertible_to<std::invoke_result_t<Callable&>, T> ||
-                      std::convertible_to<std::invoke_result_t<Callable&>, std::expected<T, rei::error>>);
-
     class element;
 
     namespace detail {
@@ -81,13 +78,8 @@ namespace rei::nsh {
         auto on_press(this Self&& self, Listener listener) -> Self {
             self._apply([&] -> std::expected<void, rei::error> {
                 auto pressed = detail::closure(
-                    [listener = std::move(listener)](auto) mutable -> std::expected<void, rei::error> {
-                        if constexpr (std::is_void_v<std::invoke_result_t<Listener&>>) {
-                            listener();
-                            return {};
-                        } else {
-                            return listener();
-                        }
+                    [listener = std::move(listener)](void*) mutable -> std::expected<void, rei::error> {
+                        return detail::attempt(listener);
                     });
 
                 return detail::call(rei_nsh_on_press, self.m_box.get(), pressed);

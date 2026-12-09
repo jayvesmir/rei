@@ -26,6 +26,7 @@ cc_library(
         "element.hpp",
         "error_code.hpp",
         "nsh.hpp",
+        "signal.hpp",
     ],
 
     deps = [

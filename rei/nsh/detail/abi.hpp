@@ -1,9 +1,11 @@
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -32,10 +34,38 @@ struct rei_nsh_fn {
     auto (*drop)(void* data) -> void;
 };
 
+struct rei_nsh_borrowed {
+    void* data;
+    auto (*call)(void* data, void* arg) -> void;
+};
+
+struct rei_nsh_value_vt {
+    auto (*eq)(const void* left, const void* right) -> std::int32_t;
+    auto (*drop)(void* value) -> void;
+};
+
+struct rei_nsh_node {
+    std::uint32_t index;
+    std::uint32_t generation;
+};
+
 struct rei_nsh_element;
 struct rei_nsh_headless;
 
 auto rei_nsh_fail(rei_nsh_str text) -> void;
+
+auto rei_nsh_signal(rei_nsh_sink failure, rei_nsh_node* out, void* value, const rei_nsh_value_vt* vtable)
+    -> std::int32_t;
+auto rei_nsh_computed(rei_nsh_sink failure, rei_nsh_node* out, rei_nsh_fn compute,
+                      const rei_nsh_value_vt* vtable) -> std::int32_t;
+auto rei_nsh_read(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_borrowed reader) -> std::int32_t;
+auto rei_nsh_read_untracked(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_borrowed reader) -> std::int32_t;
+auto rei_nsh_write(rei_nsh_sink failure, rei_nsh_node kept, void* value, const rei_nsh_value_vt* vtable)
+    -> std::int32_t;
+auto rei_nsh_effect(rei_nsh_sink failure, rei_nsh_fn run) -> std::int32_t;
+auto rei_nsh_cleanup(rei_nsh_sink failure, rei_nsh_fn run) -> std::int32_t;
+auto rei_nsh_batch(rei_nsh_sink failure, rei_nsh_borrowed run) -> std::int32_t;
+auto rei_nsh_untracked(rei_nsh_sink failure, rei_nsh_borrowed run) -> std::int32_t;
 
 auto rei_nsh_view(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_text(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_str content) -> std::int32_t;
@@ -60,6 +90,18 @@ namespace rei::nsh::detail {
 
     using element_box = std::unique_ptr<rei_nsh_element, detail::deleter<rei_nsh_element_free>>;
     using headless_box = std::unique_ptr<rei_nsh_headless, detail::deleter<rei_nsh_headless_free>>;
+
+    template <typename T> struct unwrapped {
+        using type = T;
+    };
+
+    template <typename T> struct unwrapped<std::expected<T, rei::error>> {
+        using type = T;
+    };
+
+    template <typename Result>
+    using expected_for =
+        std::expected<typename detail::unwrapped<std::remove_cvref_t<Result>>::type, rei::error>;
 
     inline constexpr auto kept_limit = 32uz;
 
@@ -110,8 +152,10 @@ namespace rei::nsh::detail {
         }
 
         static_assert(std::to_underlying(nsh::error_code::disposed) == 4 &&
+                      std::to_underlying(nsh::error_code::off_engine_thread) == 5 &&
                       std::to_underlying(nsh::error_code::on_engine_thread) == 6 &&
                       std::to_underlying(nsh::error_code::empty_element) == 8 &&
+                      std::to_underlying(nsh::error_code::invalid_style) == 9 &&
                       std::to_underlying(nsh::error_code::failed) == 11 &&
                       std::to_underlying(nsh::error_code::step) == 12);
         return std::unexpected(rei::error{static_cast<nsh::error_code>(status), std::move(message)});
@@ -124,21 +168,30 @@ namespace rei::nsh::detail {
         return detail::call(run, &made, args...).transform([&] -> Owner { return Owner{made}; });
     }
 
+    template <typename Run, typename... Args>
+    [[nodiscard]] auto attempt(Run& run, Args&&... args)
+        -> detail::expected_for<std::invoke_result_t<Run&, Args...>> {
+#if defined(__cpp_exceptions)
+        try {
+#endif
+            if constexpr (std::is_void_v<std::invoke_result_t<Run&, Args...>>) {
+                std::invoke(run, std::forward<Args>(args)...);
+                return {};
+            } else {
+                return std::invoke(run, std::forward<Args>(args)...);
+            }
+#if defined(__cpp_exceptions)
+        } catch (...) {
+            return std::unexpected(rei::error{nsh::error_code::exception});
+        }
+#endif
+    }
+
     template <typename Run> auto closure(Run run) -> rei_nsh_fn {
         return rei_nsh_fn{
             .data = new Run(std::move(run)),
             .call = [](void* data, void* arg) noexcept -> std::int32_t {
-                auto& callable = *static_cast<Run*>(data);
-#if defined(__cpp_exceptions)
-                auto ran = std::expected<void, rei::error>{};
-                try {
-                    ran = callable(arg);
-                } catch (...) {
-                    ran = std::unexpected(rei::error{nsh::error_code::exception});
-                }
-#else
-                auto ran = callable(arg);
-#endif
+                auto ran = detail::attempt(*static_cast<Run*>(data), arg);
                 if (ran) {
                     return 0;
                 }
@@ -159,4 +212,63 @@ namespace rei::nsh::detail {
             .drop = [](void* data) noexcept -> void { delete static_cast<Run*>(data); },
         };
     }
+
+    template <typename Run> auto borrow(Run& run) -> rei_nsh_borrowed {
+        return rei_nsh_borrowed{
+            .data = std::addressof(run),
+            .call = [](void* data, void* arg) noexcept -> void { (*static_cast<Run*>(data))(arg); },
+        };
+    }
+
+    using node = std::expected<rei_nsh_node, nsh::error_code>;
+
+    template <typename T> auto same_value(const void* left, const void* right) noexcept -> std::int32_t {
+        auto compare = [&] -> bool { return *static_cast<const T*>(left) == *static_cast<const T*>(right); };
+        auto same = detail::attempt(compare);
+        if (!same && detail::kept != nullptr) {
+            detail::kept->keep(std::move(same.error()));
+        }
+
+        return static_cast<std::int32_t>(same.value_or(false));
+    }
+
+    template <typename T> auto same_outcome(const void* left, const void* right) noexcept -> std::int32_t {
+        const auto& first = *static_cast<const std::expected<T, rei::error>*>(left);
+        const auto& second = *static_cast<const std::expected<T, rei::error>*>(right);
+        if (first.has_value() != second.has_value()) {
+            return 0;
+        }
+        if (!first) {
+            return static_cast<std::int32_t>(first.error().code() == second.error().code() &&
+                                             first.error().detail() == second.error().detail());
+        }
+
+        return detail::same_value<T>(std::addressof(*first), std::addressof(*second));
+    }
+
+    template <typename T>
+    inline constexpr auto value_vt = rei_nsh_value_vt{
+        .eq = [] -> decltype(rei_nsh_value_vt::eq) {
+            if constexpr (std::equality_comparable<T>) {
+                return detail::same_value<T>;
+            } else {
+                return nullptr;
+            }
+        }(),
+        .drop = [](void* value) noexcept -> void { delete static_cast<T*>(value); },
+    };
+
+    template <typename T>
+    inline constexpr auto memo_vt = rei_nsh_value_vt{
+        .eq = [] -> decltype(rei_nsh_value_vt::eq) {
+            if constexpr (std::equality_comparable<T>) {
+                return detail::same_outcome<T>;
+            } else {
+                return nullptr;
+            }
+        }(),
+        .drop = [](void* value) noexcept -> void {
+            delete static_cast<std::expected<T, rei::error>*>(value);
+        },
+    };
 } // namespace rei::nsh::detail
