@@ -1,4 +1,5 @@
 use std::{
+    ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::null_mut,
     sync::Arc,
@@ -61,6 +62,37 @@ pub unsafe extern "C" fn rei_nsh_text(
 
     guard(failure, || {
         let made = Box::new(Some(el::text(text(content))));
+        unsafe { out.write(Box::into_raw(made)) };
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn append_text(data: *mut c_void, piece: string_view) {
+    let out = unsafe { &mut *data.cast::<String>() };
+    out.push_str(&unsafe { piece.read() });
+}
+
+pub fn read_text(read: &closure) -> String {
+    let mut out = String::new();
+    let mut into = sink {
+        data: (&raw mut out).cast(),
+        append: append_text,
+    };
+    unsafe { read.call((&raw mut into).cast()) };
+    out
+}
+
+/// # Safety
+/// `out` is writable, and `content` is a closure whose argument is a `*mut sink` it appends the text
+/// to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_text_bound(
+    failure: sink,
+    out: *mut *mut el_box,
+    content: closure,
+) -> i32 {
+    guard(failure, || {
+        let made = Box::new(Some(el::text(text(move || read_text(&content)))));
         unsafe { out.write(Box::into_raw(made)) };
         Ok(())
     })
