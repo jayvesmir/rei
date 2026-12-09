@@ -5,8 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -27,15 +31,21 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/media/error_code.hpp"
+#include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/matroska.hpp"
 #include "rei/media/vk/session.hpp"
 #include "rei/media/vk/video.hpp"
 
 namespace rei::media::tests {
     namespace {
         constexpr auto patience = std::chrono::seconds{10};
+
+        static_assert(media::vk::frame_encoder<media::vk::video_encoder>);
+        static_assert(std::same_as<media::vk::video_encoder::codec, media::av1>);
+        static_assert(!media::vk::frame_encoder<media::vk::video_decoder>);
 
         class media_encode : public testing::Test {
           private:
@@ -103,7 +113,74 @@ namespace rei::media::tests {
                 return m_device->video_encode_queue() &&
                        m_device->has_extension(VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME);
             }
+            [[nodiscard]] auto converts() const -> bool {
+                return encodes() && m_device->video_decode_queue() &&
+                       m_device->has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME) &&
+                       m_device->has_extension(VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME);
+            }
         };
+
+        using answer = std::expected<std::vector<media::packet>, rei::error>;
+
+        struct script {
+            media::video_stream stream;
+            std::deque<answer> answers;
+            std::vector<std::string> calls;
+            bool busy;
+        };
+
+        class scripted_encoder {
+          private:
+            std::shared_ptr<tests::script> m_plan;
+
+            explicit scripted_encoder(std::shared_ptr<tests::script> plan) noexcept
+                : m_plan(std::move(plan)) {}
+
+            auto _answer(std::string_view call) -> answer {
+                m_plan->calls.emplace_back(call);
+                if (m_plan->answers.empty()) {
+                    ADD_FAILURE() << "the script has no answer left for " << call;
+                    return answer{};
+                }
+
+                auto next = std::move(m_plan->answers.front());
+                m_plan->answers.pop_front();
+                return next;
+            }
+
+          public:
+            using codec = std::shared_ptr<tests::script>;
+
+            static auto make([[maybe_unused]] const gpu::vk::device& device,
+                             [[maybe_unused]] const media::vk::video_encoder_options& options,
+                             const std::shared_ptr<tests::script>& plan)
+                -> std::expected<scripted_encoder, rei::error> {
+                return scripted_encoder{plan};
+            }
+
+            [[nodiscard]] auto stream() const noexcept -> const media::video_stream& {
+                return m_plan->stream;
+            }
+
+            [[nodiscard]] auto busy() const -> bool { return m_plan->busy; }
+
+            auto encode([[maybe_unused]] const gpu::vk::image& picture,
+                        [[maybe_unused]] const media::vk::encode_options& options) -> answer {
+                return _answer("encode an image");
+            }
+
+            auto encode([[maybe_unused]] const media::vk::frame& picture,
+                        [[maybe_unused]] const media::vk::encode_options& options) -> answer {
+                return _answer("encode a frame");
+            }
+
+            auto flush() -> answer { return _answer("flush"); }
+        };
+
+        static_assert(media::vk::frame_encoder<scripted_encoder>);
+
+        using scripted_writer =
+            media::vk::basic_video_writer<media::basic_muxer<media::matroska>, scripted_encoder>;
 
         struct av1_profiles {
             VkVideoEncodeAV1ProfileInfoKHR codec{
@@ -200,6 +277,26 @@ namespace rei::media::tests {
         };
 
         constexpr auto psnr_bound = bound{.luma = 47.0, .blue = 44.0, .red = 44.0};
+        constexpr auto conversion_bound = bound{.luma = 44.0, .blue = 40.0, .red = 40.0};
+
+        auto draw(const gpu::vk::device& device, const gpu::vk::image& source, VkExtent2D extent,
+                  std::uint32_t time) -> void {
+            auto pixels =
+                std::vector<std::byte>(std::size_t{extent.width} * extent.height * 4, std::byte{0xff});
+            for (auto down = 0U; down < extent.height; down++) {
+                for (auto across = 0U; across < extent.width; across++) {
+                    const auto colour = moving(across, down, time, extent);
+                    const auto place = ((std::size_t{down} * extent.width) + across) * 4;
+                    for (auto channel = 0uz; channel < 3; channel++) {
+                        pixels[place + channel] = std::byte{colour[channel]};
+                    }
+                }
+            }
+
+            auto drawing = device.queue().record("draw");
+            drawing.upload(source, pixels);
+            EXPECT_TRUE(device.queue().submit(std::move(drawing)));
+        }
 
         auto encoded(const gpu::vk::device& device, media::vk::video_encoder& encoder, VkExtent2D extent,
                      std::uint32_t frames, std::span<const std::uint32_t> forced)
@@ -217,22 +314,8 @@ namespace rei::media::tests {
             }
 
             auto packets = std::vector<media::packet>{};
-            auto pixels =
-                std::vector<std::byte>(std::size_t{extent.width} * extent.height * 4, std::byte{0xff});
             for (auto time = 0U; time < frames; time++) {
-                for (auto down = 0U; down < extent.height; down++) {
-                    for (auto across = 0U; across < extent.width; across++) {
-                        const auto colour = moving(across, down, time, extent);
-                        const auto place = ((std::size_t{down} * extent.width) + across) * 4;
-                        for (auto channel = 0uz; channel < 3; channel++) {
-                            pixels[place + channel] = std::byte{colour[channel]};
-                        }
-                    }
-                }
-
-                auto drawing = device.queue().record("draw");
-                drawing.upload(*source, pixels);
-                EXPECT_TRUE(device.queue().submit(std::move(drawing)));
+                draw(device, *source, extent, time);
                 auto made = encoder.encode(*source, {.key = std::ranges::contains(forced, time)});
                 EXPECT_TRUE(made) << "frame " << time << ": " << made.error();
                 packets.append_range(std::move(made).value_or(std::vector<media::packet>{}));
@@ -242,6 +325,59 @@ namespace rei::media::tests {
             EXPECT_TRUE(rest) << rest.error();
             packets.append_range(std::move(rest).value_or(std::vector<media::packet>{}));
             return packets;
+        }
+
+        auto psnr_of(const media::frame& planes, std::span<const std::int32_t> expected, VkExtent2D extent)
+            -> std::array<double, 3> {
+            auto squared = std::array<double, 3>{};
+            const auto luma = planes.luma();
+            const auto chroma = planes.chroma();
+            for (auto down = 0uz; down < extent.height; down++) {
+                for (auto across = 0uz; across < extent.width; across++) {
+                    const auto apart =
+                        std::to_integer<std::int32_t>(luma.data[(down * luma.stride) + across]) -
+                        expected[(down * extent.width) + across];
+                    squared[0] += static_cast<double>(apart * apart);
+                }
+            }
+            const auto luma_size = std::size_t{extent.width} * extent.height;
+            for (auto down = 0uz; down < extent.height / 2; down++) {
+                for (auto across = 0uz; across < extent.width; across++) {
+                    const auto apart =
+                        std::to_integer<std::int32_t>(chroma.data[(down * chroma.stride) + across]) -
+                        expected[luma_size + (down * extent.width) + across];
+                    squared[1 + (across % 2)] += static_cast<double>(apart * apart);
+                }
+            }
+
+            const auto counts = std::array{luma_size, luma_size / 4, luma_size / 4};
+            auto measured = std::array<double, 3>{};
+            for (auto plane = 0uz; plane < 3; plane++) {
+                const auto mean = std::max(squared[plane] / static_cast<double>(counts[plane]), 1e-10);
+                measured[plane] = 10.0 * std::log10(255.0 * 255.0 / mean);
+            }
+
+            return measured;
+        }
+
+        auto decoded_frames(const gpu::vk::device& device, const media::video_stream& stream,
+                            std::span<const media::packet> packets) -> std::vector<media::vk::frame> {
+            auto frames = std::vector<media::vk::frame>{};
+            auto decoder = media::vk::video_decoder::make(device, stream);
+            EXPECT_TRUE(decoder) << decoder.error();
+            if (!decoder) {
+                return frames;
+            }
+
+            for (const auto& packet : packets) {
+                auto made = decoder->decode(packet);
+                EXPECT_TRUE(made) << "at " << packet.time << ": " << made.error();
+                frames.append_range(std::move(made).value_or(std::vector<media::vk::frame>{}));
+            }
+            auto rest = decoder->flush();
+            EXPECT_TRUE(rest) << rest.error();
+            frames.append_range(std::move(rest).value_or(std::vector<media::vk::frame>{}));
+            return frames;
         }
 
         auto worst_psnr(const gpu::vk::device& device, const media::video_stream& stream,
@@ -259,36 +395,15 @@ namespace rei::media::tests {
                 const auto planes = media::vk::read(device, frame);
                 ASSERT_TRUE(planes) << planes.error();
                 const auto time = static_cast<std::uint32_t>(frame.time());
-                const auto expected = reference(
-                    extent, [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
-                        return moving(across, down, time, extent);
-                    });
-
-                auto squared = std::array<double, 3>{};
-                const auto luma = planes->luma();
-                const auto chroma = planes->chroma();
-                for (auto down = 0uz; down < extent.height; down++) {
-                    for (auto across = 0uz; across < extent.width; across++) {
-                        const auto apart =
-                            std::to_integer<std::int32_t>(luma.data[(down * luma.stride) + across]) -
-                            expected[(down * extent.width) + across];
-                        squared[0] += static_cast<double>(apart * apart);
-                    }
-                }
-                const auto luma_size = std::size_t{extent.width} * extent.height;
-                for (auto down = 0uz; down < extent.height / 2; down++) {
-                    for (auto across = 0uz; across < extent.width; across++) {
-                        const auto apart =
-                            std::to_integer<std::int32_t>(chroma.data[(down * chroma.stride) + across]) -
-                            expected[luma_size + (down * extent.width) + across];
-                        squared[1 + (across % 2)] += static_cast<double>(apart * apart);
-                    }
-                }
-
-                const auto counts = std::array{luma_size, luma_size / 4, luma_size / 4};
+                const auto measured = psnr_of(
+                    *planes,
+                    reference(extent,
+                              [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
+                                  return moving(across, down, time, extent);
+                              }),
+                    extent);
                 for (auto plane = 0uz; plane < 3; plane++) {
-                    const auto mean = std::max(squared[plane] / static_cast<double>(counts[plane]), 1e-10);
-                    worst[plane] = std::min(worst[plane], 10.0 * std::log10(255.0 * 255.0 / mean));
+                    worst[plane] = std::min(worst[plane], measured[plane]);
                 }
                 decoded++;
             };
@@ -820,5 +935,546 @@ namespace rei::media::tests {
         EXPECT_EQ(packets[0].time, 0);
         EXPECT_EQ(packets[1].time, 1) << "a refused picture takes no time of the stream";
         EXPECT_FALSE(packets[1].key);
+    }
+
+    TEST_F(
+        media_encode,
+        a_writer_gives_its_file_every_packet_in_order_and_goes_on_after_a_refused_picture_or_failed_encode) {
+        const auto clip = read_clip("av1_8bit.mp4");
+        ASSERT_GE(clip.packets.size(), 5U);
+        const auto& packets = clip.packets;
+        const auto plan = std::make_shared<script>(script{
+            .stream = clip.video,
+            .answers =
+                {
+                    answer{std::vector{packets[0]}},
+                    answer{std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        "the picture is 640x128, and the encoder's frames are 176x144",
+                    })},
+                    answer{std::vector{packets[1], packets[2]}},
+                    answer{std::unexpected(
+                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 3 wasn't encoded"})},
+                    answer{std::vector{packets[3]}},
+                    answer{std::unexpected(
+                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 5 wasn't encoded"})},
+                    answer{std::vector{packets[4]}},
+                },
+            .calls = {},
+            .busy = false,
+        });
+
+        const auto file = scratch() / "scripted.mkv";
+        auto writer = scripted_writer::create(device(), file, {}, plan);
+        ASSERT_TRUE(writer) << writer.error();
+        EXPECT_EQ(&writer->stream(), &plan->stream) << "the writer's stream is its encoder's";
+        plan->busy = true;
+        EXPECT_TRUE(writer->busy()) << "busy() is the encoder's";
+        plan->busy = false;
+        EXPECT_FALSE(writer->busy());
+
+        const auto picture = gpu::vk::image::make(device(), {
+                                                                .format = gpu::vk::format::r8g8b8a8_unorm,
+                                                                .extent = {.width = 16, .height = 16},
+                                                                .usage = gpu::vk::image_usage::sampled,
+                                                                .name = "given",
+                                                            });
+        ASSERT_TRUE(picture) << picture.error();
+        EXPECT_TRUE(writer->write(*picture));
+        EXPECT_TRUE(has_error(writer->write(*picture), media::error_code::invalid_argument,
+                              "the picture is 640x128, and the encoder's frames are 176x144"));
+        EXPECT_TRUE(writer->write(*picture)) << "a refused picture changes nothing";
+        EXPECT_TRUE(has_error(writer->write(*picture), gpu::vk::error_code::driver_error,
+                              "the frame at time 3 wasn't encoded"));
+        EXPECT_TRUE(writer->write(*picture)) << "a failed encode leaves the writer writing";
+        EXPECT_TRUE(has_error(writer->close(), gpu::vk::error_code::driver_error,
+                              "the frame at time 5 wasn't encoded"))
+            << "close returns its flush's error";
+        EXPECT_EQ(plan->calls, (std::vector<std::string>{
+                                   "encode an image",
+                                   "encode an image",
+                                   "encode an image",
+                                   "encode an image",
+                                   "encode an image",
+                                   "flush",
+                                   "flush",
+                               }))
+            << "a failed flush is followed by one more, which hands over what finished before it";
+        EXPECT_TRUE(plan->answers.empty());
+
+        const auto written = read_clip(file.string());
+        ASSERT_EQ(written.packets.size(), 5U);
+        for (auto i = 0uz; i < written.packets.size(); i++) {
+            EXPECT_EQ(written.packets[i].data, packets[i].data) << "packet " << i;
+            EXPECT_EQ(written.packets[i].key, packets[i].key) << "packet " << i;
+        }
+        EXPECT_TRUE(written.video.duration) << "close finished the file";
+    }
+
+    TEST_F(media_encode, a_failed_write_to_the_file_is_final_and_close_still_finishes_it_without_a_flush) {
+        const auto clip = read_clip("av1_8bit.mp4");
+        ASSERT_GE(clip.packets.size(), 3U);
+        const auto& packets = clip.packets;
+        auto early = packets[1];
+        early.time = -1;
+        const auto plan = std::make_shared<script>(script{
+            .stream = clip.video,
+            .answers = {answer{std::vector{packets[0]}}, answer{std::vector{early, packets[2]}}},
+            .calls = {},
+            .busy = false,
+        });
+        const auto picture = gpu::vk::image::make(device(), {
+                                                                .format = gpu::vk::format::r8g8b8a8_unorm,
+                                                                .extent = {.width = 16, .height = 16},
+                                                                .usage = gpu::vk::image_usage::sampled,
+                                                                .name = "given",
+                                                            });
+        ASSERT_TRUE(picture) << picture.error();
+
+        const auto file = scratch() / "failed.mkv";
+        auto writer = scripted_writer::create(device(), file, {}, plan);
+        ASSERT_TRUE(writer) << writer.error();
+        EXPECT_TRUE(writer->write(*picture));
+        EXPECT_TRUE(has_error(writer->write(*picture), media::error_code::invalid_argument,
+                              "the packet's time is -1 ticks"));
+        EXPECT_TRUE(
+            has_error(writer->write(*picture), media::error_code::invalid_argument,
+                      "takes no more frames after a failed write to its file: the packet's time is -1"));
+        EXPECT_TRUE(
+            has_error(writer->close(), media::error_code::invalid_argument, "the packet's time is -1 ticks"))
+            << "close returns the failure again";
+        EXPECT_TRUE(has_error(writer->write(*picture), media::error_code::invalid_argument,
+                              "the video writer is closed"));
+        EXPECT_TRUE(
+            has_error(writer->close(), media::error_code::invalid_argument, "the video writer is closed"));
+        EXPECT_EQ(plan->calls, (std::vector<std::string>{"encode an image", "encode an image"}))
+            << "after the failure the encoder is given no frame and not flushed";
+
+        const auto finished = read_clip(file.string());
+        ASSERT_EQ(finished.packets.size(), 1U);
+        EXPECT_EQ(finished.packets[0].data, packets[0].data);
+        EXPECT_TRUE(finished.video.duration) << "close finished the file up to its last packet";
+
+        const auto twice = std::make_shared<script>(script{
+            .stream = clip.video,
+            .answers =
+                {
+                    answer{std::unexpected(
+                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 0 wasn't encoded"})},
+                    answer{std::vector{early}},
+                },
+            .calls = {},
+            .busy = false,
+        });
+        auto failing = scripted_writer::create(device(), scratch() / "twice.mkv", {}, twice);
+        ASSERT_TRUE(failing) << failing.error();
+        EXPECT_TRUE(has_error(failing->close(), gpu::vk::error_code::driver_error,
+                              "the frame at time 0 wasn't encoded"))
+            << "close returns the first of its errors, the flush's before a write's";
+
+        const auto dropped = std::make_shared<script>(script{
+            .stream = clip.video,
+            .answers = {answer{std::vector{packets[0]}}, answer{std::vector{packets[1]}}},
+            .calls = {},
+            .busy = false,
+        });
+        const auto unclosed = scratch() / "dropped.mkv";
+        {
+            auto left = scripted_writer::create(device(), unclosed, {}, dropped);
+            ASSERT_TRUE(left) << left.error();
+            EXPECT_TRUE(left->write(*picture));
+            EXPECT_TRUE(left->write(*picture));
+        }
+        EXPECT_EQ(dropped->calls, (std::vector<std::string>{"encode an image", "encode an image"}))
+            << "a writer dropped without close flushes nothing";
+        const auto crashed = read_clip(unclosed.string());
+        EXPECT_EQ(crashed.packets.size(), 2U);
+        EXPECT_FALSE(crashed.video.duration) << "and finishes nothing: the file is as a crash leaves it";
+    }
+
+    TEST_F(media_encode, a_writer_makes_its_encoder_before_its_file_so_a_refused_size_leaves_no_file_behind) {
+        const auto missing = scratch() / "refused.mkv";
+        std::filesystem::remove(missing);
+        const auto refused =
+            media::vk::video_writer::create(device(), missing, {.width = 1366, .height = 768});
+        ASSERT_FALSE(refused);
+        if (encodes()) {
+            EXPECT_TRUE(has_error(refused, media::error_code::not_supported,
+                                  "codes av1 pictures in steps of 8x2, and 1366x768 is no multiple of them"));
+        }
+        EXPECT_FALSE(std::filesystem::exists(missing));
+
+        const auto kept = scratch() / "kept.mkv";
+        {
+            auto old = std::ofstream{kept};
+            old << "an older file";
+        }
+        EXPECT_FALSE(media::vk::video_writer::create(device(), kept, {.width = 1366, .height = 768}));
+        auto left = std::ifstream{kept};
+        auto text = std::string{};
+        std::getline(left, text);
+        EXPECT_EQ(text, "an older file") << "a refused writer leaves a file of that name as it was";
+    }
+
+    TEST_F(media_encode, the_frame_pass_copies_the_visible_part_of_both_planes_code_value_for_code_value) {
+        if (!converts()) {
+            GTEST_SKIP() << "the device doesn't encode AV1 and decode AV1 and H.264";
+        }
+
+        const auto [stream, packets] = read_clip("h264_cropped.mp4");
+        const auto frames = decoded_frames(device(), stream, packets);
+        ASSERT_EQ(frames.size(), packets.size());
+
+        constexpr auto width = 320U;
+        constexpr auto height = 180U;
+        const auto profiles = av1_profiles{};
+        const auto pass = media::vk::detail::picture_pass::make(device());
+        ASSERT_TRUE(pass) << pass.error();
+        const auto picture = media::vk::detail::input_picture::make(
+            device(), profiles.list, {.width = width, .height = height}, "copied");
+        ASSERT_TRUE(picture) << picture.error();
+        const auto readback =
+            gpu::vk::buffer::make(device(), {
+                                                .size = width * height * 3 / 2,
+                                                .usage = gpu::vk::buffer_usage::transfer_dst,
+                                                .host = gpu::vk::host_access::read_write,
+                                                .name = "readback",
+                                            });
+        ASSERT_TRUE(readback) << readback.error();
+
+        for (auto i = 0uz; i < frames.size(); i++) {
+            SCOPED_TRACE(std::format("frame {}", i));
+            const auto& frame = frames[i];
+            ASSERT_EQ(frame.info().width, width);
+            ASSERT_EQ(frame.info().height, height);
+            ASSERT_GT(frame.image().extent().height, height)
+                << "the frame's picture is larger than the frame";
+            auto expected = media::vk::read(device(), frame);
+            ASSERT_TRUE(expected) << expected.error();
+
+            const auto luma = gpu::vk::image_view::make(frame.image(), {.plane = 0});
+            const auto chroma = gpu::vk::image_view::make(frame.image(), {.plane = 1});
+            ASSERT_TRUE(luma && chroma);
+            const auto queue = device().queue();
+            auto commands = queue.record("copy");
+            commands.take(frame.image());
+            pass->copy(commands, *luma, *chroma, *picture);
+            commands.copy(picture->image, *readback, {.plane = 0});
+            commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = width * height});
+            const auto ticket = queue.submit(std::move(commands), {frame.ticket()});
+            ASSERT_TRUE(ticket) << ticket.error();
+            ASSERT_TRUE(device().wait(*ticket, patience));
+
+            auto planes = std::vector<std::byte>(width * height * 3 / 2);
+            ASSERT_TRUE(readback->read(planes));
+            const auto bytes = expected->bytes();
+            ASSERT_EQ(bytes.size(), planes.size());
+            EXPECT_TRUE(
+                std::ranges::equal(std::span{planes}.first(width * height), bytes.first(width * height)))
+                << "luma";
+            EXPECT_TRUE(
+                std::ranges::equal(std::span{planes}.subspan(width * height), bytes.subspan(width * height)))
+                << "chroma";
+        }
+    }
+
+    TEST_F(media_encode, a_frame_the_encoder_can_t_take_is_refused_by_name_and_takes_no_time_of_the_stream) {
+        if (!converts()) {
+            GTEST_SKIP() << "the device doesn't encode AV1 and decode AV1 and H.264";
+        }
+
+        const auto [stream, packets] = read_clip("h264_cropped.mp4");
+        const auto first_of = [](const gpu::vk::device& decoding, const media::video_stream& described,
+                                 std::span<const media::packet> coded) -> std::optional<media::vk::frame> {
+            auto made = decoded_frames(decoding, described, coded);
+            return made.empty() ? std::nullopt : std::optional{made.front()};
+        };
+        const auto frames = decoded_frames(device(), stream, packets);
+        ASSERT_GE(frames.size(), 2U);
+        ASSERT_EQ(frames[0].info().matrix, media::matrix::unspecified) << "the fixture is untagged";
+
+        auto bt601 = stream;
+        bt601.frames.matrix = media::matrix::bt601;
+        auto full = stream;
+        full.frames.matrix = media::matrix::bt709;
+        full.frames.range = media::range::full;
+        auto wide = stream;
+        wide.frames.color.primaries = media::primaries::bt2020;
+        auto bright = stream;
+        bright.frames.color.transfer = media::transfer::pq;
+        auto turned = stream;
+        turned.orientation = media::orientation::rotated_90;
+        const auto other = gpu::vk::device::make(instance(), {.video_decode = true, .name = "other"});
+        ASSERT_TRUE(other) << other.error();
+        const auto deep = read_clip("av1_10bit.mp4");
+        const auto small = read_clip("av1_8bit.mp4");
+        const auto refused = std::to_array<std::pair<std::optional<media::vk::frame>, std::string_view>>({
+            {first_of(*other, stream, packets), "the frame was decoded on another device than the encoder's"},
+            {
+                first_of(device(), deep.video, deep.packets),
+                "the frame has 10 bits a sample, and the encoder takes 8-bit nv12 frames",
+            },
+            {
+                first_of(device(), small.video, small.packets),
+                "the frame is 176x144, and the encoder's frames are 320x180",
+            },
+            {
+                first_of(device(), bt601, packets),
+                "the frame is tagged matrix 6, primaries 2 and transfer 2 in H.273's numbers"
+                " and limited range, and the encoder's stream is BT.709 (1) in all three",
+            },
+            {
+                first_of(device(), full, packets),
+                "tagged matrix 1, primaries 2 and transfer 2 in H.273's numbers and full range",
+            },
+            {first_of(device(), wide, packets), "tagged matrix 2, primaries 9 and transfer 2"},
+            {first_of(device(), bright, packets), "tagged matrix 2, primaries 2 and transfer 16"},
+            {
+                first_of(device(), turned, packets),
+                "the frame is shown turned, orientation 6, and the encoder's stream is upright",
+            },
+        });
+
+        auto encoder = media::vk::video_encoder::make(device(), {.width = 320, .height = 180});
+        ASSERT_TRUE(encoder) << encoder.error();
+        auto written = std::vector<media::packet>{};
+        const auto take = [&](const media::vk::frame& frame) -> void {
+            auto made = encoder->encode(frame);
+            ASSERT_TRUE(made) << made.error();
+            written.append_range(*std::move(made));
+        };
+        take(frames[0]);
+        for (const auto& [frame, mentioned] : refused) {
+            ASSERT_TRUE(frame) << mentioned;
+            EXPECT_TRUE(has_error(encoder->encode(*frame), media::error_code::invalid_argument, mentioned));
+        }
+        take(frames[1]);
+        auto rest = encoder->flush();
+        ASSERT_TRUE(rest) << rest.error();
+        written.append_range(*std::move(rest));
+
+        ASSERT_EQ(written.size(), 2U) << "an untagged frame is taken, the refused ones aren't";
+        EXPECT_EQ(written[0].time, 0);
+        EXPECT_EQ(written[1].time, 1) << "a refused frame takes no time of the stream";
+        EXPECT_FALSE(written[1].key);
+    }
+
+    TEST_F(media_encode,
+           pictures_given_to_a_writer_come_back_from_its_file_frame_for_frame_within_the_psnr_bound) {
+        if (!converts()) {
+            GTEST_SKIP() << "the device doesn't encode AV1 and decode AV1 and H.264";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto frames = 24U;
+        const auto forced = std::to_array({13U});
+        const auto file = scratch() / "pictures.mkv";
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        {
+            auto writer = media::vk::video_writer::create(
+                device(), file,
+                {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}},
+                {.key_interval = 8});
+            ASSERT_TRUE(writer) << writer.error();
+            for (auto time = 0U; time < frames; time++) {
+                draw(device(), *source, extent, time);
+                const auto written = writer->write(*source, {.key = std::ranges::contains(forced, time)});
+                ASSERT_TRUE(written) << "frame " << time << ": " << written.error();
+            }
+            const auto closed = writer->close();
+            ASSERT_TRUE(closed) << closed.error();
+        }
+
+        const auto [stream, packets] = read_clip(file.string());
+        EXPECT_EQ(stream.codec, "av1");
+        EXPECT_EQ(stream.frames.width, extent.width);
+        EXPECT_EQ(stream.frames.height, extent.height);
+        ASSERT_EQ(packets.size(), frames);
+        for (auto i = 0uz; i < packets.size(); i++) {
+            const auto due = std::chrono::nanoseconds{static_cast<std::int64_t>(i) * 1'000'000'000 / 30};
+            EXPECT_LE(std::chrono::abs(stream.time_base.to_duration(packets[i].time) - due),
+                      std::chrono::microseconds{500})
+                << "packet " << i;
+            EXPECT_EQ(packets[i].key, i == 0 || i == 8 || i == 13 || i == 21) << "packet " << i;
+        }
+
+        auto video = media::vk::video::open(device(), file);
+        ASSERT_TRUE(video) << video.error();
+        auto worst = std::array{99.0, 99.0, 99.0};
+        auto shown = 0U;
+        while (true) {
+            const auto next = video->next();
+            ASSERT_TRUE(next) << next.error();
+            if (!*next) {
+                break;
+            }
+
+            ASSERT_LT(shown, frames);
+            EXPECT_EQ((*next)->time(), packets[shown].time);
+            const auto planes = media::vk::read(device(), **next);
+            ASSERT_TRUE(planes) << planes.error();
+            const auto measured = psnr_of(
+                *planes,
+                reference(extent,
+                          [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
+                              return moving(across, down, shown, extent);
+                          }),
+                extent);
+            for (auto plane = 0uz; plane < 3; plane++) {
+                worst[plane] = std::min(worst[plane], measured[plane]);
+            }
+            shown++;
+        }
+
+        EXPECT_EQ(shown, frames);
+        RecordProperty("psnr_written", std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+        EXPECT_GE(worst[0], psnr_bound.luma);
+        EXPECT_GE(worst[1], psnr_bound.blue);
+        EXPECT_GE(worst[2], psnr_bound.red);
+    }
+
+    TEST_F(media_encode,
+           a_file_written_from_decoded_frames_of_another_codec_decodes_to_those_frames_within_the_bound) {
+        if (!converts()) {
+            GTEST_SKIP() << "the device doesn't encode AV1 and decode AV1 and H.264";
+        }
+
+        auto source = media::vk::video::open(device(), fixture("h264_cropped.mp4"));
+        ASSERT_TRUE(source) << source.error();
+        const auto extent =
+            VkExtent2D{.width = source->stream().frames.width, .height = source->stream().frames.height};
+        const auto file = scratch() / "converted.mkv";
+        auto originals = std::vector<media::frame>{};
+        {
+            auto writer = media::vk::video_writer::create(device(), file,
+                                                          {
+                                                              .width = extent.width,
+                                                              .height = extent.height,
+                                                              .rate = {.numerator = 30, .denominator = 1},
+                                                          });
+            ASSERT_TRUE(writer) << writer.error();
+            while (true) {
+                const auto next = source->next();
+                ASSERT_TRUE(next) << next.error();
+                if (!*next) {
+                    break;
+                }
+
+                const auto& frame = **next;
+                ASSERT_GT(frame.image().extent().height, extent.height) << "the frame's picture is larger";
+                auto planes = media::vk::read(device(), frame);
+                ASSERT_TRUE(planes) << planes.error();
+                originals.push_back(*std::move(planes));
+                const auto written = writer->write(frame, {.key = originals.size() == 6});
+                ASSERT_TRUE(written) << written.error();
+            }
+            const auto closed = writer->close();
+            ASSERT_TRUE(closed) << closed.error();
+        }
+        ASSERT_EQ(originals.size(), 12U);
+
+        const auto [stream, packets] = read_clip(file.string());
+        ASSERT_EQ(packets.size(), originals.size());
+        for (auto i = 0uz; i < packets.size(); i++) {
+            EXPECT_EQ(packets[i].key, i == 0 || i == 5) << "packet " << i;
+        }
+
+        auto written = media::vk::video::open(device(), file);
+        ASSERT_TRUE(written) << written.error();
+        auto worst = std::array{99.0, 99.0, 99.0};
+        auto shown = 0uz;
+        while (true) {
+            const auto next = written->next();
+            ASSERT_TRUE(next) << next.error();
+            if (!*next) {
+                break;
+            }
+
+            ASSERT_LT(shown, originals.size());
+            const auto planes = media::vk::read(device(), **next);
+            ASSERT_TRUE(planes) << planes.error();
+            const auto& original = originals[shown];
+            ASSERT_EQ(original.luma().stride, extent.width);
+            ASSERT_EQ(original.chroma().stride, extent.width);
+            auto expected = std::vector<std::int32_t>{};
+            for (const auto plane : {original.luma(), original.chroma()}) {
+                for (const auto code : plane.data) {
+                    expected.push_back(std::to_integer<std::int32_t>(code));
+                }
+            }
+            const auto measured = psnr_of(*planes, expected, extent);
+            for (auto plane = 0uz; plane < 3; plane++) {
+                worst[plane] = std::min(worst[plane], measured[plane]);
+            }
+            shown++;
+        }
+
+        EXPECT_EQ(shown, originals.size());
+        RecordProperty("psnr_converted", std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+        EXPECT_GE(worst[0], conversion_bound.luma);
+        EXPECT_GE(worst[1], conversion_bound.blue);
+        EXPECT_GE(worst[2], conversion_bound.red);
+    }
+
+    TEST_F(media_encode,
+           the_same_pictures_given_with_a_pause_between_them_or_without_one_make_the_same_file) {
+        if (!encodes()) {
+            GTEST_SKIP() << "the device has no video encode queue for AV1";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto frames = 12U;
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        const auto write_all = [&](const std::filesystem::path& file,
+                                   std::chrono::milliseconds pause) -> void {
+            auto writer = media::vk::video_writer::create(
+                device(), file,
+                {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}},
+                {.key_interval = 5});
+            ASSERT_TRUE(writer) << writer.error();
+            for (auto time = 0U; time < frames; time++) {
+                draw(device(), *source, extent, time);
+                const auto written = writer->write(*source);
+                ASSERT_TRUE(written) << written.error();
+                std::this_thread::sleep_for(pause);
+            }
+            const auto closed = writer->close();
+            ASSERT_TRUE(closed) << closed.error();
+        };
+        const auto straight = scratch() / "straight.mkv";
+        const auto paused = scratch() / "paused.mkv";
+        write_all(straight, std::chrono::milliseconds{0});
+        write_all(paused, std::chrono::milliseconds{40});
+
+        const auto first = read_clip(straight.string());
+        const auto second = read_clip(paused.string());
+        ASSERT_EQ(first.packets.size(), frames);
+        ASSERT_EQ(second.packets.size(), frames);
+        for (auto i = 0uz; i < frames; i++) {
+            EXPECT_EQ(first.packets[i].time, second.packets[i].time) << "packet " << i;
+            EXPECT_EQ(first.packets[i].duration, second.packets[i].duration) << "packet " << i;
+            EXPECT_EQ(first.packets[i].key, second.packets[i].key) << "packet " << i;
+            EXPECT_EQ(first.packets[i].data, second.packets[i].data) << "packet " << i;
+        }
+
+        const auto bytes_of = [](const std::filesystem::path& file) -> std::vector<char> {
+            auto read = std::ifstream{file, std::ios::binary};
+            return {std::istreambuf_iterator<char>{read}, std::istreambuf_iterator<char>{}};
+        };
+        EXPECT_EQ(bytes_of(straight), bytes_of(paused));
     }
 } // namespace rei::media::tests
