@@ -12,6 +12,7 @@ rust_static_library(
 
     deps = [
         "@rei_nsh_crates//:log",
+        "@rei_nsh_crates//:nsh-base",
         "@rei_nsh_crates//:nsh-core",
         "@rei_nsh_crates//:nsh-engine",
         "@rei_nsh_crates//:nsh-testing",
