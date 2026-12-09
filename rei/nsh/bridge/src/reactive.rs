@@ -6,9 +6,10 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+use nsh_core::element::ElementRef;
 use nsh_core::prelude::{
-    Memo, ReadSignal, Signal, SignalEquals, batch, cleanup, computed, effect, provide_context,
-    signal, signal_with, untracked, use_context,
+    Memo, ReadSignal, Signal, SignalEquals, batch, cleanup, computed, effect, element_ref,
+    provide_context, signal, signal_with, untracked, use_context,
 };
 
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status};
@@ -60,6 +61,13 @@ pub enum node {
     memo(Memo<shared_value>),
     item(ReadSignal<each_item>),
     index(ReadSignal<usize>),
+    element(ElementRef, carrier),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum carrier {
+    scroll,
+    other,
 }
 
 enum seen {
@@ -73,6 +81,7 @@ fn seen_now(found: node) -> Option<seen> {
         node::memo(source) => source.try_get().map(seen::value),
         node::item(source) => source.try_get().map(|held| seen::value(held.value)),
         node::index(source) => source.try_get().map(seen::index),
+        node::element(..) => None,
     }
 }
 
@@ -125,6 +134,16 @@ impl slab {
             .and_then(|found| found.node)
     }
 
+    pub fn replace(&mut self, kept: handle, made: node) {
+        if let Some(found) = self
+            .m_slots
+            .get_mut(kept.index as usize)
+            .filter(|found| found.generation == kept.generation && found.node.is_some())
+        {
+            found.node = Some(made);
+        }
+    }
+
     pub fn free(&mut self, kept: handle) {
         let Some(found) = self.m_slots.get_mut(kept.index as usize) else {
             return;
@@ -147,7 +166,7 @@ thread_local! {
     };
 }
 
-fn engine_thread() -> Result<(), failure> {
+pub fn engine_thread() -> Result<(), failure> {
     if depth.get() == 0 {
         return Err((status::off_engine_thread, String::new()));
     }
@@ -163,7 +182,7 @@ pub fn keep(made: node) -> handle {
     kept
 }
 
-fn find(kept: handle) -> Result<node, failure> {
+pub fn find(kept: handle) -> Result<node, failure> {
     engine_thread()?;
     nodes
         .with(|table| table.borrow().find(kept))
@@ -364,6 +383,53 @@ pub unsafe extern "C" fn rei_nsh_use_context(
             frame = at.parent.clone();
         }
 
+        Ok(())
+    })
+}
+
+pub fn carried_by(kept: handle, kind: carrier) -> Result<ElementRef, failure> {
+    let node::element(made, _) = find(kept)? else {
+        return Err((status::failed, "not an element reference".to_owned()));
+    };
+
+    nodes.with(|table| table.borrow_mut().replace(kept, node::element(made, kind)));
+    Ok(made)
+}
+
+/// # Safety
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_element_ref(failure: sink, out: *mut handle) -> i32 {
+    guard(failure, || {
+        engine_thread()?;
+        let made = keep(node::element(element_ref(), carrier::other));
+        unsafe { out.write(made) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_scroll_to_end(failure: sink, kept: handle, animated: bool) -> i32 {
+    guard(failure, || {
+        let node::element(made, kind) = find(kept)? else {
+            return Err((status::failed, "not an element reference".to_owned()));
+        };
+        if made.node().is_none() {
+            return Err((
+                status::disposed,
+                "no element on screen carries the reference".to_owned(),
+            ));
+        }
+        if kind != carrier::scroll {
+            return Err((
+                status::failed,
+                "the element carrying the reference is not a scroll".to_owned(),
+            ));
+        }
+
+        made.scroll_to_end(animated);
         Ok(())
     })
 }

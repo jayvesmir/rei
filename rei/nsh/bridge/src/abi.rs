@@ -2,8 +2,11 @@ use std::{
     cell::Cell,
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
     sync::Once,
 };
+
+use nsh_core::element::Reactive;
 
 const message_limit: usize = 8192;
 
@@ -22,6 +25,15 @@ impl string_view {
 
         let bytes = unsafe { std::slice::from_raw_parts(self.data, self.size) };
         String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+impl From<&str> for string_view {
+    fn from(text: &str) -> Self {
+        Self {
+            data: text.as_ptr(),
+            size: text.len(),
+        }
     }
 }
 
@@ -87,6 +99,38 @@ thread_local! {
     pub static depth: Cell<u32> = const { Cell::new(0) };
     static reported: Cell<Option<String>> = const { Cell::new(None) };
     static raising: Cell<bool> = const { Cell::new(false) };
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum prop_kind {
+    fixed = 0,
+    bound = 1,
+}
+
+#[repr(C)]
+pub struct prop {
+    pub kind: prop_kind,
+    pub read: closure,
+}
+
+impl prop {
+    pub fn reactive<T: 'static>(self, read: fn(&closure) -> T) -> Reactive<T> {
+        match self.kind {
+            prop_kind::fixed => Reactive::Static(read(&self.read)),
+            prop_kind::bound => {
+                let given = self.read;
+                Reactive::Bound(Rc::new(move || read(&given)))
+            }
+        }
+    }
+}
+
+pub fn read_value<T: Default>(read: &closure) -> T {
+    let mut out = T::default();
+    unsafe { read.call((&raw mut out).cast()) };
+    out
 }
 
 #[repr(C)]

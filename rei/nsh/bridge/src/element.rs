@@ -6,16 +6,19 @@ use std::{
     sync::Arc,
 };
 
+use nsh_base::{ButtonElement, CheckboxElement, ProgressElement, SliderElement, SwitchElement};
 use nsh_core::element::{
-    AnyValue, Children, Component, NoEvent, PropError, PropSpec, Props, Scope, Slot, TsTypes,
+    AnyValue, Children, Component, ComponentBuilder, Element, Image, ImageSrc, NoEvent, PropError,
+    PropSpec, Props, Scope, Scrollable, Slot, TsTypes, input,
 };
 use nsh_core::prelude::{
-    AnyElement, Bounds, Interactive, IntoElement, MouseEvent, ParentElement, Points, PressEvent,
-    Text, View, text, view,
+    AnyElement, Bounds, Input, Interactive, IntoElement, KeyEvent, MouseEvent, ParentElement,
+    Points, PressEvent, Scroll, ScrollEvent, Text, View, image, scroll, text, view,
 };
-use nsh_core::{Point, keymap::Modifiers};
+use nsh_core::{Point, Size, SubmitBehavior, keymap::Modifiers};
 
-use crate::abi::{closure, failure, guard, sink, status, string_view};
+use crate::abi::{closure, failure, guard, prop, read_value, sink, status, string_view};
+use crate::reactive::{carried_by, carrier, handle};
 use crate::style::{style_part, styled};
 
 pub const empty: failure = (status::empty_element, String::new());
@@ -23,13 +26,68 @@ pub const empty: failure = (status::empty_element, String::new());
 pub enum el {
     view(View),
     text(Text),
+    image(Image),
+    scroll(Scroll),
+    input(Input),
+    button(ButtonElement),
+    switch(SwitchElement),
+    checkbox(CheckboxElement),
+    slider(SliderElement),
+    progress(ProgressElement),
+}
+
+macro_rules! every {
+    ($built:expr, |$made:ident| $apply:expr) => {
+        match $built {
+            el::view($made) => el::view($apply),
+            el::text($made) => el::text($apply),
+            el::image($made) => el::image($apply),
+            el::scroll($made) => el::scroll($apply),
+            el::input($made) => el::input($apply),
+            el::button($made) => el::button($apply),
+            el::switch($made) => el::switch($apply),
+            el::checkbox($made) => el::checkbox($apply),
+            el::slider($made) => el::slider($apply),
+            el::progress($made) => el::progress($apply),
+        }
+    };
+}
+
+macro_rules! interactive {
+    ($built:expr, $call:literal, |$made:ident| $apply:expr) => {
+        match $built {
+            el::view($made) => Ok(el::view($apply)),
+            el::text($made) => Ok(el::text($apply)),
+            el::image($made) => Ok(el::image($apply)),
+            el::scroll($made) => Ok(el::scroll($apply)),
+            el::input($made) => Ok(el::input($apply)),
+            _ => Err(crate::element::refused($call)),
+        }
+    };
+}
+
+pub(crate) use every;
+
+pub fn refused(call: &str) -> failure {
+    (
+        status::failed,
+        format!("this kind of element takes no `{call}`"),
+    )
 }
 
 impl el {
     pub fn into_any(self) -> AnyElement {
         match self {
-            el::view(view) => view.into_element(),
-            el::text(text) => text.into_element(),
+            el::view(made) => made.into_element(),
+            el::text(made) => made.into_element(),
+            el::image(made) => made.into_element(),
+            el::scroll(made) => made.into_element(),
+            el::input(made) => made.into_element(),
+            el::button(made) => made.into_element(),
+            el::switch(made) => made.into_element(),
+            el::checkbox(made) => made.into_element(),
+            el::slider(made) => made.into_element(),
+            el::progress(made) => made.into_element(),
         }
     }
 }
@@ -68,10 +126,13 @@ impl el_box {
         }
     }
 
-    pub fn change(&mut self, change: impl FnOnce(el) -> el) -> Result<(), failure> {
+    pub fn change(
+        &mut self,
+        change: impl FnOnce(el) -> Result<el, failure>,
+    ) -> Result<(), failure> {
         match self.m_content.take().ok_or(empty)? {
             content::builder(taken) => {
-                self.m_content = Some(content::builder(change(taken)));
+                self.m_content = Some(content::builder(change(taken)?));
                 Ok(())
             }
             content::region(_) => Err(region_misuse()),
@@ -106,6 +167,10 @@ pub fn handed_over(out: *mut el_box) -> AnyElement {
         .expect("a builder that succeeded handed over an element")
 }
 
+pub unsafe fn hand_out(out: *mut *mut el_box, built: el) {
+    unsafe { out.write(Box::into_raw(Box::new(el_box::new(built)))) };
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct point {
@@ -118,6 +183,22 @@ impl From<Point<Points>> for point {
         Self {
             x: at.x.0,
             y: at.y.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct size {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl From<Size<Points>> for size {
+    fn from(extent: Size<Points>) -> Self {
+        Self {
+            width: extent.width.0,
+            height: extent.height.0,
         }
     }
 }
@@ -181,6 +262,42 @@ impl From<&MouseEvent> for mouse_event {
 }
 
 #[repr(C)]
+pub struct key_event {
+    pub key: string_view,
+    pub code: string_view,
+    pub modifiers: modifiers,
+    pub repeat: bool,
+}
+
+impl From<&KeyEvent> for key_event {
+    fn from(event: &KeyEvent) -> Self {
+        Self {
+            key: string_view::from(event.key.as_ref()),
+            code: string_view::from(event.code.as_ref()),
+            modifiers: event.modifiers.into(),
+            repeat: event.repeat,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct scroll_event {
+    pub offset: point,
+    pub content_size: size,
+    pub size: size,
+}
+
+impl From<&ScrollEvent> for scroll_event {
+    fn from(event: &ScrollEvent) -> Self {
+        Self {
+            offset: event.offset.into(),
+            content_size: event.content_size.into(),
+            size: event.size.into(),
+        }
+    }
+}
+
+#[repr(C)]
 pub struct bounds {
     pub x: f32,
     pub y: f32,
@@ -199,8 +316,16 @@ impl From<&Bounds<Points>> for bounds {
     }
 }
 
-fn hear<Event>(listener: &closure, mut event: Event) {
+pub fn hear<Event>(listener: &closure, mut event: Event) {
     unsafe { listener.call((&raw mut event).cast()) }
+}
+
+pub fn hear_nothing(listener: &closure) {
+    unsafe { listener.call(null_mut()) }
+}
+
+pub fn hear_text(listener: &closure, said: &str) {
+    hear(listener, string_view::from(said))
 }
 
 /// # Safety
@@ -208,8 +333,7 @@ fn hear<Event>(listener: &closure, mut event: Event) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_view(failure: sink, out: *mut *mut el_box) -> i32 {
     guard(failure, || {
-        let made = Box::new(el_box::new(el::view(view())));
-        unsafe { out.write(Box::into_raw(made)) };
+        unsafe { hand_out(out, el::view(view())) };
         Ok(())
     })
 }
@@ -225,8 +349,7 @@ pub unsafe extern "C" fn rei_nsh_text(
     let content = unsafe { content.read() };
 
     guard(failure, || {
-        let made = Box::new(el_box::new(el::text(text(content))));
-        unsafe { out.write(Box::into_raw(made)) };
+        unsafe { hand_out(out, el::text(text(content))) };
         Ok(())
     })
 }
@@ -256,8 +379,7 @@ pub unsafe extern "C" fn rei_nsh_text_bound(
     content: closure,
 ) -> i32 {
     guard(failure, || {
-        let made = Box::new(el_box::new(el::text(text(move || read_text(&content)))));
-        unsafe { out.write(Box::into_raw(made)) };
+        unsafe { hand_out(out, el::text(text(move || read_text(&content)))) };
         Ok(())
     })
 }
@@ -277,8 +399,15 @@ pub unsafe extern "C" fn rei_nsh_child(
     guard(failure, || {
         let child = child.ok_or(empty)?.give_away()?;
         element.ok_or(empty)?.change(|parent| match parent {
-            el::view(view) => el::view(view.child(child)),
-            el::text(text) => el::text(text.child(child)),
+            el::view(made) => Ok(el::view(made.child(child))),
+            el::text(made) => Ok(el::text(made.child(child))),
+            el::scroll(made) => Ok(el::scroll(made.child(child))),
+            el::button(made) => Ok(el::button(made.child(child))),
+            el::switch(made) => Ok(el::switch(made.child(child))),
+            el::checkbox(made) => Ok(el::checkbox(made.child(child))),
+            el::slider(made) => Ok(el::slider(made.child(child))),
+            el::progress(made) => Ok(el::progress(made.child(child))),
+            el::image(_) | el::input(_) => Err(refused("child")),
         })
     })
 }
@@ -297,10 +426,7 @@ pub unsafe extern "C" fn rei_nsh_on_press(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
-            match built {
-                el::view(view) => el::view(view.on_press(heard)),
-                el::text(text) => el::text(text.on_press(heard)),
-            }
+            interactive!(built, "on_press", |made| made.on_press(heard))
         })
     })
 }
@@ -319,10 +445,7 @@ pub unsafe extern "C" fn rei_nsh_on_long_press(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
-            match built {
-                el::view(view) => el::view(view.on_long_press(heard)),
-                el::text(text) => el::text(text.on_long_press(heard)),
-            }
+            interactive!(built, "on_long_press", |made| made.on_long_press(heard))
         })
     })
 }
@@ -341,10 +464,7 @@ pub unsafe extern "C" fn rei_nsh_on_press_down(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
-            match built {
-                el::view(view) => el::view(view.on_press_down(heard)),
-                el::text(text) => el::text(text.on_press_down(heard)),
-            }
+            interactive!(built, "on_press_down", |made| made.on_press_down(heard))
         })
     })
 }
@@ -363,10 +483,7 @@ pub unsafe extern "C" fn rei_nsh_on_press_up(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let heard = move |event: &PressEvent| hear(&listener, press_event::from(event));
-            match built {
-                el::view(view) => el::view(view.on_press_up(heard)),
-                el::text(text) => el::text(text.on_press_up(heard)),
-            }
+            interactive!(built, "on_press_up", |made| made.on_press_up(heard))
         })
     })
 }
@@ -385,10 +502,7 @@ pub unsafe extern "C" fn rei_nsh_on_mouse_enter(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let heard = move |event: &MouseEvent| hear(&listener, mouse_event::from(event));
-            match built {
-                el::view(view) => el::view(view.on_mouse_enter(heard)),
-                el::text(text) => el::text(text.on_mouse_enter(heard)),
-            }
+            Ok(every!(built, |made| made.on_mouse_enter(heard)))
         })
     })
 }
@@ -407,10 +521,7 @@ pub unsafe extern "C" fn rei_nsh_on_mouse_leave(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let heard = move |event: &MouseEvent| hear(&listener, mouse_event::from(event));
-            match built {
-                el::view(view) => el::view(view.on_mouse_leave(heard)),
-                el::text(text) => el::text(text.on_mouse_leave(heard)),
-            }
+            Ok(every!(built, |made| made.on_mouse_leave(heard)))
         })
     })
 }
@@ -429,10 +540,354 @@ pub unsafe extern "C" fn rei_nsh_on_layout(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let heard = move |event: &Bounds<Points>| hear(&listener, bounds::from(event));
-            match built {
-                el::view(view) => el::view(view.on_layout(heard)),
-                el::text(text) => el::text(text.on_layout(heard)),
+            Ok(every!(built, |made| made.on_layout(heard)))
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure that takes no argument.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_focus(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move || hear_nothing(&listener);
+            interactive!(built, "on_focus", |made| made.on_focus(heard))
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure that takes no argument.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_blur(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move || hear_nothing(&listener);
+            interactive!(built, "on_blur", |made| made.on_blur(heard))
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// key_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_key_down(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &KeyEvent| hear(&listener, key_event::from(event));
+            interactive!(built, "on_key_down", |made| made.on_key_down(heard))
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// key_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_on_key_up(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &KeyEvent| hear(&listener, key_event::from(event));
+            interactive!(built, "on_key_up", |made| made.on_key_up(heard))
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element; any handle may be given as `kept`: it is checked before
+/// use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_attach_ref(
+    failure: sink,
+    element: *mut el_box,
+    kept: handle,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let element = element.ok_or(empty)?;
+        element.change(|built| {
+            let kind = match built {
+                el::scroll(_) => carrier::scroll,
+                _ => carrier::other,
+            };
+            let carried = carried_by(kept, kind)?;
+            Ok(every!(built, |made| made.element_ref(&carried)))
+        })
+    })
+}
+
+/// # Safety
+/// `out` is writable, and `source` reads a `*mut sink` it appends the image's URI to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_image(failure: sink, out: *mut *mut el_box, source: prop) -> i32 {
+    guard(failure, || {
+        let source = source.reactive(|read| ImageSrc::from(read_text(read)));
+        unsafe { hand_out(out, el::image(image(source))) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// string_view`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_image_on_error(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| match built {
+            el::image(made) => Ok(el::image(
+                made.on_error(move |said: &str| hear_text(&listener, said)),
+            )),
+            _ => Err(refused("on_error")),
+        })
+    })
+}
+
+/// # Safety
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_scroll(failure: sink, out: *mut *mut el_box) -> i32 {
+    guard(failure, || {
+        unsafe { hand_out(out, el::scroll(scroll())) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_scroll_horizontal(failure: sink, element: *mut el_box) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| match built {
+            el::scroll(made) => Ok(el::scroll(made.horizontal())),
+            _ => Err(refused("horizontal")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// scroll_event`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_scroll_on_scroll(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| match built {
+            el::scroll(made) => Ok(el::scroll(made.on_scroll(move |event: &ScrollEvent| {
+                hear(&listener, scroll_event::from(event))
+            }))),
+            _ => Err(refused("on_scroll")),
+        })
+    })
+}
+
+/// # Safety
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input(failure: sink, out: *mut *mut el_box) -> i32 {
+    guard(failure, || {
+        unsafe { hand_out(out, el::input(input())) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `text` reads a `*mut sink` it appends the text to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_value(
+    failure: sink,
+    element: *mut el_box,
+    text: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = text.reactive(read_text);
+        element.ok_or(empty)?.change(|built| match built {
+            el::input(made) => Ok(el::input(made.value(value))),
+            _ => Err(refused("value")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `text` reads a `*mut sink` it appends the text to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_placeholder(
+    failure: sink,
+    element: *mut el_box,
+    text: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = text.reactive(read_text);
+        element.ok_or(empty)?.change(|built| match built {
+            el::input(made) => Ok(el::input(made.placeholder(value))),
+            _ => Err(refused("placeholder")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `length` reads a `*mut u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_max_length(
+    failure: sink,
+    element: *mut el_box,
+    length: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = length.reactive(read_value::<u32>);
+        element.ok_or(empty)?.change(|built| match built {
+            el::input(made) => Ok(el::input(made.max_length(value))),
+            _ => Err(refused("max_length")),
+        })
+    })
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy, Default)]
+#[allow(dead_code)]
+pub enum submit_behavior {
+    submit = 0,
+    #[default]
+    blur_and_submit = 1,
+    newline = 2,
+}
+
+impl From<submit_behavior> for SubmitBehavior {
+    fn from(behavior: submit_behavior) -> Self {
+        match behavior {
+            submit_behavior::submit => SubmitBehavior::Submit,
+            submit_behavior::blur_and_submit => SubmitBehavior::BlurAndSubmit,
+            submit_behavior::newline => SubmitBehavior::Newline,
+        }
+    }
+}
+
+/// # Safety
+/// `element` is null or a live element, and `behavior` reads a `*mut submit_behavior`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_submit_behavior(
+    failure: sink,
+    element: *mut el_box,
+    behavior: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value =
+            behavior.reactive(|read| SubmitBehavior::from(read_value::<submit_behavior>(read)));
+        element.ok_or(empty)?.change(|built| match built {
+            el::input(made) => Ok(el::input(made.submit_behavior(value))),
+            _ => Err(refused("submit_behavior")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// string_view`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_on_change(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| match built {
+            el::input(made) => Ok(el::input(
+                made.on_change(move |said: &str| hear_text(&listener, said)),
+            )),
+            _ => Err(refused("on_change")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// string_view`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_on_submit(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| match built {
+            el::input(made) => Ok(el::input(
+                made.on_submit(move |said: &str| hear_text(&listener, said)),
+            )),
+            _ => Err(refused("on_submit")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// string_view`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_on_key_press(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| match built {
+            el::input(made) => {
+                Ok(el::input(made.on_key_press(move |said: &str| {
+                    hear_text(&listener, said)
+                })))
             }
+            _ => Err(refused("on_key_press")),
         })
     })
 }

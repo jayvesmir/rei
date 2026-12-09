@@ -3,7 +3,7 @@ use nsh_core::prelude::{Element, SharedString};
 use nsh_core::{StyleDecl, StyleKey, StyleValue};
 
 use crate::abi::{closure, failure, guard, sink, status, string_view};
-use crate::element::{el, el_box, empty, read_text};
+use crate::element::{el, el_box, empty, every, read_text};
 
 #[repr(i32)]
 #[derive(Clone, Copy)]
@@ -83,10 +83,7 @@ unsafe fn declare(key: StyleKey, value: &style_value) -> Result<StyleDecl, failu
 }
 
 fn with_style(built: el, style: impl IntoReactive<Style>) -> el {
-    match built {
-        el::view(view) => el::view(view.inline_style(style)),
-        el::text(text) => el::text(text.inline_style(style)),
-    }
+    every!(built, |made| made.inline_style(style))
 }
 
 pub fn styled(built: el, parts: Vec<style_part>) -> el {
@@ -120,10 +117,9 @@ pub unsafe extern "C" fn rei_nsh_tw(
     let classes = unsafe { classes.read() };
 
     guard(failure, || {
-        element.ok_or(empty)?.change(|built| match built {
-            el::view(view) => el::view(view.app_class(classes)),
-            el::text(text) => el::text(text.app_class(classes)),
-        })
+        element
+            .ok_or(empty)?
+            .change(|built| Ok(every!(built, |made| made.app_class(classes))))
     })
 }
 
@@ -141,10 +137,7 @@ pub unsafe extern "C" fn rei_nsh_tw_bound(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
             let bound = move || Some(SharedString::from(read_text(&classes)));
-            match built {
-                el::view(view) => el::view(view.app_class(bound)),
-                el::text(text) => el::text(text.app_class(bound)),
-            }
+            Ok(every!(built, |made| made.app_class(bound)))
         })
     })
 }
