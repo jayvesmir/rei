@@ -71,3 +71,18 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "testing",
+    include_prefix = "nsh",
+
+    hdrs = ["testing.hpp"],
+
+    deps = [
+        ":nsh",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
