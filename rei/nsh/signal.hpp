@@ -228,4 +228,33 @@ namespace rei::nsh {
                 return detail::attempt(run);
             }));
     }
+
+    namespace detail {
+        template <typename T> inline constinit char context_key = 0;
+    } // namespace detail
+
+    template <std::copy_constructible T>
+    [[nodiscard]] auto provide_context(T value) -> std::expected<void, rei::error> {
+        return detail::call(rei_nsh_provide_context, &detail::context_key<T>, new T(std::move(value)),
+                            &detail::value_vt<T>);
+    }
+
+    template <std::copy_constructible T>
+    [[nodiscard]] auto use_context() -> std::expected<std::optional<T>, rei::error> {
+        auto copy = [](const T& value) -> T { return value; };
+        auto found = std::optional<std::expected<T, rei::error>>{};
+        auto reader = [&](void* value) -> void {
+            found.emplace(detail::attempt(copy, *static_cast<const T*>(value)));
+        };
+
+        auto ran = detail::call(rei_nsh_use_context, &detail::context_key<T>, detail::borrow(reader));
+        if (!ran) {
+            return std::unexpected(std::move(ran.error()));
+        }
+        if (!found) {
+            return std::optional<T>{};
+        }
+
+        return std::move(*found).transform([](T value) -> std::optional<T> { return value; });
+    }
 } // namespace rei::nsh

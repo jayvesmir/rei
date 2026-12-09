@@ -111,6 +111,9 @@ auto rei_nsh_effect(rei_nsh_sink failure, rei_nsh_fn run) -> std::int32_t;
 auto rei_nsh_cleanup(rei_nsh_sink failure, rei_nsh_fn run) -> std::int32_t;
 auto rei_nsh_batch(rei_nsh_sink failure, rei_nsh_borrowed run) -> std::int32_t;
 auto rei_nsh_untracked(rei_nsh_sink failure, rei_nsh_borrowed run) -> std::int32_t;
+auto rei_nsh_provide_context(rei_nsh_sink failure, const void* key, void* value,
+                             const rei_nsh_value_vt* vtable) -> std::int32_t;
+auto rei_nsh_use_context(rei_nsh_sink failure, const void* key, rei_nsh_borrowed reader) -> std::int32_t;
 
 auto rei_nsh_view(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_text(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_str content) -> std::int32_t;
