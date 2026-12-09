@@ -1,0 +1,16 @@
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
+
+rust_static_library(
+    name = "bridge",
+    crate_name = "rei_nsh_bridge",
+
+    srcs = glob(["bridge/src/**/*.rs"]),
+    crate_root = "bridge/src/lib.rs",
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-engine",
+        "@rei_nsh_crates//:nsh-testing",
+    ],
+)

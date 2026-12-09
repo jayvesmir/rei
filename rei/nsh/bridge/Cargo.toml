@@ -1,0 +1,14 @@
+[package]
+name = "rei-nsh-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+nsh-core = "=0.8.1"
+nsh-engine = { version = "=0.8.1", default-features = false }
+nsh-testing = { version = "=0.8.1", default-features = false }
