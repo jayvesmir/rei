@@ -1,11 +1,13 @@
 #pragma once
 
+#include <cmath>
 #include <concepts>
 #include <expected>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include "rei/core/error.hpp"
@@ -18,31 +20,59 @@ namespace rei::nsh {
     class root;
 
     struct app_options {
-        std::optional<std::filesystem::path> log_file;
+        std::optional<std::filesystem::path> log_file = std::nullopt;
+        std::optional<std::string> title = std::nullopt;
+        std::optional<std::string> app_id = std::nullopt;
+        std::optional<nsh::size> size = std::nullopt;
     };
 
     namespace detail {
         inline auto take(nsh::root& given) -> std::expected<rei_nsh_fn, rei::error>;
 
-        inline auto options(const nsh::app_options& given, std::string& log_file) -> rei_nsh_app_options {
-            if (!given.log_file) {
-                return rei_nsh_app_options{
-                    .log_kind = rei_nsh_log_kind::temporary,
-                    .log_file = {},
-                };
+        inline auto text_option(const std::optional<std::string>& given) -> rei_nsh_text_option {
+            if (!given) {
+                return rei_nsh_text_option{.kind = rei_nsh_option_kind::absent, .text = {}};
             }
 
-            if constexpr (std::same_as<std::filesystem::path::value_type, char>) {
-                log_file = given.log_file->native();
-            } else {
-                auto utf8 = given.log_file->u8string();
-                log_file.assign(utf8.begin(), utf8.end());
-            }
-
-            return rei_nsh_app_options{
-                .log_kind = rei_nsh_log_kind::file,
-                .log_file = {.data = log_file.data(), .size = log_file.size()},
+            return rei_nsh_text_option{
+                .kind = rei_nsh_option_kind::given,
+                .text = {.data = given->data(), .size = given->size()},
             };
+        }
+
+        inline auto options(const nsh::app_options& given, std::string& log_file)
+            -> std::expected<rei_nsh_app_options, rei::error> {
+            auto crossing = rei_nsh_app_options{
+                .log_kind = rei_nsh_log_kind::temporary,
+                .log_file = {},
+                .title = detail::text_option(given.title),
+                .app_id = detail::text_option(given.app_id),
+                .size = {.kind = rei_nsh_option_kind::absent, .size = {}},
+            };
+
+            if (given.size) {
+                const auto& [width, height] = *given.size;
+                if (!std::isfinite(width) || !std::isfinite(height) || width < 1.0F || height < 1.0F) {
+                    return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
+                                                      "a window size is finite and at least 1 by 1 point"});
+                }
+
+                crossing.size = {.kind = rei_nsh_option_kind::given, .size = *given.size};
+            }
+
+            if (given.log_file) {
+                if constexpr (std::same_as<std::filesystem::path::value_type, char>) {
+                    log_file = given.log_file->native();
+                } else {
+                    auto utf8 = given.log_file->u8string();
+                    log_file.assign(utf8.begin(), utf8.end());
+                }
+
+                crossing.log_kind = rei_nsh_log_kind::file;
+                crossing.log_file = {.data = log_file.data(), .size = log_file.size()};
+            }
+
+            return crossing;
         }
     } // namespace detail
 
@@ -75,7 +105,7 @@ namespace rei::nsh {
 
     struct app {
         nsh::root root;
-        nsh::app_options options;
+        nsh::app_options options = {};
     };
 
     inline auto detail::take(nsh::root& given) -> std::expected<rei_nsh_fn, rei::error> {
@@ -90,9 +120,13 @@ namespace rei::nsh {
     [[nodiscard]] inline auto run_app(nsh::root made, const nsh::app_options& options = {})
         -> std::expected<void, rei::error> {
         auto log_file = std::string{};
-        return detail::take(made).and_then([&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
-            return detail::call(rei_nsh_run_app, closure, detail::options(options, log_file));
-        });
+        return detail::options(options, log_file)
+            .and_then([&](rei_nsh_app_options crossing) -> std::expected<void, rei::error> {
+                return detail::take(made).and_then(
+                    [&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
+                        return detail::call(rei_nsh_run_app, closure, crossing);
+                    });
+            });
     }
 
     [[nodiscard]] inline auto quit() -> std::expected<void, rei::error> {

@@ -168,9 +168,27 @@ enum class rei_nsh_log_kind : std::int32_t {
     file,
 };
 
+enum class rei_nsh_option_kind : std::int32_t {
+    absent,
+    given,
+};
+
+struct rei_nsh_text_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_str text;
+};
+
+struct rei_nsh_size_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_size size;
+};
+
 struct rei_nsh_app_options {
     rei_nsh_log_kind log_kind;
     rei_nsh_str log_file;
+    rei_nsh_text_option title;
+    rei_nsh_text_option app_id;
+    rei_nsh_size_option size;
 };
 
 struct rei_nsh_element;
@@ -455,6 +473,7 @@ namespace rei::nsh::detail {
         }
 
         static_assert(std::to_underlying(nsh::error_code::no_backend) == 1 &&
+                      std::to_underlying(nsh::error_code::not_main_thread) == 2 &&
                       std::to_underlying(nsh::error_code::platform) == 3 &&
                       std::to_underlying(nsh::error_code::disposed) == 4 &&
                       std::to_underlying(nsh::error_code::off_engine_thread) == 5 &&
