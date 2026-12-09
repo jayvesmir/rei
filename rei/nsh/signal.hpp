@@ -153,6 +153,36 @@ namespace rei::nsh {
     computed(Compute)
         -> computed<typename detail::unwrapped<std::remove_cvref_t<std::invoke_result_t<Compute&>>>::type>;
 
+    template <typename T> class read_signal {
+      private:
+        detail::node m_node;
+
+      public:
+        explicit read_signal(detail::node node) : m_node(node) {}
+
+        [[nodiscard]] auto get() const -> std::expected<T, rei::error> {
+            auto copy = [](const T& value) -> std::expected<T, rei::error> {
+                return std::expected<T, rei::error>(value);
+            };
+            return detail::read<T>(rei_nsh_read, m_node, copy);
+        }
+
+        [[nodiscard]] auto get_untracked() const -> std::expected<T, rei::error> {
+            auto copy = [](const T& value) -> std::expected<T, rei::error> {
+                return std::expected<T, rei::error>(value);
+            };
+            return detail::read<T>(rei_nsh_read_untracked, m_node, copy);
+        }
+
+        [[nodiscard]] auto operator()() const -> std::expected<T, rei::error> { return get(); }
+
+        template <std::invocable<const T&> Read>
+        [[nodiscard]] auto with(Read&& read) const
+            -> detail::expected_for<std::invoke_result_t<Read&, const T&>> {
+            return detail::read<T>(rei_nsh_read, m_node, read);
+        }
+    };
+
     namespace detail {
         template <typename Source> struct source_value;
 
@@ -161,6 +191,10 @@ namespace rei::nsh {
         };
 
         template <typename T> struct source_value<nsh::computed<T>> {
+            using type = T;
+        };
+
+        template <typename T> struct source_value<nsh::read_signal<T>> {
             using type = T;
         };
 
