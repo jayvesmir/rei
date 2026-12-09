@@ -3,6 +3,17 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
 load("//rei:copts.bzl", "CXXOPTS")
 
+APPKIT_FRAMEWORKS = [
+    "-Wl,-framework,AppKit",
+    "-Wl,-framework,Carbon",
+    "-Wl,-framework,CoreGraphics",
+    "-Wl,-framework,CoreText",
+    "-Wl,-framework,ImageIO",
+    "-Wl,-framework,IOKit",
+    "-Wl,-framework,Network",
+    "-Wl,-framework,QuartzCore",
+]
+
 string_flag(
     name = "backend",
     build_setting_default = "auto",
@@ -11,12 +22,20 @@ string_flag(
         "none",
         "tui",
         "gtk",
+        "appkit",
     ],
     visibility = ["//visibility:public"],
 )
 
 config_setting(
     name = "auto",
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "auto_macos",
+    constraint_values = ["@platforms//os:macos"],
     flag_values = {":backend": "auto"},
     visibility = ["//rei/nsh:__subpackages__"],
 )
@@ -40,6 +59,13 @@ config_setting(
     visibility = ["//rei/nsh:__subpackages__"],
 )
 
+config_setting(
+    name = "appkit",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "appkit"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
 rust_static_library(
     name = "bridge",
     crate_name = "rei_nsh_bridge",
@@ -58,11 +84,13 @@ rust_static_library(
     ] + select(
         {
             ":auto": ["//rei/nsh/backend:none"],
+            ":auto_macos": ["//rei/nsh/backend:appkit"],
             ":none": ["//rei/nsh/backend:none"],
             ":tui": ["//rei/nsh/backend:tui"],
             ":gtk": ["//rei/nsh/backend:gtk"],
+            ":appkit": ["//rei/nsh/backend:appkit"],
         },
-        no_match_error = "--@rei//rei/nsh:backend: gtk builds on Linux only",
+        no_match_error = "--@rei//rei/nsh:backend: gtk builds on Linux only, appkit on macOS only",
     ),
 )
 
@@ -136,6 +164,8 @@ cc_library(
             "-lgobject-2.0",
             "-lglib-2.0",
         ],
+        ":auto_macos": APPKIT_FRAMEWORKS,
+        ":appkit": APPKIT_FRAMEWORKS,
         "//conditions:default": [],
     }),
 
