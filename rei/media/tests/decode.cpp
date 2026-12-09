@@ -197,6 +197,7 @@ namespace rei::media::tests {
             "h264_bframes",
             "h264_tools",
             "h264_open",
+            "h264_cropped",
             "h265_10bit",
             "h265_tools",
         });

@@ -62,6 +62,12 @@ make_clip() {
         $encode -display_rotation:v:0 90 -i "$scratch/h264.mp4" -map 0:a -map 0:v -c copy -movflags +write_colr \
             h264_bframes.mp4
         ;;
+    h264_cropped.mp4)
+        $encode -f lavfi -i "testsrc2=size=320x180:rate=30:duration=0.4" \
+            -vf "format=yuv420p" \
+            -c:v libx264 -preset veryfast -crf 30 -g 4 -keyint_min 4 -sc_threshold 0 -bf 2 \
+            h264_cropped.mp4
+        ;;
     h264_tools.mp4)
         $encode -f lavfi -i "testsrc2=size=176x112:rate=25:duration=0.4" \
             -vf "format=yuv420p" \
@@ -188,7 +194,7 @@ trace_nal() {
 
 if [ $# -eq 0 ]; then
     set -- av1_8bit.mp4 av1_10bit.mp4 av1_odd.mp4 av1_tools.mp4 av1_hidden_key.mp4 av1_lost_key.mp4 \
-        h264_bframes.mp4 h264_tools.mp4 h264_open.mp4 h265_10bit.mp4 h265_tools.mp4 av1_cues_last.mkv av1_cues_first.webm av1_live.webm av1_groups.mkv \
+        h264_bframes.mp4 h264_tools.mp4 h264_open.mp4 h264_cropped.mp4 h265_10bit.mp4 h265_tools.mp4 av1_cues_last.mkv av1_cues_first.webm av1_live.webm av1_groups.mkv \
         h264_interleaved.mkv h265_pq.mkv
 fi
 

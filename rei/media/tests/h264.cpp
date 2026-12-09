@@ -35,7 +35,7 @@ namespace rei::media::tests {
         static_assert(std::movable<media::h264::decoder> && !std::copyable<media::h264::decoder>);
 
         constexpr auto h264_clips =
-            std::to_array<std::string_view>({"h264_bframes", "h264_tools", "h264_open"});
+            std::to_array<std::string_view>({"h264_bframes", "h264_tools", "h264_open", "h264_cropped"});
 
         using sequence_field = std::function<std::int64_t(const media::h264::sequence&, const element&)>;
         using set_field = std::function<std::int64_t(const media::h264::picture_set&, const element&)>;
