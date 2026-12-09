@@ -13,8 +13,9 @@ use nsh_core::prelude::{
 };
 
 use crate::abi::{closure, failure, guard, sink, status, string_view};
+use crate::style::{style_part, styled};
 
-const empty: failure = (status::empty_element, String::new());
+pub const empty: failure = (status::empty_element, String::new());
 
 pub enum el {
     view(View),
@@ -30,13 +31,38 @@ impl el {
     }
 }
 
-pub type el_box = Option<el>;
+pub struct el_box {
+    m_built: Option<el>,
+    m_styles: Vec<style_part>,
+}
 
-fn apply(element: Option<&mut el_box>, change: impl FnOnce(el) -> el) -> Result<(), failure> {
-    let element = element.ok_or(empty)?;
-    let taken = element.take().ok_or(empty)?;
-    *element = Some(change(taken));
-    Ok(())
+impl el_box {
+    pub fn new(built: el) -> Self {
+        Self {
+            m_built: Some(built),
+            m_styles: Vec::new(),
+        }
+    }
+
+    pub fn change(&mut self, change: impl FnOnce(el) -> el) -> Result<(), failure> {
+        let taken = self.m_built.take().ok_or(empty)?;
+        self.m_built = Some(change(taken));
+        Ok(())
+    }
+
+    pub fn add_style(&mut self, part: style_part) -> Result<(), failure> {
+        if self.m_built.is_none() {
+            return Err(empty);
+        }
+
+        self.m_styles.push(part);
+        Ok(())
+    }
+
+    pub fn give_away(self) -> Result<AnyElement, failure> {
+        let built = self.m_built.ok_or(empty)?;
+        Ok(styled(built, self.m_styles).into_any())
+    }
 }
 
 /// # Safety
@@ -44,7 +70,7 @@ fn apply(element: Option<&mut el_box>, change: impl FnOnce(el) -> el) -> Result<
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_view(failure: sink, out: *mut *mut el_box) -> i32 {
     guard(failure, || {
-        let made = Box::new(Some(el::view(view())));
+        let made = Box::new(el_box::new(el::view(view())));
         unsafe { out.write(Box::into_raw(made)) };
         Ok(())
     })
@@ -61,7 +87,7 @@ pub unsafe extern "C" fn rei_nsh_text(
     let content = unsafe { content.read() };
 
     guard(failure, || {
-        let made = Box::new(Some(el::text(text(content))));
+        let made = Box::new(el_box::new(el::text(text(content))));
         unsafe { out.write(Box::into_raw(made)) };
         Ok(())
     })
@@ -92,7 +118,7 @@ pub unsafe extern "C" fn rei_nsh_text_bound(
     content: closure,
 ) -> i32 {
     guard(failure, || {
-        let made = Box::new(Some(el::text(text(move || read_text(&content)))));
+        let made = Box::new(el_box::new(el::text(text(move || read_text(&content)))));
         unsafe { out.write(Box::into_raw(made)) };
         Ok(())
     })
@@ -111,8 +137,8 @@ pub unsafe extern "C" fn rei_nsh_child(
     let child = (!child.is_null()).then(|| unsafe { Box::from_raw(child) });
 
     guard(failure, || {
-        let child = child.and_then(|child| *child).ok_or(empty)?.into_any();
-        apply(element, |parent| match parent {
+        let child = child.ok_or(empty)?.give_away()?;
+        element.ok_or(empty)?.change(|parent| match parent {
             el::view(view) => el::view(view.child(child)),
             el::text(text) => el::text(text.child(child)),
         })
@@ -130,7 +156,7 @@ pub unsafe extern "C" fn rei_nsh_on_press(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        apply(element, |pressed| {
+        element.ok_or(empty)?.change(|pressed| {
             let listener = move || unsafe { listener.call(null_mut()) };
             match pressed {
                 el::view(view) => el::view(view.on_press(listener)),
@@ -199,8 +225,7 @@ impl Component for cpp_root {
         unsafe { root.0.call((&raw mut out).cast()) };
 
         let made = (!out.is_null()).then(|| unsafe { Box::from_raw(out) });
-        made.and_then(|made| *made)
+        made.and_then(|made| made.give_away().ok())
             .expect("the root handed over an element")
-            .into_any()
     }
 }

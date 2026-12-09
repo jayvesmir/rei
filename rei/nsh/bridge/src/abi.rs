@@ -79,6 +79,7 @@ pub enum status {
     off_engine_thread = 5,
     on_engine_thread = 6,
     empty_element = 8,
+    invalid_style = 9,
     failed = 11,
     step = 12,
 }
