@@ -72,8 +72,6 @@ crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 
 crate.from_cargo(
     name = "rei_nsh_crates",
-    cargo_lockfile = "//rei/nsh:bridge/Cargo.lock",
-    lockfile = "//rei/nsh:bridge/cargo-bazel-lock.json",
     manifests = ["//rei/nsh:bridge/Cargo.toml"],
 )
 use_repo(crate, "rei_nsh_crates")
