@@ -49,7 +49,19 @@ struct rei_nsh_node {
     std::uint32_t generation;
 };
 
+enum class rei_nsh_style_kind : std::int32_t {
+    number,
+    text,
+};
+
+struct rei_nsh_style_value {
+    rei_nsh_style_kind kind;
+    float number;
+    rei_nsh_str text;
+};
+
 struct rei_nsh_element;
+struct rei_nsh_style_slot;
 struct rei_nsh_headless;
 
 auto rei_nsh_fail(rei_nsh_str text) -> void;
@@ -72,6 +84,14 @@ auto rei_nsh_text(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_str conte
 auto rei_nsh_text_bound(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn content) -> std::int32_t;
 auto rei_nsh_child(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* child) -> std::int32_t;
 auto rei_nsh_on_press(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_tw(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str classes) -> std::int32_t;
+auto rei_nsh_tw_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn classes) -> std::int32_t;
+auto rei_nsh_style(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str key, rei_nsh_style_value value)
+    -> std::int32_t;
+auto rei_nsh_style_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str key, rei_nsh_fn value)
+    -> std::int32_t;
+auto rei_nsh_style_put(rei_nsh_sink failure, rei_nsh_style_slot* slot, rei_nsh_style_value value)
+    -> std::int32_t;
 auto rei_nsh_element_free(rei_nsh_element* element) -> void;
 
 auto rei_nsh_headless_start(rei_nsh_sink failure, rei_nsh_headless** out, rei_nsh_fn root) -> std::int32_t;
