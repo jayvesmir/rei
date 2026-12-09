@@ -7,10 +7,12 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -95,9 +97,32 @@ struct rei_nsh_mouse_event {
     rei_nsh_modifiers modifiers;
 };
 
+enum class rei_nsh_key_kind : std::int32_t {
+    number,
+    text,
+};
+
+struct rei_nsh_key {
+    rei_nsh_key_kind kind;
+    std::int64_t number;
+    rei_nsh_str text;
+};
+
 struct rei_nsh_element;
 struct rei_nsh_style_slot;
 struct rei_nsh_headless;
+struct rei_nsh_items;
+
+struct rei_nsh_row {
+    rei_nsh_node item;
+    rei_nsh_node index;
+    rei_nsh_element** out;
+};
+
+struct rei_nsh_fallback {
+    rei_nsh_str message;
+    rei_nsh_element** out;
+};
 
 auto rei_nsh_fail(rei_nsh_str text) -> void;
 
@@ -142,6 +167,18 @@ auto rei_nsh_style_put(rei_nsh_sink failure, rei_nsh_style_slot* slot, rei_nsh_s
     -> std::int32_t;
 auto rei_nsh_element_free(rei_nsh_element* element) -> void;
 
+auto rei_nsh_when(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn condition, rei_nsh_fn then)
+    -> std::int32_t;
+auto rei_nsh_when_otherwise(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn condition,
+                            rei_nsh_fn then, rei_nsh_fn otherwise) -> std::int32_t;
+auto rei_nsh_dynamic(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn builder) -> std::int32_t;
+auto rei_nsh_catch_error(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn view, rei_nsh_fn fallback)
+    -> std::int32_t;
+auto rei_nsh_each(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn items, rei_nsh_fn row)
+    -> std::int32_t;
+auto rei_nsh_item(rei_nsh_sink failure, rei_nsh_items* items, void* value, const rei_nsh_value_vt* vtable,
+                  rei_nsh_key key) -> std::int32_t;
+
 auto rei_nsh_headless_start(rei_nsh_sink failure, rei_nsh_headless** out, rei_nsh_fn root) -> std::int32_t;
 auto rei_nsh_headless_first_render(rei_nsh_sink failure, rei_nsh_headless* app) -> std::int32_t;
 auto rei_nsh_headless_wait_for(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
@@ -180,6 +217,15 @@ namespace rei::nsh::detail {
 
     inline constexpr auto kept_limit = 32uz;
 
+    inline auto failure_text(const rei::error& failed) -> std::string {
+        auto text = std::format("{} ({})", failed.code().message(), failed.code().category().name());
+        if (!failed.detail().empty()) {
+            text += ": " + failed.detail();
+        }
+
+        return text;
+    }
+
     class kept_errors {
       private:
         std::mutex m_lock;
@@ -203,6 +249,19 @@ namespace rei::nsh::detail {
             auto first = std::move(m_errors.front());
             m_errors.clear();
             return first;
+        }
+
+        [[nodiscard]] auto take(std::string_view text) -> std::optional<rei::error> {
+            auto lock = std::scoped_lock{m_lock};
+            for (auto at = m_errors.rbegin(); at != m_errors.rend(); at++) {
+                if (detail::failure_text(*at) == text) {
+                    auto taken = std::move(*at);
+                    m_errors.erase(std::next(at).base());
+                    return taken;
+                }
+            }
+
+            return std::nullopt;
         }
     };
 
@@ -275,12 +334,7 @@ namespace rei::nsh::detail {
                     return 0;
                 }
 
-                auto text = std::format("{} ({})", ran.error().code().message(),
-                                        ran.error().code().category().name());
-                if (!ran.error().detail().empty()) {
-                    text += ": " + ran.error().detail();
-                }
-
+                auto text = detail::failure_text(ran.error());
                 if (detail::kept != nullptr) {
                     detail::kept->keep(std::move(ran.error()));
                 }

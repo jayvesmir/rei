@@ -26,6 +26,7 @@ cc_library(
         "detail/abi.hpp",
         "element.hpp",
         "error_code.hpp",
+        "flow.hpp",
         "nsh.hpp",
         "signal.hpp",
     ],

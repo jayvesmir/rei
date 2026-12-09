@@ -16,6 +16,7 @@
 
 namespace rei::nsh {
     class element;
+    class region;
 
     using point = rei_nsh_point;
     using modifiers = rei_nsh_modifiers;
@@ -99,6 +100,7 @@ namespace rei::nsh {
         }
 
         friend auto detail::hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
+        friend class nsh::region;
 
       protected:
         explicit element(std::expected<detail::element_box, rei::error> made) {
@@ -268,16 +270,19 @@ namespace rei::nsh {
     }
 
     namespace detail {
+        template <typename Built>
+        auto give(Built&& built, rei_nsh_element** out) -> std::expected<void, rei::error> {
+            return std::expected<nsh::element, rei::error>{std::forward<Built>(built)}
+                .and_then(detail::hand_over)
+                .transform([out](detail::element_box made) -> void { *out = made.release(); });
+        }
+
         template <yields<nsh::element> Root>
         auto root(Root root, std::shared_ptr<detail::kept_errors> errors) -> rei_nsh_fn {
             return detail::closure([root = std::move(root), errors = std::move(errors)](
                                        void* out) mutable -> std::expected<void, rei::error> {
                 detail::kept = errors.get();
-                return std::expected<nsh::element, rei::error>{root()}
-                    .and_then(detail::hand_over)
-                    .transform([out](detail::element_box made) -> void {
-                        *static_cast<rei_nsh_element**>(out) = made.release();
-                    });
+                return detail::give(root(), static_cast<rei_nsh_element**>(out));
             });
         }
     } // namespace detail
