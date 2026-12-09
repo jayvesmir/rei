@@ -1516,6 +1516,35 @@ namespace rei::media::vk {
             return {};
         }
 
+        auto encode(std::size_t output, bool key) -> std::expected<std::vector<media::packet>, rei::error> {
+            const auto plan = front.plan(key);
+            const auto chain = typename chains::picture_chain{
+                plan,
+                q_index,
+                plan.reference ? slots[*plan.reference] : setup_type{},
+            };
+            const auto step = detail::encode_step<CodecType>{
+                .output = output,
+                .slot = plan.slot,
+                .setup = chain.setup,
+                .reference = plan.reference ? std::optional{detail::encode_reference<CodecType>{
+                                                  .slot = *plan.reference,
+                                                  .codec = chain.reference,
+                                              },}
+                                            : std::nullopt,
+                .codec = chain.picture,
+            };
+            const auto ticket = session.encode(step, rate->info);
+            if (!ticket) {
+                front.reset();
+                return std::unexpected(ticket.error());
+            }
+
+            slots[plan.slot] = plan.setup;
+            running.push_back(job{.plan = plan, .output = output, .ticket = *ticket, .dropped = false});
+            return std::exchange(ready, {});
+        }
+
         auto collect(bool all) -> std::expected<void, rei::error> {
             while (!running.empty()) {
                 const auto& oldest = running.front();
@@ -1668,10 +1697,6 @@ namespace rei::media::vk {
     auto basic_video_encoder<CodecType>::encode(const gpu::vk::image& picture,
                                                 const vk::encode_options& options)
         -> std::expected<std::vector<media::packet>, rei::error> {
-        using chains = encode_chains<CodecType>;
-        using job = typename state::job;
-        using setup_type = typename state::setup_type;
-
         auto& self = *m_state;
         const auto size = picture.extent();
         if (size.width != self.extent.width || size.height != self.extent.height) {
@@ -1697,32 +1722,89 @@ namespace rei::media::vk {
             return std::unexpected(std::move(converted).error());
         }
 
-        const auto plan = self.front.plan(options.key);
-        const auto chain = typename chains::picture_chain{
-            plan,
-            self.q_index,
-            plan.reference ? self.slots[*plan.reference] : setup_type{},
-        };
-        const auto step = detail::encode_step<CodecType>{
-            .output = output,
-            .slot = plan.slot,
-            .setup = chain.setup,
-            .reference = plan.reference ? std::optional{detail::encode_reference<CodecType>{
-                                              .slot = *plan.reference,
-                                              .codec = chain.reference,
-                                          },}
-                                        : std::nullopt,
-            .codec = chain.picture,
-        };
-        const auto ticket = self.session.encode(step, self.rate->info);
-        if (!ticket) {
-            self.front.reset();
-            return std::unexpected(ticket.error());
+        return self.encode(output, options.key);
+    }
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::encode(const vk::frame& picture, const vk::encode_options& options)
+        -> std::expected<std::vector<media::packet>, rei::error> {
+        auto& self = *m_state;
+        const auto& info = picture.info();
+        if (picture.m_pipelines->device.handle() != self.device.handle()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "the frame was decoded on another device than the encoder's",
+            });
+        }
+        if (info.format != media::frame_format::nv12) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the frame has {} bits a sample, and the encoder takes 8-bit nv12 frames",
+                            info.format == media::frame_format::p010 ? 10 : 12),
+            });
+        }
+        if (info.width != self.extent.width || info.height != self.extent.height) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the frame is {}x{}, and the encoder's frames are {}x{}", info.width, info.height,
+                            self.extent.width, self.extent.height),
+            });
+        }
+        if (auto fits = fits_picture(picture); !fits) {
+            return std::unexpected(std::move(fits).error());
         }
 
-        self.slots[plan.slot] = plan.setup;
-        self.running.push_back(job{.plan = plan, .output = output, .ticket = *ticket, .dropped = false});
-        return std::exchange(self.ready, {});
+        const auto primaries = info.color.primaries;
+        const auto transfer = info.color.transfer;
+        if ((info.matrix != media::matrix::bt709 && info.matrix != media::matrix::unspecified) ||
+            (primaries != media::primaries::bt709 && primaries != media::primaries::unspecified) ||
+            (transfer != media::transfer::bt709 && transfer != media::transfer::unspecified) ||
+            info.range != media::range::limited) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the frame is tagged matrix {}, primaries {} and transfer {} in H.273's numbers and {} "
+                    "range, and the encoder's stream is BT.709 (1) in all three and limited range: it "
+                    "takes a frame tagged so or untagged (2), unconverted, so convert the frame first",
+                    std::to_underlying(info.matrix), std::to_underlying(primaries),
+                    std::to_underlying(transfer), info.range == media::range::full ? "full" : "limited"),
+            });
+        }
+        if (picture.orientation() != media::orientation::upright) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the frame is shown turned, orientation {}, and the encoder's stream is upright: "
+                            "turn the frame first",
+                            std::to_underlying(picture.orientation())),
+            });
+        }
+
+        if (auto collected = self.collect(false); !collected) {
+            return std::unexpected(std::move(collected).error());
+        }
+
+        const auto& image = picture.image();
+        const auto luma = gpu::vk::image_view::make(image, {.plane = 0});
+        if (!luma) {
+            return std::unexpected(luma.error());
+        }
+        const auto chroma = gpu::vk::image_view::make(image, {.plane = 1});
+        if (!chroma) {
+            return std::unexpected(chroma.error());
+        }
+
+        const auto output = *self.free();
+        const auto& input = self.session.input(output);
+        const auto graphics = self.device.queue();
+        auto commands = graphics.record(std::format("frame {}", self.name));
+        commands.take(image);
+        self.pass.copy(commands, *luma, *chroma, input);
+        commands.release(input.image, *self.device.video_encode_queue());
+        if (auto copied = graphics.submit(std::move(commands), {picture.ticket()}); !copied) {
+            return std::unexpected(std::move(copied).error());
+        }
+
+        return self.encode(output, options.key);
     }
 
     template <media::video_codec CodecType>

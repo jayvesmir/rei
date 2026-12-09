@@ -38,6 +38,8 @@ namespace rei::media::vk {
 
     class frame;
 
+    template <media::video_codec CodecType> class basic_video_encoder;
+
     struct frame_texture_options {
         std::optional<gpu::vk::format> format{};
         bool orient{true};
@@ -52,6 +54,7 @@ namespace rei::media::vk {
     class frame {
       private:
         template <typename CodecType> friend class detail::codec_decoder;
+        template <media::video_codec CodecType> friend class vk::basic_video_encoder;
         friend auto vk::texture(const gpu::vk::device& device, const vk::frame& frame,
                                 const vk::frame_texture_options& options)
             -> std::expected<gpu::vk::image, rei::error>;
@@ -392,6 +395,8 @@ namespace rei::media::vk {
         [[nodiscard]] auto busy() const -> bool;
 
         auto encode(const gpu::vk::image& picture, const vk::encode_options& options = {})
+            -> std::expected<std::vector<media::packet>, rei::error>;
+        auto encode(const vk::frame& picture, const vk::encode_options& options = {})
             -> std::expected<std::vector<media::packet>, rei::error>;
         auto flush() -> std::expected<std::vector<media::packet>, rei::error>;
     };
