@@ -11,6 +11,7 @@ rust_library(
 
     target_compatible_with = select({
         "//rei/nsh:auto_macos": ["@platforms//:incompatible"],
+        "//rei/nsh:auto_windows": ["@platforms//:incompatible"],
         "//rei/nsh:auto": [],
         "//rei/nsh:none": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -79,6 +80,26 @@ rust_library(
     target_compatible_with = select({
         "//rei/nsh:auto_macos": [],
         "//rei/nsh:appkit": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)
+
+rust_library(
+    name = "win32",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["win32.rs"],
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-windows",
+    ],
+
+    target_compatible_with = select({
+        "//rei/nsh:auto_windows": [],
+        "//rei/nsh:win32": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     visibility = ["//rei/nsh:__pkg__"],

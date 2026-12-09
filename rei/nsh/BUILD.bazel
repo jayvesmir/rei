@@ -23,6 +23,7 @@ string_flag(
         "tui",
         "gtk",
         "appkit",
+        "win32",
     ],
     visibility = ["//visibility:public"],
 )
@@ -36,6 +37,13 @@ config_setting(
 config_setting(
     name = "auto_macos",
     constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "auto_windows",
+    constraint_values = ["@platforms//os:windows"],
     flag_values = {":backend": "auto"},
     visibility = ["//rei/nsh:__subpackages__"],
 )
@@ -66,6 +74,13 @@ config_setting(
     visibility = ["//rei/nsh:__subpackages__"],
 )
 
+config_setting(
+    name = "win32",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {":backend": "win32"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
 rust_static_library(
     name = "bridge",
     crate_name = "rei_nsh_bridge",
@@ -85,12 +100,14 @@ rust_static_library(
         {
             ":auto": ["//rei/nsh/backend:none"],
             ":auto_macos": ["//rei/nsh/backend:appkit"],
+            ":auto_windows": ["//rei/nsh/backend:win32"],
             ":none": ["//rei/nsh/backend:none"],
             ":tui": ["//rei/nsh/backend:tui"],
             ":gtk": ["//rei/nsh/backend:gtk"],
             ":appkit": ["//rei/nsh/backend:appkit"],
+            ":win32": ["//rei/nsh/backend:win32"],
         },
-        no_match_error = "--@rei//rei/nsh:backend: gtk builds on Linux only, appkit on macOS only",
+        no_match_error = "--@rei//rei/nsh:backend: gtk builds on Linux only, appkit on macOS only, win32 on Windows only",
     ),
 )
 
