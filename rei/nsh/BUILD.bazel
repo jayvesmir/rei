@@ -1,4 +1,6 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("//rei:copts.bzl", "CXXOPTS")
 
 rust_static_library(
     name = "bridge",
@@ -13,4 +15,14 @@ rust_static_library(
         "@rei_nsh_crates//:nsh-engine",
         "@rei_nsh_crates//:nsh-testing",
     ],
+)
+
+cc_library(
+    name = "nsh",
+    include_prefix = "nsh",
+
+    hdrs = ["error_code.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
 )
