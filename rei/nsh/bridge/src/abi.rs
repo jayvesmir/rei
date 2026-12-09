@@ -60,10 +60,23 @@ thread_local! {
     static reported: Cell<Option<String>> = const { Cell::new(None) };
 }
 
+#[repr(C)]
+pub struct borrowed {
+    m_data: *mut c_void,
+    m_call: unsafe extern "C" fn(*mut c_void, *mut c_void),
+}
+
+impl borrowed {
+    pub unsafe fn call(&self, arg: *mut c_void) {
+        unsafe { (self.m_call)(self.m_data, arg) }
+    }
+}
+
 #[repr(i32)]
 #[derive(Clone, Copy)]
 pub enum status {
     disposed = 4,
+    off_engine_thread = 5,
     on_engine_thread = 6,
     empty_element = 8,
     failed = 11,
