@@ -26,6 +26,7 @@
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/media/error_code.hpp"
+#include "rei/media/vk/copy_shaders.hpp"
 #include "rei/media/vk/picture_shaders.hpp"
 #include "rei/media/vk/session.hpp"
 
@@ -932,11 +933,14 @@ namespace rei::media::vk::detail {
         };
     }
 
-    picture_pass::picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline) noexcept
-        : m_layout(std::move(layout)), m_pipeline(std::move(pipeline)) {}
+    picture_pass::picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline,
+                               gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy) noexcept
+        : m_layout(std::move(layout)), m_pipeline(std::move(pipeline)), m_copy_layout(std::move(copy_layout)),
+          m_copy(std::move(copy)) {}
 
     auto picture_pass::make(const gpu::vk::device& device) -> std::expected<picture_pass, rei::error> {
         namespace shaders = detail::picture_shaders;
+        namespace copying = detail::copy_shaders;
 
         auto layout = gpu::vk::set_layout::make(device, {
                                                             .bindings = shaders::set_0::bindings(),
@@ -952,15 +956,40 @@ namespace rei::media::vk::detail {
             return std::unexpected(shader.error());
         }
 
+        auto pipeline =
+            gpu::vk::compute_pipeline::make(device, {
+                                                        .shader = *shader,
+                                                        .sets = {*layout},
+                                                        .push_constant_size = sizeof(shaders::constants),
+                                                        .name = "picture to input picture",
+                                                    });
+        if (!pipeline) {
+            return std::unexpected(std::move(pipeline).error());
+        }
+
+        auto copy_layout = gpu::vk::set_layout::make(device, {
+                                                                 .bindings = copying::set_0::bindings(),
+                                                                 .pushed = true,
+                                                                 .name = "frame and input picture planes",
+                                                             });
+        if (!copy_layout) {
+            return std::unexpected(std::move(copy_layout).error());
+        }
+
+        const auto copier = copying::compute();
+        if (!copier) {
+            return std::unexpected(copier.error());
+        }
+
         return gpu::vk::compute_pipeline::make(device,
                                                {
-                                                   .shader = *shader,
-                                                   .sets = {*layout},
-                                                   .push_constant_size = sizeof(shaders::constants),
-                                                   .name = "picture to input picture",
+                                                   .shader = *copier,
+                                                   .sets = {*copy_layout},
+                                                   .name = "frame to input picture",
                                                })
-            .transform([&](gpu::vk::compute_pipeline made) -> picture_pass {
-                return picture_pass{*std::move(layout), std::move(made)};
+            .transform([&](gpu::vk::compute_pipeline copy) -> picture_pass {
+                return picture_pass{*std::move(layout), *std::move(pipeline), *std::move(copy_layout),
+                                    std::move(copy)};
             });
     }
 
@@ -995,6 +1024,22 @@ namespace rei::media::vk::detail {
         }
 
         return {};
+    }
+
+    auto picture_pass::copy(gpu::vk::commands& commands, const gpu::vk::image_view& luma,
+                            const gpu::vk::image_view& chroma, const detail::input_picture& picture) const
+        -> void {
+        const auto extent = picture.image.extent();
+        commands.claim(picture.image);
+        auto pass = commands.compute({.name = "frame into input picture"});
+        pass.bind(m_copy);
+        pass.push_descriptors(detail::copy_shaders::set_0{
+            .frame_luma = luma,
+            .frame_chroma = chroma,
+            .luma = picture.luma,
+            .chroma = picture.chroma,
+        });
+        pass.dispatch((extent.width + 15) / 16, (extent.height + 15) / 16);
     }
 
     namespace {

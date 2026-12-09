@@ -309,14 +309,19 @@ namespace rei::media::vk::detail {
       private:
         gpu::vk::set_layout m_layout;
         gpu::vk::compute_pipeline m_pipeline;
+        gpu::vk::set_layout m_copy_layout;
+        gpu::vk::compute_pipeline m_copy;
 
-        picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline) noexcept;
+        picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline,
+                     gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy) noexcept;
 
       public:
         static auto make(const gpu::vk::device& device) -> std::expected<picture_pass, rei::error>;
 
         auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
                     const detail::input_picture& picture) const -> std::expected<void, rei::error>;
+        auto copy(gpu::vk::commands& commands, const gpu::vk::image_view& luma,
+                  const gpu::vk::image_view& chroma, const detail::input_picture& picture) const -> void;
     };
 
     template <typename CodecType> struct encode_codec;

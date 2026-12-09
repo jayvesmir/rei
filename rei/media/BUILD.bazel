@@ -3,6 +3,8 @@ load("//rei:copts.bzl", "CXXOPTS")
 load("//rei/gpu:vk/shaders.bzl", "vk_shaders")
 
 exports_files([
+    "vk/copy.slang",
+    "vk/copy.spv",
     "vk/frame.slang",
     "vk/frame.spv",
     "vk/picture.slang",
@@ -330,6 +332,17 @@ vk_shaders(
 )
 
 vk_shaders(
+    name = "copy_shaders",
+
+    srcs = ["vk/copy.spv"],
+
+    namespace = "rei::media::vk::detail::copy_shaders",
+    out = "vk/copy_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
+vk_shaders(
     name = "picture_shaders",
 
     srcs = ["vk/picture.spv"],
@@ -350,6 +363,7 @@ cc_library(
 
     deps = [
         ":av1",
+        ":copy_shaders",
         ":error",
         ":h264",
         ":h265",
