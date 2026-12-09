@@ -19,6 +19,18 @@ namespace rei::nsh {
 
     namespace detail {
         inline auto hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
+
+        template <nsh::yields<std::string_view> Produce> auto bound_text(Produce produce) -> rei_nsh_fn {
+            return detail::closure(
+                [produce = std::move(produce)](void* out) mutable -> std::expected<void, rei::error> {
+                    auto produced = detail::attempt(produce);
+                    return produced.transform([out](const auto& value) -> void {
+                        auto viewed = std::string_view{value};
+                        auto& into = *static_cast<rei_nsh_sink*>(out);
+                        into.append(into.data, rei_nsh_str{.data = viewed.data(), .size = viewed.size()});
+                    });
+                });
+        }
     } // namespace detail
 
     class element {
@@ -101,6 +113,11 @@ namespace rei::nsh {
         explicit text(std::string_view content)
             : nsh::element(detail::make<detail::element_box>(
                   rei_nsh_text, rei_nsh_str{.data = content.data(), .size = content.size()})) {}
+
+        template <nsh::yields<std::string_view> Content>
+        explicit text(Content content)
+            : nsh::element(detail::make<detail::element_box>(rei_nsh_text_bound,
+                                                             detail::bound_text(std::move(content)))) {}
     };
 
     inline auto detail::hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error> {

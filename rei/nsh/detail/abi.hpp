@@ -69,6 +69,7 @@ auto rei_nsh_untracked(rei_nsh_sink failure, rei_nsh_borrowed run) -> std::int32
 
 auto rei_nsh_view(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_text(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_str content) -> std::int32_t;
+auto rei_nsh_text_bound(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn content) -> std::int32_t;
 auto rei_nsh_child(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* child) -> std::int32_t;
 auto rei_nsh_on_press(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
 auto rei_nsh_element_free(rei_nsh_element* element) -> void;
