@@ -65,6 +65,7 @@ cc_library(
         "element.hpp",
         "error_code.hpp",
         "flow.hpp",
+        "main.hpp",
         "nsh.hpp",
         "signal.hpp",
     ],
@@ -108,6 +109,22 @@ cc_library(
             "-lc",
         ],
     }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "main",
+
+    srcs = ["main.cpp"],
+
+    deps = [
+        ":nsh",
+        "//rei/core:error",
+    ],
+
+    alwayslink = True,
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
