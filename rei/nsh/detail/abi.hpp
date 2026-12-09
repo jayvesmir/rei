@@ -67,6 +67,32 @@ struct rei_nsh_bounds {
     float height;
 };
 
+struct rei_nsh_point {
+    float x;
+    float y;
+};
+
+struct rei_nsh_modifiers {
+    bool ctrl;
+    bool alt;
+    bool shift;
+    bool cmd;
+    bool alt_graph;
+};
+
+struct rei_nsh_press_event {
+    rei_nsh_point position;
+    rei_nsh_point page_position;
+    rei_nsh_modifiers modifiers;
+    std::uint32_t clicks;
+};
+
+struct rei_nsh_mouse_event {
+    rei_nsh_point position;
+    rei_nsh_point page_position;
+    rei_nsh_modifiers modifiers;
+};
+
 struct rei_nsh_element;
 struct rei_nsh_style_slot;
 struct rei_nsh_headless;
@@ -91,6 +117,16 @@ auto rei_nsh_text(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_str conte
 auto rei_nsh_text_bound(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn content) -> std::int32_t;
 auto rei_nsh_child(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* child) -> std::int32_t;
 auto rei_nsh_on_press(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_on_long_press(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_press_down(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_press_up(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_on_mouse_enter(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_mouse_leave(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_layout(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
 auto rei_nsh_tw(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str classes) -> std::int32_t;
 auto rei_nsh_tw_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn classes) -> std::int32_t;
 auto rei_nsh_style(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str key, rei_nsh_style_value value)

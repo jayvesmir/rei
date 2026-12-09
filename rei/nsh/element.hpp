@@ -17,6 +17,19 @@
 namespace rei::nsh {
     class element;
 
+    using point = rei_nsh_point;
+    using modifiers = rei_nsh_modifiers;
+    using press_event = rei_nsh_press_event;
+    using mouse_event = rei_nsh_mouse_event;
+    using bounds = rei_nsh_bounds;
+
+    template <typename Listener, typename Event>
+    concept listener_of = yields<Listener, void> ||
+                          (std::invocable<Listener&, const Event&> &&
+                           (std::convertible_to<std::invoke_result_t<Listener&, const Event&>, void> ||
+                            std::convertible_to<std::invoke_result_t<Listener&, const Event&>,
+                                                std::expected<void, rei::error>>));
+
     namespace detail {
         inline auto hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
 
@@ -69,6 +82,22 @@ namespace rei::nsh {
             }
         }
 
+        template <typename Event, typename Listener>
+        auto _listen(detail::operation<rei_nsh_element*, rei_nsh_fn> listen, Listener listener) -> void {
+            _apply([&] -> std::expected<void, rei::error> {
+                auto heard = detail::closure(
+                    [listener = std::move(listener)](void* event) mutable -> std::expected<void, rei::error> {
+                        if constexpr (std::invocable<Listener&, const Event&>) {
+                            return detail::attempt(listener, std::as_const(*static_cast<Event*>(event)));
+                        } else {
+                            return detail::attempt(listener);
+                        }
+                    });
+
+                return detail::call(listen, m_box.get(), heard);
+            });
+        }
+
         friend auto detail::hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
 
       protected:
@@ -103,17 +132,45 @@ namespace rei::nsh {
             return std::forward<Self>(self);
         }
 
-        template <typename Self, yields<void> Listener>
+        template <typename Self, nsh::listener_of<nsh::press_event> Listener>
         auto on_press(this Self&& self, Listener listener) -> Self {
-            self._apply([&] -> std::expected<void, rei::error> {
-                auto pressed = detail::closure(
-                    [listener = std::move(listener)](void*) mutable -> std::expected<void, rei::error> {
-                        return detail::attempt(listener);
-                    });
+            self.template _listen<nsh::press_event>(rei_nsh_on_press, std::move(listener));
+            return std::forward<Self>(self);
+        }
 
-                return detail::call(rei_nsh_on_press, self.m_box.get(), pressed);
-            });
+        template <typename Self, nsh::listener_of<nsh::press_event> Listener>
+        auto on_long_press(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::press_event>(rei_nsh_on_long_press, std::move(listener));
+            return std::forward<Self>(self);
+        }
 
+        template <typename Self, nsh::listener_of<nsh::press_event> Listener>
+        auto on_press_down(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::press_event>(rei_nsh_on_press_down, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::press_event> Listener>
+        auto on_press_up(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::press_event>(rei_nsh_on_press_up, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::mouse_event> Listener>
+        auto on_mouse_enter(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::mouse_event>(rei_nsh_on_mouse_enter, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::mouse_event> Listener>
+        auto on_mouse_leave(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::mouse_event>(rei_nsh_on_mouse_leave, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::bounds> Listener>
+        auto on_layout(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::bounds>(rei_nsh_on_layout, std::move(listener));
             return std::forward<Self>(self);
         }
 
