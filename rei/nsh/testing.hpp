@@ -76,5 +76,50 @@ namespace rei::nsh::testing {
                                       rei_nsh_str{.data = selector.data(), .size = selector.size()}, &placed))
                 .transform([&] -> nsh::bounds { return placed; });
         }
+
+        [[nodiscard]] auto type_text(std::string_view selector, std::string_view text)
+            -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_type_text, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()},
+                                      rei_nsh_str{.data = text.data(), .size = text.size()}));
+        }
+
+        [[nodiscard]] auto submit(std::string_view selector) -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_submit, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}));
+        }
+
+        [[nodiscard]] auto press_key(std::string_view keys) -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_press_key, m_app.get(),
+                                      rei_nsh_str{.data = keys.data(), .size = keys.size()}));
+        }
+
+        [[nodiscard]] auto hold_keys(std::string_view keys) -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_hold_keys, m_app.get(),
+                                      rei_nsh_str{.data = keys.data(), .size = keys.size()}, true));
+        }
+
+        [[nodiscard]] auto release_keys(std::string_view keys) -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_hold_keys, m_app.get(),
+                                      rei_nsh_str{.data = keys.data(), .size = keys.size()}, false));
+        }
+
+        [[nodiscard]] auto scroll(std::string_view selector, float distance)
+            -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_scroll, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()},
+                                      distance));
+        }
+
+        [[nodiscard]] auto drag(std::string_view selector, nsh::point offset)
+            -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_drag, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}, offset));
+        }
+
+        [[nodiscard]] auto fail_images(std::string_view url) -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_fail_images, m_app.get(),
+                                      rei_nsh_str{.data = url.data(), .size = url.size()}));
+        }
     };
 } // namespace rei::nsh::testing
