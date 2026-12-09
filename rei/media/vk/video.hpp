@@ -8,6 +8,7 @@
 #include <deque>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -22,6 +23,7 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
@@ -382,6 +384,8 @@ namespace rei::media::vk {
         explicit basic_video_encoder(std::unique_ptr<basic_video_encoder::state> state) noexcept;
 
       public:
+        using codec = CodecType;
+
         static auto supports(const gpu::vk::device& device, const vk::video_encoder_options& options,
                              const CodecType& settings = {}) -> std::expected<void, rei::error>;
         static auto make(const gpu::vk::device& device, const vk::video_encoder_options& options,
@@ -404,4 +408,131 @@ namespace rei::media::vk {
     extern template class basic_video_encoder<media::av1>;
 
     using video_encoder = vk::basic_video_encoder<media::av1>;
+
+    template <typename EncoderType>
+    concept frame_encoder =
+        std::movable<EncoderType> && requires { typename EncoderType::codec; } &&
+        requires(EncoderType& encoder, const gpu::vk::device& device,
+                 const vk::video_encoder_options& options, const typename EncoderType::codec& settings,
+                 const gpu::vk::image& image, const vk::frame& frame, const vk::encode_options& encoding) {
+            {
+                EncoderType::make(device, options, settings)
+            } -> std::same_as<std::expected<EncoderType, rei::error>>;
+            { std::as_const(encoder).stream() } noexcept -> std::same_as<const media::video_stream&>;
+            { std::as_const(encoder).busy() } -> std::same_as<bool>;
+            {
+                encoder.encode(image, encoding)
+            } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
+            {
+                encoder.encode(frame, encoding)
+            } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
+            { encoder.flush() } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
+        };
+
+    template <media::file_muxer MuxerType, vk::frame_encoder EncoderType> class basic_video_writer {
+      private:
+        EncoderType m_encoder;
+        std::optional<MuxerType> m_muxer;
+        std::optional<rei::error> m_failure;
+
+        basic_video_writer(EncoderType encoder, MuxerType muxer) noexcept
+            : m_encoder(std::move(encoder)), m_muxer(std::move(muxer)) {}
+
+        template <typename PictureType>
+        auto _write(const PictureType& picture, const vk::encode_options& options)
+            -> std::expected<void, rei::error> {
+            if (!m_muxer) {
+                return std::unexpected(
+                    rei::error{media::error_code::invalid_argument, "the video writer is closed"});
+            }
+            if (m_failure) {
+                return std::unexpected(rei::error{
+                    m_failure->code(),
+                    std::format("the video writer takes no more frames after a failed write to its file: {}",
+                                m_failure->detail()),
+                });
+            }
+
+            auto packets = m_encoder.encode(picture, options);
+            if (!packets) {
+                return std::unexpected(std::move(packets).error());
+            }
+            for (const auto& packet : *packets) {
+                if (auto written = m_muxer->write(packet); !written) {
+                    m_failure = written.error();
+                    return written;
+                }
+            }
+
+            return {};
+        }
+
+      public:
+        static auto create(const gpu::vk::device& device, const std::filesystem::path& file,
+                           const vk::video_encoder_options& options,
+                           const typename EncoderType::codec& settings = {})
+            -> std::expected<basic_video_writer, rei::error> {
+            auto encoder = EncoderType::make(device, options, settings);
+            if (!encoder) {
+                return std::unexpected(std::move(encoder).error());
+            }
+
+            auto muxer = MuxerType::create(file, encoder->stream());
+            if (!muxer) {
+                return std::unexpected(std::move(muxer).error());
+            }
+
+            return basic_video_writer{*std::move(encoder), *std::move(muxer)};
+        }
+
+        [[nodiscard]] auto stream() const noexcept -> const media::video_stream& {
+            return m_encoder.stream();
+        }
+
+        [[nodiscard]] auto busy() const -> bool { return m_encoder.busy(); }
+
+        auto write(const gpu::vk::image& picture, const vk::encode_options& options = {})
+            -> std::expected<void, rei::error> {
+            return _write(picture, options);
+        }
+
+        auto write(const vk::frame& picture, const vk::encode_options& options = {})
+            -> std::expected<void, rei::error> {
+            return _write(picture, options);
+        }
+
+        auto close() -> std::expected<void, rei::error> {
+            if (!m_muxer) {
+                return std::unexpected(
+                    rei::error{media::error_code::invalid_argument, "the video writer is closed"});
+            }
+
+            auto first = m_failure;
+            if (!first) {
+                auto flushed = m_encoder.flush();
+                if (!flushed) {
+                    first = flushed.error();
+                    flushed = m_encoder.flush();
+                }
+                for (const auto& packet : std::move(flushed).value_or(std::vector<media::packet>{})) {
+                    if (auto written = m_muxer->write(packet); !written) {
+                        if (!first) {
+                            first = written.error();
+                        }
+                        break;
+                    }
+                }
+            }
+
+            auto closed = m_muxer->close();
+            m_muxer.reset();
+            if (first) {
+                return std::unexpected(*std::move(first));
+            }
+
+            return closed;
+        }
+    };
+
+    using video_writer = vk::basic_video_writer<media::basic_muxer<media::matroska>, vk::video_encoder>;
 } // namespace rei::media::vk
