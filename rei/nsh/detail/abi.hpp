@@ -3,6 +3,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <format>
 #include <functional>
@@ -10,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -254,6 +256,10 @@ namespace rei::nsh::detail {
                 return std::invoke(run, std::forward<Args>(args)...);
             }
 #if defined(__cpp_exceptions)
+        } catch (const std::system_error& thrown) {
+            return std::unexpected(rei::error{thrown.code(), thrown.what()});
+        } catch (const std::exception& thrown) {
+            return std::unexpected(rei::error{nsh::error_code::exception, thrown.what()});
         } catch (...) {
             return std::unexpected(rei::error{nsh::error_code::exception});
         }
