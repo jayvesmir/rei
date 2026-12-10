@@ -2,7 +2,7 @@ use nsh_core::element::{IntoReactive, Style};
 use nsh_core::prelude::{Element, SharedString};
 use nsh_core::{StyleDecl, StyleKey, StyleValue};
 
-use crate::abi::{closure, failure, guard, sink, status, string_view};
+use crate::abi::{closure, failure, guard, sink, status, steady, string_view};
 use crate::element::{el, el_box, empty, every, read_text};
 
 #[repr(i32)]
@@ -26,16 +26,23 @@ pub enum style_part {
 }
 
 impl style_part {
-    pub fn current(&self) -> Option<StyleDecl> {
+    pub fn current(&self) -> Result<Option<StyleDecl>, String> {
         match self {
-            style_part::fixed(decl) => Some(decl.clone()),
+            style_part::fixed(decl) => Ok(Some(decl.clone())),
             style_part::bound(key, read) => {
                 let mut slot = style_slot::new(*key);
-                unsafe { read.call((&raw mut slot).cast()) };
-                slot.taken()
+                unsafe { read.attempt((&raw mut slot).cast()) }.map(|()| slot.taken())
             }
         }
     }
+}
+
+fn style_of(parts: &[style_part]) -> Result<Style, String> {
+    let decls = parts
+        .iter()
+        .map(style_part::current)
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Style::from_decls(decls.into_iter().flatten()))
 }
 
 pub struct style_slot {
@@ -94,15 +101,14 @@ pub fn styled(built: el, parts: Vec<style_part>) -> el {
         .iter()
         .all(|part| matches!(part, style_part::fixed(_)))
     {
-        return with_style(
-            built,
-            Style::from_decls(parts.iter().filter_map(style_part::current)),
-        );
+        let fixed = parts.iter().filter_map(|part| match part {
+            style_part::fixed(decl) => Some(decl.clone()),
+            style_part::bound(..) => None,
+        });
+        return with_style(built, Style::from_decls(fixed));
     }
 
-    with_style(built, move || {
-        Style::from_decls(parts.iter().filter_map(style_part::current))
-    })
+    with_style(built, steady(move || style_of(&parts)))
 }
 
 /// # Safety
@@ -136,7 +142,8 @@ pub unsafe extern "C" fn rei_nsh_tw_bound(
 
     guard(failure, || {
         element.ok_or(empty)?.change(|built| {
-            let bound = move || Some(SharedString::from(read_text(&classes)));
+            let bound =
+                steady(move || read_text(&classes).map(|text| Some(SharedString::from(text))));
             Ok(every!(built, |made| made.app_class(bound)))
         })
     })

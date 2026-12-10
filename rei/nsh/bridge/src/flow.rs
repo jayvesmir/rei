@@ -3,11 +3,11 @@ use std::{ffi::c_void, ptr::null_mut, rc::Rc};
 use nsh_core::element::{NoEvent, Reset, Scope};
 use nsh_core::prelude::{
     AnyElement, Component, ComponentError, IntoElement, ReadSignal, catch_error, dynamic, each,
-    effect, when,
+    when,
 };
 
-use crate::abi::{closure, guard, raise, sink, status, string_view};
-use crate::element::{closure_props, el_box, handed_over};
+use crate::abi::{closure, guard, sink, status, steady, string_view};
+use crate::element::{build, closure_props, el_box, handed_over, or_empty};
 use crate::reactive::{cpp_value, handle, keep, node, shared_value, value_vt};
 
 #[repr(i32)]
@@ -58,12 +58,6 @@ pub struct fallback_args {
     pub out: *mut *mut el_box,
 }
 
-fn build(builder: &closure) -> AnyElement {
-    let mut out: *mut el_box = null_mut();
-    unsafe { builder.call((&raw mut out).cast()) };
-    handed_over(out)
-}
-
 pub struct cpp_part;
 
 impl Component for cpp_part {
@@ -71,14 +65,23 @@ impl Component for cpp_part {
     type Event = NoEvent;
 
     fn view(props: Self::Props, _: Scope<NoEvent>) -> impl IntoElement {
-        build(&props.0.expect("the part's props carry its closure"))
+        or_empty(build(&props.0.expect("the part's props carry its closure")))
     }
 }
 
-fn holds(condition: &closure) -> bool {
+fn holds(condition: &closure) -> Result<bool, String> {
     let mut held = false;
-    unsafe { condition.call((&raw mut held).cast()) };
-    held
+    unsafe { condition.attempt((&raw mut held).cast()) }.map(|()| held)
+}
+
+#[cfg(panic = "unwind")]
+fn row_failed(text: String) {
+    nsh_core::prelude::effect(move || crate::abi::raise(text.clone()));
+}
+
+#[cfg(panic = "abort")]
+fn row_failed(text: String) {
+    crate::abi::failed(text);
 }
 
 fn region_into(out: *mut *mut el_box, made: AnyElement) {
@@ -96,7 +99,9 @@ pub unsafe extern "C" fn rei_nsh_when(
     then: closure,
 ) -> i32 {
     guard(failure, || {
-        let made = when(move || holds(&condition), move || build(&then));
+        let made = when(steady(move || holds(&condition)), move || {
+            or_empty(build(&then))
+        });
         region_into(out, made.into_element());
         Ok(())
     })
@@ -113,8 +118,10 @@ pub unsafe extern "C" fn rei_nsh_when_otherwise(
     otherwise: closure,
 ) -> i32 {
     guard(failure, || {
-        let made = when(move || holds(&condition), move || build(&then))
-            .otherwise(move || build(&otherwise));
+        let made = when(steady(move || holds(&condition)), move || {
+            or_empty(build(&then))
+        })
+        .otherwise(move || or_empty(build(&otherwise)));
         region_into(out, made.into_element());
         Ok(())
     })
@@ -130,7 +137,7 @@ pub unsafe extern "C" fn rei_nsh_dynamic(
     builder: closure,
 ) -> i32 {
     guard(failure, || {
-        region_into(out, dynamic(move || build(&builder)));
+        region_into(out, dynamic(move || or_empty(build(&builder))));
         Ok(())
     })
 }
@@ -159,8 +166,8 @@ pub unsafe extern "C" fn rei_nsh_catch_error(
                     },
                     out: &raw mut shown,
                 };
-                unsafe { fallback.call((&raw mut given).cast()) };
-                handed_over(shown)
+                let made = unsafe { fallback.attempt((&raw mut given).cast()) };
+                or_empty(made.map(|()| handed_over(shown)))
             },
         );
         region_into(out, made);
@@ -180,11 +187,10 @@ pub unsafe extern "C" fn rei_nsh_each(
 ) -> i32 {
     guard(failure, || {
         let made = each(
-            move || {
+            steady(move || {
                 let mut listed = item_list::new();
-                unsafe { items.call((&raw mut listed).cast()) };
-                listed
-            },
+                unsafe { items.attempt((&raw mut listed).cast()) }.map(|()| listed)
+            }),
             |held: &each_item| held.key.clone(),
             move |item: ReadSignal<each_item>, index: ReadSignal<usize>| {
                 let mut shown: *mut el_box = null_mut();
@@ -196,7 +202,7 @@ pub unsafe extern "C" fn rei_nsh_each(
                 match unsafe { row.attempt((&raw mut given).cast()) } {
                     Ok(()) => vec![handed_over(shown)],
                     Err(text) => {
-                        effect(move || raise(text.clone()));
+                        row_failed(text);
                         Vec::new()
                     }
                 }

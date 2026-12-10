@@ -17,7 +17,9 @@ use nsh_core::prelude::{
 };
 use nsh_core::{Point, Size, SubmitBehavior, keymap::Modifiers};
 
-use crate::abi::{closure, failure, guard, prop, read_value, sink, status, string_view};
+use crate::abi::{
+    closure, failed, failure, guard, prop, read_value, sink, status, steady, string_view,
+};
 use crate::reactive::{carried_by, carrier, handle};
 use crate::style::{style_part, styled};
 
@@ -165,6 +167,18 @@ pub fn handed_over(out: *mut el_box) -> AnyElement {
     let made = (!out.is_null()).then(|| unsafe { Box::from_raw(out) });
     made.and_then(|made| made.give_away().ok())
         .expect("a builder that succeeded handed over an element")
+}
+
+pub fn build(builder: &closure) -> Result<AnyElement, String> {
+    let mut out: *mut el_box = null_mut();
+    unsafe { builder.attempt((&raw mut out).cast()) }.map(|()| handed_over(out))
+}
+
+pub fn or_empty(made: Result<AnyElement, String>) -> AnyElement {
+    made.unwrap_or_else(|text| {
+        failed(text);
+        view().into_element()
+    })
 }
 
 pub unsafe fn hand_out(out: *mut *mut el_box, built: el) {
@@ -359,14 +373,13 @@ unsafe extern "C" fn append_text(data: *mut c_void, piece: string_view) {
     out.push_str(&unsafe { piece.read() });
 }
 
-pub fn read_text(read: &closure) -> String {
+pub fn read_text(read: &closure) -> Result<String, String> {
     let mut out = String::new();
     let mut into = sink {
         data: (&raw mut out).cast(),
         append: append_text,
     };
-    unsafe { read.call((&raw mut into).cast()) };
-    out
+    unsafe { read.attempt((&raw mut into).cast()) }.map(|()| out)
 }
 
 /// # Safety
@@ -379,7 +392,7 @@ pub unsafe extern "C" fn rei_nsh_text_bound(
     content: closure,
 ) -> i32 {
     guard(failure, || {
-        unsafe { hand_out(out, el::text(text(move || read_text(&content)))) };
+        unsafe { hand_out(out, el::text(text(steady(move || read_text(&content))))) };
         Ok(())
     })
 }
@@ -648,7 +661,7 @@ pub unsafe extern "C" fn rei_nsh_attach_ref(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_image(failure: sink, out: *mut *mut el_box, source: prop) -> i32 {
     guard(failure, || {
-        let source = source.reactive(|read| ImageSrc::from(read_text(read)));
+        let source = source.reactive_into(read_text, ImageSrc::from)?;
         unsafe { hand_out(out, el::image(image(source))) };
         Ok(())
     })
@@ -741,7 +754,7 @@ pub unsafe extern "C" fn rei_nsh_input_value(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = text.reactive(read_text);
+        let value = text.reactive(read_text)?;
         element.ok_or(empty)?.change(|built| match built {
             el::input(made) => Ok(el::input(made.value(value))),
             _ => Err(refused("value")),
@@ -760,7 +773,7 @@ pub unsafe extern "C" fn rei_nsh_input_placeholder(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = text.reactive(read_text);
+        let value = text.reactive(read_text)?;
         element.ok_or(empty)?.change(|built| match built {
             el::input(made) => Ok(el::input(made.placeholder(value))),
             _ => Err(refused("placeholder")),
@@ -779,7 +792,7 @@ pub unsafe extern "C" fn rei_nsh_input_max_length(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = length.reactive(read_value::<u32>);
+        let value = length.reactive(read_value::<u32>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::input(made) => Ok(el::input(made.max_length(value))),
             _ => Err(refused("max_length")),
@@ -818,8 +831,7 @@ pub unsafe extern "C" fn rei_nsh_input_submit_behavior(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value =
-            behavior.reactive(|read| SubmitBehavior::from(read_value::<submit_behavior>(read)));
+        let value = behavior.reactive_into(read_value::<submit_behavior>, SubmitBehavior::from)?;
         element.ok_or(empty)?.change(|built| match built {
             el::input(made) => Ok(el::input(made.submit_behavior(value))),
             _ => Err(refused("submit_behavior")),
@@ -948,9 +960,6 @@ impl Component for cpp_root {
 
     fn view(props: root_props, _: Scope<NoEvent>) -> impl IntoElement {
         let root = props.0.expect("the root's props carry its closure");
-
-        let mut out: *mut el_box = null_mut();
-        unsafe { root.0.call((&raw mut out).cast()) };
-        handed_over(out)
+        or_empty(build(&root.0))
     }
 }

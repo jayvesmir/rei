@@ -67,8 +67,8 @@ pub enum axis {
     vertical = 1,
 }
 
-fn read_text_prop(read: &closure) -> Option<SharedString> {
-    Some(SharedString::from(read_text(read)))
+fn read_text_prop(read: &closure) -> Result<Option<SharedString>, String> {
+    read_text(read).map(|text| Some(SharedString::from(text)))
 }
 
 /// # Safety
@@ -137,7 +137,7 @@ pub unsafe extern "C" fn rei_nsh_disabled(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = disabled.reactive(read_value::<bool>);
+        let value = disabled.reactive(read_value::<bool>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::button(made) => Ok(el::button(made.disabled(value))),
             el::switch(made) => Ok(el::switch(made.disabled(value))),
@@ -159,7 +159,7 @@ pub unsafe extern "C" fn rei_nsh_accessibility_label(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = label.reactive(read_text_prop);
+        let value = label.reactive(read_text_prop)?;
         element.ok_or(empty)?.change(|built| match built {
             el::button(made) => Ok(el::button(made.accessibility_label(value))),
             el::switch(made) => Ok(el::switch(made.accessibility_label(value))),
@@ -182,7 +182,7 @@ pub unsafe extern "C" fn rei_nsh_checked(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = checked.reactive(read_value::<bool>);
+        let value = checked.reactive(read_value::<bool>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::switch(made) => Ok(el::switch(made.checked(value))),
             el::checkbox(made) => Ok(el::checkbox(made.checked(value))),
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn rei_nsh_indeterminate(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = indeterminate.reactive(read_value::<bool>);
+        let value = indeterminate.reactive(read_value::<bool>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::checkbox(made) => Ok(el::checkbox(made.indeterminate(value))),
             el::progress(made) => Ok(el::progress(made.indeterminate(value))),
@@ -223,7 +223,7 @@ pub unsafe extern "C" fn rei_nsh_track_class(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = classes.reactive(read_text_prop);
+        let value = classes.reactive(read_text_prop)?;
         element.ok_or(empty)?.change(|built| match built {
             el::switch(made) => Ok(el::switch(made.track_class(value))),
             el::slider(made) => Ok(el::slider(made.track_class(value))),
@@ -245,7 +245,7 @@ pub unsafe extern "C" fn rei_nsh_thumb_class(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = classes.reactive(read_text_prop);
+        let value = classes.reactive(read_text_prop)?;
         element.ok_or(empty)?.change(|built| match built {
             el::switch(made) => Ok(el::switch(made.thumb_class(value))),
             el::slider(made) => Ok(el::slider(made.thumb_class(value))),
@@ -266,7 +266,7 @@ pub unsafe extern "C" fn rei_nsh_indicator_class(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = classes.reactive(read_text_prop);
+        let value = classes.reactive(read_text_prop)?;
         element.ok_or(empty)?.change(|built| match built {
             el::checkbox(made) => Ok(el::checkbox(made.indicator_class(value))),
             el::slider(made) => Ok(el::slider(made.indicator_class(value))),
@@ -310,7 +310,7 @@ pub unsafe extern "C" fn rei_nsh_button_selected(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = selected.reactive(read_value::<bool>);
+        let value = selected.reactive(read_value::<bool>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::button(made) => Ok(el::button(made.selected(value))),
             _ => Err(refused("selected")),
@@ -408,7 +408,9 @@ pub unsafe extern "C" fn rei_nsh_slider_value(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let given = value.reactive(|read| Some(SliderValue::from(read_value::<slider_ends>(read))));
+        let given = value.reactive_into(read_value::<slider_ends>, |ends| {
+            Some(SliderValue::from(ends))
+        })?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.value(given))),
             _ => Err(refused("value")),
@@ -427,7 +429,7 @@ pub unsafe extern "C" fn rei_nsh_slider_default_value(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let given = value.reactive(|read| SliderValue::from(read_value::<slider_ends>(read)));
+        let given = value.reactive_into(read_value::<slider_ends>, SliderValue::from)?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.default_value(given))),
             _ => Err(refused("default_value")),
@@ -442,7 +444,7 @@ pub unsafe extern "C" fn rei_nsh_slider_min(failure: sink, element: *mut el_box,
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = min.reactive(read_value::<f64>);
+        let value = min.reactive(read_value::<f64>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.min(value))),
             _ => Err(refused("min")),
@@ -457,7 +459,7 @@ pub unsafe extern "C" fn rei_nsh_slider_max(failure: sink, element: *mut el_box,
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = max.reactive(read_value::<f64>);
+        let value = max.reactive(read_value::<f64>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.max(value))),
             _ => Err(refused("max")),
@@ -476,7 +478,7 @@ pub unsafe extern "C" fn rei_nsh_slider_step(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = step.reactive(read_value::<f64>);
+        let value = step.reactive(read_value::<f64>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.step(value))),
             _ => Err(refused("step")),
@@ -495,10 +497,10 @@ pub unsafe extern "C" fn rei_nsh_slider_scale(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = given.reactive(|read| match read_value::<scale>(read) {
+        let value = given.reactive_into(read_value::<scale>, |chosen| match chosen {
             scale::linear => SliderScale::Linear,
             scale::logarithmic => SliderScale::Logarithmic,
-        });
+        })?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.scale(value))),
             _ => Err(refused("scale")),
@@ -517,10 +519,10 @@ pub unsafe extern "C" fn rei_nsh_slider_axis(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = given.reactive(|read| match read_value::<axis>(read) {
+        let value = given.reactive_into(read_value::<axis>, |chosen| match chosen {
             axis::horizontal => Axis::Horizontal,
             axis::vertical => Axis::Vertical,
-        });
+        })?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.axis(value))),
             _ => Err(refused("axis")),
@@ -539,7 +541,7 @@ pub unsafe extern "C" fn rei_nsh_slider_start_accessibility_label(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = label.reactive(read_text_prop);
+        let value = label.reactive(read_text_prop)?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.start_accessibility_label(value))),
             _ => Err(refused("start_accessibility_label")),
@@ -559,7 +561,7 @@ pub unsafe extern "C" fn rei_nsh_slider_range_class(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let value = classes.reactive(read_text_prop);
+        let value = classes.reactive(read_text_prop)?;
         element.ok_or(empty)?.change(|built| match built {
             el::slider(made) => Ok(el::slider(made.range_class(value))),
             _ => Err(refused("range_class")),
@@ -620,7 +622,7 @@ pub unsafe extern "C" fn rei_nsh_progress_value(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        let given = value.reactive(read_value::<f32>);
+        let given = value.reactive(read_value::<f32>)?;
         element.ok_or(empty)?.change(|built| match built {
             el::progress(made) => Ok(el::progress(made.value(given))),
             _ => Err(refused("value")),

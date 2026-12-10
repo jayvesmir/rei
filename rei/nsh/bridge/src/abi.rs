@@ -1,9 +1,12 @@
+#[cfg(panic = "abort")]
+use std::cell::RefCell;
+#[cfg(any(panic = "unwind", not(target_arch = "wasm32")))]
+use std::sync::Once;
 use std::{
     cell::Cell,
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
-    sync::Once,
 };
 
 use nsh_core::element::Reactive;
@@ -68,13 +71,49 @@ impl closure {
 
     pub unsafe fn call(&self, arg: *mut c_void) {
         if let Err(text) = unsafe { self.attempt(arg) } {
-            raise(text);
+            failed(text);
         }
     }
 }
 
+#[cfg(panic = "unwind")]
+pub fn failed(text: String) {
+    raise(text)
+}
+
+#[cfg(panic = "abort")]
+pub fn failed(text: String) {
+    log::error!(target: "rei_nsh", "a callback failed: {text}");
+}
+
+#[cfg(panic = "unwind")]
+pub fn steady<T: Clone + Default + 'static>(
+    read: impl Fn() -> Result<T, String> + 'static,
+) -> impl Fn() -> T + 'static {
+    move || read().unwrap_or_else(|text| raise(text))
+}
+
+#[cfg(panic = "abort")]
+pub fn steady<T: Clone + Default + 'static>(
+    read: impl Fn() -> Result<T, String> + 'static,
+) -> impl Fn() -> T + 'static {
+    let last = RefCell::new(None);
+    move || match read() {
+        Ok(made) => {
+            last.replace(Some(made.clone()));
+            made
+        }
+        Err(text) => {
+            failed(text);
+            last.borrow().clone().unwrap_or_default()
+        }
+    }
+}
+
+#[cfg(any(panic = "unwind", not(target_arch = "wasm32")))]
 static quiet_hook: Once = Once::new();
 
+#[cfg(any(panic = "unwind", not(target_arch = "wasm32")))]
 pub fn install_hook() {
     quiet_hook.call_once(|| {
         let previous = std::panic::take_hook();
@@ -90,6 +129,7 @@ pub fn install_hook() {
     });
 }
 
+#[cfg(panic = "unwind")]
 pub fn raise(text: String) -> ! {
     install_hook();
     raising.set(true);
@@ -105,6 +145,7 @@ impl Drop for closure {
 thread_local! {
     pub static depth: Cell<u32> = const { Cell::new(0) };
     static reported: Cell<Option<String>> = const { Cell::new(None) };
+    #[cfg(any(panic = "unwind", not(target_arch = "wasm32")))]
     static raising: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -123,21 +164,34 @@ pub struct prop {
 }
 
 impl prop {
-    pub fn reactive<T: 'static>(self, read: fn(&closure) -> T) -> Reactive<T> {
+    pub fn reactive<T: Clone + Default + 'static>(
+        self,
+        read: fn(&closure) -> Result<T, String>,
+    ) -> Result<Reactive<T>, failure> {
+        self.reactive_into(read, |value| value)
+    }
+
+    pub fn reactive_into<Read: Clone + Default + 'static, T: 'static>(
+        self,
+        read: fn(&closure) -> Result<Read, String>,
+        convert: fn(Read) -> T,
+    ) -> Result<Reactive<T>, failure> {
         match self.kind {
-            prop_kind::fixed => Reactive::Static(read(&self.read)),
+            prop_kind::fixed => read(&self.read)
+                .map(|value| Reactive::Static(convert(value)))
+                .map_err(|text| (status::failed, text)),
             prop_kind::bound => {
                 let given = self.read;
-                Reactive::Bound(Rc::new(move || read(&given)))
+                let current = steady(move || read(&given));
+                Ok(Reactive::Bound(Rc::new(move || convert(current()))))
             }
         }
     }
 }
 
-pub fn read_value<T: Default>(read: &closure) -> T {
+pub fn read_value<T: Default>(read: &closure) -> Result<T, String> {
     let mut out = T::default();
-    unsafe { read.call((&raw mut out).cast()) };
-    out
+    unsafe { read.attempt((&raw mut out).cast()) }.map(|()| out)
 }
 
 #[repr(C)]
