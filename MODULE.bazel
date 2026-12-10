@@ -40,6 +40,7 @@ rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 
 rust.toolchain(
     edition = "2024",
+    extra_target_triples = ["wasm32-unknown-unknown"],
     versions = ["1.100.1"],
     sha256s = {
         "cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638",
@@ -62,6 +63,7 @@ rust.toolchain(
         "llvm-tools-1.100.1-x86_64-pc-windows-msvc.tar.xz": "04288c9e0a7193a46adde2bdecaa8130fd51d60beb7c5aadb5b21b476ca7ce67",
         "rustc-1.100.1-x86_64-pc-windows-msvc.tar.xz": "89d7f3846c892f5c025dfbb8b9a0291895cf51c80441b9e9e4a1139b7218ea6c",
         "rust-std-1.100.1-x86_64-pc-windows-msvc.tar.xz": "d0c5ef973943cc926f5d57716ffbaec82f94f30557da4607a668ba9b09b922a6",
+        "rust-std-1.100.1-wasm32-unknown-unknown.tar.xz": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1",
     },
 )
 use_repo(rust, "rust_toolchains")
@@ -73,6 +75,14 @@ crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.from_cargo(
     name = "rei_nsh_crates",
     manifests = ["//rei/nsh:bridge/Cargo.toml"],
+)
+
+# The script a page loads nsh's web module with.
+crate.annotation(
+    crate = "nsh-platform-web",
+    repositories = ["rei_nsh_crates"],
+    additive_build_file_content = 'filegroup(name = "page_script", srcs = ["web/nsh.js"])',
+    extra_aliased_targets = {"nsh-platform-web-page-script": "page_script"},
 )
 use_repo(crate, "rei_nsh_crates")
 
