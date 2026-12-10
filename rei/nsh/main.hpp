@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <print>
+#include <string>
 #include <utility>
 
 #include "rei/nsh/app.hpp"
@@ -19,6 +20,14 @@ namespace rei::nsh {
             }
 
             return EXIT_SUCCESS;
+        }
+
+        inline auto serve(nsh::app made) -> void {
+            auto served = detail::launch(rei_nsh_serve, made.root, made.options);
+            if (!served) {
+                auto text = "rei::nsh: " + detail::failure_text(served.error());
+                rei_nsh_log_failure(rei_nsh_str{.data = text.data(), .size = text.size()});
+            }
         }
     } // namespace detail
 } // namespace rei::nsh

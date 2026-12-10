@@ -169,10 +169,10 @@ cc_library(
         "signal.hpp",
     ],
 
-    deps = [
-        ":bridge",
-        "//rei/core:error",
-    ],
+    deps = ["//rei/core:error"] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [":bridge"],
+    }),
 
     linkopts = select({
         "@platforms//os:macos": [
@@ -198,6 +198,7 @@ cc_library(
             "legacy_stdio_definitions.lib",
             "/defaultlib:msvcrt",
         ],
+        "@platforms//cpu:wasm32": [],
         "//conditions:default": [
             "-lgcc_s",
             "-lutil",
@@ -235,14 +236,20 @@ cc_library(
 cc_library(
     name = "main",
 
-    srcs = ["main.cpp"],
+    srcs = select({
+        "@platforms//cpu:wasm32": ["web_main.cpp"],
+        "//conditions:default": ["main.cpp"],
+    }),
 
     deps = [
         ":nsh",
         "//rei/core:error",
     ],
 
-    alwayslink = True,
+    alwayslink = select({
+        "@platforms//cpu:wasm32": False,
+        "//conditions:default": True,
+    }),
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -259,6 +266,10 @@ cc_library(
         "//rei/core:error",
     ],
 
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )

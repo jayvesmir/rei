@@ -342,6 +342,8 @@ auto rei_nsh_item(rei_nsh_sink failure, rei_nsh_items* items, void* value, const
                   rei_nsh_key key) -> std::int32_t;
 
 auto rei_nsh_run_app(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options) -> std::int32_t;
+auto rei_nsh_serve(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options) -> std::int32_t;
+auto rei_nsh_web_main() -> void;
 auto rei_nsh_run_in_memory(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options,
                            std::uint16_t columns, std::uint16_t rows, rei_nsh_sink shown) -> std::int32_t;
 auto rei_nsh_quit(rei_nsh_sink failure) -> std::int32_t;
