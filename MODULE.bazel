@@ -181,3 +181,93 @@ http_archive(
     build_file = "//third_party:json_tests.bzl",
     dev_dependency = True,
 )
+
+# nsh's web module: wasi-sdk's clang and wasi-libc compile rei's C++ for wasm32 through toolchains_llvm, whose
+# extension only the root module may use. Only a build for wasm32 fetches the archives.
+bazel_dep(name = "toolchains_llvm", version = "1.14.0", dev_dependency = True)
+
+http_archive(
+    name = "wasi_sdk_linux_x86_64",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+    sha256 = "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+    strip_prefix = "wasi-sdk-34.0-x86_64-linux",
+    build_file = "//third_party:wasi_sdk.bzl",
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_sdk_linux_aarch64",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+    sha256 = "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
+    strip_prefix = "wasi-sdk-34.0-arm64-linux",
+    build_file = "//third_party:wasi_sdk.bzl",
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_sdk_darwin_aarch64",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz",
+    sha256 = "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
+    strip_prefix = "wasi-sdk-34.0-arm64-macos",
+    build_file = "//third_party:wasi_sdk.bzl",
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_sysroot",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sysroot-34.0.tar.gz",
+    sha256 = "9d813544eeebe38b7b8f2244ed591de46b6db812c6dd1a257ff9f0d2a905a2be",
+    strip_prefix = "wasi-sysroot-34.0",
+    build_file = "//third_party:wasi_sysroot.bzl",
+    # clang finds libc++'s headers only if include/c++/v1 exists, and a sandbox leaves out an empty directory.
+    patch_cmds = ["touch include/c++/v1/rei-keep"],
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_libclang_rt",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/libclang_rt-34.0.tar.gz",
+    sha256 = "eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1",
+    strip_prefix = "libclang_rt-34.0",
+    build_file = "//third_party:wasi_libclang_rt.bzl",
+    dev_dependency = True,
+)
+
+llvm = use_extension("@toolchains_llvm//toolchain/extensions:llvm.bzl", "llvm", dev_dependency = True)
+
+llvm.toolchain(
+    name = "rei_wasm_cc",
+    llvm_version = "23.1.0",
+    stdlib = {"wasm32": "libc"},
+    compile_flags = {"wasm32": [
+        "--target=wasm32-wasip1",
+        "-fno-stack-protector",
+    ]},
+    cxx_flags = {"wasm32": ["-fno-exceptions"]},
+)
+llvm.toolchain_root(
+    name = "rei_wasm_cc",
+    targets = ["linux-x86_64"],
+    label = "@wasi_sdk_linux_x86_64//:BUILD.bazel",
+)
+llvm.toolchain_root(
+    name = "rei_wasm_cc",
+    targets = ["linux-aarch64"],
+    label = "@wasi_sdk_linux_aarch64//:BUILD.bazel",
+)
+llvm.toolchain_root(
+    name = "rei_wasm_cc",
+    targets = ["darwin-aarch64"],
+    label = "@wasi_sdk_darwin_aarch64//:BUILD.bazel",
+)
+llvm.sysroot(
+    name = "rei_wasm_cc",
+    targets = ["wasm32"],
+    label = "@wasi_sysroot//:sysroot",
+)
+use_repo(llvm, "rei_wasm_cc")
+
+register_toolchains(
+    "@rei_wasm_cc//:cc-toolchain-wasm32",
+    dev_dependency = True,
+)
