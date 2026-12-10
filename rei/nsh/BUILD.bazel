@@ -24,6 +24,7 @@ string_flag(
         "gtk",
         "appkit",
         "win32",
+        "web",
     ],
     visibility = ["//visibility:public"],
 )
@@ -44,6 +45,13 @@ config_setting(
 config_setting(
     name = "auto_windows",
     constraint_values = ["@platforms//os:windows"],
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "auto_web",
+    constraint_values = ["@platforms//cpu:wasm32"],
     flag_values = {":backend": "auto"},
     visibility = ["//rei/nsh:__subpackages__"],
 )
@@ -78,6 +86,13 @@ config_setting(
     name = "win32",
     constraint_values = ["@platforms//os:windows"],
     flag_values = {":backend": "win32"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "web",
+    constraint_values = ["@platforms//cpu:wasm32"],
+    flag_values = {":backend": "web"},
     visibility = ["//rei/nsh:__subpackages__"],
 )
 
