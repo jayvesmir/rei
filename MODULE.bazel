@@ -269,5 +269,6 @@ use_repo(llvm, "rei_wasm_cc")
 
 register_toolchains(
     "@rei_wasm_cc//:cc-toolchain-wasm32",
+    "//rei/nsh/web:tests_run_on_the_host",
     dev_dependency = True,
 )

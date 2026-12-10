@@ -1,0 +1,34 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+platform(
+    name = "wasm32",
+    constraint_values = [
+        "@platforms//cpu:wasm32",
+        "@platforms//os:none",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "runtime",
+
+    srcs = [
+        "@wasi_libclang_rt//:wasm32-unknown-wasip1/libclang_rt.builtins.a",
+        "@wasi_sysroot//:lib/wasm32-wasip1/libc.a",
+        "@wasi_sysroot//:lib/wasm32-wasip1/noeh/libc++.a",
+        "@wasi_sysroot//:lib/wasm32-wasip1/noeh/libc++abi.a",
+    ],
+
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+    visibility = ["//visibility:public"],
+)
+
+toolchain(
+    name = "tests_run_on_the_host",
+    toolchain = "@bazel_tools//tools/test:empty_toolchain",
+    toolchain_type = "@bazel_tools//tools/test:default_test_toolchain_type",
+    target_compatible_with = [
+        "@platforms//cpu:wasm32",
+        "@platforms//os:none",
+    ],
+)
