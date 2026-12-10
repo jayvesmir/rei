@@ -219,6 +219,7 @@ pub enum status {
     empty_element = 8,
     invalid_style = 9,
     failed = 11,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     step = 12,
 }
 

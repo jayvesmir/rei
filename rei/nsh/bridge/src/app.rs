@@ -1,6 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    path::PathBuf,
     ptr::null_mut,
     sync::Arc,
 };
@@ -10,8 +11,11 @@ use nsh_core::prelude::spawn;
 use nsh_testing::windowed_root_with;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use crate::abi::{closure, depth, failure, guard, install_hook, sink, status, string_view};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::abi::install_hook;
+use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
 use crate::element::{closure_props, cpp_root, root_closure, size};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::journal::run_journal;
 use crate::reactive::engine_thread;
 
@@ -90,8 +94,8 @@ unsafe fn launch_of(options: &app_options) -> rei_nsh_backend::launch {
     }
 }
 
-fn app_root(root: closure) -> Root {
-    let root = Arc::new(root_closure(root));
+fn app_root(root: &Arc<root_closure>) -> Root {
+    let root = root.clone();
     windowed_root_with::<cpp_root>(move || closure_props(Some(root.clone())))
 }
 
@@ -101,11 +105,12 @@ fn native_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_arch = "wasm32")))]
 fn native_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 unsafe fn log_path(options: &app_options) -> PathBuf {
     match options.log_kind {
         log_kind::temporary => {
@@ -115,15 +120,13 @@ unsafe fn log_path(options: &app_options) -> PathBuf {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn running<T>(
     made: Root,
     log: PathBuf,
     run: impl FnOnce(Root) -> Result<T, rei_nsh_backend::refusal>,
 ) -> Result<T, failure> {
-    if depth.get() > 0 {
-        return Err((status::on_engine_thread, String::new()));
-    }
-
+    outside_callbacks()?;
     install_hook();
     let _journal = run_journal::begin(log)?;
     run(made).map_err(refused)
@@ -133,13 +136,14 @@ fn running<T>(
 /// `root` is a closure whose argument is a writable `*mut el_box` and which may be sent to and
 /// shared with the engine's thread, and a `file` log and each `given` text of `options` view their
 /// `size` readable bytes.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_run_app(
     failure: sink,
     root: closure,
     options: app_options,
 ) -> i32 {
-    let made = app_root(root);
+    let made = app_root(&Arc::new(root_closure(root)));
     let log = unsafe { log_path(&options) };
     let window = unsafe { launch_of(&options) };
 
@@ -150,6 +154,7 @@ pub unsafe extern "C" fn rei_nsh_run_app(
 
 /// # Safety
 /// As `rei_nsh_run_app`, and `shown` is a sink for the last frame's text.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_run_in_memory(
     failure: sink,
@@ -159,7 +164,7 @@ pub unsafe extern "C" fn rei_nsh_run_in_memory(
     rows: u16,
     shown: sink,
 ) -> i32 {
-    let made = app_root(root);
+    let made = app_root(&Arc::new(root_closure(root)));
     let log = unsafe { log_path(&options) };
 
     guard(failure, || {
@@ -167,6 +172,70 @@ pub unsafe extern "C" fn rei_nsh_run_in_memory(
             rei_nsh_backend::run_in_memory(given, columns, rows)
         })?;
         unsafe { (shown.append)(shown.data, string_view::from(frame.as_str())) };
+        Ok(())
+    })
+}
+
+fn outside_callbacks() -> Result<(), failure> {
+    if depth.get() > 0 {
+        return Err((status::on_engine_thread, String::new()));
+    }
+
+    Ok(())
+}
+
+/// # Safety
+/// As `rei_nsh_run_app` off the web.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_run_app(
+    failure: sink,
+    root: closure,
+    options: app_options,
+) -> i32 {
+    let made = app_root(&Arc::new(root_closure(root)));
+    let window = unsafe { launch_of(&options) };
+
+    guard(failure, || {
+        outside_callbacks()?;
+        rei_nsh_backend::run(made, window).map_err(refused)
+    })
+}
+
+/// # Safety
+/// As `rei_nsh_run_in_memory` off the web.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_run_in_memory(
+    failure: sink,
+    root: closure,
+    _: app_options,
+    columns: u16,
+    rows: u16,
+    _: sink,
+) -> i32 {
+    let made = app_root(&Arc::new(root_closure(root)));
+
+    guard(failure, || {
+        outside_callbacks()?;
+        rei_nsh_backend::run_in_memory(made, columns, rows)
+            .map(drop)
+            .map_err(refused)
+    })
+}
+
+/// # Safety
+/// `root` is a closure whose argument is a writable `*mut el_box`, and each `given` text of
+/// `options` views its `size` readable bytes.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_serve(failure: sink, root: closure, options: app_options) -> i32 {
+    let root = Arc::new(root_closure(root));
+    let window = unsafe { launch_of(&options) };
+
+    guard(failure, || {
+        outside_callbacks()?;
+        rei_nsh_backend::serve(move || app_root(&root), window);
         Ok(())
     })
 }

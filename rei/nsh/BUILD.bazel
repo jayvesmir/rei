@@ -1,6 +1,6 @@
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_rust//rust:defs.bzl", "rust_static_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library")
 load("//rei:copts.bzl", "CXXOPTS")
 
 APPKIT_FRAMEWORKS = [
@@ -12,6 +12,15 @@ APPKIT_FRAMEWORKS = [
     "-Wl,-framework,IOKit",
     "-Wl,-framework,Network",
     "-Wl,-framework,QuartzCore",
+]
+
+BRIDGE_CRATES = [
+    "@rei_nsh_crates//:log",
+    "@rei_nsh_crates//:nsh-base",
+    "@rei_nsh_crates//:nsh-core",
+    "@rei_nsh_crates//:nsh-engine",
+    "@rei_nsh_crates//:nsh-testing",
+    "@rei_nsh_crates//:tokio",
 ]
 
 string_flag(
@@ -104,14 +113,7 @@ rust_static_library(
     crate_root = "bridge/src/lib.rs",
     edition = "2024",
 
-    deps = [
-        "@rei_nsh_crates//:log",
-        "@rei_nsh_crates//:nsh-base",
-        "@rei_nsh_crates//:nsh-core",
-        "@rei_nsh_crates//:nsh-engine",
-        "@rei_nsh_crates//:nsh-testing",
-        "@rei_nsh_crates//:tokio",
-    ] + select(
+    deps = BRIDGE_CRATES + select(
         {
             ":auto": ["//rei/nsh/backend:none"],
             ":auto_macos": ["//rei/nsh/backend:appkit"],
@@ -124,6 +126,31 @@ rust_static_library(
         },
         no_match_error = "--@rei//rei/nsh:backend: gtk builds on Linux only, appkit on macOS only, win32 on Windows only",
     ),
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
+rust_library(
+    name = "bridge_web",
+    crate_name = "rei_nsh_bridge",
+
+    srcs = glob(["bridge/src/**/*.rs"]),
+    crate_root = "bridge/src/lib.rs",
+    edition = "2024",
+
+    deps = BRIDGE_CRATES + select(
+        {
+            ":auto_web": ["//rei/nsh/backend:web"],
+            ":web": ["//rei/nsh/backend:web"],
+        },
+        no_match_error = "--@rei//rei/nsh:backend: a module for the web takes auto or web",
+    ),
+
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+    visibility = ["//visibility:public"],
 )
 
 cc_library(

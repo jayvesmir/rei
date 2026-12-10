@@ -5,7 +5,9 @@ mod app;
 mod base;
 mod element;
 mod flow;
+#[cfg(not(target_arch = "wasm32"))]
 mod journal;
 mod reactive;
 mod style;
+#[cfg(not(target_arch = "wasm32"))]
 mod testing;
