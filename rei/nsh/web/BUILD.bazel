@@ -1,5 +1,10 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
+exports_files([
+    "index.html",
+    "module.rs",
+])
+
 platform(
     name = "wasm32",
     constraint_values = [
