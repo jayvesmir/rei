@@ -158,7 +158,7 @@ namespace rei::nsh {
         detail::node m_node;
 
       public:
-        explicit read_signal(detail::node node) : m_node(node) {}
+        explicit read_signal(rei_nsh_node node) : m_node(node) {}
 
         [[nodiscard]] auto get() const -> std::expected<T, rei::error> {
             auto copy = [](const T& value) -> std::expected<T, rei::error> {
