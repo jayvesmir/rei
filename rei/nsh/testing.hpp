@@ -129,16 +129,8 @@ namespace rei::nsh::testing {
     [[nodiscard]] inline auto run_in_memory(nsh::root made, std::uint16_t columns, std::uint16_t rows,
                                             const nsh::app_options& options = {})
         -> std::expected<std::string, rei::error> {
-        auto log_file = std::string{};
         auto shown = std::string{};
-        return detail::options(options, log_file)
-            .and_then([&](rei_nsh_app_options crossing) -> std::expected<void, rei::error> {
-                return detail::take(made).and_then(
-                    [&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
-                        return detail::call(rei_nsh_run_in_memory, closure, crossing, columns, rows,
-                                            detail::sink_into(shown));
-                    });
-            })
+        return detail::launch(rei_nsh_run_in_memory, made, options, columns, rows, detail::sink_into(shown))
             .transform([&] -> std::string { return std::move(shown); });
     }
 } // namespace rei::nsh::testing

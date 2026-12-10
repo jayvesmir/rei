@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 #include "rei/core/error.hpp"
@@ -117,16 +118,25 @@ namespace rei::nsh {
         return *taken;
     }
 
+    namespace detail {
+        template <typename... Args>
+        auto launch(detail::operation<rei_nsh_fn, rei_nsh_app_options, Args...> run, nsh::root& made,
+                    const nsh::app_options& options, std::type_identity_t<Args>... args)
+            -> std::expected<void, rei::error> {
+            auto log_file = std::string{};
+            return detail::options(options, log_file)
+                .and_then([&](rei_nsh_app_options crossing) -> std::expected<void, rei::error> {
+                    return detail::take(made).and_then(
+                        [&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
+                            return detail::call(run, closure, crossing, args...);
+                        });
+                });
+        }
+    } // namespace detail
+
     [[nodiscard]] inline auto run_app(nsh::root made, const nsh::app_options& options = {})
         -> std::expected<void, rei::error> {
-        auto log_file = std::string{};
-        return detail::options(options, log_file)
-            .and_then([&](rei_nsh_app_options crossing) -> std::expected<void, rei::error> {
-                return detail::take(made).and_then(
-                    [&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
-                        return detail::call(rei_nsh_run_app, closure, crossing);
-                    });
-            });
+        return detail::launch(rei_nsh_run_app, made, options);
     }
 
     [[nodiscard]] inline auto quit() -> std::expected<void, rei::error> {
