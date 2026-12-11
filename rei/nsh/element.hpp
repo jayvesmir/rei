@@ -189,6 +189,27 @@ namespace rei::nsh {
             }
         }
 
+        template <std::ranges::input_range Keys>
+        auto put_keys(rei_nsh_keys* list, Keys& keys) -> std::expected<void, rei::error> {
+            using key = std::ranges::range_value_t<Keys>;
+
+            if constexpr (!std::integral<key> &&
+                          !std::is_lvalue_reference_v<std::ranges::range_reference_t<Keys>>) {
+                auto kept = std::ranges::to<std::vector<key>>(keys);
+                return detail::put_keys(list, kept);
+            } else {
+                auto viewed = std::vector<rei_nsh_key>{};
+                if constexpr (std::ranges::sized_range<Keys>) {
+                    viewed.reserve(std::ranges::size(keys));
+                }
+                for (const auto& one : keys) {
+                    viewed.push_back(detail::item_key(one));
+                }
+
+                return detail::call(rei_nsh_keys_put, list, viewed.data(), viewed.size());
+            }
+        }
+
         template <nsh::yields<std::string_view> Produce> auto bound_text(Produce produce) -> rei_nsh_fn {
             return detail::closure(
                 [produce = std::move(produce)](void* out) mutable -> std::expected<void, rei::error> {
@@ -1049,16 +1070,7 @@ namespace rei::nsh {
                     [keys = std::move(keys)](void* list) mutable -> std::expected<void, rei::error> {
                         return detail::attempt(keys).and_then(
                             [list](auto&& produced) -> std::expected<void, rei::error> {
-                                for (auto&& key : produced) {
-                                    auto pushed =
-                                        detail::call(rei_nsh_virtual_list_key,
-                                                     static_cast<rei_nsh_keys*>(list), detail::item_key(key));
-                                    if (!pushed) {
-                                        return pushed;
-                                    }
-                                }
-
-                                return {};
+                                return detail::put_keys(static_cast<rei_nsh_keys*>(list), produced);
                             });
                     });
 

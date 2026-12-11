@@ -1,4 +1,10 @@
-use std::{cell::RefCell, ffi::c_void, ptr::null_mut, rc::Rc};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    hash::{DefaultHasher, Hash, Hasher},
+    ptr::null_mut,
+    rc::Rc,
+};
 
 use nsh_core::element::{Owner, Reactive};
 use nsh_core::prelude::{ListAlignment, ListLayout, Points, Position, ViewableItems, virtual_list};
@@ -8,7 +14,7 @@ use crate::app::option_kind;
 use crate::element::{
     el, el_box, empty, hand_out, handed_over, hear, hear_nothing, or_empty, refused,
 };
-use crate::flow::{failed_later, item_key, key};
+use crate::flow::{failed_later, key, key_kind};
 use crate::reactive::{engine_thread, find, handle, keep, node};
 
 #[repr(C)]
@@ -17,7 +23,13 @@ pub struct list_row {
     pub out: *mut *mut el_box,
 }
 
-type key_list = Vec<item_key>;
+#[derive(Clone, Copy, Hash)]
+enum list_key {
+    number(i64),
+    text(u64),
+}
+
+type key_list = Rc<[list_key]>;
 
 #[repr(i32)]
 #[derive(Clone, Copy)]
@@ -96,9 +108,20 @@ fn count_of(count: prop) -> Result<Reactive<usize>, failure> {
     }
 }
 
+unsafe fn list_key_of(keyed: &key) -> list_key {
+    match keyed.kind {
+        key_kind::number => list_key::number(keyed.number),
+        key_kind::text => {
+            let mut hasher = DefaultHasher::new();
+            String::from_utf8_lossy(unsafe { keyed.text.bytes() }).hash(&mut hasher);
+            list_key::text(hasher.finish())
+        }
+    }
+}
+
 fn read_keys(keys: &closure) -> Result<key_list, String> {
-    let mut listed = key_list::new();
-    unsafe { keys.attempt((&raw mut listed).cast()) }.map(|()| listed)
+    let mut listed: Option<key_list> = None;
+    unsafe { keys.attempt((&raw mut listed).cast()) }.map(|()| listed.unwrap_or_default())
 }
 
 /// # Safety
@@ -170,7 +193,7 @@ pub unsafe extern "C" fn rei_nsh_position_count(
 
 /// # Safety
 /// `element` is null or a live element, and `keys` is a closure whose argument is the key list it
-/// hands keys to through `rei_nsh_virtual_list_key`.
+/// hands its keys to through `rei_nsh_keys_put`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_virtual_list_keys(
     failure: sink,
@@ -182,7 +205,11 @@ pub unsafe extern "C" fn rei_nsh_virtual_list_keys(
     guard(failure, || {
         element.ok_or(empty)?.change(|built| match built {
             el::virtual_list(made) => {
-                Ok(el::virtual_list(made.keys(held(move || read_keys(&keys)))))
+                let current = held(move || read_keys(&keys));
+                Ok(el::virtual_list(made.keys(move || {
+                    let kept = current();
+                    (0..kept.len()).map(move |at| kept[at])
+                })))
             }
             _ => Err(refused("keys")),
         })
@@ -190,20 +217,25 @@ pub unsafe extern "C" fn rei_nsh_virtual_list_keys(
 }
 
 /// # Safety
-/// `keys` is null or the key list a `keys` closure was called with, and a text `keyed` views its
-/// `size` readable bytes.
+/// `keys` is null or the key list a `keys` closure was called with, `given` views `count` keys, and
+/// a text key views its `size` readable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rei_nsh_virtual_list_key(
+pub unsafe extern "C" fn rei_nsh_keys_put(
     failure: sink,
     keys: *mut c_void,
-    keyed: key,
+    given: *const key,
+    count: usize,
 ) -> i32 {
-    let keys = unsafe { keys.cast::<key_list>().as_mut() };
-    let keyed = unsafe { keyed.read() };
+    let keys = unsafe { keys.cast::<Option<key_list>>().as_mut() };
+    let given: &[key] = match count {
+        0 => &[],
+        _ => unsafe { std::slice::from_raw_parts(given, count) },
+    };
 
     guard(failure, || {
-        keys.ok_or((status::failed, "no key list".to_owned()))?
-            .push(keyed);
+        let keys = keys.ok_or_else(|| (status::failed, "no key list".to_owned()))?;
+        let listed = given.iter().map(|keyed| unsafe { list_key_of(keyed) });
+        *keys = Some(listed.collect());
         Ok(())
     })
 }

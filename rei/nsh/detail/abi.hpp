@@ -806,7 +806,8 @@ auto rei_nsh_position_index(rei_nsh_sink failure, rei_nsh_node kept, std::size_t
 auto rei_nsh_position_count(rei_nsh_sink failure, rei_nsh_node kept, std::size_t* out) -> std::int32_t;
 auto rei_nsh_virtual_list_keys(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn keys)
     -> std::int32_t;
-auto rei_nsh_virtual_list_key(rei_nsh_sink failure, rei_nsh_keys* keys, rei_nsh_key key) -> std::int32_t;
+auto rei_nsh_keys_put(rei_nsh_sink failure, rei_nsh_keys* keys, const rei_nsh_key* given, std::size_t count)
+    -> std::int32_t;
 auto rei_nsh_virtual_list_alignment(rei_nsh_sink failure, rei_nsh_element* element,
                                     rei_nsh_list_alignment alignment) -> std::int32_t;
 auto rei_nsh_virtual_list_follow_end(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop threshold)
