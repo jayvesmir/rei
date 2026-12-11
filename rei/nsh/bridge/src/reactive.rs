@@ -8,8 +8,9 @@ use std::{
 
 use nsh_core::element::{ElementRef, Reset};
 use nsh_core::prelude::{
-    Memo, Owner, Position, ReadSignal, Signal, SignalEquals, batch, cleanup, computed, effect,
-    element_ref, provide_context, signal, signal_with, untracked, use_context,
+    AnimatedNode, AnimatedValue, Memo, Owner, Position, ReadSignal, Signal, SignalEquals, batch,
+    cleanup, computed, effect, element_ref, provide_context, signal, signal_with, untracked,
+    use_context,
 };
 
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status};
@@ -62,6 +63,8 @@ pub enum node {
     item(ReadSignal<each_item>),
     index(ReadSignal<usize>),
     element(ElementRef, carrier),
+    animated(AnimatedValue),
+    derived(AnimatedNode),
     position(Position, Owner),
     reset(Reset, Owner),
 }
@@ -85,6 +88,8 @@ fn seen_now(found: node) -> Option<seen> {
         node::item(source) => source.try_get().map(|held| seen::value(held.value)),
         node::index(source) => source.try_get().map(seen::index),
         node::element(..) => None,
+        node::animated(_) => None,
+        node::derived(_) => None,
         node::position(..) => None,
         node::reset(..) => None,
     }

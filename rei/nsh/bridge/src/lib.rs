@@ -1,8 +1,11 @@
 #![allow(non_camel_case_types, non_upper_case_globals)]
 
 mod abi;
+mod animated;
 mod app;
 mod base;
+#[cfg(not(target_arch = "wasm32"))]
+mod drawn;
 mod element;
 mod events;
 mod flow;

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, PoisonError},
@@ -13,8 +14,9 @@ use nsh_testing::{
     DialogAnswer, DragOptions, Headless, SCREEN_TEXT_LIMIT, TouchAction, TouchPointer, screen_texts,
 };
 
-use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
+use crate::abi::{borrowed, closure, depth, failure, guard, sink, status, string_view};
 use crate::app::{option_kind, text_option};
+use crate::drawn::{drawing, drawn_look, drawn_record};
 use crate::element::{bounds, closure_props, point, root_closure};
 use crate::journal::{class_record, install, unknown_classes};
 
@@ -28,6 +30,7 @@ const host: Os = Os::Linux;
 pub struct headless_app {
     m_driver: Headless,
     m_unknown: class_record,
+    m_drawn: drawn_record,
 }
 
 impl headless_app {
@@ -107,11 +110,14 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
         config.environment.os = host;
         config.clock = clock;
 
-        let started =
+        let mut started =
             Headless::start(config).map_err(|error| (status::failed, error.to_string()))?;
+        let drawn = drawing::record(started.clock());
+        started.observe(drawing::watch(&drawn));
         let mut app = headless_app {
             m_driver: started,
             m_unknown: unknown,
+            m_drawn: drawn,
         };
         app.m_driver.answer_dialogs_myself();
         unsafe { out.write(Box::into_raw(Box::new(app))) };
@@ -272,6 +278,60 @@ pub unsafe extern "C" fn rei_nsh_headless_layout(
                 })?;
 
             unsafe { out.write(bounds::from(&laid.bounds)) };
+            Ok(())
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes, `look` is writable, `transform` takes a pointer to a
+/// `transform_step` and must not unwind, and `parent` and `children` add into storage that lives
+/// during the call. Called from outside nsh's callbacks, `app` is null or a live app that nothing
+/// else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_drawn(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    look: *mut drawn_look,
+    transform: borrowed,
+    parent: text_list,
+    children: text_list,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        let app = unsafe { driver(app) }?;
+        let record = app.m_drawn.clone();
+        app.step(|run| {
+            let screen = run.screen();
+            let id = screen.id(&selector).map_err(|text| (status::step, text))?;
+            let nodes = screen.layout_nodes();
+            let parents = nodes
+                .iter()
+                .map(|node| (node.id, node.parent))
+                .collect::<HashMap<_, _>>();
+            let around = std::iter::successors(parents.get(&id).copied(), |outer| {
+                parents.get(outer).copied()
+            })
+            .collect::<Vec<_>>();
+            let (seen, steps) = record
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drawn(id, &around);
+
+            unsafe { look.write(seen) };
+            for mut step in steps {
+                unsafe { transform.call((&raw mut step).cast()) };
+            }
+            if let Some(outer) = around.first() {
+                let named = format!("view:{outer}");
+                unsafe { (parent.add)(parent.into, string_view::from(named.as_str())) };
+            }
+            for inside in nodes.iter().filter(|node| node.parent == id) {
+                let named = format!("view:{}", inside.id);
+                unsafe { (children.add)(children.into, string_view::from(named.as_str())) };
+            }
             Ok(())
         })
     })
