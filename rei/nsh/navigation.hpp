@@ -4,7 +4,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <type_traits>
 #include <utility>
 
 #include "rei/core/error.hpp"
@@ -26,19 +25,9 @@ namespace rei::nsh {
             explicit navigation(bool page)
                 : m_made(detail::make<detail::navigation_box>(rei_nsh_navigation_new, page)) {}
 
-            template <typename... Args>
-            auto _set(detail::operation<rei_nsh_navigation*, Args...> set, std::type_identity_t<Args>... args)
-                -> void {
-                m_made.apply([&](rei_nsh_navigation* made) -> std::expected<void, rei::error> {
-                    return detail::call(set, made, args...);
-                });
-            }
-
             template <typename Crossing, typename Make>
-            auto _make(detail::operation<rei_nsh_navigation*, Crossing> set, Make make) -> void {
-                m_made.apply([&](rei_nsh_navigation* made) -> std::expected<void, rei::error> {
-                    return detail::call(set, made, make());
-                });
+            auto _make(detail::operation<rei_nsh_navigation*, Crossing> run, Make crossing) -> void {
+                m_made.make(run, std::move(crossing));
             }
 
             auto _child(nsh::element kid) -> void {

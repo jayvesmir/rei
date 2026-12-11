@@ -5,7 +5,6 @@
 #include <memory>
 #include <optional>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -32,21 +31,6 @@ namespace rei::nsh {
         detail::built<detail::menu_box> m_item;
 
         explicit menu_item(std::expected<detail::menu_box, rei::error> made) : m_item(std::move(made)) {}
-
-        template <typename... Args>
-        auto _set(detail::operation<rei_nsh_menu_item*, Args...> set, std::type_identity_t<Args>... args)
-            -> void {
-            m_item.apply([&](rei_nsh_menu_item* made) -> std::expected<void, rei::error> {
-                return detail::call(set, made, args...);
-            });
-        }
-
-        template <typename Crossing, typename Make>
-        auto _make(detail::operation<rei_nsh_menu_item*, Crossing> set, Make make) -> void {
-            m_item.apply([&](rei_nsh_menu_item* made) -> std::expected<void, rei::error> {
-                return detail::call(set, made, make());
-            });
-        }
 
         friend auto detail::taken_items(std::vector<nsh::menu_item>& items)
             -> std::expected<std::vector<detail::menu_box>, rei::error>;
@@ -76,25 +60,25 @@ namespace rei::nsh {
         }
 
         template <typename Self> auto shortcut(this Self&& self, std::string_view keystroke) -> Self {
-            self._set(rei_nsh_menu_item_shortcut,
-                      rei_nsh_str{.data = keystroke.data(), .size = keystroke.size()});
+            self.m_item.set(rei_nsh_menu_item_shortcut,
+                            rei_nsh_str{.data = keystroke.data(), .size = keystroke.size()});
             return std::forward<Self>(self);
         }
 
         template <typename Self> auto disabled(this Self&& self, bool disabled) -> Self {
-            self._set(rei_nsh_menu_item_disabled, disabled);
+            self.m_item.set(rei_nsh_menu_item_disabled, disabled);
             return std::forward<Self>(self);
         }
 
         template <typename Self> auto checked(this Self&& self, bool checked) -> Self {
-            self._set(rei_nsh_menu_item_checked, checked);
+            self.m_item.set(rei_nsh_menu_item_checked, checked);
             return std::forward<Self>(self);
         }
 
         template <typename Self, nsh::yields<void> Listener>
         auto on_select(this Self&& self, Listener listener) -> Self {
-            self._make(rei_nsh_menu_item_on_select,
-                       [&] -> rei_nsh_fn { return detail::hearing<void>(std::move(listener)); });
+            self.m_item.make(rei_nsh_menu_item_on_select,
+                             [&] -> rei_nsh_fn { return detail::hearing<void>(std::move(listener)); });
             return std::forward<Self>(self);
         }
 

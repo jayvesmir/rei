@@ -28,80 +28,67 @@ namespace rei::nsh {
       private:
         detail::built<detail::window_box> m_window;
 
-        template <typename... Args>
-        auto _set(detail::operation<rei_nsh_window*, Args...> set, std::type_identity_t<Args>... args)
-            -> void {
-            m_window.apply([&](rei_nsh_window* made) -> std::expected<void, rei::error> {
-                return detail::call(set, made, args...);
-            });
-        }
-
-        template <typename Crossing, typename Make>
-        auto _make(detail::operation<rei_nsh_window*, Crossing> set, Make make) -> void {
-            m_window.apply([&](rei_nsh_window* made) -> std::expected<void, rei::error> {
-                return detail::call(set, made, make());
-            });
-        }
-
       public:
         window() : m_window(detail::make<detail::window_box>(rei_nsh_window_new)) {}
 
         template <typename Self> auto id(this Self&& self, std::string_view name) -> Self {
-            self._set(rei_nsh_window_id, rei_nsh_str{.data = name.data(), .size = name.size()});
+            self.m_window.set(rei_nsh_window_id, rei_nsh_str{.data = name.data(), .size = name.size()});
             return std::forward<Self>(self);
         }
 
         template <typename Self> auto kind(this Self&& self, nsh::window_kind kind) -> Self {
-            self._set(rei_nsh_window_set_kind, kind);
+            self.m_window.set(rei_nsh_window_set_kind, kind);
             return std::forward<Self>(self);
         }
 
         template <typename Self, nsh::reactive<std::string_view> Title>
         auto title(this Self&& self, Title title) -> Self {
-            self._make(rei_nsh_window_title,
-                       [&] -> rei_nsh_prop { return detail::prop<std::string_view>(std::move(title)); });
+            self.m_window.make(rei_nsh_window_title, [&] -> rei_nsh_prop {
+                return detail::prop<std::string_view>(std::move(title));
+            });
             return std::forward<Self>(self);
         }
 
         template <typename Self, nsh::reactive<bool> Open> auto open(this Self&& self, Open open) -> Self {
-            self._make(rei_nsh_window_open,
-                       [&] -> rei_nsh_prop { return detail::prop<bool>(std::move(open)); });
+            self.m_window.make(rei_nsh_window_open,
+                               [&] -> rei_nsh_prop { return detail::prop<bool>(std::move(open)); });
             return std::forward<Self>(self);
         }
 
         template <typename Self> auto parent(this Self&& self, std::string_view name) -> Self {
-            self._set(rei_nsh_window_parent, rei_nsh_str{.data = name.data(), .size = name.size()});
+            self.m_window.set(rei_nsh_window_parent, rei_nsh_str{.data = name.data(), .size = name.size()});
             return std::forward<Self>(self);
         }
 
         template <typename Self> auto modal(this Self&& self, bool modal) -> Self {
-            self._set(rei_nsh_window_modal, modal);
+            self.m_window.set(rei_nsh_window_modal, modal);
             return std::forward<Self>(self);
         }
 
         template <typename Self> auto default_size(this Self&& self, nsh::size size) -> Self {
-            self._set(rei_nsh_window_default_size, size);
+            self.m_window.set(rei_nsh_window_default_size, size);
             return std::forward<Self>(self);
         }
 
         template <typename Self, nsh::listener_of<nsh::open_change> Listener>
         auto on_open_change(this Self&& self, Listener listener) -> Self {
-            self._make(rei_nsh_window_on_open_change,
-                       [&] -> rei_nsh_fn { return detail::hearing<nsh::open_change>(std::move(listener)); });
+            self.m_window.make(rei_nsh_window_on_open_change, [&] -> rei_nsh_fn {
+                return detail::hearing<nsh::open_change>(std::move(listener));
+            });
             return std::forward<Self>(self);
         }
 
         template <typename Self, nsh::yields<void> Listener>
         auto on_close_press(this Self&& self, Listener listener) -> Self {
-            self._make(rei_nsh_window_on_close_press,
-                       [&] -> rei_nsh_fn { return detail::hearing<void>(std::move(listener)); });
+            self.m_window.make(rei_nsh_window_on_close_press,
+                               [&] -> rei_nsh_fn { return detail::hearing<void>(std::move(listener)); });
             return std::forward<Self>(self);
         }
 
         template <typename Self, nsh::yields<nsh::element> Content>
         auto content(this Self&& self, Content content) -> Self {
-            self._make(rei_nsh_window_content,
-                       [&] -> rei_nsh_fn { return detail::builder(std::move(content)); });
+            self.m_window.make(rei_nsh_window_content,
+                               [&] -> rei_nsh_fn { return detail::builder(std::move(content)); });
             return std::forward<Self>(self);
         }
 
