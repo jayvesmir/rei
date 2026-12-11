@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::HashMap,
     ffi::c_void,
     ptr::null_mut,
     rc::Rc,
@@ -9,8 +10,8 @@ use std::{
 use nsh_core::element::{ElementRef, Reset};
 use nsh_core::prelude::{
     AnimatedNode, AnimatedValue, Memo, Owner, Position, ReadSignal, Signal, SignalEquals, batch,
-    cleanup, computed, effect, element_ref, provide_context, signal, signal_with, untracked,
-    use_context,
+    cleanup, computed, effect, element_ref, global, provide_context, signal, signal_with,
+    untracked, use_context,
 };
 
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status};
@@ -393,6 +394,58 @@ pub unsafe extern "C" fn rei_nsh_use_context(
             frame = at.parent.clone();
         }
 
+        Ok(())
+    })
+}
+
+#[derive(Default)]
+struct cpp_globals {
+    m_kept: RefCell<HashMap<usize, handle>>,
+}
+
+/// # Safety
+/// `out` and `present` are writable, and `key` is the address that names the value's type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_global(
+    failure: sink,
+    out: *mut handle,
+    present: *mut bool,
+    key: *const c_void,
+) -> i32 {
+    guard(failure, || {
+        engine_thread()?;
+        let found = global::<cpp_globals>()
+            .with_untracked(|all| all.m_kept.borrow().get(&key.addr()).copied());
+
+        unsafe { present.write(found.is_some()) };
+        if let Some(kept) = found {
+            unsafe { out.write(kept) };
+        }
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `out` is writable, `key` is the address that names the value's type and `rei_nsh_global` found
+/// nothing for it, `value` is a value `vtable` drops, and `vtable` lives as long as the program.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_global_make(
+    failure: sink,
+    out: *mut handle,
+    key: *const c_void,
+    value: *mut c_void,
+    vtable: &'static value_vt,
+) -> i32 {
+    let made = unsafe { cpp_value::new(value, vtable) };
+
+    guard(failure, || {
+        engine_thread()?;
+        let source = Owner::detached().run(|| signal_with(Rc::new(made), SignalEquals::Never));
+        let kept = nodes.with(|table| table.borrow_mut().insert(node::signal(source)));
+        global::<cpp_globals>()
+            .with_untracked(|all| all.m_kept.borrow_mut().insert(key.addr(), kept));
+
+        unsafe { out.write(kept) };
         Ok(())
     })
 }
