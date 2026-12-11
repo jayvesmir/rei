@@ -1,0 +1,129 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "none",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["none.rs"],
+    edition = "2024",
+
+    deps = ["@rei_nsh_crates//:nsh-core"],
+
+    target_compatible_with = select({
+        "//rei/nsh:auto_macos": ["@platforms//:incompatible"],
+        "//rei/nsh:auto_windows": ["@platforms//:incompatible"],
+        "//rei/nsh:auto_web": ["@platforms//:incompatible"],
+        "//rei/nsh:auto": [],
+        "//rei/nsh:none": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)
+
+rust_library(
+    name = "tui",
+    crate_name = "rei_nsh_backend",
+
+    srcs = glob(["tui/*.rs"]),
+    crate_root = "tui/lib.rs",
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-tui",
+        "@rei_nsh_crates//:ratatui-core",
+        "@rei_nsh_crates//:ratatui-crossterm",
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@rei_nsh_crates//:libc"],
+    }),
+
+    target_compatible_with = select({
+        "//rei/nsh:tui": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)
+
+rust_library(
+    name = "gtk",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["gtk.rs"],
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:libc",
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-linux",
+    ],
+
+    target_compatible_with = select({
+        "//rei/nsh:gtk": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)
+
+rust_library(
+    name = "appkit",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["appkit.rs"],
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:libc",
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-macos",
+    ],
+
+    target_compatible_with = select({
+        "//rei/nsh:auto_macos": [],
+        "//rei/nsh:appkit": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)
+
+rust_library(
+    name = "win32",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["win32.rs"],
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-windows",
+    ],
+
+    target_compatible_with = select({
+        "//rei/nsh:auto_windows": [],
+        "//rei/nsh:win32": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)
+
+rust_library(
+    name = "web",
+    crate_name = "rei_nsh_backend",
+
+    srcs = ["web.rs"],
+    edition = "2024",
+
+    deps = [
+        "@rei_nsh_crates//:log",
+        "@rei_nsh_crates//:nsh-base",
+        "@rei_nsh_crates//:nsh-core",
+        "@rei_nsh_crates//:nsh-platform-web",
+    ],
+
+    target_compatible_with = select({
+        "//rei/nsh:auto_web": [],
+        "//rei/nsh:web": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//rei/nsh:__pkg__"],
+)

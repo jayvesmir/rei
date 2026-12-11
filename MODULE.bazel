@@ -4,7 +4,9 @@ module(
 )
 
 bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_rust", version = "0.75.0")
 bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "magic_enum", version = "0.9.8")
 bazel_dep(name = "aws-lc", version = "5.1.0.bcr.3")
 bazel_dep(name = "highway", version = "1.4.0.bcr.1")
@@ -24,7 +26,6 @@ bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = Tru
 
 # The Vulkan SDK's glslc and slangc compile the shaders of the gpu::vk tests and testbed, and its Slang
 # library runs the shader compiler's tests.
-bazel_dep(name = "bazel_skylib", version = "1.9.2", dev_dependency = True)
 bazel_dep(name = "rules_vulkan", version = "0.9.0", dev_dependency = True)
 
 vulkan_sdk = use_extension("@rules_vulkan//vulkan:extensions.bzl", "vulkan_sdk", dev_dependency = True)
@@ -33,6 +34,57 @@ vulkan_sdk.toolchain(version = "1.4.350.0")
 use_repo(vulkan_sdk, "vulkan_sdk_1.4.350.0")
 
 register_toolchains("@vulkan_sdk_1.4.350.0//:all", dev_dependency = True)
+
+# Rust for nsh's bridge, and the crates of Native Shell it links.
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+
+rust.toolchain(
+    edition = "2024",
+    extra_target_triples = ["wasm32-unknown-unknown"],
+    versions = ["1.100.1"],
+    sha256s = {
+        "cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638",
+        "clippy-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7",
+        "llvm-tools-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "0b5daa0ac9606041741552495a5bd8824623afe723a05d7f5deb657264c696bd",
+        "rustc-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e",
+        "rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz": "27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1",
+        "cargo-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "c1996df187de68a3b637a211424ad17988c78eed483199067333081f38989ee9",
+        "clippy-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "36a39a923464d01444ec50b61704abbeefff2f226ad1b0b12e3081f6852aad9c",
+        "llvm-tools-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "9d5ffafd47bbdc409ec6e8ae7c8ed12f9b056da495d4af9d1d0ebd9f7e6ca9fa",
+        "rustc-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "1c195c642704e29d908f784e4df6b3fd90bc792f8ac8a1b222b1dfa36c8f9e40",
+        "rust-std-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26",
+        "cargo-1.100.1-aarch64-apple-darwin.tar.xz": "cac3f5071773bce283547d7077c6503762d416f30eaf6cfdb0fca7664bd1887f",
+        "clippy-1.100.1-aarch64-apple-darwin.tar.xz": "0eb73a6b5b7c6cbf44da39f0da017b23442a500b4ba565ea880af48df10bde82",
+        "llvm-tools-1.100.1-aarch64-apple-darwin.tar.xz": "82033b7ab7a1dfbf4a34e7520cc8d1c743561db5ddd26b0c555bf624dc30790f",
+        "rustc-1.100.1-aarch64-apple-darwin.tar.xz": "48a4996564c1abca4cc127fb6c4a074fa3f30a5a4e28541352410507dd994201",
+        "rust-std-1.100.1-aarch64-apple-darwin.tar.xz": "8095a1b29a4ea8cc9233515a47aacc7708c2ff79a5b9b914242ce4dff1627b84",
+        "cargo-1.100.1-x86_64-pc-windows-msvc.tar.xz": "2b11b1e1838b7a4725d3a1c9a8ada9224725a288a7aefaa2f63a172f2428fc1c",
+        "clippy-1.100.1-x86_64-pc-windows-msvc.tar.xz": "78502889fbea917ea9facd92a7a6dda57126740da06b3ebab67fb1ad6e4bfb57",
+        "llvm-tools-1.100.1-x86_64-pc-windows-msvc.tar.xz": "04288c9e0a7193a46adde2bdecaa8130fd51d60beb7c5aadb5b21b476ca7ce67",
+        "rustc-1.100.1-x86_64-pc-windows-msvc.tar.xz": "89d7f3846c892f5c025dfbb8b9a0291895cf51c80441b9e9e4a1139b7218ea6c",
+        "rust-std-1.100.1-x86_64-pc-windows-msvc.tar.xz": "d0c5ef973943cc926f5d57716ffbaec82f94f30557da4607a668ba9b09b922a6",
+        "rust-std-1.100.1-wasm32-unknown-unknown.tar.xz": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1",
+    },
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+
+crate.from_cargo(
+    name = "rei_nsh_crates",
+    manifests = ["//rei/nsh:bridge/Cargo.toml"],
+)
+
+# The script a page loads nsh's web module with.
+crate.annotation(
+    crate = "nsh-platform-web",
+    repositories = ["rei_nsh_crates"],
+    additive_build_file_content = 'filegroup(name = "page_script", srcs = ["web/nsh.js"])',
+    extra_aliased_targets = {"nsh-platform-web-page-script": "page_script"},
+)
+use_repo(crate, "rei_nsh_crates")
 
 # Unicode data for IDNA in core::url.
 idna_tables = use_repo_rule("//rei/core:url/idna_tables.bzl", "idna_tables")
@@ -127,5 +179,96 @@ http_archive(
     sha256 = "32ab2fb37cc26679dbd9164dbb7053bcef10134643d53cb0cef45de7680dcdcc",
     strip_prefix = "JSONTestSuite-1ef36fa01286573e846ac449e8683f8833c5b26a/test_parsing",
     build_file = "//third_party:json_tests.bzl",
+    dev_dependency = True,
+)
+
+# nsh's web module: wasi-sdk's clang and wasi-libc compile rei's C++ for wasm32 through toolchains_llvm, whose
+# extension only the root module may use. Only a build for wasm32 fetches the archives.
+bazel_dep(name = "toolchains_llvm", version = "1.14.0", dev_dependency = True)
+
+http_archive(
+    name = "wasi_sdk_linux_x86_64",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+    sha256 = "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+    strip_prefix = "wasi-sdk-34.0-x86_64-linux",
+    build_file = "//third_party:wasi_sdk.bzl",
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_sdk_linux_aarch64",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+    sha256 = "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
+    strip_prefix = "wasi-sdk-34.0-arm64-linux",
+    build_file = "//third_party:wasi_sdk.bzl",
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_sdk_darwin_aarch64",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz",
+    sha256 = "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
+    strip_prefix = "wasi-sdk-34.0-arm64-macos",
+    build_file = "//third_party:wasi_sdk.bzl",
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_sysroot",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sysroot-34.0.tar.gz",
+    sha256 = "9d813544eeebe38b7b8f2244ed591de46b6db812c6dd1a257ff9f0d2a905a2be",
+    strip_prefix = "wasi-sysroot-34.0",
+    build_file = "//third_party:wasi_sysroot.bzl",
+    # clang finds libc++'s headers only if include/c++/v1 exists, and a sandbox leaves out an empty directory.
+    patch_cmds = ["touch include/c++/v1/rei-keep"],
+    dev_dependency = True,
+)
+
+http_archive(
+    name = "wasi_libclang_rt",
+    url = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/libclang_rt-34.0.tar.gz",
+    sha256 = "eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1",
+    strip_prefix = "libclang_rt-34.0",
+    build_file = "//third_party:wasi_libclang_rt.bzl",
+    dev_dependency = True,
+)
+
+llvm = use_extension("@toolchains_llvm//toolchain/extensions:llvm.bzl", "llvm", dev_dependency = True)
+
+llvm.toolchain(
+    name = "rei_wasm_cc",
+    llvm_version = "23.1.0",
+    stdlib = {"wasm32": "libc"},
+    compile_flags = {"wasm32": [
+        "--target=wasm32-wasip1",
+        "-fno-stack-protector",
+    ]},
+    cxx_flags = {"wasm32": ["-fno-exceptions"]},
+)
+llvm.toolchain_root(
+    name = "rei_wasm_cc",
+    targets = ["linux-x86_64"],
+    label = "@wasi_sdk_linux_x86_64//:BUILD.bazel",
+)
+llvm.toolchain_root(
+    name = "rei_wasm_cc",
+    targets = ["linux-aarch64"],
+    label = "@wasi_sdk_linux_aarch64//:BUILD.bazel",
+)
+llvm.toolchain_root(
+    name = "rei_wasm_cc",
+    targets = ["darwin-aarch64"],
+    label = "@wasi_sdk_darwin_aarch64//:BUILD.bazel",
+)
+llvm.sysroot(
+    name = "rei_wasm_cc",
+    targets = ["wasm32"],
+    label = "@wasi_sysroot//:sysroot",
+)
+use_repo(llvm, "rei_wasm_cc")
+
+register_toolchains(
+    "//rei/nsh/web:cc_toolchain",
+    "//rei/nsh/web:tests_run_on_the_host",
     dev_dependency = True,
 )

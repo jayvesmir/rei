@@ -1,0 +1,35 @@
+[package]
+name = "rei-nsh-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+log = "0.4"
+nsh-base = { version = "=0.8.1", default-features = false }
+nsh-core = "=0.8.1"
+nsh-engine = { version = "=0.8.1", default-features = false }
+nsh-platform-tui = { version = "=0.8.1", default-features = false, features = ["run-app"] }
+nsh-testing = { version = "=0.8.1", default-features = false }
+ratatui-core = { version = "0.1.2", features = ["std"] }
+ratatui-crossterm = "0.1.2"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.8.1", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.8.1", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "=0.8.1", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+nsh-platform-web = { version = "=0.8.1", default-features = false, features = ["rust-parts"] }

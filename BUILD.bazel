@@ -1,0 +1,1 @@
+# The repository root has to be a package: rules_rust's crate_universe resolves //:MODULE.bazel.

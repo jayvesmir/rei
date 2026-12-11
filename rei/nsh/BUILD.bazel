@@ -1,0 +1,283 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library")
+load("//rei:copts.bzl", "CXXOPTS")
+
+APPKIT_FRAMEWORKS = [
+    "-Wl,-framework,AppKit",
+    "-Wl,-framework,Carbon",
+    "-Wl,-framework,CoreGraphics",
+    "-Wl,-framework,CoreText",
+    "-Wl,-framework,ImageIO",
+    "-Wl,-framework,IOKit",
+    "-Wl,-framework,Network",
+    "-Wl,-framework,QuartzCore",
+]
+
+BRIDGE_CRATES = [
+    "@rei_nsh_crates//:log",
+    "@rei_nsh_crates//:nsh-base",
+    "@rei_nsh_crates//:nsh-core",
+    "@rei_nsh_crates//:nsh-engine",
+    "@rei_nsh_crates//:nsh-testing",
+    "@rei_nsh_crates//:tokio",
+]
+
+string_flag(
+    name = "backend",
+    build_setting_default = "auto",
+    values = [
+        "auto",
+        "none",
+        "tui",
+        "gtk",
+        "appkit",
+        "win32",
+        "web",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "auto",
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "auto_macos",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "auto_windows",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "auto_web",
+    constraint_values = ["@platforms//cpu:wasm32"],
+    flag_values = {":backend": "auto"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "none",
+    flag_values = {":backend": "none"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "tui",
+    flag_values = {":backend": "tui"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "gtk",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {":backend": "gtk"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "appkit",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "appkit"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "win32",
+    constraint_values = ["@platforms//os:windows"],
+    flag_values = {":backend": "win32"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+config_setting(
+    name = "web",
+    constraint_values = ["@platforms//cpu:wasm32"],
+    flag_values = {":backend": "web"},
+    visibility = ["//rei/nsh:__subpackages__"],
+)
+
+rust_static_library(
+    name = "bridge",
+    crate_name = "rei_nsh_bridge",
+
+    srcs = glob(["bridge/src/**/*.rs"]),
+    crate_root = "bridge/src/lib.rs",
+    edition = "2024",
+
+    deps = BRIDGE_CRATES + select(
+        {
+            ":auto": ["//rei/nsh/backend:none"],
+            ":auto_macos": ["//rei/nsh/backend:appkit"],
+            ":auto_windows": ["//rei/nsh/backend:win32"],
+            ":none": ["//rei/nsh/backend:none"],
+            ":tui": ["//rei/nsh/backend:tui"],
+            ":gtk": ["//rei/nsh/backend:gtk"],
+            ":appkit": ["//rei/nsh/backend:appkit"],
+            ":win32": ["//rei/nsh/backend:win32"],
+        },
+        no_match_error = "--@rei//rei/nsh:backend: gtk builds on Linux only, appkit on macOS only, win32 on Windows only",
+    ),
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
+rust_library(
+    name = "bridge_web",
+    crate_name = "rei_nsh_bridge",
+
+    srcs = glob(["bridge/src/**/*.rs"]),
+    crate_root = "bridge/src/lib.rs",
+    edition = "2024",
+
+    deps = BRIDGE_CRATES + select(
+        {
+            ":auto_web": ["//rei/nsh/backend:web"],
+            ":web": ["//rei/nsh/backend:web"],
+        },
+        no_match_error = "--@rei//rei/nsh:backend: a module for the web takes auto or web",
+    ),
+
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "nsh",
+    include_prefix = "nsh",
+
+    hdrs = [
+        "animated.hpp",
+        "app.hpp",
+        "base.hpp",
+        "detail/abi.hpp",
+        "detail/built.hpp",
+        "dialog.hpp",
+        "element.hpp",
+        "error_code.hpp",
+        "flow.hpp",
+        "main.hpp",
+        "menu.hpp",
+        "navigation.hpp",
+        "nsh.hpp",
+        "signal.hpp",
+        "styled.hpp",
+        "task.hpp",
+        "window.hpp",
+    ],
+
+    deps = ["//rei/core:error"] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [":bridge"],
+    }),
+
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-lSystem",
+            "-lc",
+            "-lm",
+            "-liconv",
+            "-lobjc",
+            "-Wl,-framework,CoreFoundation",
+            "-Wl,-framework,Foundation",
+            "-Wl,-framework,IOSurface",
+            "-Wl,-framework,Security",
+        ],
+        "@platforms//os:windows": [
+            "kernel32.lib",
+            "ntdll.lib",
+            "userenv.lib",
+            "ws2_32.lib",
+            "dbghelp.lib",
+            "synchronization.lib",
+            "advapi32.lib",
+            "bcrypt.lib",
+            "legacy_stdio_definitions.lib",
+            "/defaultlib:msvcrt",
+        ],
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            "-lgcc_s",
+            "-lutil",
+            "-lrt",
+            "-lpthread",
+            "-lm",
+            "-ldl",
+            "-lc",
+        ],
+    }) + select({
+        ":gtk": [
+            "-lgtk-4",
+            "-lpangocairo-1.0",
+            "-lpangoft2-1.0",
+            "-lpango-1.0",
+            "-lharfbuzz",
+            "-lfontconfig",
+            "-lgdk_pixbuf-2.0",
+            "-lcairo-gobject",
+            "-lcairo",
+            "-lgraphene-1.0",
+            "-lgio-2.0",
+            "-lgobject-2.0",
+            "-lglib-2.0",
+        ],
+        ":auto_macos": APPKIT_FRAMEWORKS,
+        ":appkit": APPKIT_FRAMEWORKS,
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "main",
+
+    srcs = select({
+        "@platforms//cpu:wasm32": ["web_main.cpp"],
+        "//conditions:default": ["main.cpp"],
+    }),
+
+    deps = [
+        ":nsh",
+        "//rei/core:error",
+    ],
+
+    alwayslink = select({
+        "@platforms//cpu:wasm32": False,
+        "//conditions:default": True,
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "testing",
+    include_prefix = "nsh",
+
+    hdrs = ["testing.hpp"],
+
+    deps = [
+        ":nsh",
+        "//rei/core:error",
+    ],
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)

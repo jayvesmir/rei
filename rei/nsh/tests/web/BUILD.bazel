@@ -1,0 +1,74 @@
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//rei:copts.bzl", "CXXOPTS")
+load("//rei/nsh/web:defs.bzl", "rei_nsh_web_app")
+
+cc_library(
+    name = "smoke_app",
+
+    srcs = ["smoke.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/nsh",
+        "//rei/nsh:main",
+    ],
+
+    linkstatic = True,
+
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+    cxxopts = CXXOPTS,
+)
+
+rei_nsh_web_app(
+    name = "smoke",
+    deps = [":smoke_app"],
+)
+
+native_test(
+    name = "smoke_test",
+    size = "small",
+
+    src = "smoke.mjs",
+    out = "smoke_test.mjs",
+
+    data = [":smoke_module"],
+    args = ["$(rootpath :smoke_module)"],
+
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+)
+
+cc_library(
+    name = "failures_app",
+
+    srcs = ["failures.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/nsh",
+        "//rei/nsh:main",
+    ],
+
+    linkstatic = True,
+
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+    cxxopts = CXXOPTS,
+)
+
+rei_nsh_web_app(
+    name = "failures",
+    deps = [":failures_app"],
+)
+
+native_test(
+    name = "failures_test",
+    size = "small",
+
+    src = "failures.mjs",
+    out = "failures_test.mjs",
+
+    data = [":failures_module"],
+    args = ["$(rootpath :failures_module)"],
+
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+)

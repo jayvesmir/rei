@@ -1,0 +1,103 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_binary(
+    name = "link_check",
+
+    srcs = ["link_check.cpp"],
+
+    deps = [
+        "//rei/nsh",
+        "//rei/nsh:main",
+    ],
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "app",
+    size = "small",
+
+    srcs = [
+        "app.cpp",
+        "tasks.cpp",
+        "windows.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/nsh",
+        "//rei/nsh:testing",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    local_defines = select({
+        "//rei/nsh:auto_macos": ["REI_NSH_BACKEND=3"],
+        "//rei/nsh:auto_windows": ["REI_NSH_BACKEND=4"],
+        "//rei/nsh:auto": ["REI_NSH_BACKEND=0"],
+        "//rei/nsh:none": ["REI_NSH_BACKEND=0"],
+        "//rei/nsh:tui": ["REI_NSH_BACKEND=1"],
+        "//rei/nsh:gtk": ["REI_NSH_BACKEND=2"],
+        "//rei/nsh:appkit": ["REI_NSH_BACKEND=3"],
+        "//rei/nsh:win32": ["REI_NSH_BACKEND=4"],
+    }),
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "tests",
+    size = "small",
+
+    srcs = [
+        "animated.cpp",
+        "controls.cpp",
+        "flow.cpp",
+        "global.cpp",
+        "headless.cpp",
+        "lists.cpp",
+        "signal.cpp",
+        "style.cpp",
+        "styled.cpp",
+        "surface.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/nsh",
+        "//rei/nsh:testing",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "no_exceptions",
+    size = "small",
+
+    srcs = ["no_exceptions.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/nsh",
+        "//rei/nsh:testing",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    copts = select({
+        "@platforms//os:windows": ["/EHs-c-"],
+        "//conditions:default": ["-fno-exceptions"],
+    }),
+    cxxopts = CXXOPTS,
+)

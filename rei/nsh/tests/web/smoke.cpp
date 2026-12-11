@@ -1,0 +1,117 @@
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <string>
+#include <string_view>
+
+#include "rei/core/error.hpp"
+#include "rei/nsh/main.hpp"
+#include "rei/nsh/nsh.hpp"
+
+namespace rei::nsh::tests {
+    const auto press_label = std::format("{} {}", "add", 1);
+
+    auto alive = std::int32_t{0};
+    auto refusal = std::string{"run_app was not tried"};
+    auto system = std::string{"the system was not asked"};
+
+    class counted {
+      private:
+      public:
+        counted() { alive++; }
+        counted([[maybe_unused]] const counted& other) { alive++; }
+        counted([[maybe_unused]] counted&& other) noexcept { alive++; }
+        ~counted() { alive--; }
+
+        auto operator=(const counted&) -> counted& = default;
+        auto operator=(counted&&) noexcept -> counted& = default;
+    };
+
+    auto refused_run() -> std::string {
+        auto ran = nsh::run_app([held = counted{}] -> nsh::view { return {}; });
+        if (ran) {
+            return "run_app ran";
+        }
+
+        return std::format("run_app refused with {} and {} roots alive",
+                           ran.error().code() == nsh::error_code::no_backend ? "no_backend" : "another code",
+                           alive);
+    }
+
+    auto asked_system() -> std::string_view {
+        using namespace std::chrono_literals;
+
+        if (std::chrono::system_clock::now() > std::chrono::sys_days{2026y / 1 / 1}) {
+            return "the clock reads the page's time";
+        }
+
+        return "the clock reads the epoch";
+    }
+
+    auto pressed(const nsh::press_event& event) -> std::string {
+        const auto& held = event.modifiers;
+        return std::format(
+            "pressed at {},{} on the page at {},{} with {} clicks and ctrl {} alt {} shift {} cmd {} "
+            "alt_graph {}",
+            event.position.x, event.position.y, event.page_position.x, event.page_position.y, event.clicks,
+            held.ctrl, held.alt, held.shift, held.cmd, held.alt_graph);
+    }
+
+    auto nested_run() -> std::string {
+        auto ran = nsh::run_app([] -> nsh::view { return {}; });
+        if (ran) {
+            return "a nested run_app ran";
+        }
+
+        return std::format("a nested run_app was refused with {}",
+                           ran.error().code() == nsh::error_code::on_engine_thread ? "on_engine_thread"
+                                                                                   : "another code");
+    }
+} // namespace rei::nsh::tests
+
+namespace rei::nsh {
+    auto make_app() -> nsh::app {
+        tests::refusal = tests::refused_run();
+        tests::system = tests::asked_system();
+
+        return nsh::app{
+            .root = [] -> nsh::view {
+                auto count = nsh::signal{std::int32_t{0}};
+                auto posted = nsh::signal<std::string>{"nothing posted"};
+                auto event = nsh::signal<std::string>{"not pressed"};
+                auto posting = nsh::dispatcher{};
+
+                return nsh::view()
+                    .child(nsh::text(tests::refusal))
+                    .child(nsh::text(tests::system))
+                    .child(nsh::text(event))
+                    .child(nsh::text([count] -> std::expected<std::string, rei::error> {
+                        return count.with(
+                            [](std::int32_t value) -> std::string { return std::format("count {}", value); });
+                    }))
+                    .child(nsh::view()
+                               .on_press([count, event](const nsh::press_event& given)
+                                             -> std::expected<void, rei::error> {
+                                   return event.set(tests::pressed(given))
+                                       .and_then([&count] -> std::expected<void, rei::error> {
+                                           return count.update([](std::int32_t& value) -> void { value++; });
+                                       });
+                               })
+                               .child(nsh::text(tests::press_label)))
+                    .child(nsh::text(posted))
+                    .child(nsh::view()
+                               .on_press([posting, posted, event] -> std::expected<void, rei::error> {
+                                   return event.set(tests::nested_run())
+                                       .and_then([&posting, &posted] -> std::expected<void, rei::error> {
+                                           return posting.post([posted] -> std::expected<void, rei::error> {
+                                               return posted.set("posted from a callback");
+                                           });
+                                       });
+                               })
+                               .child(nsh::text("post")));
+            },
+            .options = {.title = "rei::nsh smoke", .app_id = "rei.tests.web.smoke"},
+        };
+    }
+} // namespace rei::nsh
