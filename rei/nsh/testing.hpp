@@ -21,6 +21,23 @@
 
 namespace rei::nsh::testing {
     using clock = rei_nsh_clock;
+    using transform_step = rei_nsh_transform_step;
+
+    struct drawn_view {
+        float opacity;
+        float effective_opacity;
+        std::vector<testing::transform_step> transform;
+        std::uint32_t background;
+        float border_width;
+        std::uint32_t border_color;
+        float radius;
+        std::uint32_t text_color;
+        float text_size;
+        nsh::edge_insets hit_slop;
+        std::optional<nsh::selection> selection;
+        std::optional<std::string> parent;
+        std::vector<std::string> children;
+    };
 
     struct dialog {
         std::optional<std::string> title;
@@ -235,6 +252,52 @@ namespace rei::nsh::testing {
             return _step(detail::call(rei_nsh_headless_layout, m_app.get(),
                                       rei_nsh_str{.data = selector.data(), .size = selector.size()}, &placed))
                 .transform([&] -> nsh::bounds { return placed; });
+        }
+
+        [[nodiscard]] auto drawn(std::string_view selector)
+            -> std::expected<testing::drawn_view, rei::error> {
+            auto look = rei_nsh_drawn_look{};
+            auto steps = std::vector<testing::transform_step>{};
+            auto each_step = [&](void* step) -> void {
+                steps.push_back(*static_cast<const testing::transform_step*>(step));
+            };
+            auto parent = std::vector<std::string>{};
+            auto children = std::vector<std::string>{};
+            return _step(detail::call(rei_nsh_headless_drawn, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}, &look,
+                                      detail::borrow(each_step), _listing(parent), _listing(children)))
+                .transform([&] -> testing::drawn_view {
+                    auto selection = std::optional<nsh::selection>{};
+                    if (look.selection_kind == rei_nsh_option_kind::given) {
+                        selection = nsh::selection{.start = look.selection_start, .end = look.selection_end};
+                    }
+                    auto outer = std::optional<std::string>{};
+                    if (!parent.empty()) {
+                        outer = std::move(parent.front());
+                    }
+
+                    return testing::drawn_view{
+                        .opacity = look.opacity,
+                        .effective_opacity = look.effective_opacity,
+                        .transform = std::move(steps),
+                        .background = look.background,
+                        .border_width = look.border_width,
+                        .border_color = look.border_color,
+                        .radius = look.radius,
+                        .text_color = look.text_color,
+                        .text_size = look.text_size,
+                        .hit_slop =
+                            {
+                                .top = look.hit_slop_top,
+                                .right = look.hit_slop_right,
+                                .bottom = look.hit_slop_bottom,
+                                .left = look.hit_slop_left,
+                            },
+                        .selection = selection,
+                        .parent = std::move(outer),
+                        .children = std::move(children),
+                    };
+                });
         }
 
         [[nodiscard]] auto type_text(std::string_view selector, std::string_view text)
