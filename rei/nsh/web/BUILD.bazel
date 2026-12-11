@@ -29,6 +29,16 @@ cc_library(
 )
 
 toolchain(
+    name = "cc_toolchain",
+    toolchain = "@rei_wasm_cc//:cc-clang-wasm32",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+    target_compatible_with = [
+        "@platforms//cpu:wasm32",
+        "@platforms//os:none",
+    ],
+)
+
+toolchain(
     name = "tests_run_on_the_host",
     toolchain = "@bazel_tools//tools/test:empty_toolchain",
     toolchain_type = "@bazel_tools//tools/test:default_test_toolchain_type",
