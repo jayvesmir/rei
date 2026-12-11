@@ -5,9 +5,11 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -26,10 +28,70 @@ namespace rei::nsh::testing {
         std::vector<std::string> buttons;
     };
 
+    using accessibility_state = rei_nsh_accessibility_state;
+
+    struct touch_down {
+        std::string target;
+        std::optional<nsh::point> position;
+    };
+
+    struct touch_move {
+        nsh::point position;
+    };
+
+    struct touch_up {};
+
+    struct touch_cancel {};
+
+    struct touch_pause {
+        std::optional<std::chrono::milliseconds> duration;
+    };
+
+    using touch_action = std::variant<testing::touch_down, testing::touch_move, testing::touch_up,
+                                      testing::touch_cancel, testing::touch_pause>;
+
+    struct touch_pointer {
+        std::uint32_t id;
+        std::vector<testing::touch_action> actions;
+    };
+
     class headless {
       private:
         std::shared_ptr<detail::kept_errors> m_kept;
         detail::headless_box m_app;
+
+        static auto _action_of(const testing::touch_action& action) -> rei_nsh_touch_action {
+            auto made = rei_nsh_touch_action{
+                .kind = rei_nsh_touch_action_kind::up,
+                .target = {},
+                .position_kind = rei_nsh_option_kind::absent,
+                .position = {},
+                .duration_kind = rei_nsh_option_kind::absent,
+                .duration_ms = 0,
+            };
+            if (const auto* down = std::get_if<testing::touch_down>(&action)) {
+                made.kind = rei_nsh_touch_action_kind::down;
+                made.target = rei_nsh_str{.data = down->target.data(), .size = down->target.size()};
+                if (down->position) {
+                    made.position_kind = rei_nsh_option_kind::given;
+                    made.position = *down->position;
+                }
+            } else if (const auto* moved = std::get_if<testing::touch_move>(&action)) {
+                made.kind = rei_nsh_touch_action_kind::move;
+                made.position_kind = rei_nsh_option_kind::given;
+                made.position = moved->position;
+            } else if (std::holds_alternative<testing::touch_cancel>(action)) {
+                made.kind = rei_nsh_touch_action_kind::cancel;
+            } else if (const auto* paused = std::get_if<testing::touch_pause>(&action)) {
+                made.kind = rei_nsh_touch_action_kind::pause;
+                if (paused->duration) {
+                    made.duration_kind = rei_nsh_option_kind::given;
+                    made.duration_ms = static_cast<std::uint64_t>(paused->duration->count());
+                }
+            }
+
+            return made;
+        }
 
         static auto _listing(std::vector<std::string>& texts) -> rei_nsh_text_list {
             return rei_nsh_text_list{
@@ -218,6 +280,60 @@ namespace rei::nsh::testing {
         [[nodiscard]] auto fail_images(std::string_view url) -> std::expected<void, rei::error> {
             return _step(detail::call(rei_nsh_headless_fail_images, m_app.get(),
                                       rei_nsh_str{.data = url.data(), .size = url.size()}));
+        }
+
+        [[nodiscard]] auto wheel(std::string_view selector, nsh::point delta)
+            -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_wheel, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}, delta));
+        }
+
+        [[nodiscard]] auto right_click(std::string_view selector) -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_right_click, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}));
+        }
+
+        [[nodiscard]] auto drop_files(std::string_view selector, std::span<const std::string> uris)
+            -> std::expected<void, rei::error> {
+            auto given = std::vector<rei_nsh_str>{};
+            given.reserve(uris.size());
+            for (const auto& uri : uris) {
+                given.push_back(rei_nsh_str{.data = uri.data(), .size = uri.size()});
+            }
+
+            return _step(detail::call(rei_nsh_headless_drop_files, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()},
+                                      given.data(), given.size()));
+        }
+
+        [[nodiscard]] auto touch(std::span<const testing::touch_pointer> pointers)
+            -> std::expected<void, rei::error> {
+            auto actions = std::vector<std::vector<rei_nsh_touch_action>>{};
+            auto given = std::vector<rei_nsh_touch_pointer>{};
+            actions.reserve(pointers.size());
+            given.reserve(pointers.size());
+            for (const auto& pointer : pointers) {
+                auto& listed = actions.emplace_back();
+                for (const auto& action : pointer.actions) {
+                    listed.push_back(_action_of(action));
+                }
+
+                given.push_back(rei_nsh_touch_pointer{
+                    .id = pointer.id,
+                    .actions = listed.data(),
+                    .count = listed.size(),
+                });
+            }
+
+            return _step(detail::call(rei_nsh_headless_touch, m_app.get(), given.data(), given.size()));
+        }
+
+        [[nodiscard]] auto accessibility_state(std::string_view selector)
+            -> std::expected<testing::accessibility_state, rei::error> {
+            auto read = testing::accessibility_state{};
+            return _step(detail::call(rei_nsh_headless_accessibility_state, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}, &read))
+                .transform([&] -> testing::accessibility_state { return read; });
         }
     };
 
