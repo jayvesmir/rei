@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -8,11 +9,13 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/nsh/detail/abi.hpp"
@@ -28,7 +31,6 @@ namespace rei::nsh {
     using size = rei_nsh_size;
     using modifiers = rei_nsh_modifiers;
     using press_event = rei_nsh_press_event;
-    using mouse_event = rei_nsh_mouse_event;
     using scroll_event = rei_nsh_scroll_event;
     using bounds = rei_nsh_bounds;
     using submit_behavior = rei_nsh_submit_behavior;
@@ -37,12 +39,70 @@ namespace rei::nsh {
     using reveal_options = rei_nsh_reveal_options;
     using measurement = rei_nsh_measurement;
     using list_scroll_position = rei_nsh_list_scroll_position;
+    using mouse_button = rei_nsh_mouse_button;
+    using pointer_type = rei_nsh_pointer_type;
+    using wheel_mode = rei_nsh_wheel_mode;
+    using wheel_event = rei_nsh_wheel_event;
+    using touch_phase = rei_nsh_touch_phase;
+    using touch_point = rei_nsh_touch_point;
+    using pan_event = rei_nsh_pan_event;
+    using pan_gesture = rei_nsh_pan_gesture;
+    using claim_phase = rei_nsh_claim_phase;
+    using touch_claim = rei_nsh_touch_claim;
+    using edge_insets = rei_nsh_edge_insets;
 
     struct key_event {
         std::string key;
         std::string code;
         nsh::modifiers modifiers;
         bool repeat;
+    };
+
+    struct mouse_event {
+        nsh::point position;
+        nsh::point page_position;
+        nsh::modifiers modifiers;
+        std::optional<nsh::mouse_button> pressed_button;
+        std::optional<nsh::mouse_button> button;
+        nsh::pointer_type pointer_type;
+        float pressure;
+        float tilt_x;
+        float tilt_y;
+    };
+
+    struct context_menu_event {
+        nsh::point position;
+        nsh::point page_position;
+        nsh::modifiers modifiers;
+        std::optional<nsh::pointer_type> pointer_type;
+    };
+
+    struct file_drop_event {
+        std::vector<std::string> uris;
+        std::vector<std::string> mime_types;
+        std::optional<nsh::point> page_position;
+    };
+
+    struct touch_event {
+        nsh::touch_phase phase;
+        std::chrono::duration<double, std::milli> timestamp;
+        std::span<const nsh::touch_point> points;
+        nsh::modifiers modifiers;
+    };
+
+    struct responder_event {
+        nsh::point location;
+        nsh::point page;
+        std::chrono::duration<double, std::milli> timestamp;
+        nsh::pan_gesture gesture;
+        nsh::modifiers modifiers;
+    };
+
+    struct selection {
+        std::size_t start;
+        std::size_t end;
+
+        auto operator==(const selection& other) const -> bool = default;
     };
 
     struct row_range {
@@ -245,6 +305,107 @@ namespace rei::nsh {
             };
         }
 
+        inline auto button_of(const rei_nsh_button_option& given) -> std::optional<nsh::mouse_button> {
+            if (!given.given) {
+                return std::nullopt;
+            }
+
+            return given.button;
+        }
+
+        template <> inline auto arrived<nsh::mouse_event>(void* event) -> nsh::mouse_event {
+            const auto& given = *static_cast<rei_nsh_mouse_event*>(event);
+            return nsh::mouse_event{
+                .position = given.position,
+                .page_position = given.page_position,
+                .modifiers = given.modifiers,
+                .pressed_button = detail::button_of(given.pressed_button),
+                .button = detail::button_of(given.button),
+                .pointer_type = given.pointer_type,
+                .pressure = given.pressure,
+                .tilt_x = given.tilt_x,
+                .tilt_y = given.tilt_y,
+            };
+        }
+
+        template <> inline auto arrived<nsh::context_menu_event>(void* event) -> nsh::context_menu_event {
+            const auto& given = *static_cast<rei_nsh_context_menu_event*>(event);
+            auto pointer = std::optional<nsh::pointer_type>{};
+            if (given.pointer_kind == rei_nsh_option_kind::given) {
+                pointer = given.pointer_type;
+            }
+
+            return nsh::context_menu_event{
+                .position = given.position,
+                .page_position = given.page_position,
+                .modifiers = given.modifiers,
+                .pointer_type = pointer,
+            };
+        }
+
+        inline auto texts_of(const rei_nsh_str* texts, std::size_t count) -> std::vector<std::string> {
+            auto made = std::vector<std::string>{};
+            made.reserve(count);
+            for (const auto& text : std::span{texts, count}) {
+                made.emplace_back(text.data, text.size);
+            }
+
+            return made;
+        }
+
+        template <> inline auto arrived<nsh::file_drop_event>(void* event) -> nsh::file_drop_event {
+            const auto& given = *static_cast<rei_nsh_file_drop_event*>(event);
+            auto page = std::optional<nsh::point>{};
+            if (given.page_kind == rei_nsh_option_kind::given) {
+                page = given.page_position;
+            }
+
+            return nsh::file_drop_event{
+                .uris = detail::texts_of(given.uris, given.uri_count),
+                .mime_types = detail::texts_of(given.mime_types, given.mime_type_count),
+                .page_position = page,
+            };
+        }
+
+        template <> inline auto arrived<nsh::touch_event>(void* event) -> nsh::touch_event {
+            const auto& given = *static_cast<rei_nsh_touch_event*>(event);
+            return nsh::touch_event{
+                .phase = given.phase,
+                .timestamp = std::chrono::duration<double, std::milli>{given.timestamp},
+                .points = std::span{given.points, given.count},
+                .modifiers = given.modifiers,
+            };
+        }
+
+        template <> inline auto arrived<nsh::responder_event>(void* event) -> nsh::responder_event {
+            const auto& given = *static_cast<rei_nsh_responder_event*>(event);
+            return nsh::responder_event{
+                .location = given.location,
+                .page = given.page,
+                .timestamp = std::chrono::duration<double, std::milli>{given.timestamp},
+                .gesture = given.gesture,
+                .modifiers = given.modifiers,
+            };
+        }
+
+        template <> inline auto arrived<nsh::selection>(void* event) -> nsh::selection {
+            const auto& given = *static_cast<rei_nsh_text_range*>(event);
+            return nsh::selection{.start = given.start, .end = given.end};
+        }
+
+        inline auto text_range(const nsh::selection& range) -> std::expected<rei_nsh_text_range, rei::error> {
+            constexpr auto widest = std::numeric_limits<std::uint32_t>::max();
+            if (std::cmp_greater(range.start, widest) || std::cmp_greater(range.end, widest)) {
+                return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
+                                                  "a text position nsh takes fits in 32 bits"});
+            }
+
+            return rei_nsh_text_range{
+                .start = static_cast<std::uint32_t>(range.start),
+                .end = static_cast<std::uint32_t>(range.end),
+            };
+        }
+
         template <typename Event, typename Listener> auto hearing(Listener listener) -> rei_nsh_fn {
             return detail::closure(
                 [listener = std::move(listener)](void* event) mutable -> std::expected<void, rei::error> {
@@ -393,6 +554,13 @@ namespace rei::nsh {
 
         auto _adopt(detail::operation<rei_nsh_element*, rei_nsh_element*> adopt, nsh::element kid) -> void;
 
+        template <typename Listener> auto _respond(rei_nsh_responder_phase phase, Listener listener) -> void {
+            _apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_on_responder, into, phase,
+                                    detail::hearing<nsh::responder_event>(std::move(listener)));
+            });
+        }
+
       public:
         [[nodiscard]] auto error() const -> std::optional<rei::error> {
             if (m_error) {
@@ -476,6 +644,118 @@ namespace rei::nsh {
             return std::forward<Self>(self);
         }
 
+        template <typename Self, nsh::listener_of<nsh::mouse_event> Listener>
+        auto on_mouse_move(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::mouse_event>(rei_nsh_on_mouse_move, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::mouse_event> Listener>
+        auto on_mouse_up(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::mouse_event>(rei_nsh_on_mouse_up, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::wheel_event> Listener>
+        auto on_wheel(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::wheel_event>(rei_nsh_on_wheel, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::context_menu_event> Listener>
+        auto on_context_menu(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::context_menu_event>(rei_nsh_on_context_menu, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::file_drop_event> Listener>
+        auto on_file_drop(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::file_drop_event>(rei_nsh_on_file_drop, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::touch_event> Listener>
+        auto on_touch(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::touch_event>(rei_nsh_on_touch, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::pan_event> Listener>
+        auto on_pan_start(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::pan_event>(rei_nsh_on_pan_start, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::pan_event> Listener>
+        auto on_pan_end(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::pan_event>(rei_nsh_on_pan_end, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::responder_event> Listener>
+        auto on_responder_grant(this Self&& self, Listener listener) -> Self {
+            self._respond(rei_nsh_responder_phase::grant, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::responder_event> Listener>
+        auto on_responder_reject(this Self&& self, Listener listener) -> Self {
+            self._respond(rei_nsh_responder_phase::reject, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::responder_event> Listener>
+        auto on_responder_start(this Self&& self, Listener listener) -> Self {
+            self._respond(rei_nsh_responder_phase::start, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::responder_event> Listener>
+        auto on_responder_move(this Self&& self, Listener listener) -> Self {
+            self._respond(rei_nsh_responder_phase::move, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::responder_event> Listener>
+        auto on_responder_end(this Self&& self, Listener listener) -> Self {
+            self._respond(rei_nsh_responder_phase::end, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::responder_event> Listener>
+        auto on_responder_release(this Self&& self, Listener listener) -> Self {
+            self._respond(rei_nsh_responder_phase::release, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::responder_event> Listener>
+        auto on_responder_terminate(this Self&& self, Listener listener) -> Self {
+            self._respond(rei_nsh_responder_phase::terminate, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto claim_touches(this Self&& self, nsh::touch_claim claim) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_claim_touches, into, claim);
+            });
+
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto keep_touches(this Self&& self, bool keep) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_keep_touches, into, keep);
+            });
+
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<nsh::edge_insets> Insets>
+        auto hit_slop(this Self&& self, Insets insets) -> Self {
+            self.template _bind<nsh::edge_insets>(rei_nsh_hit_slop, std::move(insets));
+            return std::forward<Self>(self);
+        }
+
         template <typename Self> auto element_ref(this Self&& self, nsh::element_ref handle) -> Self {
             self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
                 if (!handle.m_node) {
@@ -547,6 +827,103 @@ namespace rei::nsh {
             return std::forward<Self>(self);
         }
     };
+
+    class styles;
+
+    namespace detail {
+        using style_box = std::unique_ptr<rei_nsh_styles, detail::deleter<rei_nsh_styles_free>>;
+
+        inline auto take_styles(nsh::styles given) -> std::expected<detail::style_box, rei::error>;
+    } // namespace detail
+
+    class styles {
+      private:
+        detail::style_box m_box;
+        std::unique_ptr<rei::error> m_error;
+
+        friend auto detail::take_styles(nsh::styles given) -> std::expected<detail::style_box, rei::error>;
+
+        template <std::invocable<rei_nsh_styles*> Change> auto _apply(Change change) -> void {
+            if (m_error) {
+                return;
+            }
+
+            auto applied = change(m_box.get());
+            if (!applied) {
+                m_box.reset();
+                m_error = std::make_unique<rei::error>(std::move(applied.error()));
+            }
+        }
+
+      public:
+        styles() {
+            auto made = detail::make<detail::style_box>(rei_nsh_styles_new);
+            if (made) {
+                m_box = std::move(*made);
+            } else {
+                m_error = std::make_unique<rei::error>(std::move(made.error()));
+            }
+        }
+
+        [[nodiscard]] auto error() const -> std::optional<rei::error> {
+            if (m_error) {
+                return *m_error;
+            }
+
+            return std::nullopt;
+        }
+
+        template <typename Self>
+        auto style(this Self&& self, std::string_view key, std::string_view value) -> Self {
+            self._apply([&](rei_nsh_styles* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_styles_put, into,
+                                    rei_nsh_str{.data = key.data(), .size = key.size()},
+                                    detail::style_value(value));
+            });
+
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, typename Number>
+            requires std::is_arithmetic_v<Number>
+        auto style(this Self&& self, std::string_view key, Number value) -> Self {
+            self._apply([&](rei_nsh_styles* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_styles_put, into,
+                                    rei_nsh_str{.data = key.data(), .size = key.size()},
+                                    detail::style_value(static_cast<float>(value)));
+            });
+
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, typename Value>
+            requires nsh::yields<Value, float> || nsh::yields<Value, std::string_view>
+        auto style(this Self&& self, std::string_view key, Value value) -> Self {
+            self._apply([&](rei_nsh_styles* into) -> std::expected<void, rei::error> {
+                auto bound = detail::closure([value = std::move(value)](
+                                                 void* slot) mutable -> std::expected<void, rei::error> {
+                    auto produced = detail::attempt(value);
+                    return produced.and_then([slot](const auto& current) -> std::expected<void, rei::error> {
+                        return detail::call(rei_nsh_style_put, static_cast<rei_nsh_style_slot*>(slot),
+                                            detail::style_value(current));
+                    });
+                });
+
+                return detail::call(rei_nsh_styles_bound, into,
+                                    rei_nsh_str{.data = key.data(), .size = key.size()}, bound);
+            });
+
+            return std::forward<Self>(self);
+        }
+    };
+
+    inline auto detail::take_styles(nsh::styles given) -> std::expected<detail::style_box, rei::error> {
+        if (given.m_error) {
+            return std::unexpected(std::move(*given.m_error));
+        }
+
+        return std::move(given.m_box);
+    }
 
     class view : public nsh::element {
       private:
@@ -650,6 +1027,84 @@ namespace rei::nsh {
         template <typename Self, nsh::listener_of<std::string_view> Listener>
         auto on_key_press(this Self&& self, Listener listener) -> Self {
             self.template _listen<std::string_view>(rei_nsh_input_on_key_press, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<std::string_view> Text>
+        auto default_value(this Self&& self, Text text) -> Self {
+            self.template _bind<std::string_view>(rei_nsh_input_default_value, std::move(text));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Masked>
+        auto masked(this Self&& self, Masked masked) -> Self {
+            self.template _bind<bool>(rei_nsh_input_masked, std::move(masked));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Multiline>
+        auto multiline(this Self&& self, Multiline multiline) -> Self {
+            self.template _bind<bool>(rei_nsh_input_multiline, std::move(multiline));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Readonly>
+        auto readonly(this Self&& self, Readonly readonly) -> Self {
+            self.template _bind<bool>(rei_nsh_input_readonly, std::move(readonly));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Focus>
+        auto auto_focus(this Self&& self, Focus focus) -> Self {
+            self.template _bind<bool>(rei_nsh_input_auto_focus, std::move(focus));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Select>
+        auto select_text_on_focus(this Self&& self, Select select) -> Self {
+            self.template _bind<bool>(rei_nsh_input_select_text_on_focus, std::move(select));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<nsh::selection> Range>
+        auto selected_range(this Self&& self, Range range) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                if constexpr (std::invocable<Range&>) {
+                    auto bound = detail::closure(
+                        [range = std::move(range)](void* out) mutable -> std::expected<void, rei::error> {
+                            return detail::attempt(range)
+                                .and_then([](const nsh::selection& now)
+                                              -> std::expected<rei_nsh_text_range, rei::error> {
+                                    return detail::text_range(now);
+                                })
+                                .transform([out](rei_nsh_text_range narrowed) -> void {
+                                    detail::put(out, narrowed);
+                                });
+                        });
+
+                    return detail::call(rei_nsh_input_selected_range, into,
+                                        rei_nsh_prop{.kind = rei_nsh_prop_kind::bound, .read = bound});
+                } else {
+                    return detail::text_range(range).and_then(
+                        [into](rei_nsh_text_range narrowed) -> std::expected<void, rei::error> {
+                            return detail::call(rei_nsh_input_selected_range, into,
+                                                detail::prop<rei_nsh_text_range>(narrowed));
+                        });
+                }
+            });
+
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::selection> Listener>
+        auto on_selection_change(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::selection>(rei_nsh_input_on_selection_change, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::size> Listener>
+        auto on_content_size_change(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::size>(rei_nsh_input_on_content_size_change, std::move(listener));
             return std::forward<Self>(self);
         }
     };

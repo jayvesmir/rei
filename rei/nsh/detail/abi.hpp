@@ -96,10 +96,35 @@ struct rei_nsh_press_event {
     std::uint32_t clicks;
 };
 
+enum class rei_nsh_mouse_button : std::int32_t {
+    left,
+    right,
+    middle,
+    back,
+    forward,
+};
+
+enum class rei_nsh_pointer_type : std::int32_t {
+    mouse,
+    pen,
+    touch,
+};
+
+struct rei_nsh_button_option {
+    bool given;
+    rei_nsh_mouse_button button;
+};
+
 struct rei_nsh_mouse_event {
     rei_nsh_point position;
     rei_nsh_point page_position;
     rei_nsh_modifiers modifiers;
+    rei_nsh_button_option pressed_button;
+    rei_nsh_button_option button;
+    rei_nsh_pointer_type pointer_type;
+    float pressure;
+    float tilt_x;
+    float tilt_y;
 };
 
 struct rei_nsh_key_event {
@@ -319,6 +344,7 @@ struct rei_nsh_row {
 struct rei_nsh_fallback {
     rei_nsh_str message;
     rei_nsh_element** out;
+    rei_nsh_node reset;
 };
 
 enum class rei_nsh_list_alignment : std::int32_t {
@@ -377,6 +403,172 @@ struct rei_nsh_list_row {
     rei_nsh_element** out;
 };
 
+enum class rei_nsh_wheel_mode : std::int32_t {
+    points,
+    lines,
+};
+
+struct rei_nsh_wheel_event {
+    rei_nsh_point position;
+    rei_nsh_point page_position;
+    rei_nsh_point delta;
+    rei_nsh_wheel_mode mode;
+    rei_nsh_modifiers modifiers;
+};
+
+struct rei_nsh_context_menu_event {
+    rei_nsh_point position;
+    rei_nsh_point page_position;
+    rei_nsh_modifiers modifiers;
+    rei_nsh_option_kind pointer_kind;
+    rei_nsh_pointer_type pointer_type;
+};
+
+struct rei_nsh_file_drop_event {
+    const rei_nsh_str* uris;
+    std::size_t uri_count;
+    const rei_nsh_str* mime_types;
+    std::size_t mime_type_count;
+    rei_nsh_option_kind page_kind;
+    rei_nsh_point page_position;
+};
+
+enum class rei_nsh_touch_phase : std::int32_t {
+    start,
+    move,
+    end,
+    cancel,
+};
+
+struct rei_nsh_touch_point {
+    std::uint32_t id;
+    rei_nsh_point page;
+    rei_nsh_point location;
+    bool changed;
+    rei_nsh_pointer_type pointer_type;
+    float pressure;
+    float tilt_x;
+    float tilt_y;
+};
+
+struct rei_nsh_touch_event {
+    rei_nsh_touch_phase phase;
+    double timestamp;
+    const rei_nsh_touch_point* points;
+    std::size_t count;
+    rei_nsh_modifiers modifiers;
+};
+
+struct rei_nsh_pan_event {
+    bool cancelled;
+    rei_nsh_point origin;
+    rei_nsh_point translation;
+    float velocity_x;
+    float velocity_y;
+};
+
+struct rei_nsh_pan_gesture {
+    rei_nsh_point position;
+    rei_nsh_point origin;
+    rei_nsh_point delta;
+    float vx;
+    float vy;
+    std::uint32_t active_touches;
+};
+
+struct rei_nsh_responder_event {
+    rei_nsh_point location;
+    rei_nsh_point page;
+    double timestamp;
+    rei_nsh_pan_gesture gesture;
+    rei_nsh_modifiers modifiers;
+};
+
+enum class rei_nsh_responder_phase : std::int32_t {
+    grant,
+    reject,
+    start,
+    move,
+    end,
+    release,
+    terminate,
+};
+
+enum class rei_nsh_claim_phase : std::int32_t {
+    on_start,
+    on_move,
+};
+
+struct rei_nsh_touch_claim {
+    rei_nsh_claim_phase phase = rei_nsh_claim_phase::on_start;
+    bool capture = false;
+    bool block_native = true;
+};
+
+struct rei_nsh_edge_insets {
+    float top;
+    float right;
+    float bottom;
+    float left;
+};
+
+struct rei_nsh_text_range {
+    std::uint32_t start;
+    std::uint32_t end;
+};
+
+enum class rei_nsh_control_part : std::int32_t {
+    selected,
+    checked,
+    indeterminate,
+    track,
+    thumb,
+    indicator,
+    range,
+};
+
+struct rei_nsh_styles;
+
+struct rei_nsh_slider_thumb {
+    bool start;
+};
+
+struct rei_nsh_rendered_thumb {
+    rei_nsh_slider_thumb thumb;
+    rei_nsh_element** out;
+};
+
+struct rei_nsh_accessibility_state {
+    bool disabled;
+    bool selected;
+    bool busy;
+    bool has_popup;
+    bool invalid;
+};
+
+enum class rei_nsh_touch_action_kind : std::int32_t {
+    down,
+    move,
+    up,
+    cancel,
+    pause,
+};
+
+struct rei_nsh_touch_action {
+    rei_nsh_touch_action_kind kind;
+    rei_nsh_str target;
+    rei_nsh_option_kind position_kind;
+    rei_nsh_point position;
+    rei_nsh_option_kind duration_kind;
+    std::uint64_t duration_ms;
+};
+
+struct rei_nsh_touch_pointer {
+    std::uint32_t id;
+    const rei_nsh_touch_action* actions;
+    std::size_t count;
+};
+
 auto rei_nsh_fail(rei_nsh_str text) -> void;
 auto rei_nsh_log_failure(rei_nsh_str text) -> void;
 auto rei_nsh_uncaught(rei_nsh_str what, rei_nsh_str text) -> void;
@@ -418,6 +610,24 @@ auto rei_nsh_on_focus(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn
 auto rei_nsh_on_blur(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
 auto rei_nsh_on_key_down(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
 auto rei_nsh_on_key_up(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_on_mouse_move(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_mouse_up(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_on_wheel(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_on_context_menu(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_file_drop(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_touch(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_on_pan_start(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_on_pan_end(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_on_responder(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_responder_phase phase,
+                          rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_claim_touches(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_touch_claim claim)
+    -> std::int32_t;
+auto rei_nsh_keep_touches(rei_nsh_sink failure, rei_nsh_element* element, bool keep) -> std::int32_t;
+auto rei_nsh_hit_slop(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop insets) -> std::int32_t;
 auto rei_nsh_tw(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str classes) -> std::int32_t;
 auto rei_nsh_tw_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn classes) -> std::int32_t;
 auto rei_nsh_style(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str key, rei_nsh_style_value value)
@@ -426,6 +636,12 @@ auto rei_nsh_style_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh
     -> std::int32_t;
 auto rei_nsh_style_put(rei_nsh_sink failure, rei_nsh_style_slot* slot, rei_nsh_style_value value)
     -> std::int32_t;
+auto rei_nsh_styles_new(rei_nsh_sink failure, rei_nsh_styles** out) -> std::int32_t;
+auto rei_nsh_styles_put(rei_nsh_sink failure, rei_nsh_styles* style, rei_nsh_str key,
+                        rei_nsh_style_value value) -> std::int32_t;
+auto rei_nsh_styles_bound(rei_nsh_sink failure, rei_nsh_styles* style, rei_nsh_str key, rei_nsh_fn value)
+    -> std::int32_t;
+auto rei_nsh_styles_free(rei_nsh_styles* style) -> void;
 auto rei_nsh_attach_ref(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_node kept) -> std::int32_t;
 auto rei_nsh_focus(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
 auto rei_nsh_blur(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
@@ -459,6 +675,24 @@ auto rei_nsh_input_on_change(rei_nsh_sink failure, rei_nsh_element* element, rei
 auto rei_nsh_input_on_submit(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
     -> std::int32_t;
 auto rei_nsh_input_on_key_press(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_input_default_value(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop text)
+    -> std::int32_t;
+auto rei_nsh_input_masked(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop masked)
+    -> std::int32_t;
+auto rei_nsh_input_multiline(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop multiline)
+    -> std::int32_t;
+auto rei_nsh_input_readonly(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop readonly)
+    -> std::int32_t;
+auto rei_nsh_input_auto_focus(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop focus)
+    -> std::int32_t;
+auto rei_nsh_input_select_text_on_focus(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop select)
+    -> std::int32_t;
+auto rei_nsh_input_selected_range(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop range)
+    -> std::int32_t;
+auto rei_nsh_input_on_selection_change(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_input_on_content_size_change(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
     -> std::int32_t;
 auto rei_nsh_virtual_list(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_prop count, rei_nsh_fn row)
     -> std::int32_t;
@@ -531,6 +765,15 @@ auto rei_nsh_slider_on_change_end(rei_nsh_sink failure, rei_nsh_element* element
     -> std::int32_t;
 auto rei_nsh_progress_value(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop value)
     -> std::int32_t;
+auto rei_nsh_button_busy(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop busy) -> std::int32_t;
+auto rei_nsh_button_has_popup(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop has_popup)
+    -> std::int32_t;
+auto rei_nsh_checkbox_invalid(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop invalid)
+    -> std::int32_t;
+auto rei_nsh_part_style(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_control_part part,
+                        rei_nsh_styles* style) -> std::int32_t;
+auto rei_nsh_slider_render_thumb(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn render)
+    -> std::int32_t;
 
 auto rei_nsh_when(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn condition, rei_nsh_fn then)
     -> std::int32_t;
@@ -543,6 +786,7 @@ auto rei_nsh_each(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn items,
     -> std::int32_t;
 auto rei_nsh_item(rei_nsh_sink failure, rei_nsh_items* items, void* value, const rei_nsh_value_vt* vtable,
                   rei_nsh_key key) -> std::int32_t;
+auto rei_nsh_reset(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
 
 auto rei_nsh_run_app(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options) -> std::int32_t;
 auto rei_nsh_serve(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options) -> std::int32_t;
@@ -662,6 +906,16 @@ auto rei_nsh_headless_drag(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_
                            rei_nsh_point offset) -> std::int32_t;
 auto rei_nsh_headless_fail_images(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str url)
     -> std::int32_t;
+auto rei_nsh_headless_wheel(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                            rei_nsh_point delta) -> std::int32_t;
+auto rei_nsh_headless_right_click(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
+    -> std::int32_t;
+auto rei_nsh_headless_drop_files(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                                 const rei_nsh_str* uris, std::size_t count) -> std::int32_t;
+auto rei_nsh_headless_touch(rei_nsh_sink failure, rei_nsh_headless* app,
+                            const rei_nsh_touch_pointer* pointers, std::size_t count) -> std::int32_t;
+auto rei_nsh_headless_accessibility_state(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                                          rei_nsh_accessibility_state* out) -> std::int32_t;
 auto rei_nsh_headless_free(rei_nsh_headless* app) -> void;
 }
 

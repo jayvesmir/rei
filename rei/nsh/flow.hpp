@@ -19,6 +19,18 @@
 #include "rei/nsh/signal.hpp"
 
 namespace rei::nsh {
+    class reset {
+      private:
+        rei_nsh_node m_node;
+
+      public:
+        explicit reset(rei_nsh_node node) : m_node(node) {}
+
+        [[nodiscard]] auto operator()() const -> std::expected<void, rei::error> {
+            return detail::call(rei_nsh_reset, m_node);
+        }
+    };
+
     namespace detail {
         template <typename Items> using item_of = std::ranges::range_value_t<detail::items_of<Items>>;
 
@@ -26,8 +38,14 @@ namespace rei::nsh {
         using key_of = detail::unwrapped<std::remove_cvref_t<std::invoke_result_t<Key&, const Item&>>>::type;
 
         template <typename Fallback>
-        concept fallback = std::invocable<Fallback&, const rei::error&> &&
-                           detail::builds<std::invoke_result_t<Fallback&, const rei::error&>>;
+        concept resetting_fallback =
+            std::invocable<Fallback&, const rei::error&, nsh::reset> &&
+            detail::builds<std::invoke_result_t<Fallback&, const rei::error&, nsh::reset>>;
+
+        template <typename Fallback>
+        concept fallback = detail::resetting_fallback<Fallback> ||
+                           (std::invocable<Fallback&, const rei::error&> &&
+                            detail::builds<std::invoke_result_t<Fallback&, const rei::error&>>);
 
         template <typename Items>
         concept item_list = std::invocable<Items&> && std::ranges::input_range<detail::items_of<Items>> &&
@@ -109,7 +127,11 @@ namespace rei::nsh {
                 auto caught =
                     std::move(taken).value_or(rei::error{nsh::error_code::failed, std::string{message}});
 
-                return detail::give(fallback(std::as_const(caught)), given.out);
+                if constexpr (detail::resetting_fallback<Fallback>) {
+                    return detail::give(fallback(std::as_const(caught), nsh::reset{given.reset}), given.out);
+                } else {
+                    return detail::give(fallback(std::as_const(caught)), given.out);
+                }
             });
 
         auto made =

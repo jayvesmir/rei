@@ -22,8 +22,13 @@ namespace rei::nsh {
     using slider_value = std::variant<double, nsh::slider_range>;
     using slider_scale = rei_nsh_scale;
     using axis = rei_nsh_axis;
+    using slider_thumb = rei_nsh_slider_thumb;
 
     namespace detail {
+        template <typename Render, typename Value>
+        concept renders = std::invocable<Render&, const Value&> &&
+                          detail::builds<std::invoke_result_t<Render&, const Value&>>;
+
         template <> inline auto put<nsh::slider_value>(void* out, const nsh::slider_value& value) -> void {
             auto& into = *static_cast<rei_nsh_slider_ends*>(out);
             if (const auto* range = std::get_if<nsh::slider_range>(&value)) {
@@ -57,6 +62,15 @@ namespace rei::nsh {
           protected:
             using nsh::element::element;
 
+            auto _part(rei_nsh_control_part part, nsh::styles given) -> void {
+                _apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                    return detail::take_styles(std::move(given))
+                        .and_then([&](detail::style_box taken) -> std::expected<void, rei::error> {
+                            return detail::call(rei_nsh_part_style, into, part, taken.release());
+                        });
+                });
+            }
+
           public:
             template <typename Self, typename Listener>
             auto on_press(this Self&& self, Listener listener) -> Self = delete;
@@ -74,6 +88,33 @@ namespace rei::nsh {
             auto on_key_down(this Self&& self, Listener listener) -> Self = delete;
             template <typename Self, typename Listener>
             auto on_key_up(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_wheel(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_touch(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_pan_start(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_pan_end(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_responder_grant(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_responder_reject(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_responder_start(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_responder_move(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_responder_end(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_responder_release(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self, typename Listener>
+            auto on_responder_terminate(this Self&& self, Listener listener) -> Self = delete;
+            template <typename Self>
+            auto claim_touches(this Self&& self, nsh::touch_claim claim) -> Self = delete;
+            template <typename Self> auto keep_touches(this Self&& self, bool keep) -> Self = delete;
+            template <typename Self, typename Insets>
+            auto hit_slop(this Self&& self, Insets insets) -> Self = delete;
 
             template <typename Self, nsh::reactive<std::string_view> Label>
             auto accessibility_label(this Self&& self, Label label) -> Self {
@@ -117,6 +158,28 @@ namespace rei::nsh {
             self.template _listen<void>(rei_nsh_button_on_press_up, std::move(listener));
             return std::forward<Self>(self);
         }
+
+        template <typename Self, nsh::reactive<bool> Busy> auto busy(this Self&& self, Busy busy) -> Self {
+            self.template _bind<bool>(rei_nsh_button_busy, std::move(busy));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> HasPopup>
+        auto has_popup(this Self&& self, HasPopup has_popup) -> Self {
+            self.template _bind<bool>(rei_nsh_button_has_popup, std::move(has_popup));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<nsh::edge_insets> Insets>
+        auto hit_slop(this Self&& self, Insets insets) -> Self {
+            self.template _bind<nsh::edge_insets>(rei_nsh_hit_slop, std::move(insets));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto selected_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::selected, std::move(given));
+            return std::forward<Self>(self);
+        }
     };
 
     class switch_ : public detail::control {
@@ -151,6 +214,27 @@ namespace rei::nsh {
         template <typename Self, nsh::listener_of<bool> Listener>
         auto on_change(this Self&& self, Listener listener) -> Self {
             self.template _listen<bool>(rei_nsh_checked_on_change, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<nsh::edge_insets> Insets>
+        auto hit_slop(this Self&& self, Insets insets) -> Self {
+            self.template _bind<nsh::edge_insets>(rei_nsh_hit_slop, std::move(insets));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto checked_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::checked, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto track_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::track, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto thumb_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::thumb, std::move(given));
             return std::forward<Self>(self);
         }
     };
@@ -192,6 +276,33 @@ namespace rei::nsh {
         template <typename Self, nsh::listener_of<bool> Listener>
         auto on_change(this Self&& self, Listener listener) -> Self {
             self.template _listen<bool>(rei_nsh_checked_on_change, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Invalid>
+        auto invalid(this Self&& self, Invalid invalid) -> Self {
+            self.template _bind<bool>(rei_nsh_checkbox_invalid, std::move(invalid));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<nsh::edge_insets> Insets>
+        auto hit_slop(this Self&& self, Insets insets) -> Self {
+            self.template _bind<nsh::edge_insets>(rei_nsh_hit_slop, std::move(insets));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto checked_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::checked, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto indeterminate_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::indeterminate, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto indicator_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::indicator, std::move(given));
             return std::forward<Self>(self);
         }
     };
@@ -313,6 +424,41 @@ namespace rei::nsh {
             self.template _listen<nsh::slider_value>(rei_nsh_slider_on_change_end, std::move(listener));
             return std::forward<Self>(self);
         }
+
+        template <typename Self> auto track_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::track, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto indicator_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::indicator, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto range_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::range, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto thumb_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::thumb, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, detail::renders<nsh::slider_thumb> Render>
+        auto render_thumb(this Self&& self, Render render) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                auto rendering = detail::closure(
+                    [render = std::move(render)](void* arg) mutable -> std::expected<void, rei::error> {
+                        auto& given = *static_cast<rei_nsh_rendered_thumb*>(arg);
+                        return detail::give(render(std::as_const(given.thumb)), given.out);
+                    });
+
+                return detail::call(rei_nsh_slider_render_thumb, into, rendering);
+            });
+
+            return std::forward<Self>(self);
+        }
     };
 
     class progress : public detail::control {
@@ -341,6 +487,16 @@ namespace rei::nsh {
         template <typename Self, nsh::reactive<std::string_view> Classes>
         auto indicator_class(this Self&& self, Classes classes) -> Self {
             self.template _bind<std::string_view>(rei_nsh_indicator_class, std::move(classes));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto track_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::track, std::move(given));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto indicator_style(this Self&& self, nsh::styles given) -> Self {
+            self._part(rei_nsh_control_part::indicator, std::move(given));
             return std::forward<Self>(self);
         }
     };
