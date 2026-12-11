@@ -31,6 +31,15 @@ pub enum item_key {
     text(Rc<str>),
 }
 
+impl key {
+    pub unsafe fn read(&self) -> item_key {
+        match self.kind {
+            key_kind::number => item_key::number(self.number),
+            key_kind::text => item_key::text(Rc::from(unsafe { self.text.read() })),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct each_item {
     pub key: item_key,
@@ -75,12 +84,12 @@ fn holds(condition: &closure) -> Result<bool, String> {
 }
 
 #[cfg(panic = "unwind")]
-fn row_failed(text: String) {
+pub fn failed_later(text: String) {
     nsh_core::prelude::effect(move || crate::abi::raise(text.clone()));
 }
 
 #[cfg(panic = "abort")]
-fn row_failed(text: String) {
+pub fn failed_later(text: String) {
     crate::abi::failed(text);
 }
 
@@ -202,7 +211,7 @@ pub unsafe extern "C" fn rei_nsh_each(
                 match unsafe { row.attempt((&raw mut given).cast()) } {
                     Ok(()) => vec![handed_over(shown)],
                     Err(text) => {
-                        row_failed(text);
+                        failed_later(text);
                         Vec::new()
                     }
                 }
@@ -227,10 +236,7 @@ pub unsafe extern "C" fn rei_nsh_item(
 ) -> i32 {
     let held = unsafe { cpp_value::new(value, vtable) };
     let items = unsafe { items.cast::<item_list>().as_mut() };
-    let keyed = match keyed.kind {
-        key_kind::number => item_key::number(keyed.number),
-        key_kind::text => item_key::text(Rc::from(unsafe { keyed.text.read() })),
-    };
+    let keyed = unsafe { keyed.read() };
 
     guard(failure, || {
         let items = items.ok_or((status::failed, "no item list".to_owned()))?;

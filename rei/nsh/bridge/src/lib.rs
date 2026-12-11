@@ -7,6 +7,7 @@ mod element;
 mod flow;
 #[cfg(not(target_arch = "wasm32"))]
 mod journal;
+mod list;
 mod menu;
 mod navigation;
 mod reactive;

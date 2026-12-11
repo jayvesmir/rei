@@ -8,8 +8,8 @@ use std::{
 
 use nsh_core::element::ElementRef;
 use nsh_core::prelude::{
-    Memo, ReadSignal, Signal, SignalEquals, batch, cleanup, computed, effect, element_ref,
-    provide_context, signal, signal_with, untracked, use_context,
+    Memo, Owner, Position, ReadSignal, Signal, SignalEquals, batch, cleanup, computed, effect,
+    element_ref, provide_context, signal, signal_with, untracked, use_context,
 };
 
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status};
@@ -62,12 +62,14 @@ pub enum node {
     item(ReadSignal<each_item>),
     index(ReadSignal<usize>),
     element(ElementRef, carrier),
+    position(Position, Owner),
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum carrier {
     scroll,
     other,
+    list,
 }
 
 enum seen {
@@ -82,6 +84,7 @@ fn seen_now(found: node) -> Option<seen> {
         node::item(source) => source.try_get().map(|held| seen::value(held.value)),
         node::index(source) => source.try_get().map(seen::index),
         node::element(..) => None,
+        node::position(..) => None,
     }
 }
 
@@ -422,7 +425,7 @@ pub unsafe extern "C" fn rei_nsh_scroll_to_end(failure: sink, kept: handle, anim
                 "no element on screen carries the reference".to_owned(),
             ));
         }
-        if kind != carrier::scroll {
+        if kind == carrier::other {
             return Err((
                 status::failed,
                 "the element carrying the reference is not a scroll".to_owned(),

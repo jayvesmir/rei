@@ -102,6 +102,12 @@ pub fn uncaught(what: &str, text: &str) {
     heard(text);
 }
 
+pub fn hand_to<Arg>(listener: closure, what: &str, mut arg: Arg) {
+    if let Err(text) = unsafe { listener.attempt((&raw mut arg).cast()) } {
+        uncaught(what, &text);
+    }
+}
+
 pub fn heard(text: &str) {
     let _ = failure_queue.try_with(|queue| {
         if let Some(queue) = queue.borrow().as_ref() {

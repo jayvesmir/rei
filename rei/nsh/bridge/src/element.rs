@@ -12,15 +12,18 @@ use nsh_core::element::{
     PropSpec, Props, Scope, Scrollable, Slot, TsTypes, input,
 };
 use nsh_core::prelude::{
-    AnyElement, Bounds, Input, Interactive, IntoElement, KeyEvent, MouseEvent, ParentElement,
-    Points, PressEvent, Scroll, ScrollEvent, Text, View, image, scroll, text, view,
+    AnyElement, Bounds, ElementRef, Input, Interactive, IntoElement, KeyEvent, ListLayout,
+    ListScrollPosition, Measurement, MouseEvent, ParentElement, Percentage, Points, PressEvent,
+    RevealOptions, Scroll, ScrollAlignment, ScrollEvent, Text, View, VirtualList, image, scroll,
+    spawn, text, view,
 };
 use nsh_core::{Point, Size, SubmitBehavior, keymap::Modifiers};
 
 use crate::abi::{
     closure, failed, failure, guard, prop, read_value, sink, status, steady, string_view,
 };
-use crate::reactive::{carried_by, carrier, handle};
+use crate::app::{hand_to, option_kind};
+use crate::reactive::{carried_by, carrier, find, handle, node};
 use crate::style::{style_part, styled};
 
 pub const empty: failure = (status::empty_element, String::new());
@@ -36,6 +39,7 @@ pub enum el {
     checkbox(CheckboxElement),
     slider(SliderElement),
     progress(ProgressElement),
+    virtual_list(VirtualList),
 }
 
 macro_rules! every {
@@ -51,6 +55,7 @@ macro_rules! every {
             el::checkbox($made) => el::checkbox($apply),
             el::slider($made) => el::slider($apply),
             el::progress($made) => el::progress($apply),
+            el::virtual_list($made) => el::virtual_list($apply),
         }
     };
 }
@@ -63,6 +68,7 @@ macro_rules! interactive {
             el::image($made) => Ok(el::image($apply)),
             el::scroll($made) => Ok(el::scroll($apply)),
             el::input($made) => Ok(el::input($apply)),
+            el::virtual_list($made) => Ok(el::virtual_list($apply)),
             _ => Err(crate::element::refused($call)),
         }
     };
@@ -90,6 +96,7 @@ impl el {
             el::checkbox(made) => made.into_element(),
             el::slider(made) => made.into_element(),
             el::progress(made) => made.into_element(),
+            el::virtual_list(made) => made.into_element(),
         }
     }
 }
@@ -197,6 +204,15 @@ impl From<Point<Points>> for point {
         Self {
             x: at.x.0,
             y: at.y.0,
+        }
+    }
+}
+
+impl From<point> for Point<Points> {
+    fn from(at: point) -> Self {
+        Self {
+            x: Points(at.x),
+            y: Points(at.y),
         }
     }
 }
@@ -420,7 +436,7 @@ pub unsafe extern "C" fn rei_nsh_child(
             el::checkbox(made) => Ok(el::checkbox(made.child(child))),
             el::slider(made) => Ok(el::slider(made.child(child))),
             el::progress(made) => Ok(el::progress(made.child(child))),
-            el::image(_) | el::input(_) => Err(refused("child")),
+            el::image(_) | el::input(_) | el::virtual_list(_) => Err(refused("child")),
         })
     })
 }
@@ -648,11 +664,245 @@ pub unsafe extern "C" fn rei_nsh_attach_ref(
         element.change(|built| {
             let kind = match built {
                 el::scroll(_) => carrier::scroll,
+                el::virtual_list(_) => carrier::list,
                 _ => carrier::other,
             };
             let carried = carried_by(kept, kind)?;
             Ok(every!(built, |made| made.element_ref(&carried)))
         })
+    })
+}
+
+fn carried(kept: handle, takes: &[carrier], call: &str) -> Result<ElementRef, failure> {
+    let node::element(made, kind) = find(kept)? else {
+        return Err((status::failed, "not an element reference".to_owned()));
+    };
+    if made.node().is_none() {
+        return Err((
+            status::disposed,
+            "no element on screen carries the reference".to_owned(),
+        ));
+    }
+    if !takes.is_empty() && !takes.contains(&kind) {
+        return Err((
+            status::failed,
+            format!("the element carrying the reference takes no `{call}`"),
+        ));
+    }
+
+    Ok(made)
+}
+
+const any_carrier: &[carrier] = &[];
+const scrolling: &[carrier] = &[carrier::scroll, carrier::list];
+const listing: &[carrier] = &[carrier::list];
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_focus(failure: sink, kept: handle) -> i32 {
+    guard(failure, || {
+        carried(kept, any_carrier, "focus")?.focus();
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_blur(failure: sink, kept: handle) -> i32 {
+    guard(failure, || {
+        carried(kept, any_carrier, "blur")?.blur();
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_scroll_to(
+    failure: sink,
+    kept: handle,
+    offset: point,
+    animated: bool,
+) -> i32 {
+    guard(failure, || {
+        carried(kept, scrolling, "scroll_to")?.scroll_to(offset.into(), animated);
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_scroll_to_index(
+    failure: sink,
+    kept: handle,
+    index: u32,
+    view_position: f32,
+    view_offset: f32,
+    animated: bool,
+) -> i32 {
+    guard(failure, || {
+        carried(kept, listing, "scroll_to_index")?.scroll_to_index(
+            index,
+            Percentage(view_position),
+            Points(view_offset),
+            animated,
+        );
+        Ok(())
+    })
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum scroll_alignment {
+    start = 0,
+    center = 1,
+    end = 2,
+    nearest = 3,
+}
+
+impl From<scroll_alignment> for ScrollAlignment {
+    fn from(alignment: scroll_alignment) -> Self {
+        match alignment {
+            scroll_alignment::start => ScrollAlignment::Start,
+            scroll_alignment::center => ScrollAlignment::Center,
+            scroll_alignment::end => ScrollAlignment::End,
+            scroll_alignment::nearest => ScrollAlignment::Nearest,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct reveal_options {
+    pub vertical: scroll_alignment,
+    pub horizontal: scroll_alignment,
+    pub animated: bool,
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_reveal(
+    failure: sink,
+    kept: handle,
+    options: reveal_options,
+) -> i32 {
+    let options = RevealOptions::default()
+        .vertical(options.vertical.into())
+        .horizontal(options.horizontal.into())
+        .animated(options.animated);
+
+    guard(failure, || {
+        carried(kept, any_carrier, "reveal")?.reveal(options);
+        Ok(())
+    })
+}
+
+#[repr(C)]
+pub struct measurement {
+    pub frame: bounds,
+    pub page: point,
+}
+
+#[repr(C)]
+pub struct measured {
+    pub kind: option_kind,
+    pub measurement: measurement,
+}
+
+impl From<Option<Measurement>> for measured {
+    fn from(found: Option<Measurement>) -> Self {
+        match found {
+            Some(laid) => Self {
+                kind: option_kind::given,
+                measurement: measurement {
+                    frame: bounds::from(&laid.frame),
+                    page: laid.page.into(),
+                },
+            },
+            None => Self {
+                kind: option_kind::absent,
+                measurement: measurement {
+                    frame: bounds {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 0.0,
+                        height: 0.0,
+                    },
+                    page: point { x: 0.0, y: 0.0 },
+                },
+            },
+        }
+    }
+}
+
+#[repr(C)]
+pub struct list_scroll_position {
+    pub index: u32,
+    pub offset: f32,
+}
+
+#[repr(C)]
+pub struct scroll_position_measured {
+    pub kind: option_kind,
+    pub position: list_scroll_position,
+}
+
+impl From<Option<ListScrollPosition>> for scroll_position_measured {
+    fn from(found: Option<ListScrollPosition>) -> Self {
+        match found {
+            Some(at) => Self {
+                kind: option_kind::given,
+                position: list_scroll_position {
+                    index: at.index,
+                    offset: at.offset.0,
+                },
+            },
+            None => Self {
+                kind: option_kind::absent,
+                position: list_scroll_position {
+                    index: 0,
+                    offset: 0.0,
+                },
+            },
+        }
+    }
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use. `done` is a closure whose argument is a
+/// `*mut measured`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_measure(failure: sink, kept: handle, done: closure) -> i32 {
+    guard(failure, || {
+        let answer = carried(kept, any_carrier, "measure")?.measure();
+        spawn(async move { hand_to(done, "a callback of a task", measured::from(answer.await)) });
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use. `done` is a closure whose argument is a
+/// `*mut scroll_position_measured`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_measure_scroll_position(
+    failure: sink,
+    kept: handle,
+    done: closure,
+) -> i32 {
+    guard(failure, || {
+        let answer = carried(kept, listing, "measure_scroll_position")?.measure_scroll_position();
+        spawn(async move {
+            hand_to(
+                done,
+                "a callback of a task",
+                scroll_position_measured::from(answer.await),
+            )
+        });
+        Ok(())
     })
 }
 
@@ -707,6 +957,7 @@ pub unsafe extern "C" fn rei_nsh_scroll_horizontal(failure: sink, element: *mut 
     guard(failure, || {
         element.ok_or(empty)?.change(|built| match built {
             el::scroll(made) => Ok(el::scroll(made.horizontal())),
+            el::virtual_list(made) => Ok(el::virtual_list(made.horizontal())),
             _ => Err(refused("horizontal")),
         })
     })
@@ -724,11 +975,13 @@ pub unsafe extern "C" fn rei_nsh_scroll_on_scroll(
     let element = unsafe { element.as_mut() };
 
     guard(failure, || {
-        element.ok_or(empty)?.change(|built| match built {
-            el::scroll(made) => Ok(el::scroll(made.on_scroll(move |event: &ScrollEvent| {
-                hear(&listener, scroll_event::from(event))
-            }))),
-            _ => Err(refused("on_scroll")),
+        element.ok_or(empty)?.change(|built| {
+            let heard = move |event: &ScrollEvent| hear(&listener, scroll_event::from(event));
+            match built {
+                el::scroll(made) => Ok(el::scroll(made.on_scroll(heard))),
+                el::virtual_list(made) => Ok(el::virtual_list(made.on_scroll(heard))),
+                _ => Err(refused("on_scroll")),
+            }
         })
     })
 }
