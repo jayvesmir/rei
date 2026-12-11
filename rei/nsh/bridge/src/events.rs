@@ -45,7 +45,7 @@ pub enum mouse_button {
 
 #[repr(C)]
 pub struct button_option {
-    pub given: bool,
+    pub kind: option_kind,
     pub button: mouse_button,
 }
 
@@ -53,13 +53,13 @@ impl From<Option<MouseButton>> for button_option {
     fn from(button: Option<MouseButton>) -> Self {
         let Some(button) = button else {
             return Self {
-                given: false,
+                kind: option_kind::absent,
                 button: mouse_button::default(),
             };
         };
 
         Self {
-            given: true,
+            kind: option_kind::given,
             button: match button {
                 MouseButton::Left => mouse_button::left,
                 MouseButton::Right => mouse_button::right,

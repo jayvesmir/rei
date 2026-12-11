@@ -15,7 +15,7 @@ use nsh_core::prelude::{Spawned, cleanup, next_frame, set_interval, set_timeout,
 use nsh_base::{AlertDialogInput, AlertDialogOptions, alert_dialog};
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
-use crate::app::{text_option, uncaught};
+use crate::app::{option_kind, text_option, uncaught};
 use crate::reactive::{engine_thread, handle};
 
 struct slot<T> {
@@ -396,7 +396,7 @@ pub struct alert {
     pub description: text_option,
     pub actions: *const alert_action,
     pub count: usize,
-    pub has_input: bool,
+    pub input_kind: option_kind,
     pub input: alert_input,
     pub sheet: bool,
 }
@@ -416,10 +416,15 @@ pub struct alert_sink {
 }
 
 unsafe fn alert_options(given: &alert) -> Result<AlertDialogOptions, failure> {
+    let input = match given.input_kind {
+        option_kind::absent => None,
+        option_kind::given => Some(&given.input),
+    };
+
     if given.count == 0 || given.actions.is_null() {
         return Err((status::failed, "an alert dialog needs an action".to_owned()));
     }
-    if given.sheet && given.has_input {
+    if given.sheet && input.is_some() {
         return Err((status::failed, "an action sheet takes no input".to_owned()));
     }
 
@@ -440,8 +445,7 @@ unsafe fn alert_options(given: &alert) -> Result<AlertDialogOptions, failure> {
             alert_role::destructive => options.destructive(id, label),
         };
     }
-    if given.has_input {
-        let input = &given.input;
+    if let Some(input) = input {
         let mut field = AlertDialogInput::new()
             .default_value(unsafe { input.default_value.read() })
             .select_text_on_focus(input.select_text_on_focus)

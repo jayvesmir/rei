@@ -110,8 +110,13 @@ enum class rei_nsh_pointer_type : std::int32_t {
     touch,
 };
 
+enum class rei_nsh_option_kind : std::int32_t {
+    absent,
+    given,
+};
+
 struct rei_nsh_button_option {
-    bool given;
+    rei_nsh_option_kind kind;
     rei_nsh_mouse_button button;
 };
 
@@ -191,11 +196,6 @@ struct rei_nsh_key {
 enum class rei_nsh_log_kind : std::int32_t {
     temporary,
     file,
-};
-
-enum class rei_nsh_option_kind : std::int32_t {
-    absent,
-    given,
 };
 
 struct rei_nsh_text_option {
@@ -410,7 +410,7 @@ struct rei_nsh_alert {
     rei_nsh_text_option description;
     const rei_nsh_alert_action* actions;
     std::size_t count;
-    bool has_input;
+    rei_nsh_option_kind input_kind;
     rei_nsh_alert_input input;
     bool sheet;
 };

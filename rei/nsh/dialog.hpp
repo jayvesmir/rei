@@ -143,7 +143,7 @@ namespace rei::nsh {
                     .description = detail::text_option(m_dialog.m_description),
                     .actions = actions.data(),
                     .count = actions.size(),
-                    .has_input = m_dialog.m_input.has_value(),
+                    .input_kind = m_dialog.m_input ? rei_nsh_option_kind::given : rei_nsh_option_kind::absent,
                     .input = field,
                     .sheet = m_dialog.m_sheet,
                 };

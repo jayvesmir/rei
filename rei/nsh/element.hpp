@@ -307,7 +307,7 @@ namespace rei::nsh {
         }
 
         inline auto button_of(const rei_nsh_button_option& given) -> std::optional<nsh::mouse_button> {
-            if (!given.given) {
+            if (given.kind == rei_nsh_option_kind::absent) {
                 return std::nullopt;
             }
 
