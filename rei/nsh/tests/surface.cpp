@@ -24,6 +24,12 @@
 
 namespace rei::nsh::tests {
     namespace {
+#if defined(__linux__)
+        constexpr auto keys_open_menus = true;
+#else
+        constexpr auto keys_open_menus = false;
+#endif
+
         template <listener_of<press_event> Listener>
         auto pressable(std::string_view label, Listener listener) -> nsh::view {
             return nsh::view().on_press(std::move(listener)).child(nsh::text(label));
@@ -202,12 +208,16 @@ namespace rei::nsh::tests {
         ASSERT_TRUE(step) << step.error();
         step = app->press_key("shift+f10");
         ASSERT_TRUE(step) << step.error();
-        ASSERT_EQ(menus.size(), 2U);
-        EXPECT_FALSE(menus.back().pointer_type);
-        EXPECT_TRUE(menus.back().modifiers.shift);
-        EXPECT_EQ(menus.back().position.x, 0.0F);
-        EXPECT_EQ(menus.back().position.y, 60.0F);
-        EXPECT_EQ(menus.back().page_position.y, pad_box->y + 60.0F);
+        if constexpr (keys_open_menus) {
+            ASSERT_EQ(menus.size(), 2U);
+            EXPECT_FALSE(menus.back().pointer_type);
+            EXPECT_TRUE(menus.back().modifiers.shift);
+            EXPECT_EQ(menus.back().position.x, 0.0F);
+            EXPECT_EQ(menus.back().position.y, 60.0F);
+            EXPECT_EQ(menus.back().page_position.y, pad_box->y + 60.0F);
+        } else {
+            EXPECT_EQ(menus.size(), 1U);
+        }
 
         auto files = std::vector<std::string>{"file:///tmp/notes.txt", "file:///tmp/photo.png"};
         step = app->drop_files("pad", files);

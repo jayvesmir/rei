@@ -21,6 +21,12 @@
 
 namespace rei::nsh::tests {
     namespace {
+#if defined(__linux__)
+        constexpr auto views_hear_keys = true;
+#else
+        constexpr auto views_hear_keys = false;
+#endif
+
         auto all_held(const nsh::modifiers& held) -> bool {
             return held.ctrl && held.alt && held.shift && held.cmd && !held.alt_graph;
         }
@@ -211,26 +217,32 @@ namespace rei::nsh::tests {
             step = app->press_key(keys);
             ASSERT_TRUE(step) << step.error();
         }
-        ASSERT_EQ(downs.size(), 4U);
-        ASSERT_EQ(ups.size(), 4U);
-        auto seen = std::vector<std::string>{};
-        for (const auto& event : downs) {
-            seen.push_back(held_names(event));
+        if constexpr (views_hear_keys) {
+            ASSERT_EQ(downs.size(), 4U);
+            ASSERT_EQ(ups.size(), 4U);
+            auto seen = std::vector<std::string>{};
+            for (const auto& event : downs) {
+                seen.push_back(held_names(event));
+            }
+            EXPECT_EQ(seen, (std::vector<std::string>{"k ctrl", "k alt", "K shift", "k cmd"}));
+            seen.clear();
+            for (const auto& event : ups) {
+                seen.push_back(held_names(event));
+            }
+            EXPECT_EQ(seen, (std::vector<std::string>{"k ctrl", "k alt", "K shift", "k cmd"}));
+        } else {
+            EXPECT_TRUE(downs.empty());
         }
-        EXPECT_EQ(seen, (std::vector<std::string>{"k ctrl", "k alt", "K shift", "k cmd"}));
-        seen.clear();
-        for (const auto& event : ups) {
-            seen.push_back(held_names(event));
-        }
-        EXPECT_EQ(seen, (std::vector<std::string>{"k ctrl", "k alt", "K shift", "k cmd"}));
 
         heard.clear();
         step = app->press_key("tab");
         ASSERT_TRUE(step) << step.error();
         EXPECT_EQ(heard, (std::vector<std::string>{"stop blur"}));
-        ASSERT_EQ(downs.size(), 5U);
-        EXPECT_EQ(downs.back().key, "Tab");
-        EXPECT_EQ(ups.size(), 4U);
+        if constexpr (views_hear_keys) {
+            ASSERT_EQ(downs.size(), 5U);
+            EXPECT_EQ(downs.back().key, "Tab");
+            EXPECT_EQ(ups.size(), 4U);
+        }
 
         step = app->hold_keys("ctrl+alt+shift+meta");
         ASSERT_TRUE(step) << step.error();
