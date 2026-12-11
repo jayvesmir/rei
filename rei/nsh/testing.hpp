@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -12,8 +13,11 @@
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/element.hpp"
 #include "rei/nsh/error_code.hpp"
+#include "rei/nsh/task.hpp"
 
 namespace rei::nsh::testing {
+    using clock = rei_nsh_clock;
+
     class headless {
       private:
         std::shared_ptr<detail::kept_errors> m_kept;
@@ -35,10 +39,11 @@ namespace rei::nsh::testing {
 
       public:
         template <yields<nsh::element> Root>
-        [[nodiscard]] static auto start(Root root) -> std::expected<headless, rei::error> {
+        [[nodiscard]] static auto start(Root root, testing::clock clock = testing::clock::system)
+            -> std::expected<headless, rei::error> {
             auto kept = std::make_shared<detail::kept_errors>();
             return detail::make<detail::headless_box>(rei_nsh_headless_start,
-                                                      detail::root(std::move(root), kept))
+                                                      detail::root(std::move(root), kept), clock)
                 .transform([&](detail::headless_box app) -> headless {
                     return headless{std::move(kept), std::move(app)};
                 });
@@ -46,6 +51,13 @@ namespace rei::nsh::testing {
 
         [[nodiscard]] auto first_render() -> std::expected<void, rei::error> {
             return _step(detail::call(rei_nsh_headless_first_render, m_app.get()));
+        }
+
+        [[nodiscard]] auto run_for(std::chrono::milliseconds time) -> std::expected<void, rei::error> {
+            return detail::milliseconds_of(time, "a run's time")
+                .and_then([this](std::uint64_t count) -> std::expected<void, rei::error> {
+                    return _step(detail::call(rei_nsh_headless_run_for, m_app.get(), count));
+                });
         }
 
         [[nodiscard]] auto wait_for(std::string_view selector) -> std::expected<void, rei::error> {
