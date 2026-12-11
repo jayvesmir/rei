@@ -83,7 +83,7 @@ pub fn failed(text: String) {
 
 #[cfg(panic = "abort")]
 pub fn failed(text: String) {
-    log::error!(target: "rei_nsh", "a callback failed: {text}");
+    crate::app::uncaught("a callback", &text);
 }
 
 #[cfg(panic = "unwind")]

@@ -12,6 +12,20 @@ use crate::abi::{failure, status};
 
 const unknown_prefix: &str = "unknown classes: ";
 
+const app_code_failed: [&str; 2] = [" failed: ", " failed in its cleanup: "];
+
+fn app_code_failure<'a>(target: &str, line: &'a str) -> Option<&'a str> {
+    if target != "js" {
+        return None;
+    }
+
+    app_code_failed
+        .iter()
+        .filter_map(|marker| line.find(marker).map(|at| (at, at + marker.len())))
+        .min()
+        .map(|(_, from)| &line[from..])
+}
+
 pub type class_record = Arc<Mutex<Vec<String>>>;
 
 thread_local! {
@@ -57,6 +71,9 @@ impl Log for bridge_log {
         }
 
         let text = record.args().to_string();
+        if let Some(failed) = app_code_failure(record.target(), &text) {
+            crate::app::heard(failed);
+        }
         if record.target().starts_with("nsh_core") && text.starts_with(unknown_prefix) {
             let _ = unknown_classes.try_with(|current| {
                 if let Some(seen) = current.borrow().as_ref() {

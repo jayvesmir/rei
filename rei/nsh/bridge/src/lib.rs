@@ -9,5 +9,6 @@ mod flow;
 mod journal;
 mod reactive;
 mod style;
+mod task;
 #[cfg(not(target_arch = "wasm32"))]
 mod testing;

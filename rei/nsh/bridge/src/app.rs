@@ -1,6 +1,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::{
+    cell::RefCell,
+    mem::MaybeUninit,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::null_mut,
     sync::Arc,
@@ -57,12 +59,69 @@ pub struct size_option {
 }
 
 #[repr(C)]
+pub struct handler_option {
+    pub kind: option_kind,
+    pub handler: MaybeUninit<closure>,
+}
+
+impl handler_option {
+    pub unsafe fn take(&mut self) -> Option<Arc<failure_handler>> {
+        match self.kind {
+            option_kind::absent => None,
+            option_kind::given => {
+                self.kind = option_kind::absent;
+                let handler = unsafe { self.handler.assume_init_read() };
+                Some(Arc::new(failure_handler(handler)))
+            }
+        }
+    }
+}
+
+#[repr(C)]
 pub struct app_options {
     pub log_kind: log_kind,
     pub log_file: string_view,
     pub title: text_option,
     pub app_id: text_option,
     pub size: size_option,
+    pub on_error: handler_option,
+}
+
+pub struct failure_handler(closure);
+
+unsafe impl Send for failure_handler {}
+unsafe impl Sync for failure_handler {}
+
+thread_local! {
+    static failure_queue: RefCell<Option<UnboundedSender<String>>> = const { RefCell::new(None) };
+}
+
+pub fn uncaught(what: &str, text: &str) {
+    log::error!(target: "rei_nsh", "{what} failed: {text}");
+    heard(text);
+}
+
+pub fn heard(text: &str) {
+    let _ = failure_queue.try_with(|queue| {
+        if let Some(queue) = queue.borrow().as_ref() {
+            let _ = queue.send(text.to_owned());
+        }
+    });
+}
+
+fn hear_failures(handler: &Arc<failure_handler>) {
+    let handler = handler.clone();
+    let (sender, mut receiver) = unbounded_channel::<String>();
+    failure_queue.with(|queue| queue.replace(Some(sender)));
+
+    spawn(async move {
+        while let Some(text) = receiver.recv().await {
+            let mut given = string_view::from(text.as_str());
+            if let Err(failed) = unsafe { handler.0.attempt((&raw mut given).cast()) } {
+                log::error!(target: "rei_nsh", "the failure handler failed: {failed}");
+            }
+        }
+    });
 }
 
 pub struct posted(pub closure);
@@ -94,9 +153,15 @@ unsafe fn launch_of(options: &app_options) -> rei_nsh_backend::launch {
     }
 }
 
-fn app_root(root: &Arc<root_closure>) -> Root {
+fn app_root(root: &Arc<root_closure>, handler: Option<Arc<failure_handler>>) -> Root {
     let root = root.clone();
-    windowed_root_with::<cpp_root>(move || closure_props(Some(root.clone())))
+    windowed_root_with::<cpp_root>(move || {
+        if let Some(handler) = &handler {
+            hear_failures(handler);
+        }
+
+        closure_props(Some(root.clone()))
+    })
 }
 
 #[cfg(unix)]
@@ -141,9 +206,10 @@ fn running<T>(
 pub unsafe extern "C" fn rei_nsh_run_app(
     failure: sink,
     root: closure,
-    options: app_options,
+    mut options: app_options,
 ) -> i32 {
-    let made = app_root(&Arc::new(root_closure(root)));
+    let handler = unsafe { options.on_error.take() };
+    let made = app_root(&Arc::new(root_closure(root)), handler);
     let log = unsafe { log_path(&options) };
     let window = unsafe { launch_of(&options) };
 
@@ -159,12 +225,13 @@ pub unsafe extern "C" fn rei_nsh_run_app(
 pub unsafe extern "C" fn rei_nsh_run_in_memory(
     failure: sink,
     root: closure,
-    options: app_options,
+    mut options: app_options,
     columns: u16,
     rows: u16,
     shown: sink,
 ) -> i32 {
-    let made = app_root(&Arc::new(root_closure(root)));
+    let handler = unsafe { options.on_error.take() };
+    let made = app_root(&Arc::new(root_closure(root)), handler);
     let log = unsafe { log_path(&options) };
 
     guard(failure, || {
@@ -191,9 +258,10 @@ fn outside_callbacks() -> Result<(), failure> {
 pub unsafe extern "C" fn rei_nsh_run_app(
     failure: sink,
     root: closure,
-    options: app_options,
+    mut options: app_options,
 ) -> i32 {
-    let made = app_root(&Arc::new(root_closure(root)));
+    let handler = unsafe { options.on_error.take() };
+    let made = app_root(&Arc::new(root_closure(root)), handler);
     let window = unsafe { launch_of(&options) };
 
     guard(failure, || {
@@ -209,12 +277,13 @@ pub unsafe extern "C" fn rei_nsh_run_app(
 pub unsafe extern "C" fn rei_nsh_run_in_memory(
     failure: sink,
     root: closure,
-    _: app_options,
+    mut options: app_options,
     columns: u16,
     rows: u16,
     _: sink,
 ) -> i32 {
-    let made = app_root(&Arc::new(root_closure(root)));
+    let handler = unsafe { options.on_error.take() };
+    let made = app_root(&Arc::new(root_closure(root)), handler);
 
     guard(failure, || {
         outside_callbacks()?;
@@ -229,13 +298,18 @@ pub unsafe extern "C" fn rei_nsh_run_in_memory(
 /// `options` views its `size` readable bytes.
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rei_nsh_serve(failure: sink, root: closure, options: app_options) -> i32 {
+pub unsafe extern "C" fn rei_nsh_serve(
+    failure: sink,
+    root: closure,
+    mut options: app_options,
+) -> i32 {
+    let handler = unsafe { options.on_error.take() };
     let root = Arc::new(root_closure(root));
     let window = unsafe { launch_of(&options) };
 
     guard(failure, || {
         outside_callbacks()?;
-        rei_nsh_backend::serve(move || app_root(&root), window);
+        rei_nsh_backend::serve(move || app_root(&root, handler.clone()), window);
         Ok(())
     })
 }
@@ -261,7 +335,7 @@ pub unsafe extern "C" fn rei_nsh_dispatcher(failure: sink, out: *mut *mut queue)
         spawn(async move {
             while let Some(next) = receiver.recv().await {
                 if let Err(text) = unsafe { next.0.attempt(null_mut()) } {
-                    log::error!(target: "rei_nsh", "a posted callable failed: {text}");
+                    uncaught("a posted callable", &text);
                 }
             }
         });
@@ -301,4 +375,13 @@ pub unsafe extern "C" fn rei_nsh_queue_free(queue: *mut queue) {
 pub unsafe extern "C" fn rei_nsh_log_failure(text: string_view) {
     let text = unsafe { text.read() };
     log::error!(target: "rei_nsh", "{text}");
+}
+
+/// # Safety
+/// `what` and `text` view their `size` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_uncaught(what: string_view, text: string_view) {
+    let what = unsafe { what.read() };
+    let text = unsafe { text.read() };
+    uncaught(&what, &text);
 }
