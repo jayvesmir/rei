@@ -1,0 +1,66 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_binary(
+    name = "link_check",
+
+    srcs = ["link_check.cpp"],
+
+    deps = [
+        "//rei/nsh",
+        "//rei/nsh:main",
+    ],
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "tests",
+    size = "small",
+
+    srcs = [
+        "controls.cpp",
+        "flow.cpp",
+        "headless.cpp",
+        "signal.cpp",
+        "style.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/nsh",
+        "//rei/nsh:testing",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "no_exceptions",
+    size = "small",
+
+    srcs = ["no_exceptions.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/nsh",
+        "//rei/nsh:testing",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    copts = select({
+        "@platforms//os:windows": ["/EHs-c-"],
+        "//conditions:default": ["-fno-exceptions"],
+    }),
+    cxxopts = CXXOPTS,
+)
