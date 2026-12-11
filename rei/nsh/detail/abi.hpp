@@ -681,7 +681,6 @@ auto rei_nsh_global(rei_nsh_sink failure, rei_nsh_node* out, bool* present, cons
 auto rei_nsh_global_make(rei_nsh_sink failure, rei_nsh_node* out, const void* key, void* value,
                          const rei_nsh_value_vt* vtable) -> std::int32_t;
 auto rei_nsh_element_ref(rei_nsh_sink failure, rei_nsh_node* out) -> std::int32_t;
-auto rei_nsh_scroll_to_end(rei_nsh_sink failure, rei_nsh_node kept, bool animated) -> std::int32_t;
 
 auto rei_nsh_animated_value(rei_nsh_sink failure, rei_nsh_node* out, float value) -> std::int32_t;
 auto rei_nsh_animated_set(rei_nsh_sink failure, rei_nsh_node kept, float value) -> std::int32_t;
@@ -753,6 +752,7 @@ auto rei_nsh_focus(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
 auto rei_nsh_blur(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
 auto rei_nsh_scroll_to(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_point offset, bool animated)
     -> std::int32_t;
+auto rei_nsh_scroll_to_end(rei_nsh_sink failure, rei_nsh_node kept, bool animated) -> std::int32_t;
 auto rei_nsh_scroll_to_index(rei_nsh_sink failure, rei_nsh_node kept, std::uint32_t index,
                              float view_position, float view_offset, bool animated) -> std::int32_t;
 auto rei_nsh_reveal(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_reveal_options options) -> std::int32_t;

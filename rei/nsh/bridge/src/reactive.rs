@@ -470,29 +470,3 @@ pub unsafe extern "C" fn rei_nsh_element_ref(failure: sink, out: *mut handle) ->
         Ok(())
     })
 }
-
-/// # Safety
-/// Any handle may be given: it is checked before use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rei_nsh_scroll_to_end(failure: sink, kept: handle, animated: bool) -> i32 {
-    guard(failure, || {
-        let node::element(made, kind) = find(kept)? else {
-            return Err((status::failed, "not an element reference".to_owned()));
-        };
-        if made.node().is_none() {
-            return Err((
-                status::disposed,
-                "no element on screen carries the reference".to_owned(),
-            ));
-        }
-        if kind == carrier::other {
-            return Err((
-                status::failed,
-                "the element carrying the reference is not a scroll".to_owned(),
-            ));
-        }
-
-        made.scroll_to_end(animated);
-        Ok(())
-    })
-}

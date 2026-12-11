@@ -749,6 +749,16 @@ pub unsafe extern "C" fn rei_nsh_scroll_to(
 /// # Safety
 /// Any handle may be given: it is checked before use.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_scroll_to_end(failure: sink, kept: handle, animated: bool) -> i32 {
+    guard(failure, || {
+        carried(kept, scrolling, "scroll_to_end")?.scroll_to_end(animated);
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_scroll_to_index(
     failure: sink,
     kept: handle,

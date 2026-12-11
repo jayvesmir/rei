@@ -696,7 +696,7 @@ namespace rei::nsh::tests {
         ASSERT_EQ(refusals.size(), 4U);
         ASSERT_FALSE(refusals[0]);
         EXPECT_EQ(refusals[0].error().code(), nsh::error_code::failed);
-        EXPECT_NE(refusals[0].error().detail().find("not a scroll"), std::string::npos)
+        EXPECT_NE(refusals[0].error().detail().find("takes no `scroll_to_end`"), std::string::npos)
             << refusals[0].error();
         ASSERT_FALSE(refusals[1]);
         EXPECT_EQ(refusals[1].error().code(), nsh::error_code::disposed);
