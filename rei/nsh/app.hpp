@@ -93,12 +93,8 @@ namespace rei::nsh {
             }
 
             if (given.log_file) {
-                if constexpr (std::same_as<std::filesystem::path::value_type, char>) {
-                    log_file = given.log_file->native();
-                } else {
-                    auto utf8 = given.log_file->u8string();
-                    log_file.assign(utf8.begin(), utf8.end());
-                }
+                auto utf8 = given.log_file->u8string();
+                log_file.assign(utf8.begin(), utf8.end());
 
                 crossing.log_kind = rei_nsh_log_kind::file;
                 crossing.log_file = {.data = log_file.data(), .size = log_file.size()};
