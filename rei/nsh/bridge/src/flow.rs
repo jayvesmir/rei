@@ -35,7 +35,10 @@ impl key {
     pub unsafe fn read(&self) -> item_key {
         match self.kind {
             key_kind::number => item_key::number(self.number),
-            key_kind::text => item_key::text(Rc::from(unsafe { self.text.read() })),
+            key_kind::text => {
+                let text = String::from_utf8_lossy(unsafe { self.text.bytes() });
+                item_key::text(Rc::from(text))
+            }
         }
     }
 }
@@ -241,7 +244,7 @@ pub unsafe extern "C" fn rei_nsh_item(
     let keyed = unsafe { keyed.read() };
 
     guard(failure, || {
-        let items = items.ok_or((status::failed, "no item list".to_owned()))?;
+        let items = items.ok_or_else(|| (status::failed, "no item list".to_owned()))?;
         items.push(each_item {
             key: keyed,
             value: Rc::new(held),
