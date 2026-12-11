@@ -130,13 +130,6 @@ namespace rei::nsh {
             return *kept;
         }
 
-        template <typename Arg, typename Callback> auto receiving(Callback callback) -> rei_nsh_fn {
-            return detail::closure(
-                [callback = std::move(callback)](void* arg) mutable -> std::expected<void, rei::error> {
-                    return detail::attempt(callback, *static_cast<const Arg*>(arg));
-                });
-        }
-
         inline auto floats(std::span<const float> given) -> rei_nsh_floats {
             return rei_nsh_floats{.data = given.data(), .size = given.size()};
         }
@@ -175,7 +168,7 @@ namespace rei::nsh {
         template <typename End> auto end_with(End on_end) -> rei_nsh_ended {
             return rei_nsh_ended{
                 .kind = rei_nsh_option_kind::given,
-                .listener = detail::receiving<bool>(std::move(on_end)),
+                .listener = detail::hearing<bool>(std::move(on_end)),
             };
         }
     } // namespace detail
@@ -280,8 +273,7 @@ namespace rei::nsh {
         [[nodiscard]] auto value(Read read) const -> std::expected<void, rei::error> {
             return detail::handle_of(m_node).and_then(
                 [&](rei_nsh_node kept) -> std::expected<void, rei::error> {
-                    return detail::call(rei_nsh_animated_read, kept,
-                                        detail::receiving<float>(std::move(read)));
+                    return detail::call(rei_nsh_animated_read, kept, detail::hearing<float>(std::move(read)));
                 });
         }
     };

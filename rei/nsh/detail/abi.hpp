@@ -1193,6 +1193,24 @@ namespace rei::nsh::detail {
         };
     }
 
+    template <typename Event> auto arrived(void* event) -> Event {
+        return *static_cast<Event*>(event);
+    }
+
+    template <typename Event, typename Listener> auto hearing(Listener listener) -> rei_nsh_fn {
+        return detail::closure(
+            [listener = std::move(listener)](void* event) mutable -> std::expected<void, rei::error> {
+                if constexpr (std::is_void_v<Event>) {
+                    return detail::attempt(listener);
+                } else if constexpr (std::invocable<Listener&, const Event&>) {
+                    const auto given = detail::arrived<Event>(event);
+                    return detail::attempt(listener, given);
+                } else {
+                    return detail::attempt(listener);
+                }
+            });
+    }
+
     using node = std::expected<rei_nsh_node, nsh::error_code>;
 
     template <typename T> auto same_value(const void* left, const void* right) noexcept -> std::int32_t {

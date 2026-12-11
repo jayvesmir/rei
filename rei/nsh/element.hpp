@@ -250,10 +250,6 @@ namespace rei::nsh {
             }
         }
 
-        template <typename Event> auto arrived(void* event) -> Event {
-            return *static_cast<Event*>(event);
-        }
-
         template <> inline auto arrived<std::string_view>(void* event) -> std::string_view {
             const auto& given = *static_cast<rei_nsh_str*>(event);
             return {given.data, given.size};
@@ -405,20 +401,6 @@ namespace rei::nsh {
                 .start = static_cast<std::uint32_t>(range.start),
                 .end = static_cast<std::uint32_t>(range.end),
             };
-        }
-
-        template <typename Event, typename Listener> auto hearing(Listener listener) -> rei_nsh_fn {
-            return detail::closure(
-                [listener = std::move(listener)](void* event) mutable -> std::expected<void, rei::error> {
-                    if constexpr (std::is_void_v<Event>) {
-                        return detail::attempt(listener);
-                    } else if constexpr (std::invocable<Listener&, const Event&>) {
-                        const auto given = detail::arrived<Event>(event);
-                        return detail::attempt(listener, given);
-                    } else {
-                        return detail::attempt(listener);
-                    }
-                });
         }
     } // namespace detail
 
