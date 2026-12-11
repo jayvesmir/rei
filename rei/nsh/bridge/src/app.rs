@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::abi::install_hook;
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
-use crate::element::{closure_props, cpp_root, root_closure, size};
+use crate::element::{closure_props, cpp_root, root_closure, root_props, size};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::journal::run_journal;
 use crate::reactive::engine_thread;
@@ -85,6 +85,7 @@ pub struct app_options {
     pub app_id: text_option,
     pub size: size_option,
     pub on_error: handler_option,
+    pub windows: bool,
 }
 
 pub struct failure_handler(closure);
@@ -153,9 +154,21 @@ unsafe fn launch_of(options: &app_options) -> rei_nsh_backend::launch {
     }
 }
 
-fn app_root(root: &Arc<root_closure>, handler: Option<Arc<failure_handler>>) -> Root {
+pub fn rooted(windows: bool, props: impl Fn() -> root_props + Send + Sync + 'static) -> Root {
+    if windows {
+        Root::new::<cpp_root>(props)
+    } else {
+        windowed_root_with::<cpp_root>(props)
+    }
+}
+
+fn app_root(
+    root: &Arc<root_closure>,
+    handler: Option<Arc<failure_handler>>,
+    windows: bool,
+) -> Root {
     let root = root.clone();
-    windowed_root_with::<cpp_root>(move || {
+    rooted(windows, move || {
         if let Some(handler) = &handler {
             hear_failures(handler);
         }
@@ -209,7 +222,7 @@ pub unsafe extern "C" fn rei_nsh_run_app(
     mut options: app_options,
 ) -> i32 {
     let handler = unsafe { options.on_error.take() };
-    let made = app_root(&Arc::new(root_closure(root)), handler);
+    let made = app_root(&Arc::new(root_closure(root)), handler, options.windows);
     let log = unsafe { log_path(&options) };
     let window = unsafe { launch_of(&options) };
 
@@ -231,7 +244,7 @@ pub unsafe extern "C" fn rei_nsh_run_in_memory(
     shown: sink,
 ) -> i32 {
     let handler = unsafe { options.on_error.take() };
-    let made = app_root(&Arc::new(root_closure(root)), handler);
+    let made = app_root(&Arc::new(root_closure(root)), handler, options.windows);
     let log = unsafe { log_path(&options) };
 
     guard(failure, || {
@@ -261,7 +274,7 @@ pub unsafe extern "C" fn rei_nsh_run_app(
     mut options: app_options,
 ) -> i32 {
     let handler = unsafe { options.on_error.take() };
-    let made = app_root(&Arc::new(root_closure(root)), handler);
+    let made = app_root(&Arc::new(root_closure(root)), handler, options.windows);
     let window = unsafe { launch_of(&options) };
 
     guard(failure, || {
@@ -283,7 +296,7 @@ pub unsafe extern "C" fn rei_nsh_run_in_memory(
     _: sink,
 ) -> i32 {
     let handler = unsafe { options.on_error.take() };
-    let made = app_root(&Arc::new(root_closure(root)), handler);
+    let made = app_root(&Arc::new(root_closure(root)), handler, options.windows);
 
     guard(failure, || {
         outside_callbacks()?;
@@ -304,12 +317,13 @@ pub unsafe extern "C" fn rei_nsh_serve(
     mut options: app_options,
 ) -> i32 {
     let handler = unsafe { options.on_error.take() };
+    let windows = options.windows;
     let root = Arc::new(root_closure(root));
     let window = unsafe { launch_of(&options) };
 
     guard(failure, || {
         outside_callbacks()?;
-        rei_nsh_backend::serve(move || app_root(&root, handler.clone()), window);
+        rei_nsh_backend::serve(move || app_root(&root, handler.clone(), windows), window);
         Ok(())
     })
 }

@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    ffi::c_void,
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
@@ -11,8 +12,10 @@ use std::{
 
 use nsh_core::prelude::{Spawned, cleanup, next_frame, set_interval, set_timeout, spawn, timer};
 
-use crate::abi::{closure, depth, failure, guard, sink, status};
-use crate::app::uncaught;
+use nsh_base::{AlertDialogInput, AlertDialogOptions, alert_dialog};
+
+use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
+use crate::app::{text_option, uncaught};
 use crate::reactive::{engine_thread, handle};
 
 struct slot<T> {
@@ -361,4 +364,133 @@ pub unsafe extern "C" fn rei_nsh_call_answer(failure: sink, call: handle) -> i32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_call_free(call: handle) {
     let _ = catch_unwind(AssertUnwindSafe(|| end_call(call, false)));
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum alert_role {
+    regular = 0,
+    cancel = 1,
+    destructive = 2,
+}
+
+#[repr(C)]
+pub struct alert_action {
+    pub id: string_view,
+    pub label: string_view,
+    pub role: alert_role,
+}
+
+#[repr(C)]
+pub struct alert_input {
+    pub default_value: string_view,
+    pub placeholder: text_option,
+    pub select_text_on_focus: bool,
+    pub required: bool,
+}
+
+#[repr(C)]
+pub struct alert {
+    pub title: text_option,
+    pub description: text_option,
+    pub actions: *const alert_action,
+    pub count: usize,
+    pub has_input: bool,
+    pub input: alert_input,
+    pub sheet: bool,
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum alert_field {
+    action = 0,
+    value = 1,
+}
+
+#[repr(C)]
+pub struct alert_sink {
+    pub into: *mut c_void,
+    pub write: unsafe extern "C" fn(*mut c_void, alert_field, string_view),
+}
+
+unsafe fn alert_options(given: &alert) -> Result<AlertDialogOptions, failure> {
+    if given.count == 0 || given.actions.is_null() {
+        return Err((status::failed, "an alert dialog needs an action".to_owned()));
+    }
+    if given.sheet && given.has_input {
+        return Err((status::failed, "an action sheet takes no input".to_owned()));
+    }
+
+    let actions = unsafe { std::slice::from_raw_parts(given.actions, given.count) };
+    let mut options = alert_dialog();
+    if let Some(title) = unsafe { given.title.read() } {
+        options = options.title(title);
+    }
+    if let Some(description) = unsafe { given.description.read() } {
+        options = options.description(description);
+    }
+    for action in actions {
+        let id = unsafe { action.id.read() };
+        let label = unsafe { action.label.read() };
+        options = match action.role {
+            alert_role::regular => options.action(id, label),
+            alert_role::cancel => options.cancel(id, label),
+            alert_role::destructive => options.destructive(id, label),
+        };
+    }
+    if given.has_input {
+        let input = &given.input;
+        let mut field = AlertDialogInput::new()
+            .default_value(unsafe { input.default_value.read() })
+            .select_text_on_focus(input.select_text_on_focus)
+            .required(input.required);
+        if let Some(placeholder) = unsafe { input.placeholder.read() } {
+            field = field.placeholder(placeholder);
+        }
+        options = options.input(field);
+    }
+    if given.sheet {
+        options = options.action_sheet();
+    }
+
+    Ok(options)
+}
+
+/// # Safety
+/// `step` is null or the step a task's `resume` closure is running with, `given` is a readable
+/// alert whose texts and actions are readable during the call, and `answer` writes into storage
+/// that lives while the task waits.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_await_alert(
+    failure: sink,
+    step: *mut task_step,
+    given: *const alert,
+    answer: alert_sink,
+) -> i32 {
+    guard(failure, || {
+        engine_thread()?;
+        let given = unsafe { given.as_ref() }.ok_or((status::failed, "no alert".to_owned()))?;
+        let shown = unsafe { alert_options(given) }?.show();
+
+        unsafe {
+            wait_for(step, async move {
+                let Ok(result) = shown.await else {
+                    return false;
+                };
+
+                let fields = [
+                    (alert_field::action, result.action),
+                    (alert_field::value, result.value),
+                ];
+                for (field, text) in fields {
+                    if let Some(text) = text {
+                        (answer.write)(answer.into, field, string_view::from(text.as_ref()));
+                    }
+                }
+                true
+            })
+        }
+    })
 }
