@@ -126,6 +126,9 @@ namespace rei::nsh {
 
         template <typename Result, typename Start> class answered;
 
+        template <typename Waited>
+        concept awaited_in_a_task = requires { typename Waited::awaited_in_a_task; };
+
         template <typename Task> class promise {
           private:
             rei_nsh_task_step* m_step = nullptr;
@@ -149,19 +152,13 @@ namespace rei::nsh {
 #endif
             }
 
-            template <detail::wait_kind kind>
-            auto await_transform(detail::wait<kind> waited) noexcept -> detail::wait<kind> {
+            template <detail::awaited_in_a_task Waited> auto await_transform(Waited waited) -> Waited {
                 return waited;
             }
 
             template <typename T>
             auto await_transform(std::expected<T, rei::error> result) -> detail::checked<T> {
                 return detail::checked<T>{std::move(result)};
-            }
-
-            template <typename Result, typename Start>
-            auto await_transform(detail::answered<Result, Start> waited) -> detail::answered<Result, Start> {
-                return waited;
             }
 
             auto enter(rei_nsh_task_step* step) noexcept -> void { m_step = step; }
@@ -236,6 +233,8 @@ namespace rei::nsh {
             std::chrono::milliseconds m_delay;
 
           public:
+            using awaited_in_a_task = void;
+
             explicit wait(std::chrono::milliseconds delay) : m_delay(delay) {}
 
             [[nodiscard]] auto await_ready() const noexcept -> bool { return false; }
@@ -379,6 +378,8 @@ namespace rei::nsh {
             std::shared_ptr<std::optional<typename nsh::answering<Result>::stored>> m_answer;
 
           public:
+            using awaited_in_a_task = void;
+
             explicit answered(Start start)
                 : m_start(std::move(start)),
                   m_answer(std::make_shared<std::optional<typename nsh::answering<Result>::stored>>()) {}

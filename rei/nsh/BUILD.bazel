@@ -161,13 +161,18 @@ cc_library(
         "app.hpp",
         "base.hpp",
         "detail/abi.hpp",
+        "detail/built.hpp",
+        "dialog.hpp",
         "element.hpp",
         "error_code.hpp",
         "flow.hpp",
         "main.hpp",
+        "menu.hpp",
+        "navigation.hpp",
         "nsh.hpp",
         "signal.hpp",
         "task.hpp",
+        "window.hpp",
     ],
 
     deps = ["//rei/core:error"] + select({

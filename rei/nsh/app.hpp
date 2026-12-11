@@ -19,6 +19,7 @@
 #include "rei/nsh/element.hpp"
 #include "rei/nsh/error_code.hpp"
 #include "rei/nsh/signal.hpp"
+#include "rei/nsh/window.hpp"
 
 namespace rei::nsh {
     class root;
@@ -78,6 +79,7 @@ namespace rei::nsh {
                 .app_id = detail::text_option(given.app_id),
                 .size = {.kind = rei_nsh_option_kind::absent, .size = {}},
                 .on_error = {.kind = rei_nsh_option_kind::absent, .handler = {}},
+                .windows = false,
             };
 
             if (given.size) {
@@ -109,22 +111,29 @@ namespace rei::nsh {
     class root {
       private:
         std::optional<rei_nsh_fn> m_closure;
+        bool m_windows = false;
 
         friend auto detail::take(nsh::root& given) -> std::expected<rei_nsh_fn, rei::error>;
 
       public:
         template <yields<nsh::element> Make>
-        root(Make make) : m_closure(detail::root(std::move(make), std::make_shared<detail::kept_errors>())) {}
+        root(Make make)
+            : m_closure(detail::root(std::move(make), std::make_shared<detail::kept_errors>())),
+              m_windows(detail::declares_windows<Make>) {}
 
         root(const root&) = delete;
         auto operator=(const root&) -> root& = delete;
 
-        root(root&& other) noexcept : m_closure(std::exchange(other.m_closure, std::nullopt)) {}
+        root(root&& other) noexcept
+            : m_closure(std::exchange(other.m_closure, std::nullopt)), m_windows(other.m_windows) {}
 
         auto operator=(root&& other) noexcept -> root& {
             std::swap(m_closure, other.m_closure);
+            std::swap(m_windows, other.m_windows);
             return *this;
         }
+
+        [[nodiscard]] auto declares_windows() const noexcept -> bool { return m_windows; }
 
         ~root() {
             if (m_closure) {
@@ -208,6 +217,7 @@ namespace rei::nsh {
                     return detail::take(made).and_then(
                         [&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
                             crossing.on_error = detail::on_error(options, closing);
+                            crossing.windows = made.declares_windows();
                             return detail::call(run, closure, crossing, args...);
                         });
                 })

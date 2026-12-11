@@ -124,6 +124,20 @@ namespace rei::nsh {
                 .repeat = given.repeat,
             };
         }
+
+        template <typename Event, typename Listener> auto hearing(Listener listener) -> rei_nsh_fn {
+            return detail::closure(
+                [listener = std::move(listener)](void* event) mutable -> std::expected<void, rei::error> {
+                    if constexpr (std::is_void_v<Event>) {
+                        return detail::attempt(listener);
+                    } else if constexpr (std::invocable<Listener&, const Event&>) {
+                        const auto given = detail::arrived<Event>(event);
+                        return detail::attempt(listener, given);
+                    } else {
+                        return detail::attempt(listener);
+                    }
+                });
+        }
     } // namespace detail
 
     class element_ref {

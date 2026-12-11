@@ -195,6 +195,7 @@ struct rei_nsh_app_options {
     rei_nsh_text_option app_id;
     rei_nsh_size_option size;
     rei_nsh_handler_option on_error;
+    bool windows;
 };
 
 enum class rei_nsh_clock : std::int32_t {
@@ -208,11 +209,106 @@ struct rei_nsh_task_step {
     bool abandoned;
 };
 
+struct rei_nsh_text_list {
+    void* into;
+    void (*add)(void* into, rei_nsh_str text) noexcept;
+};
+
+enum class rei_nsh_alert_field : std::int32_t {
+    action,
+    value,
+};
+
+struct rei_nsh_alert_sink {
+    void* into;
+    void (*write)(void* into, rei_nsh_alert_field field, rei_nsh_str text) noexcept;
+};
+
+enum class rei_nsh_dialog_field : std::int32_t {
+    title,
+    message,
+    button,
+};
+
+struct rei_nsh_dialog_sink {
+    void* into;
+    void (*write)(void* into, rei_nsh_dialog_field field, rei_nsh_str text) noexcept;
+};
+
+enum class rei_nsh_window_kind : std::int32_t {
+    normal,
+    dialog,
+    panel,
+};
+
+enum class rei_nsh_close_cause : std::int32_t {
+    close_press,
+    escape,
+    blur,
+    parent_close,
+    close,
+};
+
+struct rei_nsh_open_change {
+    bool open;
+    rei_nsh_close_cause reason;
+};
+
+enum class rei_nsh_menu_role : std::int32_t {
+    about,
+    hide,
+    hide_others,
+    show_all,
+    quit,
+    undo,
+    redo,
+    cut,
+    copy,
+    paste,
+    select_all,
+    minimize,
+    zoom,
+    toggle_full_screen,
+    close,
+};
+
+enum class rei_nsh_alert_role : std::int32_t {
+    regular,
+    cancel,
+    destructive,
+};
+
+struct rei_nsh_alert_action {
+    rei_nsh_str id;
+    rei_nsh_str label;
+    rei_nsh_alert_role role;
+};
+
+struct rei_nsh_alert_input {
+    rei_nsh_str default_value;
+    rei_nsh_text_option placeholder;
+    bool select_text_on_focus;
+    bool required;
+};
+
+struct rei_nsh_alert {
+    rei_nsh_text_option title;
+    rei_nsh_text_option description;
+    const rei_nsh_alert_action* actions;
+    std::size_t count;
+    bool has_input;
+    rei_nsh_alert_input input;
+    bool sheet;
+};
+
 struct rei_nsh_element;
 struct rei_nsh_style_slot;
 struct rei_nsh_headless;
 struct rei_nsh_items;
 struct rei_nsh_queue;
+struct rei_nsh_window;
+struct rei_nsh_menu_item;
+struct rei_nsh_navigation;
 
 struct rei_nsh_row {
     rei_nsh_node item;
@@ -382,12 +478,76 @@ auto rei_nsh_await_frame(rei_nsh_sink failure, rei_nsh_task_step* step) -> std::
 auto rei_nsh_await_call(rei_nsh_sink failure, rei_nsh_task_step* step, rei_nsh_node* out) -> std::int32_t;
 auto rei_nsh_call_answer(rei_nsh_sink failure, rei_nsh_node call) -> std::int32_t;
 auto rei_nsh_call_free(rei_nsh_node call) -> void;
+auto rei_nsh_await_alert(rei_nsh_sink failure, rei_nsh_task_step* step, const rei_nsh_alert* alert,
+                         rei_nsh_alert_sink answer) -> std::int32_t;
+
+auto rei_nsh_window_new(rei_nsh_sink failure, rei_nsh_window** out) -> std::int32_t;
+auto rei_nsh_window_id(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_str name) -> std::int32_t;
+auto rei_nsh_window_set_kind(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_window_kind kind)
+    -> std::int32_t;
+auto rei_nsh_window_title(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_prop title) -> std::int32_t;
+auto rei_nsh_window_open(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_prop open) -> std::int32_t;
+auto rei_nsh_window_parent(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_str name) -> std::int32_t;
+auto rei_nsh_window_modal(rei_nsh_sink failure, rei_nsh_window* window, bool modal) -> std::int32_t;
+auto rei_nsh_window_default_size(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_size size)
+    -> std::int32_t;
+auto rei_nsh_window_on_open_change(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_window_on_close_press(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_window_content(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn builder) -> std::int32_t;
+auto rei_nsh_window_element(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_window* window)
+    -> std::int32_t;
+auto rei_nsh_window_free(rei_nsh_window* window) -> void;
+auto rei_nsh_windows(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_element* const* windows,
+                     std::size_t count) -> std::int32_t;
+
+auto rei_nsh_menu_item_new(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_str label) -> std::int32_t;
+auto rei_nsh_menu_separator(rei_nsh_sink failure, rei_nsh_menu_item** out) -> std::int32_t;
+auto rei_nsh_menu_role_item(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_menu_role role)
+    -> std::int32_t;
+auto rei_nsh_menu_submenu(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_str label,
+                          rei_nsh_menu_item* const* items, std::size_t count) -> std::int32_t;
+auto rei_nsh_menu_item_shortcut(rei_nsh_sink failure, rei_nsh_menu_item* item, rei_nsh_str keystroke)
+    -> std::int32_t;
+auto rei_nsh_menu_item_disabled(rei_nsh_sink failure, rei_nsh_menu_item* item, bool disabled) -> std::int32_t;
+auto rei_nsh_menu_item_checked(rei_nsh_sink failure, rei_nsh_menu_item* item, bool checked) -> std::int32_t;
+auto rei_nsh_menu_item_on_select(rei_nsh_sink failure, rei_nsh_menu_item* item, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_menu_item_free(rei_nsh_menu_item* item) -> void;
+auto rei_nsh_set_application_menu(rei_nsh_sink failure, rei_nsh_menu_item* const* items, std::size_t count)
+    -> std::int32_t;
+
+auto rei_nsh_navigation_new(rei_nsh_sink failure, rei_nsh_navigation** out, bool page) -> std::int32_t;
+auto rei_nsh_navigation_child(rei_nsh_sink failure, rei_nsh_navigation* made, rei_nsh_element* kid)
+    -> std::int32_t;
+auto rei_nsh_navigation_element(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_navigation* made)
+    -> std::int32_t;
+auto rei_nsh_navigation_free(rei_nsh_navigation* made) -> void;
+auto rei_nsh_nav_page_title(rei_nsh_sink failure, rei_nsh_navigation* page, rei_nsh_prop title)
+    -> std::int32_t;
+auto rei_nsh_nav_page_header_back_visible(rei_nsh_sink failure, rei_nsh_navigation* page,
+                                          rei_nsh_prop visible) -> std::int32_t;
+auto rei_nsh_nav_page_pop_on_back(rei_nsh_sink failure, rei_nsh_navigation* page, rei_nsh_prop pops)
+    -> std::int32_t;
+auto rei_nsh_nav_page_on_dismiss(rei_nsh_sink failure, rei_nsh_navigation* page, rei_nsh_fn listener)
+    -> std::int32_t;
 
 auto rei_nsh_headless_start(rei_nsh_sink failure, rei_nsh_headless** out, rei_nsh_fn root,
-                            rei_nsh_clock clock) -> std::int32_t;
+                            rei_nsh_clock clock, bool windows) -> std::int32_t;
 auto rei_nsh_headless_first_render(rei_nsh_sink failure, rei_nsh_headless* app) -> std::int32_t;
 auto rei_nsh_headless_run_for(rei_nsh_sink failure, rei_nsh_headless* app, std::uint64_t milliseconds)
     -> std::int32_t;
+auto rei_nsh_headless_window_ids(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_text_list ids)
+    -> std::int32_t;
+auto rei_nsh_headless_press_window_close(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str name)
+    -> std::int32_t;
+auto rei_nsh_headless_pending_dialog(rei_nsh_sink failure, rei_nsh_headless* app, bool* shown,
+                                     rei_nsh_dialog_sink dialog) -> std::int32_t;
+auto rei_nsh_headless_answer_dialog(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str button,
+                                    rei_nsh_text_option text) -> std::int32_t;
+auto rei_nsh_headless_dismiss_dialog(rei_nsh_sink failure, rei_nsh_headless* app) -> std::int32_t;
+auto rei_nsh_headless_back(rei_nsh_sink failure, rei_nsh_headless* app) -> std::int32_t;
 auto rei_nsh_headless_wait_for(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
     -> std::int32_t;
 auto rei_nsh_headless_press(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
