@@ -128,6 +128,11 @@ jobs:
 
           "VULKAN_TEST_FLAGS=--test_env=REI_GPU_VK_REQUIRE_DRIVER=1" >> $env:GITHUB_ENV
 
+      # cl.exe opens no path over 260 characters, and under the default output root ring's build script has some.
+      - name: Shorten Bazel's output root
+        if: ${{ matrix.os == 'windows' }}
+        run: Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'startup --output_user_root=C:/b'
+
       - name: Build
         run: bazel build //rei/...
 
