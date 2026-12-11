@@ -8,6 +8,7 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -146,6 +147,23 @@ namespace rei::nsh {
             return given.points();
         }
 
+        template <typename Value> auto style_value(const Value& value) -> rei_nsh_style_value {
+            if constexpr (std::convertible_to<const Value&, float>) {
+                return rei_nsh_style_value{
+                    .kind = rei_nsh_style_kind::number,
+                    .number = static_cast<float>(value),
+                    .text = {},
+                };
+            } else {
+                auto viewed = std::string_view{value};
+                return rei_nsh_style_value{
+                    .kind = rei_nsh_style_kind::text,
+                    .number = 0.0F,
+                    .text = {.data = viewed.data(), .size = viewed.size()},
+                };
+            }
+        }
+
         inline auto put_value(const detail::shown_style& shown) -> rei_nsh_style_value {
             if (const auto* number = std::get_if<float>(&shown)) {
                 return rei_nsh_style_value{.kind = rei_nsh_style_kind::number, .number = *number, .text = {}};
@@ -157,6 +175,18 @@ namespace rei::nsh {
                 .number = 0.0F,
                 .text = {.data = text.data(), .size = text.size()},
             };
+        }
+
+        inline auto fixed_style(rei_nsh_element* into, std::string_view key, rei_nsh_style_value value)
+            -> std::expected<void, rei::error> {
+            return detail::call(rei_nsh_style, into, rei_nsh_str{.data = key.data(), .size = key.size()},
+                                value);
+        }
+
+        inline auto fixed_style(rei_nsh_styles* into, std::string_view key, rei_nsh_style_value value)
+            -> std::expected<void, rei::error> {
+            return detail::call(rei_nsh_styles_put, into, rei_nsh_str{.data = key.data(), .size = key.size()},
+                                value);
         }
 
         inline auto bound_style(rei_nsh_element* into, std::string_view key, rei_nsh_fn bound)
@@ -231,6 +261,45 @@ namespace rei::nsh {
             }
 
           public:
+            template <typename Self>
+            auto style(this Self&& self, std::string_view key, std::string_view value) -> Self {
+                self._apply([&](auto* into) -> std::expected<void, rei::error> {
+                    return detail::fixed_style(into, key, detail::style_value(value));
+                });
+
+                return std::forward<Self>(self);
+            }
+
+            template <typename Self, typename Number>
+                requires std::is_arithmetic_v<Number>
+            auto style(this Self&& self, std::string_view key, Number value) -> Self {
+                self._apply([&](auto* into) -> std::expected<void, rei::error> {
+                    return detail::fixed_style(into, key, detail::style_value(static_cast<float>(value)));
+                });
+
+                return std::forward<Self>(self);
+            }
+
+            template <typename Self, typename Value>
+                requires nsh::yields<Value, float> || nsh::yields<Value, std::string_view>
+            auto style(this Self&& self, std::string_view key, Value value) -> Self {
+                self._apply([&](auto* into) -> std::expected<void, rei::error> {
+                    auto bound = detail::closure([value = std::move(value)](
+                                                     void* slot) mutable -> std::expected<void, rei::error> {
+                        auto produced = detail::attempt(value);
+                        return produced.and_then(
+                            [slot](const auto& current) -> std::expected<void, rei::error> {
+                                return detail::call(rei_nsh_style_put, static_cast<rei_nsh_style_slot*>(slot),
+                                                    detail::style_value(current));
+                            });
+                    });
+
+                    return detail::bound_style(into, key, bound);
+                });
+
+                return std::forward<Self>(self);
+            }
+
             template <typename Self, nsh::reactive<nsh::definite_length> Value>
             auto p(this Self&& self, Value value) -> Self {
                 return typed_styles::_measured<nsh::definite_length>(std::forward<Self>(self), "padding",

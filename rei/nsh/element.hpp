@@ -189,23 +189,6 @@ namespace rei::nsh {
             }
         }
 
-        template <typename Value> auto style_value(const Value& value) -> rei_nsh_style_value {
-            if constexpr (std::convertible_to<const Value&, float>) {
-                return rei_nsh_style_value{
-                    .kind = rei_nsh_style_kind::number,
-                    .number = static_cast<float>(value),
-                    .text = {},
-                };
-            } else {
-                auto viewed = std::string_view{value};
-                return rei_nsh_style_value{
-                    .kind = rei_nsh_style_kind::text,
-                    .number = 0.0F,
-                    .text = {.data = viewed.data(), .size = viewed.size()},
-                };
-            }
-        }
-
         template <nsh::yields<std::string_view> Produce> auto bound_text(Produce produce) -> rei_nsh_fn {
             return detail::closure(
                 [produce = std::move(produce)](void* out) mutable -> std::expected<void, rei::error> {
@@ -765,47 +748,6 @@ namespace rei::nsh {
 
             return std::forward<Self>(self);
         }
-
-        template <typename Self>
-        auto style(this Self&& self, std::string_view key, std::string_view value) -> Self {
-            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
-                return detail::call(rei_nsh_style, into, rei_nsh_str{.data = key.data(), .size = key.size()},
-                                    detail::style_value(value));
-            });
-
-            return std::forward<Self>(self);
-        }
-
-        template <typename Self, typename Number>
-            requires std::is_arithmetic_v<Number>
-        auto style(this Self&& self, std::string_view key, Number value) -> Self {
-            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
-                return detail::call(rei_nsh_style, into, rei_nsh_str{.data = key.data(), .size = key.size()},
-                                    detail::style_value(static_cast<float>(value)));
-            });
-
-            return std::forward<Self>(self);
-        }
-
-        template <typename Self, typename Value>
-            requires nsh::yields<Value, float> || nsh::yields<Value, std::string_view>
-        auto style(this Self&& self, std::string_view key, Value value) -> Self {
-            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
-                auto bound = detail::closure([value = std::move(value)](
-                                                 void* slot) mutable -> std::expected<void, rei::error> {
-                    auto produced = detail::attempt(value);
-                    return produced.and_then([slot](const auto& current) -> std::expected<void, rei::error> {
-                        return detail::call(rei_nsh_style_put, static_cast<rei_nsh_style_slot*>(slot),
-                                            detail::style_value(current));
-                    });
-                });
-
-                return detail::call(rei_nsh_style_bound, into,
-                                    rei_nsh_str{.data = key.data(), .size = key.size()}, bound);
-            });
-
-            return std::forward<Self>(self);
-        }
     };
 
     class styles;
@@ -852,49 +794,6 @@ namespace rei::nsh {
             }
 
             return std::nullopt;
-        }
-
-        template <typename Self>
-        auto style(this Self&& self, std::string_view key, std::string_view value) -> Self {
-            self._apply([&](rei_nsh_styles* into) -> std::expected<void, rei::error> {
-                return detail::call(rei_nsh_styles_put, into,
-                                    rei_nsh_str{.data = key.data(), .size = key.size()},
-                                    detail::style_value(value));
-            });
-
-            return std::forward<Self>(self);
-        }
-
-        template <typename Self, typename Number>
-            requires std::is_arithmetic_v<Number>
-        auto style(this Self&& self, std::string_view key, Number value) -> Self {
-            self._apply([&](rei_nsh_styles* into) -> std::expected<void, rei::error> {
-                return detail::call(rei_nsh_styles_put, into,
-                                    rei_nsh_str{.data = key.data(), .size = key.size()},
-                                    detail::style_value(static_cast<float>(value)));
-            });
-
-            return std::forward<Self>(self);
-        }
-
-        template <typename Self, typename Value>
-            requires nsh::yields<Value, float> || nsh::yields<Value, std::string_view>
-        auto style(this Self&& self, std::string_view key, Value value) -> Self {
-            self._apply([&](rei_nsh_styles* into) -> std::expected<void, rei::error> {
-                auto bound = detail::closure([value = std::move(value)](
-                                                 void* slot) mutable -> std::expected<void, rei::error> {
-                    auto produced = detail::attempt(value);
-                    return produced.and_then([slot](const auto& current) -> std::expected<void, rei::error> {
-                        return detail::call(rei_nsh_style_put, static_cast<rei_nsh_style_slot*>(slot),
-                                            detail::style_value(current));
-                    });
-                });
-
-                return detail::call(rei_nsh_styles_bound, into,
-                                    rei_nsh_str{.data = key.data(), .size = key.size()}, bound);
-            });
-
-            return std::forward<Self>(self);
         }
     };
 
