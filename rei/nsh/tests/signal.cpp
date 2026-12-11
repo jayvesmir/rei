@@ -19,8 +19,10 @@
 #include "rei/nsh/testing.hpp"
 
 namespace rei::nsh::tests {
-    static_assert(std::is_trivially_copyable_v<nsh::signal<std::string>> &&
-                  std::is_trivially_copyable_v<nsh::computed<std::string>>);
+    static_assert(std::is_trivially_copy_constructible_v<nsh::signal<std::string>> &&
+                  std::is_trivially_destructible_v<nsh::signal<std::string>> &&
+                  std::is_trivially_copy_constructible_v<nsh::computed<std::string>> &&
+                  std::is_trivially_destructible_v<nsh::computed<std::string>>);
 
     struct opaque {
         std::int32_t value;

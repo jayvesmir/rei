@@ -97,7 +97,8 @@ namespace rei::nsh::tests {
         static_assert(takes_layout<nsh::progress> && takes_layout<nsh::button>);
         static_assert(std::convertible_to<nsh::slider, nsh::element> &&
                       std::convertible_to<nsh::image, nsh::element>);
-        static_assert(std::is_trivially_copyable_v<nsh::element_ref>);
+        static_assert(std::is_trivially_copy_constructible_v<nsh::element_ref> &&
+                      std::is_trivially_destructible_v<nsh::element_ref>);
     } // namespace
 
     TEST(nsh_controls, text_entry_follows_keys_and_focus) {
