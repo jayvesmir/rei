@@ -9,10 +9,12 @@ use nsh_core::geometry::{Point, Points};
 use nsh_core::platform::Os;
 use nsh_core::time::Clock;
 use nsh_engine::EngineConfig;
-use nsh_testing::{DialogAnswer, DragOptions, Headless, SCREEN_TEXT_LIMIT, screen_texts};
+use nsh_testing::{
+    DialogAnswer, DragOptions, Headless, SCREEN_TEXT_LIMIT, TouchAction, TouchPointer, screen_texts,
+};
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
-use crate::app::text_option;
+use crate::app::{option_kind, text_option};
 use crate::element::{bounds, closure_props, point, root_closure};
 use crate::journal::{class_record, install, unknown_classes};
 
@@ -409,6 +411,203 @@ pub unsafe extern "C" fn rei_nsh_headless_fail_images(
     guard(failure, || {
         unsafe { driver(app) }?
             .step(|run| run.fail_images(&url).map_err(|text| (status::step, text)))
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_wheel(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    delta: point,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.wheel(&selector, delta.into())
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_right_click(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.right_click(&selector)
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes and `uris` points to `count` texts that each view their
+/// `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a live app that
+/// nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_drop_files(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    uris: *const string_view,
+    count: usize,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+    let uris = unsafe { listed(uris, count) }
+        .iter()
+        .map(|uri| unsafe { uri.read() })
+        .collect::<Vec<_>>();
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.drop_files(&selector, uris)
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+unsafe fn listed<'a, T>(items: *const T, count: usize) -> &'a [T] {
+    match items.is_null() {
+        true => &[],
+        false => unsafe { std::slice::from_raw_parts(items, count) },
+    }
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum touch_action_kind {
+    down = 0,
+    moved = 1,
+    up = 2,
+    cancel = 3,
+    pause = 4,
+}
+
+#[repr(C)]
+pub struct touch_action {
+    pub kind: touch_action_kind,
+    pub target: string_view,
+    pub position_kind: option_kind,
+    pub position: point,
+    pub duration_kind: option_kind,
+    pub duration_ms: u64,
+}
+
+impl touch_action {
+    pub unsafe fn read(&self) -> TouchAction {
+        let position = match self.position_kind {
+            option_kind::given => Some(self.position.into()),
+            option_kind::absent => None,
+        };
+
+        match self.kind {
+            touch_action_kind::down => TouchAction::Down {
+                target: unsafe { self.target.read() },
+                position,
+            },
+            touch_action_kind::moved => TouchAction::Move {
+                position: self.position.into(),
+            },
+            touch_action_kind::up => TouchAction::Up,
+            touch_action_kind::cancel => TouchAction::Cancel,
+            touch_action_kind::pause => TouchAction::Pause {
+                duration: match self.duration_kind {
+                    option_kind::given => Some(Duration::from_millis(self.duration_ms)),
+                    option_kind::absent => None,
+                },
+            },
+        }
+    }
+}
+
+#[repr(C)]
+pub struct touch_pointer {
+    pub id: u32,
+    pub actions: *const touch_action,
+    pub count: usize,
+}
+
+/// # Safety
+/// `pointers` points to `count` pointers, each pointing to its `count` actions, whose texts view
+/// their `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a live app
+/// that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_touch(
+    failure: sink,
+    app: *mut headless_app,
+    pointers: *const touch_pointer,
+    count: usize,
+) -> i32 {
+    let fingers = unsafe { listed(pointers, count) }
+        .iter()
+        .map(|finger| {
+            let actions = unsafe { listed(finger.actions, finger.count) }
+                .iter()
+                .map(|action| unsafe { action.read() })
+                .collect();
+            TouchPointer::new(finger.id, actions)
+        })
+        .collect::<Vec<_>>();
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| run.touch(&fingers).map_err(|text| (status::step, text)))
+    })
+}
+
+#[repr(C)]
+pub struct accessibility_state {
+    pub disabled: bool,
+    pub selected: bool,
+    pub busy: bool,
+    pub has_popup: bool,
+    pub invalid: bool,
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes and `out` is writable. Called from outside nsh's
+/// callbacks, `app` is null or a live app that nothing else uses during the call; called from
+/// inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_accessibility_state(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    out: *mut accessibility_state,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            let state = run
+                .screen()
+                .accessibility_state(&selector)
+                .map_err(|text| (status::step, text))?;
+
+            unsafe {
+                out.write(accessibility_state {
+                    disabled: state.disabled,
+                    selected: state.selected,
+                    busy: state.busy,
+                    has_popup: state.has_popup,
+                    invalid: state.invalid,
+                })
+            };
+            Ok(())
+        })
     })
 }
 
