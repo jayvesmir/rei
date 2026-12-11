@@ -1,7 +1,7 @@
 use nsh_core::desktop::{MenuRole, Shortcut};
 use nsh_core::element::desktop::{MenuItem, set_application_menu};
 
-use crate::abi::{closure, failure, guard, sink, status, string_view};
+use crate::abi::{change, closure, failure, guard, sink, status, string_view};
 use crate::element::hear_nothing;
 use crate::reactive::engine_thread;
 
@@ -46,15 +46,6 @@ fn role_of(role: menu_role) -> MenuRole {
         menu_role::toggle_full_screen => MenuRole::ToggleFullScreen,
         menu_role::close => MenuRole::Close,
     }
-}
-
-fn change(made: *mut menu_box, apply: impl FnOnce(MenuItem) -> MenuItem) -> Result<(), failure> {
-    let made = unsafe { made.as_mut() }.ok_or((status::failed, "no menu item".to_owned()))?;
-    let built = made
-        .take()
-        .ok_or((status::failed, "no menu item".to_owned()))?;
-    *made = Some(apply(built));
-    Ok(())
 }
 
 unsafe fn hand_out(out: *mut *mut menu_box, made: MenuItem) {
@@ -146,7 +137,7 @@ pub unsafe extern "C" fn rei_nsh_menu_item_shortcut(
 
     guard(failure, || {
         Shortcut::parse(&keystroke, false).map_err(|refused| (status::failed, refused.0))?;
-        change(made, |built| built.shortcut(&keystroke))
+        change(made, "no menu item", |built| Ok(built.shortcut(&keystroke)))
     })
 }
 
@@ -158,7 +149,9 @@ pub unsafe extern "C" fn rei_nsh_menu_item_disabled(
     made: *mut menu_box,
     disabled: bool,
 ) -> i32 {
-    guard(failure, || change(made, |built| built.disabled(disabled)))
+    guard(failure, || {
+        change(made, "no menu item", |built| Ok(built.disabled(disabled)))
+    })
 }
 
 /// # Safety
@@ -169,7 +162,9 @@ pub unsafe extern "C" fn rei_nsh_menu_item_checked(
     made: *mut menu_box,
     checked: bool,
 ) -> i32 {
-    guard(failure, || change(made, |built| built.checked(checked)))
+    guard(failure, || {
+        change(made, "no menu item", |built| Ok(built.checked(checked)))
+    })
 }
 
 /// # Safety
@@ -181,8 +176,8 @@ pub unsafe extern "C" fn rei_nsh_menu_item_on_select(
     listener: closure,
 ) -> i32 {
     guard(failure, || {
-        change(made, |built| {
-            built.on_select(move || hear_nothing(&listener))
+        change(made, "no menu item", |built| {
+            Ok(built.on_select(move || hear_nothing(&listener)))
         })
     })
 }

@@ -2,7 +2,7 @@ use nsh_base::{nav_page, nav_stack};
 use nsh_core::element::{NavPage, NavStack};
 use nsh_core::prelude::{IntoElement, ParentElement, SharedString, Styled};
 
-use crate::abi::{closure, failure, guard, prop, read_value, sink, status};
+use crate::abi::{change, closure, failure, guard, prop, read_value, sink, status};
 use crate::element::{el_box, hear_nothing, read_text};
 use crate::window::hand_region;
 
@@ -13,24 +13,12 @@ pub enum navigation {
 
 pub type navigation_box = Option<navigation>;
 
-fn change(
-    made: *mut navigation_box,
-    apply: impl FnOnce(navigation) -> Result<navigation, failure>,
-) -> Result<(), failure> {
-    let made = unsafe { made.as_mut() }.ok_or((status::failed, "no navigation".to_owned()))?;
-    let built = made
-        .take()
-        .ok_or((status::failed, "no navigation".to_owned()))?;
-    *made = Some(apply(built)?);
-    Ok(())
-}
-
 fn on_page(
     made: *mut navigation_box,
     call: &str,
     apply: impl FnOnce(NavPage) -> NavPage,
 ) -> Result<(), failure> {
-    change(made, |built| match built {
+    change(made, "no navigation", |built| match built {
         navigation::page(page) => Ok(navigation::page(apply(page))),
         navigation::stack(_) => Err((
             status::failed,
@@ -73,7 +61,7 @@ pub unsafe extern "C" fn rei_nsh_navigation_child(
         let kid = kid
             .ok_or((status::empty_element, String::new()))?
             .give_away()?;
-        change(made, |built| {
+        change(made, "no navigation", |built| {
             Ok(match built {
                 navigation::stack(stack) => navigation::stack(stack.child(kid)),
                 navigation::page(page) => navigation::page(page.child(kid)),

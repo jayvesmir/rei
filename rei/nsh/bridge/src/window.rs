@@ -5,7 +5,7 @@ use nsh_core::element::desktop::{OpenChange, Window, window};
 use nsh_core::geometry::{px, size as size_of};
 use nsh_core::prelude::{AnyElement, IntoElement, when};
 
-use crate::abi::{closure, failure, guard, prop, read_value, sink, status, string_view};
+use crate::abi::{change, closure, guard, prop, read_value, sink, status, string_view};
 use crate::element::{build, el_box, hear, hear_nothing, or_empty, read_text, size};
 
 #[repr(i32)]
@@ -46,15 +46,6 @@ fn cause_of(cause: WindowCloseCause) -> close_cause {
 
 pub type window_box = Option<Window>;
 
-fn change(made: *mut window_box, apply: impl FnOnce(Window) -> Window) -> Result<(), failure> {
-    let made = unsafe { made.as_mut() }.ok_or((status::failed, "no window".to_owned()))?;
-    let built = made
-        .take()
-        .ok_or((status::failed, "no window".to_owned()))?;
-    *made = Some(apply(built));
-    Ok(())
-}
-
 pub unsafe fn hand_region(out: *mut *mut el_box, made: AnyElement) {
     unsafe { out.write(Box::into_raw(Box::new(el_box::region(made)))) };
 }
@@ -78,7 +69,9 @@ pub unsafe extern "C" fn rei_nsh_window_id(
     id: string_view,
 ) -> i32 {
     let id = unsafe { id.read() };
-    guard(failure, || change(made, |built| built.id(id)))
+    guard(failure, || {
+        change(made, "no window", |built| Ok(built.id(id)))
+    })
 }
 
 /// # Safety
@@ -94,7 +87,9 @@ pub unsafe extern "C" fn rei_nsh_window_set_kind(
         window_kind::dialog => WindowKind::Dialog,
         window_kind::panel => WindowKind::Panel,
     };
-    guard(failure, || change(made, |built| built.kind(kind)))
+    guard(failure, || {
+        change(made, "no window", |built| Ok(built.kind(kind)))
+    })
 }
 
 /// # Safety
@@ -107,7 +102,7 @@ pub unsafe extern "C" fn rei_nsh_window_title(
 ) -> i32 {
     guard(failure, || {
         let value = title.reactive(read_text)?;
-        change(made, |built| built.title(value))
+        change(made, "no window", |built| Ok(built.title(value)))
     })
 }
 
@@ -121,7 +116,7 @@ pub unsafe extern "C" fn rei_nsh_window_open(
 ) -> i32 {
     guard(failure, || {
         let value = open.reactive(read_value::<bool>)?;
-        change(made, |built| built.open(value))
+        change(made, "no window", |built| Ok(built.open(value)))
     })
 }
 
@@ -134,7 +129,9 @@ pub unsafe extern "C" fn rei_nsh_window_parent(
     id: string_view,
 ) -> i32 {
     let id = unsafe { id.read() };
-    guard(failure, || change(made, |built| built.parent(id)))
+    guard(failure, || {
+        change(made, "no window", |built| Ok(built.parent(id)))
+    })
 }
 
 /// # Safety
@@ -145,7 +142,9 @@ pub unsafe extern "C" fn rei_nsh_window_modal(
     made: *mut window_box,
     modal: bool,
 ) -> i32 {
-    guard(failure, || change(made, |built| built.modal(modal)))
+    guard(failure, || {
+        change(made, "no window", |built| Ok(built.modal(modal)))
+    })
 }
 
 /// # Safety
@@ -157,8 +156,8 @@ pub unsafe extern "C" fn rei_nsh_window_default_size(
     given: size,
 ) -> i32 {
     guard(failure, || {
-        change(made, |built| {
-            built.default_size(size_of(px(given.width), px(given.height)))
+        change(made, "no window", |built| {
+            Ok(built.default_size(size_of(px(given.width), px(given.height))))
         })
     })
 }
@@ -173,8 +172,8 @@ pub unsafe extern "C" fn rei_nsh_window_on_open_change(
     listener: closure,
 ) -> i32 {
     guard(failure, || {
-        change(made, |built| {
-            built.on_open_change(move |changed: &OpenChange| {
+        change(made, "no window", |built| {
+            Ok(built.on_open_change(move |changed: &OpenChange| {
                 hear(
                     &listener,
                     open_change {
@@ -182,7 +181,7 @@ pub unsafe extern "C" fn rei_nsh_window_on_open_change(
                         reason: cause_of(changed.reason),
                     },
                 );
-            })
+            }))
         })
     })
 }
@@ -196,8 +195,8 @@ pub unsafe extern "C" fn rei_nsh_window_on_close_press(
     listener: closure,
 ) -> i32 {
     guard(failure, || {
-        change(made, |built| {
-            built.on_close_press(move |_| hear_nothing(&listener))
+        change(made, "no window", |built| {
+            Ok(built.on_close_press(move |_| hear_nothing(&listener)))
         })
     })
 }
@@ -212,8 +211,8 @@ pub unsafe extern "C" fn rei_nsh_window_content(
     builder: closure,
 ) -> i32 {
     guard(failure, || {
-        change(made, |built| {
-            built.content(move || or_empty(build(&builder)))
+        change(made, "no window", |built| {
+            Ok(built.content(move || or_empty(build(&builder))))
         })
     })
 }

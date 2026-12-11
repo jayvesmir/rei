@@ -248,6 +248,19 @@ pub fn guard(failure: sink, run: impl FnOnce() -> Result<(), failure>) -> i32 {
     code as i32
 }
 
+pub fn change<T>(
+    made: *mut Option<T>,
+    missing: &str,
+    apply: impl FnOnce(T) -> Result<T, failure>,
+) -> Result<(), failure> {
+    let made = unsafe { made.as_mut() }.ok_or_else(|| (status::failed, missing.to_owned()))?;
+    let built = made
+        .take()
+        .ok_or_else(|| (status::failed, missing.to_owned()))?;
+    *made = Some(apply(built)?);
+    Ok(())
+}
+
 /// # Safety
 /// `text` views `size` readable bytes.
 #[unsafe(no_mangle)]
