@@ -20,13 +20,6 @@
 
 namespace rei::nsh {
     namespace detail {
-        template <typename Result>
-        concept builds = std::convertible_to<Result, nsh::element> ||
-                         std::convertible_to<Result, std::expected<nsh::element, rei::error>>;
-
-        template <typename Items>
-        using items_of = detail::unwrapped<std::remove_cvref_t<std::invoke_result_t<Items&>>>::type;
-
         template <typename Items> using item_of = std::ranges::range_value_t<detail::items_of<Items>>;
 
         template <typename Key, typename Item>
@@ -41,9 +34,7 @@ namespace rei::nsh {
                             std::copy_constructible<detail::item_of<Items>>;
 
         template <typename Key, typename Item>
-        concept key_for = std::invocable<Key&, const Item&> &&
-                          (std::integral<detail::key_of<Key, Item>> ||
-                           std::convertible_to<const detail::key_of<Key, Item>&, std::string_view>);
+        concept key_for = std::invocable<Key&, const Item&> && detail::key_like<detail::key_of<Key, Item>>;
 
         template <typename Row, typename Item>
         concept row_for =
@@ -84,23 +75,6 @@ namespace rei::nsh {
                         *static_cast<bool*>(held) = value;
                         return {};
                     });
-            }
-        }
-
-        template <typename Key> auto item_key(const Key& key) -> rei_nsh_key {
-            if constexpr (std::integral<Key>) {
-                return rei_nsh_key{
-                    .kind = rei_nsh_key_kind::number,
-                    .number = static_cast<std::int64_t>(key),
-                    .text = {},
-                };
-            } else {
-                auto viewed = std::string_view{key};
-                return rei_nsh_key{
-                    .kind = rei_nsh_key_kind::text,
-                    .number = 0,
-                    .text = {.data = viewed.data(), .size = viewed.size()},
-                };
             }
         }
     } // namespace detail

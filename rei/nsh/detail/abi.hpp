@@ -321,6 +321,62 @@ struct rei_nsh_fallback {
     rei_nsh_element** out;
 };
 
+enum class rei_nsh_list_alignment : std::int32_t {
+    top,
+    bottom,
+};
+
+enum class rei_nsh_scroll_alignment : std::int32_t {
+    start,
+    center,
+    end,
+    nearest,
+};
+
+struct rei_nsh_reveal_options {
+    rei_nsh_scroll_alignment vertical = rei_nsh_scroll_alignment::start;
+    rei_nsh_scroll_alignment horizontal = rei_nsh_scroll_alignment::nearest;
+    bool animated = true;
+};
+
+struct rei_nsh_measurement {
+    rei_nsh_bounds frame;
+    rei_nsh_point page;
+};
+
+struct rei_nsh_measured {
+    rei_nsh_option_kind kind;
+    rei_nsh_measurement measurement;
+};
+
+struct rei_nsh_list_scroll_position {
+    std::uint32_t index;
+    float offset;
+};
+
+struct rei_nsh_scroll_position_measured {
+    rei_nsh_option_kind kind;
+    rei_nsh_list_scroll_position position;
+};
+
+struct rei_nsh_row_range {
+    rei_nsh_option_kind kind;
+    std::size_t first;
+    std::size_t last;
+};
+
+struct rei_nsh_viewable_items {
+    rei_nsh_row_range viewable;
+    rei_nsh_row_range previous;
+};
+
+struct rei_nsh_keys;
+
+struct rei_nsh_list_row {
+    rei_nsh_node at;
+    rei_nsh_element** out;
+};
+
 auto rei_nsh_fail(rei_nsh_str text) -> void;
 auto rei_nsh_log_failure(rei_nsh_str text) -> void;
 auto rei_nsh_uncaught(rei_nsh_str what, rei_nsh_str text) -> void;
@@ -371,6 +427,16 @@ auto rei_nsh_style_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh
 auto rei_nsh_style_put(rei_nsh_sink failure, rei_nsh_style_slot* slot, rei_nsh_style_value value)
     -> std::int32_t;
 auto rei_nsh_attach_ref(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_focus(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_blur(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_scroll_to(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_point offset, bool animated)
+    -> std::int32_t;
+auto rei_nsh_scroll_to_index(rei_nsh_sink failure, rei_nsh_node kept, std::uint32_t index,
+                             float view_position, float view_offset, bool animated) -> std::int32_t;
+auto rei_nsh_reveal(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_reveal_options options) -> std::int32_t;
+auto rei_nsh_measure(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_fn done) -> std::int32_t;
+auto rei_nsh_measure_scroll_position(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_fn done)
+    -> std::int32_t;
 auto rei_nsh_element_free(rei_nsh_element* element) -> void;
 
 auto rei_nsh_image(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_prop source) -> std::int32_t;
@@ -394,6 +460,29 @@ auto rei_nsh_input_on_submit(rei_nsh_sink failure, rei_nsh_element* element, rei
     -> std::int32_t;
 auto rei_nsh_input_on_key_press(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
     -> std::int32_t;
+auto rei_nsh_virtual_list(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_prop count, rei_nsh_fn row)
+    -> std::int32_t;
+auto rei_nsh_position_index(rei_nsh_sink failure, rei_nsh_node kept, std::size_t* out) -> std::int32_t;
+auto rei_nsh_position_count(rei_nsh_sink failure, rei_nsh_node kept, std::size_t* out) -> std::int32_t;
+auto rei_nsh_virtual_list_keys(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn keys)
+    -> std::int32_t;
+auto rei_nsh_virtual_list_key(rei_nsh_sink failure, rei_nsh_keys* keys, rei_nsh_key key) -> std::int32_t;
+auto rei_nsh_virtual_list_alignment(rei_nsh_sink failure, rei_nsh_element* element,
+                                    rei_nsh_list_alignment alignment) -> std::int32_t;
+auto rei_nsh_virtual_list_follow_end(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop threshold)
+    -> std::int32_t;
+auto rei_nsh_virtual_list_estimated_item_size(rei_nsh_sink failure, rei_nsh_element* element,
+                                              rei_nsh_prop size) -> std::int32_t;
+auto rei_nsh_virtual_list_header(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* header)
+    -> std::int32_t;
+auto rei_nsh_virtual_list_footer(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* footer)
+    -> std::int32_t;
+auto rei_nsh_virtual_list_empty(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* empty)
+    -> std::int32_t;
+auto rei_nsh_virtual_list_on_load_more(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_virtual_list_on_viewable_items_change(rei_nsh_sink failure, rei_nsh_element* element,
+                                                   rei_nsh_fn listener) -> std::int32_t;
 
 auto rei_nsh_button(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_switch(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
