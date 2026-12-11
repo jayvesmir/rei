@@ -1,10 +1,19 @@
-use nsh_base::{SliderScale, SliderValue, button, checkbox, progress, slider, switch};
-use nsh_core::element::SharedString;
+use std::ptr::null_mut;
+
+use nsh_base::{
+    SliderScale, SliderThumbContext, SliderValue, button, checkbox, progress, slider, switch,
+};
+use nsh_core::element::{
+    Component, ComponentBuilder, IntoProp, Prop, Reactive, SharedString, Style,
+};
 use nsh_core::geometry::Axis;
 
-use crate::abi::{closure, guard, prop, read_value, sink};
-use crate::element::{el, el_box, empty, hand_out, hear, hear_nothing, read_text, refused};
+use crate::abi::{closure, guard, prop, read_value, sink, status};
+use crate::element::{
+    el, el_box, empty, hand_out, handed_over, hear, hear_nothing, or_empty, read_text, refused,
+};
 use crate::reactive::engine_thread;
+use crate::style::styles_box;
 
 #[repr(i32)]
 #[derive(Clone, Copy, Default)]
@@ -626,6 +635,230 @@ pub unsafe extern "C" fn rei_nsh_progress_value(
         element.ok_or(empty)?.change(|built| match built {
             el::progress(made) => Ok(el::progress(made.value(given))),
             _ => Err(refused("value")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `busy` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_button_busy(
+    failure: sink,
+    element: *mut el_box,
+    busy: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = busy.reactive(read_value::<bool>)?;
+        element.ok_or(empty)?.change(|built| match built {
+            el::button(made) => Ok(el::button(made.busy(value))),
+            _ => Err(refused("busy")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `has_popup` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_button_has_popup(
+    failure: sink,
+    element: *mut el_box,
+    has_popup: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = has_popup.reactive(read_value::<bool>)?;
+        element.ok_or(empty)?.change(|built| match built {
+            el::button(made) => Ok(el::button(made.has_popup(value))),
+            _ => Err(refused("has_popup")),
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `invalid` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_checkbox_invalid(
+    failure: sink,
+    element: *mut el_box,
+    invalid: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = invalid.reactive(read_value::<bool>)?;
+        element.ok_or(empty)?.change(|built| match built {
+            el::checkbox(made) => Ok(el::checkbox(made.invalid(value))),
+            _ => Err(refused("invalid")),
+        })
+    })
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum control_part {
+    selected = 0,
+    checked = 1,
+    indeterminate = 2,
+    track = 3,
+    thumb = 4,
+    indicator = 5,
+    range = 6,
+}
+
+impl control_part {
+    pub fn call(self) -> &'static str {
+        match self {
+            control_part::selected => "selected_style",
+            control_part::checked => "checked_style",
+            control_part::indeterminate => "indeterminate_style",
+            control_part::track => "track_style",
+            control_part::thumb => "thumb_style",
+            control_part::indicator => "indicator_style",
+            control_part::range => "range_style",
+        }
+    }
+}
+
+fn with_part_style<Control: ComponentBuilder>(
+    mut made: Control,
+    field: fn(&mut <Control::Component as Component>::Props) -> &mut Prop<Style>,
+    style: Reactive<Style>,
+) -> Control {
+    *field(made.__element().__props_mut()) = Prop::from(IntoProp::into_prop(style));
+    made
+}
+
+/// # Safety
+/// `element` is null or a live element, and `styles` is null or a style object whose ownership
+/// passes here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_part_style(
+    failure: sink,
+    element: *mut el_box,
+    part: control_part,
+    styles: *mut styles_box,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+    let styles = (!styles.is_null()).then(|| unsafe { Box::from_raw(styles) });
+
+    guard(failure, || {
+        let style = styles
+            .ok_or((status::failed, "no style object".to_owned()))?
+            .into_style();
+        element.ok_or(empty)?.change(|built| match (built, part) {
+            (el::button(made), control_part::selected) => Ok(el::button(with_part_style(
+                made,
+                |props| &mut props.selected_style,
+                style,
+            ))),
+            (el::switch(made), control_part::checked) => Ok(el::switch(with_part_style(
+                made,
+                |props| &mut props.checked_style,
+                style,
+            ))),
+            (el::switch(made), control_part::track) => Ok(el::switch(with_part_style(
+                made,
+                |props| &mut props.track_style,
+                style,
+            ))),
+            (el::switch(made), control_part::thumb) => Ok(el::switch(with_part_style(
+                made,
+                |props| &mut props.thumb_style,
+                style,
+            ))),
+            (el::checkbox(made), control_part::checked) => Ok(el::checkbox(with_part_style(
+                made,
+                |props| &mut props.checked_style,
+                style,
+            ))),
+            (el::checkbox(made), control_part::indeterminate) => Ok(el::checkbox(with_part_style(
+                made,
+                |props| &mut props.indeterminate_style,
+                style,
+            ))),
+            (el::checkbox(made), control_part::indicator) => Ok(el::checkbox(with_part_style(
+                made,
+                |props| &mut props.indicator_style,
+                style,
+            ))),
+            (el::slider(made), control_part::track) => Ok(el::slider(with_part_style(
+                made,
+                |props| &mut props.track_style,
+                style,
+            ))),
+            (el::slider(made), control_part::indicator) => Ok(el::slider(with_part_style(
+                made,
+                |props| &mut props.indicator_style,
+                style,
+            ))),
+            (el::slider(made), control_part::range) => Ok(el::slider(with_part_style(
+                made,
+                |props| &mut props.range_style,
+                style,
+            ))),
+            (el::slider(made), control_part::thumb) => Ok(el::slider(with_part_style(
+                made,
+                |props| &mut props.thumb_style,
+                style,
+            ))),
+            (el::progress(made), control_part::track) => Ok(el::progress(with_part_style(
+                made,
+                |props| &mut props.track_style,
+                style,
+            ))),
+            (el::progress(made), control_part::indicator) => Ok(el::progress(with_part_style(
+                made,
+                |props| &mut props.indicator_style,
+                style,
+            ))),
+            (_, part) => Err(refused(part.call())),
+        })
+    })
+}
+
+#[repr(C)]
+pub struct slider_thumb {
+    pub start: bool,
+}
+
+#[repr(C)]
+pub struct rendered_thumb {
+    pub thumb: slider_thumb,
+    pub out: *mut *mut el_box,
+}
+
+/// # Safety
+/// `element` is null or a live element, and `render` is a closure whose argument is a `*mut
+/// rendered_thumb` it hands an element to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_slider_render_thumb(
+    failure: sink,
+    element: *mut el_box,
+    render: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        element.ok_or(empty)?.change(|built| match built {
+            el::slider(made) => {
+                let rendered = move |thumb: &SliderThumbContext| {
+                    let mut shown: *mut el_box = null_mut();
+                    let mut given = rendered_thumb {
+                        thumb: slider_thumb { start: thumb.start },
+                        out: &raw mut shown,
+                    };
+                    or_empty(
+                        unsafe { render.attempt((&raw mut given).cast()) }
+                            .map(|()| handed_over(shown)),
+                    )
+                };
+                Ok(el::slider(made.render_thumb(rendered)))
+            }
+            _ => Err(refused("render_thumb")),
         })
     })
 }

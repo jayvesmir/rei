@@ -4,6 +4,7 @@ mod abi;
 mod app;
 mod base;
 mod element;
+mod events;
 mod flow;
 #[cfg(not(target_arch = "wasm32"))]
 mod journal;

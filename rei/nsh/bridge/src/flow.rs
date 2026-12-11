@@ -1,6 +1,6 @@
 use std::{ffi::c_void, ptr::null_mut, rc::Rc};
 
-use nsh_core::element::{NoEvent, Reset, Scope};
+use nsh_core::element::{NoEvent, Owner, Reset, Scope};
 use nsh_core::prelude::{
     AnyElement, Component, ComponentError, IntoElement, ReadSignal, catch_error, dynamic, each,
     when,
@@ -8,7 +8,7 @@ use nsh_core::prelude::{
 
 use crate::abi::{closure, guard, sink, status, steady, string_view};
 use crate::element::{build, closure_props, el_box, handed_over, or_empty};
-use crate::reactive::{cpp_value, handle, keep, node, shared_value, value_vt};
+use crate::reactive::{cpp_value, find, handle, keep, node, shared_value, value_vt};
 
 #[repr(i32)]
 #[derive(Clone, Copy)]
@@ -65,6 +65,7 @@ pub struct row_args {
 pub struct fallback_args {
     pub message: string_view,
     pub out: *mut *mut el_box,
+    pub reset: handle,
 }
 
 pub struct cpp_part;
@@ -166,7 +167,7 @@ pub unsafe extern "C" fn rei_nsh_catch_error(
     guard(failure, || {
         let made = catch_error(
             move || cpp_part::element(closure_props(Some(view.clone()))),
-            move |error: ComponentError, _: Reset| {
+            move |error: ComponentError, again: Reset| {
                 let mut shown: *mut el_box = null_mut();
                 let mut given = fallback_args {
                     message: string_view {
@@ -174,6 +175,7 @@ pub unsafe extern "C" fn rei_nsh_catch_error(
                         size: error.message.len(),
                     },
                     out: &raw mut shown,
+                    reset: keep(node::reset(again, Owner::current())),
                 };
                 let made = unsafe { fallback.attempt((&raw mut given).cast()) };
                 or_empty(made.map(|()| handed_over(shown)))
@@ -244,6 +246,23 @@ pub unsafe extern "C" fn rei_nsh_item(
             key: keyed,
             value: Rc::new(held),
         });
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Any handle may be given: it is checked before use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_reset(failure: sink, kept: handle) -> i32 {
+    guard(failure, || {
+        let node::reset(again, owner) = find(kept)? else {
+            return Err((status::failed, "not a boundary's reset".to_owned()));
+        };
+        if !owner.is_live() {
+            return Err((status::disposed, String::new()));
+        }
+
+        again.reset();
         Ok(())
     })
 }

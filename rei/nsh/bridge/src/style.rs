@@ -1,4 +1,9 @@
-use nsh_core::element::{IntoReactive, Style};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    rc::Rc,
+};
+
+use nsh_core::element::{IntoReactive, Reactive, Style};
 use nsh_core::prelude::{Element, SharedString};
 use nsh_core::{StyleDecl, StyleKey, StyleValue};
 
@@ -203,4 +208,91 @@ pub unsafe extern "C" fn rei_nsh_style_put(
         let slot = slot.ok_or((status::failed, "no style slot".to_owned()))?;
         unsafe { slot.put(&value) }
     })
+}
+
+pub struct styles_box {
+    m_parts: Vec<style_part>,
+}
+
+impl styles_box {
+    pub fn into_style(self) -> Reactive<Style> {
+        if self
+            .m_parts
+            .iter()
+            .all(|part| matches!(part, style_part::fixed(_)))
+        {
+            let fixed = self.m_parts.into_iter().filter_map(|part| match part {
+                style_part::fixed(decl) => Some(decl),
+                style_part::bound(..) => None,
+            });
+            return Reactive::Static(Style::from_decls(fixed));
+        }
+
+        let parts = self.m_parts;
+        Reactive::Bound(Rc::new(steady(move || style_of(&parts))))
+    }
+}
+
+/// # Safety
+/// `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_styles_new(failure: sink, out: *mut *mut styles_box) -> i32 {
+    guard(failure, || {
+        let made = styles_box {
+            m_parts: Vec::new(),
+        };
+        unsafe { out.write(Box::into_raw(Box::new(made))) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `styles` is null or a live style object, `key` views `size` readable bytes, and a text `value`
+/// views its `size` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_styles_put(
+    failure: sink,
+    styles: *mut styles_box,
+    key: string_view,
+    value: style_value,
+) -> i32 {
+    let styles = unsafe { styles.as_mut() };
+    let key = unsafe { key.read() };
+
+    guard(failure, || {
+        let styles = styles.ok_or((status::failed, "no style object".to_owned()))?;
+        let decl = unsafe { declare(key_of(&key)?, &value) }?;
+        styles.m_parts.push(style_part::fixed(decl));
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `styles` is null or a live style object, `key` views `size` readable bytes, and `value` is a
+/// closure whose argument is a `*mut style_slot` it hands to `rei_nsh_style_put`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_styles_bound(
+    failure: sink,
+    styles: *mut styles_box,
+    key: string_view,
+    value: closure,
+) -> i32 {
+    let styles = unsafe { styles.as_mut() };
+    let key = unsafe { key.read() };
+
+    guard(failure, || {
+        let styles = styles.ok_or((status::failed, "no style object".to_owned()))?;
+        styles.m_parts.push(style_part::bound(key_of(&key)?, value));
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `styles` is null or a style object whose ownership passes here.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_styles_free(styles: *mut styles_box) {
+    if !styles.is_null() {
+        let styles = unsafe { Box::from_raw(styles) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(styles)));
+    }
 }

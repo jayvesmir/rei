@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use nsh_core::element::ElementRef;
+use nsh_core::element::{ElementRef, Reset};
 use nsh_core::prelude::{
     Memo, Owner, Position, ReadSignal, Signal, SignalEquals, batch, cleanup, computed, effect,
     element_ref, provide_context, signal, signal_with, untracked, use_context,
@@ -63,6 +63,7 @@ pub enum node {
     index(ReadSignal<usize>),
     element(ElementRef, carrier),
     position(Position, Owner),
+    reset(Reset, Owner),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -85,6 +86,7 @@ fn seen_now(found: node) -> Option<seen> {
         node::index(source) => source.try_get().map(seen::index),
         node::element(..) => None,
         node::position(..) => None,
+        node::reset(..) => None,
     }
 }
 

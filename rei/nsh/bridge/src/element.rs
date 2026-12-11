@@ -14,8 +14,8 @@ use nsh_core::element::{
 use nsh_core::prelude::{
     AnyElement, Bounds, ElementRef, Input, Interactive, IntoElement, KeyEvent, ListLayout,
     ListScrollPosition, Measurement, MouseEvent, ParentElement, Percentage, Points, PressEvent,
-    RevealOptions, Scroll, ScrollAlignment, ScrollEvent, Text, View, VirtualList, image, scroll,
-    spawn, text, view,
+    RevealOptions, Scroll, ScrollAlignment, ScrollEvent, Selection, Text, View, VirtualList, image,
+    scroll, spawn, text, view,
 };
 use nsh_core::{Point, Size, SubmitBehavior, keymap::Modifiers};
 
@@ -23,6 +23,7 @@ use crate::abi::{
     closure, failed, failure, guard, prop, read_value, sink, status, steady, string_view,
 };
 use crate::app::{hand_to, option_kind};
+use crate::events::{button_option, pointer_type};
 use crate::reactive::{carried_by, carrier, find, handle, node};
 use crate::style::{style_part, styled};
 
@@ -75,6 +76,7 @@ macro_rules! interactive {
 }
 
 pub(crate) use every;
+pub(crate) use interactive;
 
 pub fn refused(call: &str) -> failure {
     (
@@ -193,7 +195,7 @@ pub unsafe fn hand_out(out: *mut *mut el_box, built: el) {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct point {
     pub x: f32,
     pub y: f32,
@@ -279,6 +281,12 @@ pub struct mouse_event {
     pub position: point,
     pub page_position: point,
     pub modifiers: modifiers,
+    pub pressed_button: button_option,
+    pub button: button_option,
+    pub pointer_type: pointer_type,
+    pub pressure: f32,
+    pub tilt_x: f32,
+    pub tilt_y: f32,
 }
 
 impl From<&MouseEvent> for mouse_event {
@@ -287,6 +295,12 @@ impl From<&MouseEvent> for mouse_event {
             position: event.position.into(),
             page_position: event.page_position.into(),
             modifiers: event.modifiers.into(),
+            pressed_button: event.pressed_button.into(),
+            button: event.button.into(),
+            pointer_type: event.pointer_type.into(),
+            pressure: event.pressure,
+            tilt_x: event.tilt_x,
+            tilt_y: event.tilt_y,
         }
     }
 }
@@ -1153,6 +1167,187 @@ pub unsafe extern "C" fn rei_nsh_input_on_key_press(
                 })))
             }
             _ => Err(refused("on_key_press")),
+        })
+    })
+}
+
+fn change_input(
+    element: Option<&mut el_box>,
+    call: &str,
+    apply: impl FnOnce(Input) -> Input,
+) -> Result<(), failure> {
+    element.ok_or(empty)?.change(|built| match built {
+        el::input(made) => Ok(el::input(apply(made))),
+        _ => Err(refused(call)),
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `text` reads a `*mut sink` it appends the text to.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_default_value(
+    failure: sink,
+    element: *mut el_box,
+    text: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = text.reactive(read_text)?;
+        change_input(element, "default_value", |made| made.default_value(value))
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `masked` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_masked(
+    failure: sink,
+    element: *mut el_box,
+    masked: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = masked.reactive(read_value::<bool>)?;
+        change_input(element, "masked", |made| made.masked(value))
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `multiline` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_multiline(
+    failure: sink,
+    element: *mut el_box,
+    multiline: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = multiline.reactive(read_value::<bool>)?;
+        change_input(element, "multiline", |made| made.multiline(value))
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `readonly` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_readonly(
+    failure: sink,
+    element: *mut el_box,
+    readonly: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = readonly.reactive(read_value::<bool>)?;
+        change_input(element, "readonly", |made| made.readonly(value))
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `auto_focus` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_auto_focus(
+    failure: sink,
+    element: *mut el_box,
+    auto_focus: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = auto_focus.reactive(read_value::<bool>)?;
+        change_input(element, "auto_focus", |made| made.auto_focus(value))
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `select_text_on_focus` reads a `*mut bool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_select_text_on_focus(
+    failure: sink,
+    element: *mut el_box,
+    select_text_on_focus: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = select_text_on_focus.reactive(read_value::<bool>)?;
+        change_input(element, "select_text_on_focus", |made| {
+            made.select_text_on_focus(value)
+        })
+    })
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct text_range {
+    pub start: u32,
+    pub end: u32,
+}
+
+fn ends_of(range: text_range) -> (u32, u32) {
+    (range.start, range.end)
+}
+
+/// # Safety
+/// `element` is null or a live element, and `range` reads a `*mut text_range`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_selected_range(
+    failure: sink,
+    element: *mut el_box,
+    range: prop,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        let value = range.reactive_into(read_value::<text_range>, ends_of)?;
+        change_input(element, "selected_range", |made| made.selected_range(value))
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut
+/// text_range`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_on_selection_change(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        change_input(element, "on_selection_change", |made| {
+            made.on_selection_change(move |picked: &Selection| {
+                hear(
+                    &listener,
+                    text_range {
+                        start: picked.start,
+                        end: picked.end,
+                    },
+                )
+            })
+        })
+    })
+}
+
+/// # Safety
+/// `element` is null or a live element, and `listener` is a closure whose argument is a `*mut size`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_input_on_content_size_change(
+    failure: sink,
+    element: *mut el_box,
+    listener: closure,
+) -> i32 {
+    let element = unsafe { element.as_mut() };
+
+    guard(failure, || {
+        change_input(element, "on_content_size_change", |made| {
+            made.on_content_size_change(move |extent: &Size<Points>| {
+                hear(&listener, size::from(*extent))
+            })
         })
     })
 }
