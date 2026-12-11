@@ -1,10 +1,12 @@
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, PoisonError},
+    time::{Duration, SystemTime},
 };
 
 use nsh_core::geometry::{Point, Points};
 use nsh_core::platform::Os;
+use nsh_core::time::Clock;
 use nsh_engine::EngineConfig;
 use nsh_testing::{DragOptions, Headless, SCREEN_TEXT_LIMIT, screen_texts, windowed_root_with};
 
@@ -45,6 +47,23 @@ impl headless_app {
     }
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum clock_kind {
+    system = 0,
+    manual = 1,
+}
+
+impl clock_kind {
+    pub fn made(self) -> Clock {
+        match self {
+            clock_kind::system => Clock::system(),
+            clock_kind::manual => Clock::manual(SystemTime::now()),
+        }
+    }
+}
+
 unsafe fn driver<'a>(app: *mut headless_app) -> Result<&'a mut headless_app, failure> {
     if depth.get() > 0 {
         return Err((status::on_engine_thread, String::new()));
@@ -61,7 +80,9 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
     failure: sink,
     out: *mut *mut headless_app,
     root: closure,
+    clock: clock_kind,
 ) -> i32 {
+    let clock = clock.made();
     let root = Arc::new(root_closure(root));
 
     guard(failure, || {
@@ -79,6 +100,7 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
         });
         let mut config = EngineConfig::new(made);
         config.environment.os = host;
+        config.clock = clock;
 
         let started =
             Headless::start(config).map_err(|error| (status::failed, error.to_string()))?;
@@ -101,6 +123,23 @@ pub unsafe extern "C" fn rei_nsh_headless_first_render(
 ) -> i32 {
     guard(failure, || {
         unsafe { driver(app) }?.step(|run| run.first_render().map_err(|text| (status::step, text)))
+    })
+}
+
+/// # Safety
+/// Called from outside nsh's callbacks, `app` is null or a live app that nothing else uses during
+/// the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_run_for(
+    failure: sink,
+    app: *mut headless_app,
+    milliseconds: u64,
+) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.run_for(Duration::from_millis(milliseconds))
+                .map_err(|text| (status::step, text))
+        })
     })
 }
 
