@@ -183,12 +183,29 @@ struct rei_nsh_size_option {
     rei_nsh_size size;
 };
 
+struct rei_nsh_handler_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_fn handler;
+};
+
 struct rei_nsh_app_options {
     rei_nsh_log_kind log_kind;
     rei_nsh_str log_file;
     rei_nsh_text_option title;
     rei_nsh_text_option app_id;
     rei_nsh_size_option size;
+    rei_nsh_handler_option on_error;
+};
+
+enum class rei_nsh_clock : std::int32_t {
+    system,
+    manual,
+};
+
+struct rei_nsh_task_step {
+    void* waiting;
+    bool done;
+    bool abandoned;
 };
 
 struct rei_nsh_element;
@@ -210,6 +227,7 @@ struct rei_nsh_fallback {
 
 auto rei_nsh_fail(rei_nsh_str text) -> void;
 auto rei_nsh_log_failure(rei_nsh_str text) -> void;
+auto rei_nsh_uncaught(rei_nsh_str what, rei_nsh_str text) -> void;
 
 auto rei_nsh_signal(rei_nsh_sink failure, rei_nsh_node* out, void* value, const rei_nsh_value_vt* vtable)
     -> std::int32_t;
@@ -351,8 +369,25 @@ auto rei_nsh_dispatcher(rei_nsh_sink failure, rei_nsh_queue** out) -> std::int32
 auto rei_nsh_post(rei_nsh_sink failure, rei_nsh_queue* queue, rei_nsh_fn run) -> std::int32_t;
 auto rei_nsh_queue_free(rei_nsh_queue* queue) -> void;
 
-auto rei_nsh_headless_start(rei_nsh_sink failure, rei_nsh_headless** out, rei_nsh_fn root) -> std::int32_t;
+auto rei_nsh_set_timeout(rei_nsh_sink failure, rei_nsh_node* out, std::uint64_t milliseconds, rei_nsh_fn run)
+    -> std::int32_t;
+auto rei_nsh_set_interval(rei_nsh_sink failure, rei_nsh_node* out, std::uint64_t milliseconds, rei_nsh_fn run)
+    -> std::int32_t;
+auto rei_nsh_spawn(rei_nsh_sink failure, rei_nsh_node* out, rei_nsh_fn resume) -> std::int32_t;
+auto rei_nsh_spawned_cancel(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_spawned_detach(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_await_delay(rei_nsh_sink failure, rei_nsh_task_step* step, std::uint64_t milliseconds)
+    -> std::int32_t;
+auto rei_nsh_await_frame(rei_nsh_sink failure, rei_nsh_task_step* step) -> std::int32_t;
+auto rei_nsh_await_call(rei_nsh_sink failure, rei_nsh_task_step* step, rei_nsh_node* out) -> std::int32_t;
+auto rei_nsh_call_answer(rei_nsh_sink failure, rei_nsh_node call) -> std::int32_t;
+auto rei_nsh_call_free(rei_nsh_node call) -> void;
+
+auto rei_nsh_headless_start(rei_nsh_sink failure, rei_nsh_headless** out, rei_nsh_fn root,
+                            rei_nsh_clock clock) -> std::int32_t;
 auto rei_nsh_headless_first_render(rei_nsh_sink failure, rei_nsh_headless* app) -> std::int32_t;
+auto rei_nsh_headless_run_for(rei_nsh_sink failure, rei_nsh_headless* app, std::uint64_t milliseconds)
+    -> std::int32_t;
 auto rei_nsh_headless_wait_for(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
     -> std::int32_t;
 auto rei_nsh_headless_press(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)
@@ -552,8 +587,10 @@ namespace rei::nsh::detail {
         auto compare = [&] -> bool { return *static_cast<const T*>(left) == *static_cast<const T*>(right); };
         auto same = detail::attempt(compare);
         if (!same) {
-            auto text = "a comparison failed: " + detail::failure_text(same.error());
-            rei_nsh_log_failure(rei_nsh_str{.data = text.data(), .size = text.size()});
+            constexpr auto what = std::string_view{"a comparison"};
+            auto text = detail::failure_text(same.error());
+            rei_nsh_uncaught(rei_nsh_str{.data = what.data(), .size = what.size()},
+                             rei_nsh_str{.data = text.data(), .size = text.size()});
         }
         if (!same && detail::kept != nullptr) {
             detail::kept->keep(std::move(same.error()));

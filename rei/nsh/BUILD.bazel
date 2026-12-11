@@ -167,6 +167,7 @@ cc_library(
         "main.hpp",
         "nsh.hpp",
         "signal.hpp",
+        "task.hpp",
     ],
 
     deps = ["//rei/core:error"] + select({

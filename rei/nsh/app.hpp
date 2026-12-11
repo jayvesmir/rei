@@ -4,9 +4,12 @@
 #include <concepts>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -20,11 +23,36 @@
 namespace rei::nsh {
     class root;
 
+    class failure_handler {
+      private:
+        std::function<std::expected<void, rei::error>(const rei::error&)> m_handle;
+
+      public:
+        template <nsh::listener_of<rei::error> Handle>
+            requires std::copy_constructible<Handle> &&
+                     (!std::same_as<std::remove_cvref_t<Handle>, failure_handler>)
+        failure_handler(Handle handle)
+            : m_handle([handle = std::move(handle)](
+                           const rei::error& failure) mutable -> std::expected<void, rei::error> {
+                  if constexpr (std::invocable<Handle&, const rei::error&>) {
+                      return detail::attempt(handle, failure);
+                  } else {
+                      return detail::attempt(handle);
+                  }
+              }) {}
+
+        auto operator()(const rei::error& failure) const -> std::expected<void, rei::error> {
+            return m_handle(failure);
+        }
+    };
+
     struct app_options {
         std::optional<std::filesystem::path> log_file = std::nullopt;
         std::optional<std::string> title = std::nullopt;
         std::optional<std::string> app_id = std::nullopt;
         std::optional<nsh::size> size = std::nullopt;
+        std::optional<nsh::failure_handler> on_error = std::nullopt;
+        bool quit_on_error = false;
     };
 
     namespace detail {
@@ -49,6 +77,7 @@ namespace rei::nsh {
                 .title = detail::text_option(given.title),
                 .app_id = detail::text_option(given.app_id),
                 .size = {.kind = rei_nsh_option_kind::absent, .size = {}},
+                .on_error = {.kind = rei_nsh_option_kind::absent, .handler = {}},
             };
 
             if (given.size) {
@@ -118,18 +147,76 @@ namespace rei::nsh {
         return *taken;
     }
 
+    [[nodiscard]] inline auto quit() -> std::expected<void, rei::error> {
+        return detail::call(rei_nsh_quit);
+    }
+
     namespace detail {
+        class first_failure {
+          private:
+            std::mutex m_lock;
+            std::optional<rei::error> m_first;
+
+          public:
+            auto keep(const rei::error& failure) -> void {
+                auto lock = std::scoped_lock{m_lock};
+                if (!m_first) {
+                    m_first = failure;
+                }
+            }
+
+            [[nodiscard]] auto take() -> std::optional<rei::error> {
+                auto lock = std::scoped_lock{m_lock};
+                return std::exchange(m_first, std::nullopt);
+            }
+        };
+
+        inline auto on_error(const nsh::app_options& options, std::shared_ptr<detail::first_failure> closing)
+            -> rei_nsh_handler_option {
+            if (!options.on_error && !options.quit_on_error) {
+                return rei_nsh_handler_option{.kind = rei_nsh_option_kind::absent, .handler = {}};
+            }
+
+            auto handler = detail::closure(
+                [handler = options.on_error, closes = options.quit_on_error,
+                 closing = std::move(closing)](void* text) mutable -> std::expected<void, rei::error> {
+                    auto message = detail::arrived<std::string_view>(text);
+                    auto taken = detail::kept != nullptr ? detail::kept->take(message) : std::nullopt;
+                    auto caught =
+                        std::move(taken).value_or(rei::error{nsh::error_code::failed, std::string{message}});
+
+                    auto handled = handler ? (*handler)(caught) : std::expected<void, rei::error>{};
+                    if (!closes) {
+                        return handled;
+                    }
+
+                    closing->keep(caught);
+                    return nsh::quit().and_then([&] -> std::expected<void, rei::error> { return handled; });
+                });
+
+            return rei_nsh_handler_option{.kind = rei_nsh_option_kind::given, .handler = handler};
+        }
+
         template <typename... Args>
         auto launch(detail::operation<rei_nsh_fn, rei_nsh_app_options, Args...> run, nsh::root& made,
                     const nsh::app_options& options, std::type_identity_t<Args>... args)
             -> std::expected<void, rei::error> {
             auto log_file = std::string{};
+            auto closing = std::make_shared<detail::first_failure>();
             return detail::options(options, log_file)
                 .and_then([&](rei_nsh_app_options crossing) -> std::expected<void, rei::error> {
                     return detail::take(made).and_then(
                         [&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
+                            crossing.on_error = detail::on_error(options, closing);
                             return detail::call(run, closure, crossing, args...);
                         });
+                })
+                .and_then([&] -> std::expected<void, rei::error> {
+                    if (auto first = closing->take()) {
+                        return std::unexpected(std::move(*first));
+                    }
+
+                    return {};
                 });
         }
     } // namespace detail
@@ -137,10 +224,6 @@ namespace rei::nsh {
     [[nodiscard]] inline auto run_app(nsh::root made, const nsh::app_options& options = {})
         -> std::expected<void, rei::error> {
         return detail::launch(rei_nsh_run_app, made, options);
-    }
-
-    [[nodiscard]] inline auto quit() -> std::expected<void, rei::error> {
-        return detail::call(rei_nsh_quit);
     }
 
     class dispatcher {
