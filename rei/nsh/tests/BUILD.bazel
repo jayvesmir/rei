@@ -23,7 +23,11 @@ cc_test(
     name = "app",
     size = "small",
 
-    srcs = ["app.cpp"],
+    srcs = [
+        "app.cpp",
+        "tasks.cpp",
+        "windows.cpp",
+    ],
 
     deps = [
         "//rei/core:error",
@@ -52,11 +56,16 @@ cc_test(
     size = "small",
 
     srcs = [
+        "animated.cpp",
         "controls.cpp",
         "flow.cpp",
+        "global.cpp",
         "headless.cpp",
+        "lists.cpp",
         "signal.cpp",
         "style.cpp",
+        "styled.cpp",
+        "surface.cpp",
     ],
 
     deps = [
