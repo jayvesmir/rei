@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/nsh/animated.hpp"
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/error_code.hpp"
 #include "rei/nsh/signal.hpp"
@@ -427,20 +428,13 @@ namespace rei::nsh {
 
         friend class nsh::element;
 
-        [[nodiscard]] auto _made() const -> std::expected<rei_nsh_node, rei::error> {
-            if (!m_node) {
-                return std::unexpected(rei::error{m_node.error(), "when it was made"});
-            }
-
-            return *m_node;
-        }
-
         template <typename... Args>
         auto _send(detail::operation<rei_nsh_node, Args...> command, std::type_identity_t<Args>... args) const
             -> std::expected<void, rei::error> {
-            return _made().and_then([&](rei_nsh_node kept) -> std::expected<void, rei::error> {
-                return detail::call(command, kept, args...);
-            });
+            return detail::handle_of(m_node).and_then(
+                [&](rei_nsh_node kept) -> std::expected<void, rei::error> {
+                    return detail::call(command, kept, args...);
+                });
         }
 
       public:
@@ -477,19 +471,21 @@ namespace rei::nsh {
 
         template <nsh::listener_of<std::optional<nsh::measurement>> Done>
         [[nodiscard]] auto measure(Done done) const -> std::expected<void, rei::error> {
-            return _made().and_then([&](rei_nsh_node kept) -> std::expected<void, rei::error> {
-                return detail::call(rei_nsh_measure, kept,
-                                    detail::hearing<std::optional<nsh::measurement>>(std::move(done)));
-            });
+            return detail::handle_of(m_node).and_then(
+                [&](rei_nsh_node kept) -> std::expected<void, rei::error> {
+                    return detail::call(rei_nsh_measure, kept,
+                                        detail::hearing<std::optional<nsh::measurement>>(std::move(done)));
+                });
         }
 
         template <nsh::listener_of<std::optional<nsh::list_scroll_position>> Done>
         [[nodiscard]] auto measure_scroll_position(Done done) const -> std::expected<void, rei::error> {
-            return _made().and_then([&](rei_nsh_node kept) -> std::expected<void, rei::error> {
-                return detail::call(
-                    rei_nsh_measure_scroll_position, kept,
-                    detail::hearing<std::optional<nsh::list_scroll_position>>(std::move(done)));
-            });
+            return detail::handle_of(m_node).and_then(
+                [&](rei_nsh_node kept) -> std::expected<void, rei::error> {
+                    return detail::call(
+                        rei_nsh_measure_scroll_position, kept,
+                        detail::hearing<std::optional<nsh::list_scroll_position>>(std::move(done)));
+                });
         }
 
         [[nodiscard]] auto measure() const -> auto {
@@ -507,13 +503,14 @@ namespace rei::nsh {
         }
     };
 
-    class element {
+    class element : public detail::animated_bindings {
       private:
         detail::element_box m_box;
         std::unique_ptr<rei::error> m_error;
 
         friend auto detail::hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
         friend class nsh::region;
+        friend class detail::animated_bindings;
 
       protected:
         explicit element(std::expected<detail::element_box, rei::error> made) {

@@ -234,6 +234,95 @@ struct rei_nsh_task_step {
     bool abandoned;
 };
 
+enum class rei_nsh_easing_kind : std::int32_t {
+    linear,
+    ease_in,
+    ease_out,
+    ease_in_out,
+    bezier,
+};
+
+struct rei_nsh_easing {
+    rei_nsh_easing_kind kind;
+    float x1;
+    float y1;
+    float x2;
+    float y2;
+};
+
+struct rei_nsh_timing {
+    std::int64_t duration_ms;
+    rei_nsh_easing easing;
+    std::int64_t delay_ms;
+};
+
+struct rei_nsh_spring {
+    float stiffness;
+    float damping;
+    float mass;
+    rei_nsh_option_kind velocity_kind;
+    float velocity;
+};
+
+enum class rei_nsh_extrapolate : std::int32_t {
+    extend,
+    clamp,
+    identity,
+};
+
+struct rei_nsh_interpolation {
+    rei_nsh_extrapolate extrapolate_left;
+    rei_nsh_extrapolate extrapolate_right;
+    rei_nsh_easing easing;
+};
+
+struct rei_nsh_floats {
+    const float* data;
+    std::size_t size;
+};
+
+struct rei_nsh_ended {
+    rei_nsh_option_kind kind;
+    rei_nsh_fn listener;
+};
+
+enum class rei_nsh_transform_kind : std::int32_t {
+    translate_x,
+    translate_y,
+    scale,
+    scale_x,
+    scale_y,
+    rotate,
+    rotate_x,
+    rotate_y,
+    skew_x,
+    skew_y,
+    perspective,
+};
+
+struct rei_nsh_transform_step {
+    rei_nsh_transform_kind kind;
+    float value;
+};
+
+struct rei_nsh_drawn_look {
+    float opacity;
+    std::uint32_t background;
+    float border_width;
+    std::uint32_t border_color;
+    float radius;
+    std::uint32_t text_color;
+    float text_size;
+    float effective_opacity;
+    float hit_slop_top;
+    float hit_slop_right;
+    float hit_slop_bottom;
+    float hit_slop_left;
+    rei_nsh_option_kind selection_kind;
+    std::uint32_t selection_start;
+    std::uint32_t selection_end;
+};
+
 struct rei_nsh_text_list {
     void* into;
     void (*add)(void* into, rei_nsh_str text) noexcept;
@@ -591,6 +680,20 @@ auto rei_nsh_use_context(rei_nsh_sink failure, const void* key, rei_nsh_borrowed
 auto rei_nsh_element_ref(rei_nsh_sink failure, rei_nsh_node* out) -> std::int32_t;
 auto rei_nsh_scroll_to_end(rei_nsh_sink failure, rei_nsh_node kept, bool animated) -> std::int32_t;
 
+auto rei_nsh_animated_value(rei_nsh_sink failure, rei_nsh_node* out, float value) -> std::int32_t;
+auto rei_nsh_animated_set(rei_nsh_sink failure, rei_nsh_node kept, float value) -> std::int32_t;
+auto rei_nsh_animated_stop(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_animated_timing(rei_nsh_sink failure, rei_nsh_node kept, float target, rei_nsh_timing timing,
+                             rei_nsh_ended ended) -> std::int32_t;
+auto rei_nsh_animated_spring(rei_nsh_sink failure, rei_nsh_node kept, float target, rei_nsh_spring spring,
+                             rei_nsh_ended ended) -> std::int32_t;
+auto rei_nsh_animated_read(rei_nsh_sink failure, rei_nsh_node kept, rei_nsh_fn reader) -> std::int32_t;
+auto rei_nsh_interpolate(rei_nsh_sink failure, rei_nsh_node* out, rei_nsh_node kept, rei_nsh_floats input,
+                         rei_nsh_floats output, rei_nsh_interpolation how) -> std::int32_t;
+auto rei_nsh_bind_opacity(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_bind_transform(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_transform_kind kind,
+                            rei_nsh_node kept) -> std::int32_t;
+
 auto rei_nsh_view(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_text(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_str content) -> std::int32_t;
 auto rei_nsh_text_bound(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn content) -> std::int32_t;
@@ -892,6 +995,9 @@ auto rei_nsh_headless_hover(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh
 auto rei_nsh_headless_shows(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str text) -> std::int32_t;
 auto rei_nsh_headless_layout(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                              rei_nsh_bounds* out) -> std::int32_t;
+auto rei_nsh_headless_drawn(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                            rei_nsh_drawn_look* look, rei_nsh_borrowed transform, rei_nsh_text_list parent,
+                            rei_nsh_text_list children) -> std::int32_t;
 auto rei_nsh_headless_type_text(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                                 rei_nsh_str text) -> std::int32_t;
 auto rei_nsh_headless_submit(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)

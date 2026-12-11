@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rei/nsh/animated.hpp"
 #include "rei/nsh/app.hpp"
 #include "rei/nsh/base.hpp"
 #include "rei/nsh/dialog.hpp"

@@ -158,6 +158,7 @@ cc_library(
     include_prefix = "nsh",
 
     hdrs = [
+        "animated.hpp",
         "app.hpp",
         "base.hpp",
         "detail/abi.hpp",
