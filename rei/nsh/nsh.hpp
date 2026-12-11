@@ -10,5 +10,6 @@
 #include "rei/nsh/menu.hpp"
 #include "rei/nsh/navigation.hpp"
 #include "rei/nsh/signal.hpp"
+#include "rei/nsh/styled.hpp"
 #include "rei/nsh/task.hpp"
 #include "rei/nsh/window.hpp"

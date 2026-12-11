@@ -172,6 +172,7 @@ cc_library(
         "navigation.hpp",
         "nsh.hpp",
         "signal.hpp",
+        "styled.hpp",
         "task.hpp",
         "window.hpp",
     ],

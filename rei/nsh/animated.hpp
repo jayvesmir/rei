@@ -15,6 +15,7 @@
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/error_code.hpp"
 #include "rei/nsh/signal.hpp"
+#include "rei/nsh/styled.hpp"
 
 namespace rei::nsh {
     class easing;
@@ -286,7 +287,7 @@ namespace rei::nsh {
     };
 
     namespace detail {
-        class animated_bindings {
+        class animated_bindings : public detail::typed_styles {
           private:
           public:
             template <typename Self>

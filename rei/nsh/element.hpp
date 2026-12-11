@@ -511,6 +511,7 @@ namespace rei::nsh {
         friend auto detail::hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
         friend class nsh::region;
         friend class detail::animated_bindings;
+        friend class detail::typed_styles;
 
       protected:
         explicit element(std::expected<detail::element_box, rei::error> made) {
@@ -833,12 +834,13 @@ namespace rei::nsh {
         inline auto take_styles(nsh::styles given) -> std::expected<detail::style_box, rei::error>;
     } // namespace detail
 
-    class styles {
+    class styles : public detail::typed_styles {
       private:
         detail::style_box m_box;
         std::unique_ptr<rei::error> m_error;
 
         friend auto detail::take_styles(nsh::styles given) -> std::expected<detail::style_box, rei::error>;
+        friend class detail::typed_styles;
 
         template <std::invocable<rei_nsh_styles*> Change> auto _apply(Change change) -> void {
             if (m_error) {
