@@ -57,7 +57,12 @@ namespace rei::nsh {
     };
 
     namespace detail {
-        inline auto take(nsh::root& given) -> std::expected<rei_nsh_fn, rei::error>;
+        struct taken_root {
+            rei_nsh_fn closure;
+            bool windows;
+        };
+
+        inline auto take(nsh::root& given) -> std::expected<detail::taken_root, rei::error>;
 
         inline auto text_option(const std::optional<std::string>& given) -> rei_nsh_text_option {
             if (!given) {
@@ -109,7 +114,7 @@ namespace rei::nsh {
         std::optional<rei_nsh_fn> m_closure;
         bool m_windows = false;
 
-        friend auto detail::take(nsh::root& given) -> std::expected<rei_nsh_fn, rei::error>;
+        friend auto detail::take(nsh::root& given) -> std::expected<detail::taken_root, rei::error>;
 
       public:
         template <yields<nsh::element> Make>
@@ -129,8 +134,6 @@ namespace rei::nsh {
             return *this;
         }
 
-        [[nodiscard]] auto declares_windows() const noexcept -> bool { return m_windows; }
-
         ~root() {
             if (m_closure) {
                 m_closure->drop(m_closure->data);
@@ -143,13 +146,13 @@ namespace rei::nsh {
         nsh::app_options options = {};
     };
 
-    inline auto detail::take(nsh::root& given) -> std::expected<rei_nsh_fn, rei::error> {
+    inline auto detail::take(nsh::root& given) -> std::expected<detail::taken_root, rei::error> {
         auto taken = std::exchange(given.m_closure, std::nullopt);
         if (!taken) {
             return std::unexpected(rei::error{nsh::error_code::failed, "the root was given away"});
         }
 
-        return *taken;
+        return detail::taken_root{.closure = *taken, .windows = given.m_windows};
     }
 
     [[nodiscard]] inline auto quit() -> std::expected<void, rei::error> {
@@ -211,10 +214,10 @@ namespace rei::nsh {
             return detail::options(options, log_file)
                 .and_then([&](rei_nsh_app_options crossing) -> std::expected<void, rei::error> {
                     return detail::take(made).and_then(
-                        [&](rei_nsh_fn closure) -> std::expected<void, rei::error> {
+                        [&](detail::taken_root taken) -> std::expected<void, rei::error> {
                             crossing.on_error = detail::on_error(options, closing);
-                            crossing.windows = made.declares_windows();
-                            return detail::call(run, closure, crossing, args...);
+                            crossing.windows = taken.windows;
+                            return detail::call(run, taken.closure, crossing, args...);
                         });
                 })
                 .and_then([&] -> std::expected<void, rei::error> {
