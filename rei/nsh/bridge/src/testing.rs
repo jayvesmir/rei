@@ -1,4 +1,5 @@
 use std::{
+    ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, PoisonError},
     time::{Duration, SystemTime},
@@ -8,10 +9,11 @@ use nsh_core::geometry::{Point, Points};
 use nsh_core::platform::Os;
 use nsh_core::time::Clock;
 use nsh_engine::EngineConfig;
-use nsh_testing::{DragOptions, Headless, SCREEN_TEXT_LIMIT, screen_texts, windowed_root_with};
+use nsh_testing::{DialogAnswer, DragOptions, Headless, SCREEN_TEXT_LIMIT, screen_texts};
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
-use crate::element::{bounds, closure_props, cpp_root, point, root_closure};
+use crate::app::text_option;
+use crate::element::{bounds, closure_props, point, root_closure};
 use crate::journal::{class_record, install, unknown_classes};
 
 #[cfg(target_os = "macos")]
@@ -81,6 +83,7 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
     out: *mut *mut headless_app,
     root: closure,
     clock: clock_kind,
+    windows: bool,
 ) -> i32 {
     let clock = clock.made();
     let root = Arc::new(root_closure(root));
@@ -94,7 +97,7 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
 
         let unknown = class_record::default();
         let record = unknown.clone();
-        let made = windowed_root_with::<cpp_root>(move || {
+        let made = crate::app::rooted(windows, move || {
             unknown_classes.set(Some(record.clone()));
             closure_props(Some(root.clone()))
         });
@@ -104,10 +107,11 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
 
         let started =
             Headless::start(config).map_err(|error| (status::failed, error.to_string()))?;
-        let app = headless_app {
+        let mut app = headless_app {
             m_driver: started,
             m_unknown: unknown,
         };
+        app.m_driver.answer_dialogs_myself();
         unsafe { out.write(Box::into_raw(Box::new(app))) };
         Ok(())
     })
@@ -416,4 +420,143 @@ pub unsafe extern "C" fn rei_nsh_headless_free(app: *mut headless_app) {
         let app = unsafe { Box::from_raw(app) };
         let _ = catch_unwind(AssertUnwindSafe(move || drop(app)));
     }
+}
+
+#[repr(C)]
+pub struct text_list {
+    pub into: *mut c_void,
+    pub add: unsafe extern "C" fn(*mut c_void, string_view),
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum dialog_field {
+    title = 0,
+    message = 1,
+    button = 2,
+}
+
+#[repr(C)]
+pub struct dialog_sink {
+    pub into: *mut c_void,
+    pub write: unsafe extern "C" fn(*mut c_void, dialog_field, string_view),
+}
+
+/// # Safety
+/// Called from outside nsh's callbacks, `app` is null or a live app that nothing else uses during
+/// the call; `ids` adds into storage that lives during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_window_ids(
+    failure: sink,
+    app: *mut headless_app,
+    ids: text_list,
+) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            for id in run.window_ids().map_err(|text| (status::step, text))? {
+                unsafe { (ids.add)(ids.into, string_view::from(id.as_str())) };
+            }
+            Ok(())
+        })
+    })
+}
+
+/// # Safety
+/// As `rei_nsh_headless_window_ids`, and `id` views `size` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_press_window_close(
+    failure: sink,
+    app: *mut headless_app,
+    id: string_view,
+) -> i32 {
+    let id = unsafe { id.read() };
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.press_window_close(&id)
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// As `rei_nsh_headless_window_ids`; `shown` is writable and `dialog` writes into storage that
+/// lives during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_pending_dialog(
+    failure: sink,
+    app: *mut headless_app,
+    shown: *mut bool,
+    dialog: dialog_sink,
+) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            let pending = run.pending_dialog();
+            unsafe { shown.write(pending.is_some()) };
+            let Some(pending) = pending else {
+                return Ok(());
+            };
+
+            let write = |field: dialog_field, text: &str| unsafe {
+                (dialog.write)(dialog.into, field, string_view::from(text));
+            };
+            if let Some(title) = &pending.title {
+                write(dialog_field::title, title);
+            }
+            if let Some(message) = &pending.message {
+                write(dialog_field::message, message);
+            }
+            for button in &pending.buttons {
+                write(dialog_field::button, &button.text);
+            }
+            Ok(())
+        })
+    })
+}
+
+/// # Safety
+/// As `rei_nsh_headless_window_ids`, `button` views `size` readable bytes, and `text` is absent or
+/// views its readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_answer_dialog(
+    failure: sink,
+    app: *mut headless_app,
+    button: string_view,
+    text: text_option,
+) -> i32 {
+    let button = unsafe { button.read() };
+    let answer = match unsafe { text.read() } {
+        Some(text) => DialogAnswer::TypeAndPress { text, button },
+        None => DialogAnswer::Press(button),
+    };
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.answer_dialog(answer)
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// As `rei_nsh_headless_window_ids`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_dismiss_dialog(
+    failure: sink,
+    app: *mut headless_app,
+) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.answer_dialog(DialogAnswer::Dismiss)
+                .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// As `rei_nsh_headless_window_ids`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_back(failure: sink, app: *mut headless_app) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| run.back().map_err(|text| (status::step, text)))
+    })
 }
