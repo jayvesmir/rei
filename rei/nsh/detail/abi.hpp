@@ -677,6 +677,9 @@ auto rei_nsh_untracked(rei_nsh_sink failure, rei_nsh_borrowed run) -> std::int32
 auto rei_nsh_provide_context(rei_nsh_sink failure, const void* key, void* value,
                              const rei_nsh_value_vt* vtable) -> std::int32_t;
 auto rei_nsh_use_context(rei_nsh_sink failure, const void* key, rei_nsh_borrowed reader) -> std::int32_t;
+auto rei_nsh_global(rei_nsh_sink failure, rei_nsh_node* out, bool* present, const void* key) -> std::int32_t;
+auto rei_nsh_global_make(rei_nsh_sink failure, rei_nsh_node* out, const void* key, void* value,
+                         const rei_nsh_value_vt* vtable) -> std::int32_t;
 auto rei_nsh_element_ref(rei_nsh_sink failure, rei_nsh_node* out) -> std::int32_t;
 auto rei_nsh_scroll_to_end(rei_nsh_sink failure, rei_nsh_node kept, bool animated) -> std::int32_t;
 

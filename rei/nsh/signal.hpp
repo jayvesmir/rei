@@ -52,11 +52,17 @@ namespace rei::nsh {
                     return static_cast<nsh::error_code>(failed.code().value());
                 });
         }
+
+        struct from_handle {};
     } // namespace detail
 
     template <typename T> class signal {
       private:
         detail::node m_node;
+
+        signal([[maybe_unused]] detail::from_handle tag, detail::node made) : m_node(made) {}
+
+        template <std::default_initializable Value> friend auto global() -> nsh::signal<Value>;
 
       public:
         explicit signal(T value)
@@ -290,5 +296,21 @@ namespace rei::nsh {
         }
 
         return std::move(*found).transform([](T value) -> std::optional<T> { return value; });
+    }
+
+    namespace detail {
+        template <typename T> inline constinit char global_key = 0;
+    } // namespace detail
+
+    template <std::default_initializable T> [[nodiscard]] auto global() -> nsh::signal<T> {
+        auto present = false;
+        auto found = detail::make_node(rei_nsh_global, &present, &detail::global_key<T>);
+        if (!found || present) {
+            return nsh::signal<T>{detail::from_handle{}, found};
+        }
+
+        auto made =
+            detail::make_node(rei_nsh_global_make, &detail::global_key<T>, new T{}, &detail::value_vt<T>);
+        return nsh::signal<T>{detail::from_handle{}, made};
     }
 } // namespace rei::nsh
