@@ -103,34 +103,39 @@ pub struct handle {
     pub generation: u32,
 }
 
-struct slot {
+struct slot<T> {
     pub generation: u32,
-    pub node: Option<node>,
+    pub value: Option<T>,
 }
 
-struct slab {
-    m_slots: Vec<slot>,
+pub struct slab<T> {
+    m_slots: Vec<slot<T>>,
     m_free: Vec<u32>,
 }
 
 static generations: AtomicU32 = AtomicU32::new(0);
 
-impl slab {
-    pub fn insert(&mut self, made: node) -> handle {
+impl<T> slab<T> {
+    pub const fn new() -> Self {
+        Self {
+            m_slots: Vec::new(),
+            m_free: Vec::new(),
+        }
+    }
+
+    pub fn insert(&mut self, made: T) -> handle {
         let generation = generations.fetch_add(1, Ordering::Relaxed);
+        let given = slot {
+            generation,
+            value: Some(made),
+        };
         let index = match self.m_free.pop() {
             Some(index) => {
-                self.m_slots[index as usize] = slot {
-                    generation,
-                    node: Some(made),
-                };
+                self.m_slots[index as usize] = given;
                 index
             }
             None => {
-                self.m_slots.push(slot {
-                    generation,
-                    node: Some(made),
-                });
+                self.m_slots.push(given);
                 (self.m_slots.len() - 1) as u32
             }
         };
@@ -138,43 +143,36 @@ impl slab {
         handle { index, generation }
     }
 
-    pub fn find(&self, kept: handle) -> Option<node> {
+    pub fn get(&self, kept: handle) -> Option<&T> {
         self.m_slots
             .get(kept.index as usize)
-            .filter(|found| found.generation == kept.generation)
-            .and_then(|found| found.node)
+            .filter(|found| found.generation == kept.generation)?
+            .value
+            .as_ref()
     }
 
-    pub fn replace(&mut self, kept: handle, made: node) {
-        if let Some(found) = self
+    pub fn get_mut(&mut self, kept: handle) -> Option<&mut T> {
+        self.m_slots
+            .get_mut(kept.index as usize)
+            .filter(|found| found.generation == kept.generation)?
+            .value
+            .as_mut()
+    }
+
+    pub fn take(&mut self, kept: handle) -> Option<T> {
+        let found = self
             .m_slots
             .get_mut(kept.index as usize)
-            .filter(|found| found.generation == kept.generation && found.node.is_some())
-        {
-            found.node = Some(made);
-        }
-    }
+            .filter(|found| found.generation == kept.generation)?;
+        let taken = found.value.take()?;
 
-    pub fn free(&mut self, kept: handle) {
-        let Some(found) = self.m_slots.get_mut(kept.index as usize) else {
-            return;
-        };
-        if found.generation != kept.generation || found.node.is_none() {
-            return;
-        }
-
-        found.node = None;
         self.m_free.push(kept.index);
+        Some(taken)
     }
 }
 
 thread_local! {
-    static nodes: RefCell<slab> = const {
-        RefCell::new(slab {
-            m_slots: Vec::new(),
-            m_free: Vec::new(),
-        })
-    };
+    static nodes: RefCell<slab<node>> = const { RefCell::new(slab::new()) };
 }
 
 pub fn engine_thread() -> Result<(), failure> {
@@ -188,7 +186,7 @@ pub fn engine_thread() -> Result<(), failure> {
 pub fn keep(made: node) -> handle {
     let kept = nodes.with(|table| table.borrow_mut().insert(made));
     cleanup(move || {
-        let _ = nodes.try_with(|table| table.borrow_mut().free(kept));
+        let _ = nodes.try_with(|table| table.borrow_mut().take(kept));
     });
     kept
 }
@@ -196,7 +194,7 @@ pub fn keep(made: node) -> handle {
 pub fn find(kept: handle) -> Result<node, failure> {
     engine_thread()?;
     nodes
-        .with(|table| table.borrow().find(kept))
+        .with(|table| table.borrow().get(kept).copied())
         .ok_or((status::disposed, String::new()))
 }
 
@@ -455,7 +453,11 @@ pub fn carried_by(kept: handle, kind: carrier) -> Result<ElementRef, failure> {
         return Err((status::failed, "not an element reference".to_owned()));
     };
 
-    nodes.with(|table| table.borrow_mut().replace(kept, node::element(made, kind)));
+    nodes.with(|table| {
+        if let Some(found) = table.borrow_mut().get_mut(kept) {
+            *found = node::element(made, kind);
+        }
+    });
     Ok(made)
 }
 

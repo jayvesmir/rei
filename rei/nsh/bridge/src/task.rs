@@ -5,7 +5,6 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     ptr::null_mut,
-    sync::atomic::{AtomicU32, Ordering},
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -16,67 +15,7 @@ use nsh_base::{AlertDialogInput, AlertDialogOptions, alert_dialog};
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
 use crate::app::{option_kind, text_option, uncaught};
-use crate::reactive::{engine_thread, handle};
-
-struct slot<T> {
-    generation: u32,
-    value: Option<T>,
-}
-
-struct slab<T> {
-    m_slots: Vec<slot<T>>,
-    m_free: Vec<u32>,
-}
-
-static generations: AtomicU32 = AtomicU32::new(0);
-
-impl<T> slab<T> {
-    pub const fn new() -> Self {
-        Self {
-            m_slots: Vec::new(),
-            m_free: Vec::new(),
-        }
-    }
-
-    pub fn insert(&mut self, made: T) -> handle {
-        let generation = generations.fetch_add(1, Ordering::Relaxed);
-        let given = slot {
-            generation,
-            value: Some(made),
-        };
-        let index = match self.m_free.pop() {
-            Some(index) => {
-                self.m_slots[index as usize] = given;
-                index
-            }
-            None => {
-                self.m_slots.push(given);
-                (self.m_slots.len() - 1) as u32
-            }
-        };
-
-        handle { index, generation }
-    }
-
-    pub fn get_mut(&mut self, kept: handle) -> Option<&mut T> {
-        self.m_slots
-            .get_mut(kept.index as usize)
-            .filter(|found| found.generation == kept.generation)?
-            .value
-            .as_mut()
-    }
-
-    pub fn take(&mut self, kept: handle) -> Option<T> {
-        let found = self
-            .m_slots
-            .get_mut(kept.index as usize)
-            .filter(|found| found.generation == kept.generation)?;
-        let taken = found.value.take()?;
-
-        self.m_free.push(kept.index);
-        Some(taken)
-    }
-}
+use crate::reactive::{engine_thread, handle, slab};
 
 thread_local! {
     static spawned_tasks: RefCell<slab<Spawned<()>>> = const { RefCell::new(slab::new()) };
