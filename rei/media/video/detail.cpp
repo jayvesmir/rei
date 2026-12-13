@@ -20,6 +20,10 @@
 #include "rei/media/video/detail.hpp"
 
 namespace rei::media::detail {
+    namespace {
+        constexpr auto most_units = 8192uz;
+    } // namespace
+
     auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
         for (auto i = width; i > 0; i--) {
             into.push_back(static_cast<std::byte>((value >> (8 * (i - 1))) & 0xff));
@@ -288,8 +292,6 @@ namespace rei::media::detail {
 
     auto nal_units(std::span<const std::byte> data, std::uint32_t length_size)
         -> std::expected<std::vector<detail::nal_unit>, rei::error> {
-        constexpr auto most_units = 8192uz;
-
         auto units = std::vector<detail::nal_unit>{};
         for (auto offset = 0uz; offset < data.size();) {
             if (units.size() == most_units) {
@@ -326,6 +328,51 @@ namespace rei::media::detail {
 
             units.push_back({.offset = offset, .bytes = data.subspan(offset, size)});
             offset += size;
+        }
+
+        return units;
+    }
+
+    auto annex_b_units(std::span<const std::byte> data)
+        -> std::expected<std::vector<detail::nal_unit>, rei::error> {
+        constexpr auto start_code = std::to_array({std::byte{}, std::byte{}, std::byte{1}});
+        const auto next_code = [&](std::size_t from) -> std::size_t {
+            return static_cast<std::size_t>(std::ranges::search(data.subspan(from), start_code).begin() -
+                                            data.begin());
+        };
+
+        auto code = next_code(0);
+        if (std::ranges::any_of(data.first(code),
+                                [](std::byte byte) -> bool { return byte != std::byte{}; })) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the Annex B stream doesn't begin with a start code",
+            });
+        }
+
+        auto units = std::vector<detail::nal_unit>{};
+        while (code < data.size()) {
+            if (units.size() == most_units) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the Annex B stream holds more than {} NAL units", most_units),
+                });
+            }
+
+            const auto begin = code + start_code.size();
+            code = next_code(begin);
+            auto size = code - begin;
+            while (size > 0 && data[begin + size - 1] == std::byte{}) {
+                size--;
+            }
+            if (size == 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the NAL unit at offset {} is empty", begin),
+                });
+            }
+
+            units.push_back({.offset = begin, .bytes = data.subspan(begin, size)});
         }
 
         return units;

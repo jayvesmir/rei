@@ -180,6 +180,8 @@ namespace rei::media::detail {
         -> std::expected<media::frame_format, rei::error>;
     [[nodiscard]] auto nal_units(std::span<const std::byte> data, std::uint32_t length_size)
         -> std::expected<std::vector<detail::nal_unit>, rei::error>;
+    [[nodiscard]] auto annex_b_units(std::span<const std::byte> data)
+        -> std::expected<std::vector<detail::nal_unit>, rei::error>;
     [[nodiscard]] auto unescaped(std::span<const std::byte> bytes, std::size_t limit)
         -> std::vector<std::byte>;
     [[nodiscard]] auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte>;
