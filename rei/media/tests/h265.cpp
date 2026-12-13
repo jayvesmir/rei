@@ -1007,6 +1007,61 @@ namespace rei::media::tests {
             stream.config[offset] = std::byte{value};
             return stream;
         }
+
+        auto annex_b(std::span<const std::byte> prefixed) -> std::vector<std::byte> {
+            auto started = std::vector<std::byte>{};
+            for (auto offset = 0uz; offset + 4 <= prefixed.size();) {
+                auto size = 0uz;
+                for (const auto part : prefixed.subspan(offset, 4)) {
+                    size = (size << 8) | std::to_integer<std::size_t>(part);
+                }
+                started.append_range(bytes_from({0, 0, 0, 1}));
+                started.append_range(prefixed.subspan(offset + 4, size));
+                offset += 4 + size;
+            }
+
+            return started;
+        }
+
+        auto distinct_sets() -> std::vector<std::byte> {
+            const auto unit_header = [](std::uint32_t type) -> bit_writer {
+                auto writer = bit_writer{};
+                writer.bits(type << 1U, 8).bits(1, 8);
+                return writer;
+            };
+            const auto profile_tier_level = [](bit_writer& writer) -> void {
+                writer.bits(1, 8)
+                    .bits(0x60000000, 32)
+                    .bits(9, 4)
+                    .bits(0, 32)
+                    .bits(0, 12)
+                    .bits(30, 8)
+                    .bits(0, 16);
+            };
+
+            auto video = unit_header(32);
+            video.bits(1, 4).bits(3, 2).bits(0, 6).bits(1, 3).bits(0, 1).bits(0xffff, 16);
+            profile_tier_level(video);
+            video.bits(1, 1).golomb(2).golomb(0).golomb(0).golomb(2).golomb(0).golomb(0);
+            video.bits(0, 6).golomb(0).bits(0, 2);
+
+            auto sequence = unit_header(33);
+            sequence.bits(1, 4).bits(1, 3).bits(0, 1);
+            profile_tier_level(sequence);
+            sequence.golomb(2).golomb(1).golomb(64).golomb(64).bits(0, 1).golomb(0).golomb(0).golomb(4);
+            sequence.bits(1, 1).golomb(2).golomb(0).golomb(0).golomb(2).golomb(0).golomb(0);
+            sequence.golomb(0).golomb(3).golomb(0).golomb(3).golomb(0).golomb(0).bits(0, 4);
+            sequence.golomb(0).bits(0, 3).bits(1, 1).bits(0, 9).bits(1, 1).bits(0, 3);
+            sequence.golomb(5).golomb(0).golomb(0).golomb(15).golomb(15).bits(0, 1);
+
+            auto picture = unit_header(34);
+            picture.golomb(3).golomb(2).bits(0, 7).golomb(0).golomb(0).golomb(0).bits(0, 3).golomb(0).golomb(
+                0);
+            picture.bits(0, 10).golomb(0).bits(0, 2);
+
+            const auto start = bytes_from({0, 0, 0, 1});
+            return joined({start, video.nal(), start, sequence.nal(), start, picture.nal()}).data;
+        }
     } // namespace
 
     TEST(media_h265, fills_the_std_structures_with_every_element_the_trace_holds) {
@@ -1474,6 +1529,370 @@ namespace rei::media::tests {
                     << "the TRAIL_N picture of sub-layer 0 is the first reference of the sub-layer 1 picture";
             }
             set_up[made->slot] = decode.info.flags.IsReference != 0;
+        }
+    }
+
+    TEST(
+        media_h265,
+        an_encoder_plans_idr_pictures_at_its_interval_when_asked_and_after_a_reset_and_p_pictures_on_the_last) {
+        const auto read = read_clip("h265_tools.mp4");
+        const auto parsed = media::h265::decoder::make(read.video);
+        ASSERT_TRUE(parsed && parsed->sequence());
+        const auto& sequence = *parsed->sequence();
+        const auto& picture_set = sequence.picture_sets.front();
+        const auto filtered = sequence.header.flags.sample_adaptive_offset_enabled_flag;
+        const auto sets = annex_b(hevc_sets(read.video.config));
+
+        auto encoder =
+            media::h265::encoder::make({.key_interval = 5}, sets, {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(encoder) << encoder.error();
+        EXPECT_EQ(encoder->interval(), 5U);
+
+        auto last_key = 0uz;
+        for (auto i = 0uz; i < 300; i++) {
+            SCOPED_TRACE(std::format("frame {}", i));
+            const auto forced = i == 7 || i == 9;
+            if (i == 200) {
+                encoder->reset();
+            }
+
+            const auto plan = encoder->plan(forced);
+            const auto key = i == 0 || forced || i == 200 || i - last_key == 5;
+            last_key = key ? i : last_key;
+            const auto order = static_cast<std::int32_t>(i - last_key);
+            const auto slot = static_cast<std::uint8_t>(order % 2);
+            const auto previous = static_cast<std::uint8_t>(slot ^ 1U);
+            const auto type = key ? STD_VIDEO_H265_PICTURE_TYPE_IDR : STD_VIDEO_H265_PICTURE_TYPE_P;
+
+            EXPECT_EQ(plan.time, static_cast<media::ticks>(i));
+            EXPECT_EQ(plan.key, key);
+            EXPECT_EQ(plan.slot, slot)
+                << "a key frame is set up in slot 0, and the P pictures alternate from it";
+            EXPECT_EQ(plan.reference, key ? std::nullopt : std::optional{previous});
+
+            const auto& info = plan.info;
+            EXPECT_EQ(info.pic_type, type);
+            EXPECT_EQ(info.flags.is_reference, 1U);
+            EXPECT_EQ(info.flags.IrapPicFlag, key ? 1U : 0U);
+            EXPECT_EQ(info.flags.pic_output_flag, 1U);
+            EXPECT_EQ(info.flags.used_for_long_term_reference, 0U);
+            EXPECT_EQ(info.flags.no_output_of_prior_pics_flag, 0U);
+            EXPECT_EQ(info.flags.short_term_ref_pic_set_sps_flag, 0U);
+            EXPECT_EQ(info.flags.slice_temporal_mvp_enabled_flag, 0U);
+            EXPECT_EQ(info.PicOrderCntVal, order) << "the order count is the frames since the IDR picture";
+            EXPECT_EQ(info.TemporalId, 0U);
+            EXPECT_EQ(info.sps_video_parameter_set_id, sequence.header.sps_video_parameter_set_id);
+            EXPECT_EQ(info.pps_seq_parameter_set_id, sequence.header.sps_seq_parameter_set_id);
+            EXPECT_EQ(info.pps_pic_parameter_set_id, picture_set.header.pps_pic_parameter_set_id);
+            EXPECT_EQ(info.pRefLists, nullptr);
+            EXPECT_EQ(info.pShortTermRefPicSet, nullptr);
+            EXPECT_EQ(info.pLongTermRefPics, nullptr);
+
+            const auto& lists = plan.lists;
+            EXPECT_EQ(lists.num_ref_idx_l0_active_minus1, 0U);
+            EXPECT_EQ(lists.num_ref_idx_l1_active_minus1, 0U);
+            EXPECT_EQ(lists.flags.ref_pic_list_modification_flag_l0, 0U);
+            EXPECT_EQ(lists.RefPicList0[0], key ? STD_VIDEO_H265_NO_REFERENCE_PICTURE : previous);
+            EXPECT_TRUE(
+                std::ranges::all_of(std::span{lists.RefPicList0}.subspan(1), [](std::uint8_t entry) -> bool {
+                    return entry == STD_VIDEO_H265_NO_REFERENCE_PICTURE;
+                }));
+            EXPECT_TRUE(std::ranges::all_of(lists.RefPicList1, [](std::uint8_t entry) -> bool {
+                return entry == STD_VIDEO_H265_NO_REFERENCE_PICTURE;
+            }));
+
+            const auto& short_term = plan.short_term;
+            EXPECT_EQ(short_term.flags.inter_ref_pic_set_prediction_flag, 0U);
+            EXPECT_EQ(short_term.num_negative_pics, key ? 0U : 1U) << "a P picture keeps the picture before";
+            EXPECT_EQ(short_term.num_positive_pics, 0U);
+            EXPECT_EQ(short_term.delta_poc_s0_minus1[0], 0U) << "one order count back";
+            EXPECT_EQ(short_term.used_by_curr_pic_s0_flag, key ? 0U : 1U);
+
+            const auto& slice = plan.slice;
+            EXPECT_EQ(slice.slice_type, key ? STD_VIDEO_H265_SLICE_TYPE_I : STD_VIDEO_H265_SLICE_TYPE_P);
+            EXPECT_EQ(slice.MaxNumMergeCand, 5U) << "RADV writes five_minus_max_num_merge_cand from it";
+            EXPECT_EQ(slice.flags.first_slice_segment_in_pic_flag, 1U);
+            EXPECT_EQ(slice.flags.slice_sao_luma_flag, filtered);
+            EXPECT_EQ(slice.flags.slice_sao_chroma_flag, filtered);
+            EXPECT_EQ(slice.flags.collocated_from_l0_flag, 1U);
+            EXPECT_EQ(slice.flags.num_ref_idx_active_override_flag, 0U);
+            EXPECT_EQ(slice.slice_segment_address, 0U);
+            EXPECT_EQ(slice.slice_qp_delta, 0);
+
+            EXPECT_EQ(plan.setup.pic_type, type);
+            EXPECT_EQ(plan.setup.PicOrderCntVal, order);
+            EXPECT_EQ(plan.setup.TemporalId, 0U);
+            EXPECT_EQ(plan.setup.flags.used_for_long_term_reference, 0U);
+        }
+
+        auto distinct = media::h265::encoder::make({}, distinct_sets(), {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(distinct) << distinct.error();
+        for (const auto key : {true, false}) {
+            const auto plan = distinct->plan(false);
+            EXPECT_EQ(plan.key, key);
+            EXPECT_EQ(plan.info.sps_video_parameter_set_id, 1U) << "the ids are the sets' own";
+            EXPECT_EQ(plan.info.pps_seq_parameter_set_id, 2U);
+            EXPECT_EQ(plan.info.pps_pic_parameter_set_id, 3U);
+            EXPECT_EQ(plan.slice.flags.slice_sao_luma_flag, 0U) << "SAO only where the SPS enables it";
+            EXPECT_EQ(plan.slice.flags.slice_sao_chroma_flag, 0U);
+        }
+
+        for (const auto& [tick, interval] : std::to_array<std::pair<media::time_base, std::uint32_t>>({
+                 {{.numerator = 1001, .denominator = 30000}, 60},
+                 {{.numerator = 1, .denominator = 60}, 120},
+                 {{.numerator = 3, .denominator = 1}, 1},
+                 {{.numerator = 1, .denominator = 4'294'967'295}, 2'147'483'647},
+             })) {
+            const auto made = media::h265::encoder::make({}, sets, tick);
+            ASSERT_TRUE(made) << made.error();
+            EXPECT_EQ(made->interval(), interval)
+                << "two seconds' worth of frames at " << tick.numerator << "/" << tick.denominator
+                << ", within the 32 bits of an order count";
+        }
+    }
+
+    TEST(media_h265,
+         an_encoder_describes_its_stream_with_an_hvcc_record_of_its_parameter_sets_that_reads_back) {
+        auto described = 0uz;
+        for (const std::string_view file : {"h265_tools.mp4", "h265_10bit.mp4", "h265_pq.mkv"}) {
+            SCOPED_TRACE(file);
+            const auto read = read_clip(file);
+            const auto& source = read.video.config;
+            const auto tick = media::time_base{.numerator = 1001, .denominator = 30000};
+            const auto encoder = media::h265::encoder::make({}, annex_b(hevc_sets(source)), tick);
+            ASSERT_TRUE(encoder) << encoder.error();
+
+            auto bare = read.video;
+            bare.frames = {
+                .color =
+                    {
+                        .primaries = media::primaries::unspecified,
+                        .transfer = media::transfer::unspecified,
+                    },
+                .matrix = media::matrix::unspecified,
+            };
+            const auto parsed = media::h265::decoder::make(bare);
+            ASSERT_TRUE(parsed && parsed->sequence());
+            const auto& sequence = *parsed->sequence();
+            const auto& header = sequence.header;
+
+            const auto& stream = encoder->stream();
+            EXPECT_EQ(stream.codec, "h265");
+            EXPECT_EQ(stream.frames.width, sequence.frames.width);
+            EXPECT_EQ(stream.frames.height, sequence.frames.height);
+            EXPECT_EQ(stream.frames.format, sequence.frames.format);
+            EXPECT_EQ(stream.frames.color, sequence.frames.color);
+            EXPECT_EQ(stream.frames.matrix, sequence.frames.matrix);
+            EXPECT_EQ(stream.frames.range, sequence.frames.range);
+            EXPECT_EQ(stream.orientation, media::orientation::upright);
+            EXPECT_EQ(stream.time_base.numerator, tick.numerator);
+            EXPECT_EQ(stream.time_base.denominator, tick.denominator);
+            EXPECT_FALSE(stream.duration);
+
+            const auto spatial = sequence.vui.min_spatial_segmentation_idc;
+            const auto layers =
+                std::max(sequence.video.header.vps_max_sub_layers_minus1, header.sps_max_sub_layers_minus1) +
+                1U;
+            auto expected = bytes_from({1});
+            expected.append_range(std::span{source}.subspan(1, 12));
+            expected.append_range(bytes_from({
+                static_cast<std::uint8_t>(0xf0U | (spatial >> 8U)),
+                static_cast<std::uint8_t>(spatial & 0xffU),
+                0xfc,
+                static_cast<std::uint8_t>(0xfcU | std::to_underlying(header.chroma_format_idc)),
+                static_cast<std::uint8_t>(0xf8U | header.bit_depth_luma_minus8),
+                static_cast<std::uint8_t>(0xf8U | header.bit_depth_chroma_minus8),
+                0,
+                0,
+                static_cast<std::uint8_t>((layers << 3U) | (header.flags.sps_temporal_id_nesting_flag << 2U) |
+                                          3U),
+                3,
+            }));
+            const auto sets = hevc_sets(source);
+            for (auto offset = 0uz; offset < sets.size();) {
+                const auto size = (std::to_integer<std::size_t>(sets[offset + 2]) << 8) |
+                                  std::to_integer<std::size_t>(sets[offset + 3]);
+                const auto type = (std::to_integer<std::uint32_t>(sets[offset + 4]) >> 1) & 0x3f;
+                expected.append_range(bytes_from({static_cast<std::uint8_t>(0x80U | type), 0, 1}));
+                expected.append_range(std::span{sets}.subspan(offset + 2, 2 + size));
+                offset += 4 + size;
+            }
+            EXPECT_EQ(stream.config, expected)
+                << "profile, tier, compatibility, constraints and level as the SPS has them, no parallelism "
+                   "or frame rate said, four-byte lengths, and the VPS, SPS and PPS each complete in an "
+                   "array";
+
+            auto again = media::h265::decoder::make(stream);
+            auto original = media::h265::decoder::make(read.video);
+            ASSERT_TRUE(again && original) << (again ? original.error() : again.error());
+            const auto packets =
+                std::span{read.packets}.first(std::min<std::size_t>(read.packets.size(), 12));
+            EXPECT_EQ(shown_times(decoded(*again, packets), packets),
+                      shown_times(decoded(*original, packets), packets))
+                << "the stream's packets decode through the record as through the file's own";
+            described++;
+        }
+        EXPECT_EQ(described, 3uz);
+
+        const auto distinct =
+            media::h265::encoder::make({}, distinct_sets(), {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(distinct) << distinct.error();
+        const auto& record = distinct->stream().config;
+        ASSERT_GE(record.size(), 23U);
+        EXPECT_EQ(record[13], std::byte{0xf0});
+        EXPECT_EQ(record[14], std::byte{5}) << "min_spatial_segmentation_idc from the SPS's VUI";
+        EXPECT_EQ(record[15], std::byte{0xfc}) << "parallelism left unsaid";
+        EXPECT_EQ(record[21], std::byte{0x13}) << "two temporal layers, not nested, four-byte lengths";
+        EXPECT_EQ(distinct->stream().frames.width, 64U);
+        EXPECT_EQ(distinct->stream().frames.height, 64U);
+        const auto again = media::h265::decoder::make(distinct->stream());
+        ASSERT_TRUE(again && again->sequence()) << (again ? "no sequence" : again.error().detail());
+        EXPECT_EQ(again->sequence()->header.sps_seq_parameter_set_id, 2U);
+    }
+
+    TEST(media_h265, an_encoder_frames_the_driver_s_annex_b_picture_as_a_reader_gives_it_and_nothing_else) {
+        const auto read = read_clip("h265_tools.mp4");
+        ASSERT_EQ(std::to_integer<std::uint32_t>(read.video.config[21]) & 3U, 3U) << "four-byte lengths";
+        const auto sets = annex_b(hevc_sets(read.video.config));
+        auto encoder = media::h265::encoder::make({}, sets, {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto key = encoder->plan(false);
+        const auto inter = encoder->plan(false);
+        const auto& coded = read.packets[1].data;
+        auto started = annex_b(coded);
+        started.append_range(bytes_from({0, 0}));
+
+        const auto framed = encoder->packet(started, inter);
+        ASSERT_TRUE(framed) << framed.error();
+        EXPECT_EQ(framed->data, coded);
+        EXPECT_EQ(framed->time, 1);
+        EXPECT_EQ(framed->decode_time, 1) << "nothing is reordered, so each picture is decoded at its time";
+        EXPECT_EQ(framed->duration, 1);
+        EXPECT_FALSE(framed->key);
+
+        const auto keyed = encoder->packet(started, key);
+        ASSERT_TRUE(keyed) << keyed.error();
+        EXPECT_EQ(keyed->data, coded) << "an IDR picture's packet holds no parameter sets";
+        EXPECT_TRUE(keyed->key);
+        EXPECT_EQ(keyed->time, 0);
+        EXPECT_EQ(keyed->decode_time, 0);
+
+        EXPECT_TRUE(has_error(encoder->packet({}, inter), media::error_code::invalid_data,
+                              "the encoded picture at time 1 has 0 bytes and no slice segment"));
+        EXPECT_TRUE(has_error(encoder->packet(bytes_from({0, 0, 1, 0x4e, 0x01, 0x05, 0x80}), inter),
+                              media::error_code::invalid_data, "has 7 bytes and no slice segment"));
+        EXPECT_TRUE(
+            has_error(encoder->packet(joined({sets, started}).data, inter), media::error_code::invalid_data,
+                      "the encoded picture at time 1 holds a parameter set (NAL unit type 32) at offset 4"));
+        EXPECT_TRUE(has_error(
+            encoder->packet(bytes_from({0x26, 0x01, 0xaf}), inter), media::error_code::invalid_data,
+            "in the encoded picture at time 1, the Annex B stream doesn't begin with a start code"));
+        EXPECT_TRUE(
+            has_error(encoder->packet(bytes_from({0, 0, 1, 0x26}), inter), media::error_code::truncated,
+                      "in the encoded picture at time 1, the NAL unit at offset 3 ends inside its header"));
+    }
+
+    TEST(media_h265,
+         an_encoder_maps_quality_onto_the_qp_range_and_refuses_settings_and_parameter_sets_by_name) {
+        const auto read = read_clip("h265_tools.mp4");
+        const auto sets = annex_b(hevc_sets(read.video.config));
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        const auto qp_of = [&](const media::h265& settings, std::uint32_t lowest,
+                               std::uint32_t highest) -> std::optional<std::uint32_t> {
+            const auto made = media::h265::encoder::make(settings, sets, tick);
+            EXPECT_TRUE(made) << made.error();
+            return made ? made->qp(lowest, highest) : std::nullopt;
+        };
+
+        EXPECT_EQ(qp_of({.quality = 0}, 0, 51), 51U);
+        EXPECT_EQ(qp_of({.quality = 50}, 0, 51), 25U);
+        EXPECT_EQ(qp_of({}, 0, 51), 13U) << "the default quality, 75";
+        EXPECT_EQ(qp_of({.quality = 100}, 0, 51), 0U);
+        EXPECT_EQ(qp_of({.quality = 0}, 10, 40), 40U);
+        EXPECT_EQ(qp_of({.quality = 100}, 10, 40), 10U);
+        EXPECT_EQ(qp_of({.quality = 80, .bitrate = 4'000'000}, 0, 51), std::nullopt)
+            << "a bitrate hands the QP to rate control";
+
+        auto previous = 52U;
+        for (auto quality = 0U; quality <= 100; quality++) {
+            const auto chosen = qp_of({.quality = static_cast<std::uint8_t>(quality)}, 0, 51).value_or(0);
+            EXPECT_LE(chosen, previous) << "quality " << quality;
+            previous = chosen;
+        }
+
+        const auto refused = std::to_array<std::tuple<media::h265, media::time_base, std::string_view>>({
+            {{.quality = 101}, tick, "h265's quality goes from 0 to 100, and 101 was asked"},
+            {{.bitrate = 0}, tick, "h265's bitrate is at least 1 bit a second, and 0 was asked"},
+            {{.key_interval = 0}, tick, "h265's key frame interval is at least 1 frame, and 0 was asked"},
+            {
+                {.key_interval = 2'147'483'648},
+                tick,
+                "h265's key frame interval is at most 2147483647 frames, as picture order counts are 32-bit, "
+                "and 2147483648 was asked",
+            },
+            {{}, {.numerator = 0, .denominator = 30}, "a frame lasts 0/30 s, which is no time"},
+        });
+        for (const auto& [settings, given, mentioned] : refused) {
+            EXPECT_TRUE(has_error(media::h265::encoder::make(settings, sets, given),
+                                  media::error_code::invalid_argument, mentioned));
+        }
+
+        const auto prefixed = hevc_sets(read.video.config);
+        auto units = std::vector<std::vector<std::byte>>{};
+        for (auto offset = 0uz; offset < prefixed.size();) {
+            const auto size = (std::to_integer<std::size_t>(prefixed[offset + 2]) << 8) |
+                              std::to_integer<std::size_t>(prefixed[offset + 3]);
+            units.push_back(annex_b(std::span{prefixed}.subspan(offset, 4 + size)));
+            offset += 4 + size;
+        }
+        ASSERT_EQ(units.size(), 3U);
+        const auto& video = units[0];
+        const auto& sequence = units[1];
+        const auto& picture = units[2];
+        auto other_set = bit_writer{};
+        other_set.bits(34U << 1U, 8).bits(1, 8).golomb(0).golomb(1).bits(0, 7).golomb(0).golomb(0).golomb(0);
+        other_set.bits(0, 3).golomb(0).golomb(0).bits(0, 10).golomb(0).bits(0, 2);
+        const auto naming_another = joined({bytes_from({0, 0, 0, 1}), other_set.nal()}).data;
+
+        const auto bad =
+            std::to_array<std::tuple<std::vector<std::byte>, media::error_code, std::string_view>>({
+                {{}, media::error_code::invalid_data, "the encoder's parameter sets are empty"},
+                {
+                    bytes_from({0x40, 0x01, 0x0c}),
+                    media::error_code::invalid_data,
+                    "in the encoder's parameter sets, the Annex B stream doesn't begin with a start code",
+                },
+                {
+                    joined({video, sequence}).data,
+                    media::error_code::invalid_data,
+                    "the encoder's parameter sets hold 2 of a VPS, an SPS and a PPS, and rei takes all three",
+                },
+                {
+                    joined({video, sequence, sequence, picture}).data,
+                    media::error_code::invalid_data,
+                    "hold a NAL unit of type 33 at offset",
+                },
+                {
+                    joined({video, sequence, picture, bytes_from({0, 0, 0, 1, 0x26, 0x01, 0xaf})}).data,
+                    media::error_code::invalid_data,
+                    "hold a NAL unit of type 19 at offset",
+                },
+                {
+                    joined({video, std::span{sequence}.first(sequence.size() / 2), picture}).data,
+                    media::error_code::truncated,
+                    "in the encoder's parameter sets, the SPS at offset",
+                },
+                {
+                    joined({video, sequence, naming_another}).data,
+                    media::error_code::invalid_data,
+                    "the encoder's parameter sets don't chain: the PPS names SPS 1, the SPS is 0 and names "
+                    "VPS 0, "
+                    "and the VPS is 0",
+                },
+            });
+        for (const auto& [given, code, mentioned] : bad) {
+            SCOPED_TRACE(mentioned);
+            EXPECT_TRUE(has_error(media::h265::encoder::make({}, given, tick), code, mentioned));
         }
     }
 } // namespace rei::media::tests

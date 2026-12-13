@@ -2589,4 +2589,35 @@ namespace rei::media::tests {
                   mkv::joined({words({1}), text("mdat"), field((std::uint64_t{1} << 40) + 16, 8)}));
     }
 
+    TEST(media_video, splits_an_annex_b_stream_at_its_start_codes_and_names_what_isnt_one) {
+        const auto stream = mkv::joined({
+            field(1, 5),
+            field(0x6742, 2),
+            field(1, 3),
+            field(0x68ce, 2),
+            field(0, 2),
+            field(1, 4),
+            field(0x65, 1),
+        });
+        const auto units = media::detail::annex_b_units(stream);
+        ASSERT_TRUE(units) << units.error();
+        EXPECT_EQ(*units | std::views::transform(&media::detail::nal_unit::offset) |
+                      std::ranges::to<std::vector>(),
+                  (std::vector{5uz, 10uz, 18uz}));
+        EXPECT_EQ(
+            *units | std::views::transform([](const media::detail::nal_unit& unit) -> std::vector<std::byte> {
+                return {unit.bytes.begin(), unit.bytes.end()};
+            }) | std::ranges::to<std::vector>(),
+            (std::vector{field(0x6742, 2), field(0x68ce, 2), field(0x65, 1)}));
+
+        const auto none = media::detail::annex_b_units(field(0, 3));
+        ASSERT_TRUE(none) << none.error();
+        EXPECT_TRUE(none->empty());
+        EXPECT_TRUE(has_error(media::detail::annex_b_units(field(0x6742, 2)), media::error_code::invalid_data,
+                              "the Annex B stream doesn't begin with a start code"));
+        EXPECT_TRUE(
+            has_error(media::detail::annex_b_units(mkv::joined({field(1, 3), field(1, 4), field(0x65, 1)})),
+                      media::error_code::invalid_data, "the NAL unit at offset 3 is empty"));
+    }
+
 } // namespace rei::media::tests

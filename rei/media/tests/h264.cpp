@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -12,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -25,6 +27,7 @@
 #include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/detail.hpp"
 #include "rei/media/video/h264.hpp"
 
 namespace rei::media::tests {
@@ -704,6 +707,23 @@ namespace rei::media::tests {
             return record;
         }
 
+        auto start_coded(std::initializer_list<std::span<const std::byte>> units) -> std::vector<std::byte> {
+            auto stream = std::vector<std::byte>{};
+            for (const auto unit : units) {
+                stream.append_range(bytes_from({0, 0, 0, 1}));
+                stream.append_range(unit);
+            }
+
+            return stream;
+        }
+
+        auto parameter_sets_of(const media::video_stream& stream) -> std::vector<std::byte> {
+            const auto record = detail::read_avc_record(stream.config);
+            EXPECT_TRUE(record && record->sequences.size() == 1 && record->pictures.size() == 1);
+            return record ? start_coded({record->sequences.front(), record->pictures.front()})
+                          : std::vector<std::byte>{};
+        }
+
     } // namespace
 
     TEST(media_h264, fills_the_std_structures_with_every_element_the_trace_holds) {
@@ -1050,5 +1070,309 @@ namespace rei::media::tests {
         auto fresh = media::h264::decoder::make(read.video);
         ASSERT_TRUE(fresh) << fresh.error();
         EXPECT_EQ(shown_times(decoded(*again, later), later), shown_times(decoded(*fresh, later), later));
+    }
+
+    TEST(
+        media_h264,
+        an_encoder_plans_idr_pictures_at_its_interval_when_asked_and_after_a_reset_and_p_pictures_on_the_last) {
+        const auto read = read_clip("h264_tools.mp4");
+        auto encoder = media::h264::encoder::make({.key_interval = 40}, parameter_sets_of(read.video),
+                                                  {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(encoder) << encoder.error();
+        EXPECT_EQ(encoder->interval(), 40U);
+
+        auto last_key = 0uz;
+        auto idrs = 0U;
+        auto wrapped = false;
+        for (auto i = 0uz; i < 300; i++) {
+            SCOPED_TRACE(std::format("frame {}", i));
+            const auto forced = i == 7 || i == 9;
+            if (i == 200) {
+                encoder->reset();
+            }
+
+            const auto plan = encoder->plan(forced);
+            const auto key = i == 0 || forced || i == 200 || i - last_key == 40;
+            last_key = key ? i : last_key;
+            const auto since = static_cast<std::uint32_t>(i - last_key);
+            const auto slot = static_cast<std::uint8_t>(since % 2);
+            const auto type = key ? STD_VIDEO_H264_PICTURE_TYPE_IDR : STD_VIDEO_H264_PICTURE_TYPE_P;
+            wrapped = wrapped || (since > 0 && since % 16 == 0);
+
+            const auto& info = plan.info;
+            EXPECT_EQ(plan.time, static_cast<media::ticks>(i));
+            EXPECT_EQ(plan.key, key);
+            EXPECT_EQ(plan.slot, slot)
+                << "every IDR picture is set up in slot 0, the frames after it alternate";
+            EXPECT_EQ(plan.reference,
+                      key ? std::nullopt : std::optional{static_cast<std::uint8_t>(slot ^ 1U)});
+            EXPECT_EQ(info.flags.IdrPicFlag, key ? 1U : 0U);
+            EXPECT_EQ(info.flags.is_reference, 1U) << "every picture is the next one's reference";
+            EXPECT_EQ(info.flags.adaptive_ref_pic_marking_mode_flag, 0U);
+            EXPECT_EQ(info.flags.long_term_reference_flag, 0U);
+            EXPECT_EQ(info.primary_pic_type, type);
+            EXPECT_EQ(info.frame_num, since % 16) << "frame numbers wrap at the SPS's 16";
+            EXPECT_EQ(info.PicOrderCnt, static_cast<std::int32_t>(2 * since));
+            EXPECT_EQ(info.idr_pic_id, key ? idrs : 0U) << "consecutive IDR pictures differ in idr_pic_id";
+            EXPECT_EQ(info.seq_parameter_set_id, 0U);
+            EXPECT_EQ(info.pic_parameter_set_id, 0U);
+            EXPECT_EQ(plan.setup.primary_pic_type, type);
+            EXPECT_EQ(plan.setup.FrameNum, info.frame_num);
+            EXPECT_EQ(plan.setup.PicOrderCnt, info.PicOrderCnt);
+            EXPECT_EQ(plan.setup.flags.used_for_long_term_reference, 0U);
+
+            const auto& lists = plan.lists;
+            const auto none = [](std::uint8_t entry) -> bool {
+                return entry == STD_VIDEO_H264_NO_REFERENCE_PICTURE;
+            };
+            EXPECT_EQ(lists.num_ref_idx_l0_active_minus1, 0U);
+            EXPECT_EQ(lists.RefPicList0[0], key ? STD_VIDEO_H264_NO_REFERENCE_PICTURE : slot ^ 1U)
+                << "a P picture's one reference is the frame before";
+            EXPECT_TRUE(std::ranges::all_of(std::span{lists.RefPicList0}.subspan(1), none));
+            EXPECT_TRUE(std::ranges::all_of(lists.RefPicList1, none));
+            EXPECT_EQ(lists.refList0ModOpCount + lists.refList1ModOpCount + lists.refPicMarkingOpCount, 0)
+                << "the default list order and the sliding window";
+            EXPECT_EQ(plan.slice.slice_type, key ? STD_VIDEO_H264_SLICE_TYPE_I : STD_VIDEO_H264_SLICE_TYPE_P);
+            EXPECT_EQ(plan.slice.first_mb_in_slice, 0U);
+            EXPECT_EQ(plan.slice.cabac_init_idc, STD_VIDEO_H264_CABAC_INIT_IDC_0);
+            EXPECT_EQ(plan.slice.disable_deblocking_filter_idc,
+                      STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED)
+                << "the deblocking filter runs";
+            idrs += key ? 1U : 0U;
+        }
+        EXPECT_TRUE(wrapped);
+
+        for (const auto& [tick, interval] : std::to_array<std::pair<media::time_base, std::uint32_t>>({
+                 {{.numerator = 1001, .denominator = 30000}, 60},
+                 {{.numerator = 1, .denominator = 60}, 120},
+                 {{.numerator = 3, .denominator = 1}, 1},
+                 {{.numerator = 1, .denominator = 2'000'000'000}, 1U << 30},
+             })) {
+            const auto made = media::h264::encoder::make({}, parameter_sets_of(read.video), tick);
+            ASSERT_TRUE(made) << made.error();
+            EXPECT_EQ(made->interval(), interval) << "two seconds' worth of frames at " << tick.numerator
+                                                  << "/" << tick.denominator << ", at most 2^30";
+        }
+    }
+
+    TEST(media_h264, an_encoder_describes_its_stream_with_the_avcc_record_a_reader_gives_for_the_same_sets) {
+        const auto tick = media::time_base{.numerator = 1001, .denominator = 30000};
+        for (const auto clip : h264_clips) {
+            SCOPED_TRACE(clip);
+            const auto read = read_clip(std::string{clip} + ".mp4");
+            const auto encoder = media::h264::encoder::make({}, parameter_sets_of(read.video), tick);
+            ASSERT_TRUE(encoder) << encoder.error();
+
+            auto bare = read.video;
+            bare.frames = {
+                .color =
+                    {
+                        .primaries = media::primaries::unspecified,
+                        .transfer = media::transfer::unspecified,
+                    },
+                .matrix = media::matrix::unspecified,
+            };
+            const auto parsed = media::h264::decoder::make(bare);
+            ASSERT_TRUE(parsed && parsed->sequence());
+            const auto& expected = parsed->sequence()->frames;
+
+            const auto& stream = encoder->stream();
+            EXPECT_EQ(stream.codec, "h264");
+            EXPECT_EQ(stream.config, read.video.config) << "the record ffmpeg's MP4 muxer wrote";
+            EXPECT_EQ(stream.frames.width, expected.width);
+            EXPECT_EQ(stream.frames.height, expected.height);
+            EXPECT_EQ(stream.frames.format, expected.format);
+            EXPECT_EQ(stream.frames.color, expected.color);
+            EXPECT_EQ(stream.frames.matrix, expected.matrix);
+            EXPECT_EQ(stream.frames.range, expected.range);
+            EXPECT_EQ(stream.orientation, media::orientation::upright);
+            EXPECT_EQ(stream.time_base.numerator, tick.numerator);
+            EXPECT_EQ(stream.time_base.denominator, tick.denominator);
+            EXPECT_FALSE(stream.duration);
+        }
+
+        const auto main_sequence = sequence_set({.profile = 77});
+        const auto main_set = picture_set(0, 0);
+        const auto main = media::h264::encoder::make({}, start_coded({main_sequence, main_set}), tick);
+        ASSERT_TRUE(main) << main.error();
+        auto record =
+            bytes_from({1, 77, 0, 30, 0xff, 0xe1, 0, static_cast<std::uint8_t>(main_sequence.size())});
+        record.append_range(main_sequence);
+        record.append_range(bytes_from({1, 0, static_cast<std::uint8_t>(main_set.size())}));
+        record.append_range(main_set);
+        EXPECT_EQ(main->stream().config, record) << "no chroma format and depths after a Main profile's sets";
+        const auto reread = media::h264::decoder::make(main->stream());
+        ASSERT_TRUE(reread && reread->sequence()) << "rei's reader reads the record back";
+        EXPECT_EQ(reread->sequence()->frames.width, 176U);
+        EXPECT_EQ(reread->sequence()->frames.height, 112U);
+    }
+
+    TEST(media_h264, an_encoder_frames_each_packet_as_a_reader_gives_it_with_four_byte_lengths_and_its_time) {
+        const auto read = read_clip("h264_bframes.mp4");
+        auto encoder = media::h264::encoder::make({}, parameter_sets_of(read.video),
+                                                  {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto key = encoder->plan(false);
+        const auto inter = encoder->plan(false);
+
+        const auto coded = [](const media::packet& packet,
+                              std::span<const std::byte> start) -> std::vector<std::byte> {
+            const auto units = detail::nal_units(packet.data, 4);
+            EXPECT_TRUE(units) << units.error();
+            auto stream = std::vector<std::byte>{};
+            for (const auto& unit : units.value_or(std::vector<detail::nal_unit>{})) {
+                stream.append_range(start);
+                stream.append_range(unit.bytes);
+            }
+
+            return stream;
+        };
+        const auto four = bytes_from({0, 0, 0, 1});
+        const auto three = bytes_from({0, 0, 1});
+        ASSERT_TRUE(read.packets[0].key);
+        ASSERT_FALSE(read.packets[1].key);
+
+        const auto first = encoder->packet(coded(read.packets[0], four), key);
+        ASSERT_TRUE(first) << first.error();
+        EXPECT_EQ(first->data, read.packets[0].data);
+        EXPECT_EQ(first->time, 0);
+        EXPECT_EQ(first->decode_time, 0) << "nothing is reordered, so a picture is decoded at its time";
+        EXPECT_EQ(first->duration, 1);
+        EXPECT_TRUE(first->key);
+
+        auto padded = coded(read.packets[1], three);
+        padded.append_range(bytes_from({0, 0}));
+        const auto second = encoder->packet(padded, inter);
+        ASSERT_TRUE(second) << second.error();
+        EXPECT_EQ(second->data, read.packets[1].data) << "three-byte start codes and trailing zeros";
+        EXPECT_EQ(second->time, 1);
+        EXPECT_EQ(second->decode_time, 1);
+        EXPECT_FALSE(second->key);
+
+        EXPECT_TRUE(has_error(encoder->packet({}, inter), media::error_code::invalid_data,
+                              "the encoded picture at time 1 has 0 bytes and no slice"));
+        EXPECT_TRUE(has_error(
+            encoder->packet(start_coded({bytes_from({0x06, 0x05, 0x01, 0x00, 0x80})}), inter),
+            media::error_code::invalid_data, "the encoded picture at time 1 has 9 bytes and no slice"));
+        const auto inline_set = picture_set(0, 0);
+        EXPECT_TRUE(has_error(
+            encoder->packet(joined({start_coded({inline_set}), coded(read.packets[1], four)}).data, inter),
+            media::error_code::invalid_data,
+            "the encoded picture at time 1 holds a parameter set (NAL unit type 8) at offset 4, and "
+            "its parameter sets are the record's"));
+        EXPECT_TRUE(has_error(
+            encoder->packet(bytes_from({0x65, 0x88, 0x80}), inter), media::error_code::invalid_data,
+            "in the encoded picture at time 1, the Annex B stream doesn't begin with a start code"));
+    }
+
+    TEST(media_h264,
+         an_encoder_maps_quality_onto_the_qp_range_and_refuses_settings_and_parameter_sets_by_name) {
+        const auto sequence = [](std::uint32_t order_type,
+                                 std::uint32_t references) -> std::vector<std::byte> {
+            auto writer = bit_writer{};
+            writer.bits(0x67, 8).bits(100, 8).bits(0, 8).bits(10, 8).golomb(0);
+            writer.golomb(1).golomb(0).golomb(0).bits(0, 2).golomb(0).golomb(order_type);
+            if (order_type == 1) {
+                writer.bits(1, 1).golomb(0).golomb(0).golomb(0);
+            }
+
+            return writer.golomb(references).bits(0, 1).golomb(5).golomb(1).bits(0b1100, 4).nal();
+        };
+        const auto set_of = [](std::uint32_t sequence_id) -> std::vector<std::byte> {
+            auto writer = bit_writer{};
+            writer.bits(0x68, 8).golomb(0).golomb(sequence_id).bits(0b10, 2).golomb(0).golomb(0).golomb(0);
+            return writer.bits(0, 3).golomb(0).golomb(0).golomb(0).bits(0, 3).nal();
+        };
+        const auto plain = sequence(2, 1);
+        const auto set = set_of(0);
+        const auto sets = start_coded({plain, set});
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+
+        const auto smallest = media::h264::encoder::make({}, sets, tick);
+        ASSERT_TRUE(smallest) << smallest.error();
+        EXPECT_EQ(smallest->stream().frames.width, 96U);
+        EXPECT_EQ(smallest->stream().frames.height, 32U);
+
+        const auto quantizer = [&](const media::h264& settings, std::uint32_t lowest,
+                                   std::uint32_t highest) -> std::optional<std::uint32_t> {
+            const auto made = media::h264::encoder::make(settings, sets, tick);
+            EXPECT_TRUE(made) << made.error();
+            return made ? made->qp(lowest, highest) : std::nullopt;
+        };
+        EXPECT_EQ(quantizer({.quality = 0}, 0, 51), 51U);
+        EXPECT_EQ(quantizer({.quality = 50}, 0, 51), 25U);
+        EXPECT_EQ(quantizer({}, 0, 51), 13U) << "the default quality, 75";
+        EXPECT_EQ(quantizer({.quality = 100}, 0, 51), 0U);
+        EXPECT_EQ(quantizer({.quality = 0}, 10, 40), 40U);
+        EXPECT_EQ(quantizer({.quality = 100}, 10, 40), 10U);
+        EXPECT_EQ(quantizer({.quality = 80, .bitrate = 4'000'000}, 0, 51), std::nullopt)
+            << "a bitrate hands the QP to rate control";
+        auto previous = 52U;
+        for (auto quality = 0U; quality <= 100; quality++) {
+            const auto chosen =
+                quantizer({.quality = static_cast<std::uint8_t>(quality)}, 0, 51).value_or(52);
+            EXPECT_LE(chosen, previous) << "quality " << quality;
+            previous = chosen;
+        }
+
+        EXPECT_TRUE(media::h264::encoder::make({.key_interval = 1U << 30}, sets, tick));
+        const auto refused = std::to_array<std::tuple<media::h264, media::time_base, std::string_view>>({
+            {{.quality = 101}, tick, "h264's quality goes from 0 to 100, and 101 was asked"},
+            {{.bitrate = 0}, tick, "h264's bitrate is at least 1 bit a second, and 0 was asked"},
+            {{.key_interval = 0}, tick, "h264's key frame interval goes from 1 to 1073741824 frames"},
+            {{.key_interval = (1U << 30) + 1}, tick, "and 1073741825 was asked"},
+            {{}, {.numerator = 1, .denominator = 0}, "a frame lasts 1/0 s, which is no time"},
+            {
+                {},
+                {.numerator = 2'147'483'647, .denominator = 2'147'483'648},
+                "by a time_scale of twice its numerator, which 32 bits don't hold",
+            },
+        });
+        EXPECT_TRUE(media::h264::encoder::make({}, sets, {.numerator = 1, .denominator = 2'147'483'647}));
+        for (const auto& [settings, given, mentioned] : refused) {
+            EXPECT_TRUE(has_error(media::h264::encoder::make(settings, sets, given),
+                                  media::error_code::invalid_argument, mentioned));
+        }
+
+        const auto sei = bytes_from({0x06, 0x05, 0x01, 0x00, 0x80});
+        const auto faulty =
+            std::to_array<std::tuple<std::vector<std::byte>, std::error_code, std::string_view>>({
+                {{}, media::error_code::invalid_data, "the encoder's parameter sets hold 0 SPS and 0 PPS"},
+                {start_coded({plain}), media::error_code::invalid_data, "hold 1 SPS and 0 PPS"},
+                {start_coded({plain, plain, set}), media::error_code::invalid_data, "hold 2 SPS and 1 PPS"},
+                {
+                    start_coded({plain, sei, set}),
+                    media::error_code::invalid_data,
+                    "the encoder's parameter sets hold a NAL unit of type 6 at offset",
+                },
+                {
+                    plain,
+                    media::error_code::invalid_data,
+                    "in the encoder's parameter sets, the Annex B stream doesn't begin with a start code",
+                },
+                {
+                    start_coded({plain, set_of(1)}),
+                    media::error_code::invalid_data,
+                    "the encoder's PPS refers to SPS 1, and its SPS is 0",
+                },
+                {
+                    start_coded({sequence(1, 1), set}),
+                    media::error_code::not_supported,
+                    "the encoder's SPS has pic_order_cnt_type 1 and max_num_ref_frames 1",
+                },
+                {
+                    start_coded({sequence(2, 0), set}),
+                    media::error_code::not_supported,
+                    "has pic_order_cnt_type 2 and max_num_ref_frames 0",
+                },
+                {
+                    start_coded({sequence_set({.profile = 88}), set}),
+                    media::error_code::not_supported,
+                    "in the encoder's parameter sets, the SPS at offset 4 has profile_idc 88",
+                },
+            });
+        for (const auto& [given, code, mentioned] : faulty) {
+            EXPECT_TRUE(has_error(media::h264::encoder::make({}, given, tick), code, mentioned));
+        }
     }
 } // namespace rei::media::tests
