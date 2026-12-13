@@ -1213,6 +1213,305 @@ namespace rei::media::vk {
             };
         };
 
+        struct h265_level {
+            StdVideoH265LevelIdc level;
+            std::uint64_t picture;
+            std::uint64_t samples;
+            std::uint64_t bitrate;
+        };
+
+        constexpr auto h265_levels = std::to_array<h265_level>({
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_1_0,
+                .picture = 36864,
+                .samples = 552960,
+                .bitrate = 128'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_2_0,
+                .picture = 122880,
+                .samples = 3686400,
+                .bitrate = 1'500'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_2_1,
+                .picture = 245760,
+                .samples = 7372800,
+                .bitrate = 3'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_3_0,
+                .picture = 552960,
+                .samples = 16588800,
+                .bitrate = 6'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_3_1,
+                .picture = 983040,
+                .samples = 33177600,
+                .bitrate = 10'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_4_0,
+                .picture = 2228224,
+                .samples = 66846720,
+                .bitrate = 12'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_4_1,
+                .picture = 2228224,
+                .samples = 133693440,
+                .bitrate = 20'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_5_0,
+                .picture = 8912896,
+                .samples = 267386880,
+                .bitrate = 25'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_5_1,
+                .picture = 8912896,
+                .samples = 534773760,
+                .bitrate = 40'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_5_2,
+                .picture = 8912896,
+                .samples = 1069547520,
+                .bitrate = 60'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_6_0,
+                .picture = 35651584,
+                .samples = 1069547520,
+                .bitrate = 60'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_6_1,
+                .picture = 35651584,
+                .samples = 2139095040,
+                .bitrate = 120'000'000,
+            },
+            {
+                .level = STD_VIDEO_H265_LEVEL_IDC_6_2,
+                .picture = 35651584,
+                .samples = 4278190080,
+                .bitrate = 240'000'000,
+            },
+        });
+
+        template <> struct encode_chains<media::h265> {
+            static auto profile() noexcept -> VkVideoEncodeH265ProfileInfoKHR {
+                return {
+                    .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR,
+                    .stdProfileIdc = STD_VIDEO_H265_PROFILE_IDC_MAIN,
+                };
+            }
+
+            static auto level(VkExtent2D extent, const vk::frame_rate& rate,
+                              std::optional<std::uint32_t> bitrate) noexcept
+                -> std::optional<StdVideoH265LevelIdc> {
+                const auto picture = std::uint64_t{extent.width} * extent.height;
+                const auto fits = std::ranges::find_if(h265_levels, [&](const h265_level& limits) -> bool {
+                    return picture <= limits.picture &&
+                           std::uint64_t{extent.width} * extent.width <= 8 * limits.picture &&
+                           std::uint64_t{extent.height} * extent.height <= 8 * limits.picture &&
+                           picture * rate.numerator <= limits.samples * rate.denominator &&
+                           (!bitrate || *bitrate <= limits.bitrate);
+                });
+
+                return fits == h265_levels.end() ? std::nullopt : std::optional{fits->level};
+            }
+
+            static auto quantizer(const media::h265::encoder& front,
+                                  const VkVideoEncodeH265CapabilitiesKHR& offered) noexcept
+                -> std::optional<std::uint32_t> {
+                return front.qp(static_cast<std::uint32_t>(std::max(offered.minQp, 0)),
+                                static_cast<std::uint32_t>(std::max(offered.maxQp, 0)));
+            }
+
+            struct parameter_chain {
+                StdVideoH265ProfileTierLevel profile_tier_level;
+                StdVideoH265DecPicBufMgr buffering;
+                StdVideoH265VideoParameterSet video;
+                StdVideoH265SequenceParameterSetVui vui;
+                StdVideoH265SequenceParameterSet sequence;
+                StdVideoH265PictureParameterSet picture;
+                VkVideoEncodeH265SessionParametersAddInfoKHR sets;
+                VkVideoEncodeH265SessionParametersCreateInfoKHR info;
+
+                parameter_chain(VkExtent2D extent, StdVideoH265LevelIdc level,
+                                const vk::frame_rate& rate) noexcept
+                    : profile_tier_level{
+                          .flags =
+                              {
+                                  .general_progressive_source_flag = 1,
+                                  .general_frame_only_constraint_flag = 1,
+                              },
+                          .general_profile_idc = STD_VIDEO_H265_PROFILE_IDC_MAIN,
+                          .general_level_idc = level,
+                      },
+                      buffering{.max_dec_pic_buffering_minus1 = {1}},
+                      video{
+                          .flags =
+                              {
+                                  .vps_temporal_id_nesting_flag = 1,
+                                  .vps_sub_layer_ordering_info_present_flag = 1,
+                              },
+                          .pDecPicBufMgr = &buffering,
+                          .pProfileTierLevel = &profile_tier_level,
+                      },
+                      vui{
+                          .flags =
+                              {
+                                  .video_signal_type_present_flag = 1,
+                                  .colour_description_present_flag = 1,
+                                  .chroma_loc_info_present_flag = 1,
+                                  .vui_timing_info_present_flag = 1,
+                                  .vui_poc_proportional_to_timing_flag = 1,
+                              },
+                          .video_format = 5,
+                          .colour_primaries = 1,
+                          .transfer_characteristics = 1,
+                          .matrix_coeffs = 1,
+                          .chroma_sample_loc_type_top_field = 1,
+                          .chroma_sample_loc_type_bottom_field = 1,
+                          .vui_num_units_in_tick = rate.denominator,
+                          .vui_time_scale = rate.numerator,
+                      },
+                      sequence{
+                          .flags =
+                              {
+                                  .sps_temporal_id_nesting_flag = 1,
+                                  .sps_sub_layer_ordering_info_present_flag = 1,
+                                  .amp_enabled_flag = 1,
+                                  .sample_adaptive_offset_enabled_flag = 1,
+                                  .vui_parameters_present_flag = 1,
+                              },
+                          .chroma_format_idc = STD_VIDEO_H265_CHROMA_FORMAT_IDC_420,
+                          .pic_width_in_luma_samples = extent.width,
+                          .pic_height_in_luma_samples = extent.height,
+                          .log2_max_pic_order_cnt_lsb_minus4 = 4,
+                          .log2_diff_max_min_luma_coding_block_size = 3,
+                          .log2_diff_max_min_luma_transform_block_size = 3,
+                          .max_transform_hierarchy_depth_inter = 4,
+                          .max_transform_hierarchy_depth_intra = 4,
+                          .pProfileTierLevel = &profile_tier_level,
+                          .pDecPicBufMgr = &buffering,
+                          .pSequenceParameterSetVui = &vui,
+                      },
+                      picture{},
+                      sets{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR,
+                          .stdVPSCount = 1,
+                          .pStdVPSs = &video,
+                          .stdSPSCount = 1,
+                          .pStdSPSs = &sequence,
+                          .stdPPSCount = 1,
+                          .pStdPPSs = &picture,
+                      },
+                      info{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR,
+                          .maxStdVPSCount = 1,
+                          .maxStdSPSCount = 1,
+                          .maxStdPPSCount = 1,
+                          .pParametersAddInfo = &sets,
+                      } {}
+
+                parameter_chain(const parameter_chain& other) = delete;
+                auto operator=(const parameter_chain& other) -> parameter_chain& = delete;
+            };
+
+            struct picture_chain {
+                StdVideoEncodeH265SliceSegmentHeader slice;
+                StdVideoEncodeH265ReferenceListsInfo lists;
+                StdVideoH265ShortTermRefPicSet short_term;
+                StdVideoEncodeH265LongTermRefPics long_term;
+                StdVideoEncodeH265PictureInfo info;
+                StdVideoEncodeH265ReferenceInfo setup_info;
+                StdVideoEncodeH265ReferenceInfo reference_info;
+                VkVideoEncodeH265NaluSliceSegmentInfoKHR segment;
+                VkVideoEncodeH265PictureInfoKHR picture;
+                VkVideoEncodeH265DpbSlotInfoKHR setup;
+                VkVideoEncodeH265DpbSlotInfoKHR reference;
+
+                picture_chain(const media::h265::plan& plan, std::optional<std::uint32_t> constant_qp,
+                              const StdVideoEncodeH265ReferenceInfo& referenced) noexcept
+                    : slice(plan.slice), lists(plan.lists), short_term(plan.short_term), long_term{},
+                      info(plan.info), setup_info(plan.setup), reference_info(referenced),
+                      segment{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_NALU_SLICE_SEGMENT_INFO_KHR,
+                          .constantQp = static_cast<std::int32_t>(constant_qp.value_or(0)),
+                          .pStdSliceSegmentHeader = &slice,
+                      },
+                      picture{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PICTURE_INFO_KHR,
+                          .naluSliceSegmentEntryCount = 1,
+                          .pNaluSliceSegmentEntries = &segment,
+                          .pStdPictureInfo = &info,
+                      },
+                      setup{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR,
+                          .pStdReferenceInfo = &setup_info,
+                      },
+                      reference{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR,
+                          .pStdReferenceInfo = &reference_info,
+                      } {
+                    info.pRefLists = &lists;
+                    info.pShortTermRefPicSet = &short_term;
+                    info.pLongTermRefPics = &long_term;
+                }
+
+                picture_chain(const picture_chain& other) = delete;
+                auto operator=(const picture_chain& other) -> picture_chain& = delete;
+            };
+
+            struct rate_chain {
+                VkVideoEncodeH265RateControlLayerInfoKHR codec_layer;
+                VkVideoEncodeRateControlLayerInfoKHR layer;
+                VkVideoEncodeH265RateControlInfoKHR codec;
+                VkVideoEncodeRateControlInfoKHR info;
+
+                rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
+                           const vk::frame_rate& rate, std::uint32_t interval) noexcept
+                    : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_LAYER_INFO_KHR},
+                      layer{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR,
+                          .pNext = &codec_layer,
+                          .averageBitrate = bitrate.value_or(0),
+                          .maxBitrate = std::min(std::uint64_t{bitrate.value_or(0)} * 2, most),
+                          .frameRateNumerator = rate.numerator,
+                          .frameRateDenominator = rate.denominator,
+                      },
+                      codec{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_INFO_KHR,
+                          .flags = VK_VIDEO_ENCODE_H265_RATE_CONTROL_REGULAR_GOP_BIT_KHR,
+                          .gopFrameCount = interval,
+                          .idrPeriod = interval,
+                          .consecutiveBFrameCount = 0,
+                          .subLayerCount = 1,
+                      },
+                      info{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR,
+                          .rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR,
+                      } {
+                    if (bitrate) {
+                        info.pNext = &codec;
+                        info.rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR;
+                        info.layerCount = 1;
+                        info.pLayers = &layer;
+                        info.virtualBufferSizeInMs = 1000;
+                        info.initialVirtualBufferSizeInMs = 750;
+                    }
+                }
+
+                rate_chain(const rate_chain& other) = delete;
+                auto operator=(const rate_chain& other) -> rate_chain& = delete;
+            };
+        };
+
         auto fits_picture(const vk::frame& frame) -> std::expected<void, rei::error> {
             const auto& info = frame.info();
             const auto extent = frame.image().extent();
@@ -2140,4 +2439,5 @@ namespace rei::media::vk {
 
     template class basic_video_encoder<media::av1>;
     template class basic_video_encoder<media::h264>;
+    template class basic_video_encoder<media::h265>;
 } // namespace rei::media::vk

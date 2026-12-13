@@ -400,6 +400,43 @@ namespace rei::media::vk::detail {
         }
     };
 
+    template <> struct encode_codec<media::h265> {
+        using profile = VkVideoEncodeH265ProfileInfoKHR;
+        using capabilities = VkVideoEncodeH265CapabilitiesKHR;
+        using parameters = VkVideoEncodeH265SessionParametersCreateInfoKHR;
+        using picture = VkVideoEncodeH265PictureInfoKHR;
+        using slot = VkVideoEncodeH265DpbSlotInfoKHR;
+        using level = StdVideoH265LevelIdc;
+
+        static constexpr auto operation = VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR;
+        static constexpr auto capabilities_type = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_CAPABILITIES_KHR;
+        static constexpr auto extension = std::string_view{VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME};
+        static constexpr auto header = VkExtensionProperties{
+            .extensionName = VK_STD_VULKAN_VIDEO_CODEC_H265_ENCODE_EXTENSION_NAME,
+            .specVersion = VK_STD_VULKAN_VIDEO_CODEC_H265_ENCODE_SPEC_VERSION,
+        };
+        static constexpr auto parameter_sets = VkVideoEncodeH265SessionParametersGetInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_GET_INFO_KHR,
+            .writeStdVPS = VK_TRUE,
+            .writeStdSPS = VK_TRUE,
+            .writeStdPPS = VK_TRUE,
+        };
+
+        static auto max_level(const capabilities& offered) noexcept -> level { return offered.maxLevelIdc; }
+
+        static auto level_name(level value) -> std::string {
+            return vulkan_codec<media::h265>::level_name(value);
+        }
+
+        static auto alignment([[maybe_unused]] const capabilities& offered) noexcept -> VkExtent2D {
+            return {.width = 8, .height = 8};
+        }
+
+        static auto predicts(const capabilities& offered) noexcept -> bool {
+            return offered.maxPPictureL0ReferenceCount > 0;
+        }
+    };
+
     template <typename CodecType> struct encode_shape {
         typename encode_codec<CodecType>::profile codec;
         VkExtent2D extent;
@@ -452,4 +489,5 @@ namespace rei::media::vk::detail {
 
     extern template class encode_session<media::av1>;
     extern template class encode_session<media::h264>;
+    extern template class encode_session<media::h265>;
 } // namespace rei::media::vk::detail

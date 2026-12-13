@@ -1675,4 +1675,5 @@ namespace rei::media::vk::detail {
 
     template class encode_session<media::av1>;
     template class encode_session<media::h264>;
+    template class encode_session<media::h265>;
 } // namespace rei::media::vk::detail
