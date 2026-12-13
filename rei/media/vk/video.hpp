@@ -402,6 +402,10 @@ namespace rei::media::vk {
             -> std::expected<std::vector<media::packet>, rei::error>;
         auto encode(const vk::frame& picture, const vk::encode_options& options = {})
             -> std::expected<std::vector<media::packet>, rei::error>;
+        auto encode(const media::image& picture, const vk::encode_options& options = {})
+            -> std::expected<std::vector<media::packet>, rei::error>;
+        auto encode(const media::frame& picture, const vk::encode_options& options = {})
+            -> std::expected<std::vector<media::packet>, rei::error>;
         auto flush() -> std::expected<std::vector<media::packet>, rei::error>;
     };
 
@@ -416,7 +420,8 @@ namespace rei::media::vk {
         std::movable<EncoderType> && requires { typename EncoderType::codec; } &&
         requires(EncoderType& encoder, const gpu::vk::device& device,
                  const vk::video_encoder_options& options, const typename EncoderType::codec& settings,
-                 const gpu::vk::image& image, const vk::frame& frame, const vk::encode_options& encoding) {
+                 const gpu::vk::image& image, const vk::frame& frame, const media::image& pixels,
+                 const media::frame& planes, const vk::encode_options& encoding) {
             {
                 EncoderType::make(device, options, settings)
             } -> std::same_as<std::expected<EncoderType, rei::error>>;
@@ -427,6 +432,12 @@ namespace rei::media::vk {
             } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
             {
                 encoder.encode(frame, encoding)
+            } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
+            {
+                encoder.encode(pixels, encoding)
+            } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
+            {
+                encoder.encode(planes, encoding)
             } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
             { encoder.flush() } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
         };
@@ -499,6 +510,16 @@ namespace rei::media::vk {
         }
 
         auto write(const vk::frame& picture, const vk::encode_options& options = {})
+            -> std::expected<void, rei::error> {
+            return _write(picture, options);
+        }
+
+        auto write(const media::image& picture, const vk::encode_options& options = {})
+            -> std::expected<void, rei::error> {
+            return _write(picture, options);
+        }
+
+        auto write(const media::frame& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
             return _write(picture, options);
         }

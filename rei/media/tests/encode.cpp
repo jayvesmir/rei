@@ -31,6 +31,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/media/error_code.hpp"
+#include "rei/media/image/core.hpp"
 #include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
@@ -175,6 +176,16 @@ namespace rei::media::tests {
             auto encode([[maybe_unused]] const media::vk::frame& picture,
                         [[maybe_unused]] const media::vk::encode_options& options) -> answer {
                 return _answer("encode a frame");
+            }
+
+            auto encode([[maybe_unused]] const media::image& picture,
+                        [[maybe_unused]] const media::vk::encode_options& options) -> answer {
+                return _answer("encode pixels");
+            }
+
+            auto encode([[maybe_unused]] const media::frame& picture,
+                        [[maybe_unused]] const media::vk::encode_options& options) -> answer {
+                return _answer("encode planes");
             }
 
             auto flush() -> answer { return _answer("flush"); }

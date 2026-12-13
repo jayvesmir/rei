@@ -14,6 +14,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1512,6 +1513,20 @@ namespace rei::media::vk {
             };
         };
 
+        struct taken_format {
+            media::pixel_format pixels;
+            gpu::vk::format format;
+            std::string_view name;
+        };
+
+        constexpr auto taken_formats = std::to_array<taken_format>({
+            {
+                .pixels = media::pixel_format::rgba8,
+                .format = gpu::vk::format::r8g8b8a8_unorm,
+                .name = "rgba8",
+            },
+        });
+
         auto fits_picture(const vk::frame& frame) -> std::expected<void, rei::error> {
             const auto& info = frame.info();
             const auto extent = frame.image().extent();
@@ -2124,10 +2139,49 @@ namespace rei::media::vk {
         std::array<setup_type, 2> slots{};
         std::deque<job> running{};
         std::vector<media::packet> ready{};
+        std::optional<gpu::vk::image> pixels{};
+        std::optional<gpu::vk::image> planes{};
 
         [[nodiscard]] auto free() const -> std::optional<std::size_t> {
             return detail::free_output(running | std::views::transform(&job::output) |
                                        std::ranges::to<std::vector>());
+        }
+
+        [[nodiscard]] auto fits(const media::frame_info& info) const -> std::expected<void, rei::error> {
+            if (info.format != media::frame_format::nv12) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the frame has {} bits a sample, and the encoder takes 8-bit nv12 frames",
+                                info.format == media::frame_format::p010 ? 10 : 12),
+                });
+            }
+            if (info.width != extent.width || info.height != extent.height) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the frame is {}x{}, and the encoder's frames are {}x{}", info.width,
+                                info.height, extent.width, extent.height),
+                });
+            }
+
+            const auto primaries = info.color.primaries;
+            const auto transfer = info.color.transfer;
+            if ((info.matrix != media::matrix::bt709 && info.matrix != media::matrix::unspecified) ||
+                (primaries != media::primaries::bt709 && primaries != media::primaries::unspecified) ||
+                (transfer != media::transfer::bt709 && transfer != media::transfer::unspecified) ||
+                info.range != media::range::limited) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the frame is tagged matrix {}, primaries {} and transfer {} in H.273's numbers "
+                        "and {} range, and the encoder's stream is BT.709 (1) in all three and limited "
+                        "range: it takes a frame tagged so or untagged (2), unconverted, so convert the "
+                        "frame first",
+                        std::to_underlying(info.matrix), std::to_underlying(primaries),
+                        std::to_underlying(transfer), info.range == media::range::full ? "full" : "limited"),
+                });
+            }
+
+            return {};
         }
 
         auto finish() -> std::expected<void, rei::error> {
@@ -2208,6 +2262,35 @@ namespace rei::media::vk {
             }
 
             return {};
+        }
+
+        auto copy(const gpu::vk::image& image, gpu::vk::ticket after, bool key)
+            -> std::expected<std::vector<media::packet>, rei::error> {
+            if (auto collected = collect(false); !collected) {
+                return std::unexpected(std::move(collected).error());
+            }
+
+            const auto luma = gpu::vk::image_view::make(image, {.plane = 0});
+            if (!luma) {
+                return std::unexpected(luma.error());
+            }
+            const auto chroma = gpu::vk::image_view::make(image, {.plane = 1});
+            if (!chroma) {
+                return std::unexpected(chroma.error());
+            }
+
+            const auto output = *free();
+            const auto& input = session.input(output);
+            const auto graphics = device.queue();
+            auto commands = graphics.record(std::format("frame {}", name));
+            commands.take(image);
+            pass.copy(commands, *luma, *chroma, input);
+            commands.release(input.image, *device.video_encode_queue());
+            if (auto copied = graphics.submit(std::move(commands), {after}); !copied) {
+                return std::unexpected(std::move(copied).error());
+            }
+
+            return encode(output, key);
         }
     };
 
@@ -2349,46 +2432,17 @@ namespace rei::media::vk {
     auto basic_video_encoder<CodecType>::encode(const vk::frame& picture, const vk::encode_options& options)
         -> std::expected<std::vector<media::packet>, rei::error> {
         auto& self = *m_state;
-        const auto& info = picture.info();
         if (picture.m_pipelines->device.handle() != self.device.handle()) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_argument,
                 "the frame was decoded on another device than the encoder's",
             });
         }
-        if (info.format != media::frame_format::nv12) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format("the frame has {} bits a sample, and the encoder takes 8-bit nv12 frames",
-                            info.format == media::frame_format::p010 ? 10 : 12),
-            });
-        }
-        if (info.width != self.extent.width || info.height != self.extent.height) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format("the frame is {}x{}, and the encoder's frames are {}x{}", info.width, info.height,
-                            self.extent.width, self.extent.height),
-            });
+        if (auto fits = self.fits(picture.info()); !fits) {
+            return std::unexpected(std::move(fits).error());
         }
         if (auto fits = fits_picture(picture); !fits) {
             return std::unexpected(std::move(fits).error());
-        }
-
-        const auto primaries = info.color.primaries;
-        const auto transfer = info.color.transfer;
-        if ((info.matrix != media::matrix::bt709 && info.matrix != media::matrix::unspecified) ||
-            (primaries != media::primaries::bt709 && primaries != media::primaries::unspecified) ||
-            (transfer != media::transfer::bt709 && transfer != media::transfer::unspecified) ||
-            info.range != media::range::limited) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format(
-                    "the frame is tagged matrix {}, primaries {} and transfer {} in H.273's numbers and {} "
-                    "range, and the encoder's stream is BT.709 (1) in all three and limited range: it "
-                    "takes a frame tagged so or untagged (2), unconverted, so convert the frame first",
-                    std::to_underlying(info.matrix), std::to_underlying(primaries),
-                    std::to_underlying(transfer), info.range == media::range::full ? "full" : "limited"),
-            });
         }
         if (picture.orientation() != media::orientation::upright) {
             return std::unexpected(rei::error{
@@ -2399,32 +2453,99 @@ namespace rei::media::vk {
             });
         }
 
-        if (auto collected = self.collect(false); !collected) {
-            return std::unexpected(std::move(collected).error());
+        return self.copy(picture.image(), picture.ticket(), options.key);
+    }
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::encode(const media::image& picture,
+                                                const vk::encode_options& options)
+        -> std::expected<std::vector<media::packet>, rei::error> {
+        auto& self = *m_state;
+        const auto taken = std::ranges::find(taken_formats, picture.format(), &taken_format::pixels);
+        if (taken == taken_formats.end()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the image is in pixel format {}, and the encoder takes {} images: convert it first",
+                    std::to_underlying(picture.format()),
+                    taken_formats | std::views::transform(&taken_format::name) |
+                        std::views::join_with(std::string_view{" or "}) | std::ranges::to<std::string>()),
+            });
+        }
+        if (picture.color() != media::srgb) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the image's colour is primaries {} and transfer {} in H.273's numbers, and the "
+                            "encoder takes sRGB images (primaries 1, transfer 13): convert it first",
+                            std::to_underlying(picture.color().primaries),
+                            std::to_underlying(picture.color().transfer)),
+            });
+        }
+        if (picture.width() != self.extent.width || picture.height() != self.extent.height) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the image is {}x{}, and the encoder's frames are {}x{}", picture.width(),
+                            picture.height(), self.extent.width, self.extent.height),
+            });
         }
 
-        const auto& image = picture.image();
-        const auto luma = gpu::vk::image_view::make(image, {.plane = 0});
-        if (!luma) {
-            return std::unexpected(luma.error());
-        }
-        const auto chroma = gpu::vk::image_view::make(image, {.plane = 1});
-        if (!chroma) {
-            return std::unexpected(chroma.error());
+        if (!self.pixels) {
+            auto made = gpu::vk::image::make(
+                self.device, {
+                                 .format = taken->format,
+                                 .extent = {.width = self.extent.width, .height = self.extent.height},
+                                 .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                                 .name = std::format("{} pixels", self.name),
+                             });
+            if (!made) {
+                return std::unexpected(std::move(made).error());
+            }
+            self.pixels = *std::move(made);
         }
 
-        const auto output = *self.free();
-        const auto& input = self.session.input(output);
         const auto graphics = self.device.queue();
-        auto commands = graphics.record(std::format("frame {}", self.name));
-        commands.take(image);
-        self.pass.copy(commands, *luma, *chroma, input);
-        commands.release(input.image, *self.device.video_encode_queue());
-        if (auto copied = graphics.submit(std::move(commands), {picture.ticket()}); !copied) {
-            return std::unexpected(std::move(copied).error());
+        auto commands = graphics.record(std::format("pixels {}", self.name));
+        commands.upload(*self.pixels, picture.bytes());
+        if (auto uploaded = graphics.submit(std::move(commands)); !uploaded) {
+            return std::unexpected(std::move(uploaded).error());
         }
 
-        return self.encode(output, options.key);
+        return encode(*self.pixels, options);
+    }
+
+    template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::encode(const media::frame& picture,
+                                                const vk::encode_options& options)
+        -> std::expected<std::vector<media::packet>, rei::error> {
+        auto& self = *m_state;
+        if (auto fits = self.fits(picture.info()); !fits) {
+            return std::unexpected(std::move(fits).error());
+        }
+
+        if (!self.planes) {
+            auto made = gpu::vk::image::make(
+                self.device, {
+                                 .format = gpu::vk::format::g8_b8r8_2plane_420_unorm,
+                                 .extent = {.width = self.extent.width, .height = self.extent.height},
+                                 .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                                 .name = std::format("{} planes", self.name),
+                             });
+            if (!made) {
+                return std::unexpected(std::move(made).error());
+            }
+            self.planes = *std::move(made);
+        }
+
+        const auto graphics = self.device.queue();
+        auto commands = graphics.record(std::format("planes {}", self.name));
+        commands.upload(*self.planes, picture.luma().data, {.plane = 0});
+        commands.upload(*self.planes, picture.chroma().data, {.plane = 1});
+        const auto uploaded = graphics.submit(std::move(commands));
+        if (!uploaded) {
+            return std::unexpected(uploaded.error());
+        }
+
+        return self.copy(*self.planes, *uploaded, options.key);
     }
 
     template <media::video_codec CodecType>
