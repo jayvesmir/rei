@@ -57,4 +57,28 @@ namespace rei::media {
         [[nodiscard]] static auto create(media::file_sink sink, const media::video_stream& stream)
             -> std::expected<mp4::writer, rei::error>;
     };
+
+    struct fragmented_mp4 {
+        class writer {
+          private:
+            friend struct fragmented_mp4;
+
+            struct state;
+
+            std::unique_ptr<writer::state> m_state;
+
+            explicit writer(std::unique_ptr<writer::state> state) noexcept;
+
+          public:
+            writer(writer&& other) noexcept;
+            auto operator=(writer&& other) noexcept -> writer&;
+            ~writer();
+
+            auto write(const media::packet& packet) -> std::expected<void, rei::error>;
+            auto close() -> std::expected<void, rei::error>;
+        };
+
+        [[nodiscard]] static auto create(media::file_sink sink, const media::video_stream& stream)
+            -> std::expected<fragmented_mp4::writer, rei::error>;
+    };
 } // namespace rei::media

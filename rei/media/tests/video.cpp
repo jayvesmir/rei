@@ -1050,11 +1050,7 @@ namespace rei::media::tests {
         }
     }
 
-    TEST(media_mp4, refuses_fragmented_files_foreign_tracks_and_zero_timescales) {
-        EXPECT_TRUE(has_error(
-            demuxer::open(written("fragmented.mp4",
-                                  file({.mvex = box("mvex", {box("trex", {words({0, 1, 1, 0, 0, 0})})})}))),
-            media::error_code::not_supported, "fragmented MP4 isn't supported yet"));
+    TEST(media_mp4, refuses_foreign_tracks_and_zero_timescales) {
         EXPECT_TRUE(
             has_error(demuxer::open(written(
                           "vp9.mp4", file({.entry = visual("vp09", {box("vpcC", {words({0x01000000})})})}))),

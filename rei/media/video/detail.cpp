@@ -22,6 +22,9 @@
 namespace rei::media::detail {
     namespace {
         constexpr auto most_units = 8192uz;
+        constexpr auto widest_box = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
+        constexpr auto short_header = std::uint64_t{8};
+        constexpr auto long_header = std::uint64_t{16};
     } // namespace
 
     auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
@@ -397,10 +400,6 @@ namespace rei::media::detail {
     }
 
     auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte> {
-        constexpr auto widest_box = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
-        constexpr auto short_header = std::uint64_t{8};
-        constexpr auto long_header = std::uint64_t{16};
-
         auto front = std::vector<std::byte>{};
         if (payload && *payload > widest_box - short_header) {
             detail::append_big_endian(front, 1, 4);
@@ -414,5 +413,19 @@ namespace rei::media::detail {
         detail::append_big_endian(front, payload ? *payload + short_header : 0, 4);
         front.append_range(std::as_bytes(std::span{std::string_view{"mdat"}}));
         return front;
+    }
+
+    auto mdat_header(std::uint64_t payload) -> std::vector<std::byte> {
+        auto header = std::vector<std::byte>{};
+        if (payload > widest_box - short_header) {
+            detail::append_big_endian(header, 1, 4);
+            header.append_range(std::as_bytes(std::span{std::string_view{"mdat"}}));
+            detail::append_big_endian(header, payload + long_header, 8);
+            return header;
+        }
+
+        detail::append_big_endian(header, payload + short_header, 4);
+        header.append_range(std::as_bytes(std::span{std::string_view{"mdat"}}));
+        return header;
     }
 } // namespace rei::media::detail
