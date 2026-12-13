@@ -35,7 +35,10 @@
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/h264.hpp"
+#include "rei/media/video/h265.hpp"
 #include "rei/media/video/matroska.hpp"
+#include "rei/media/video/mp4.hpp"
 #include "rei/media/vk/session.hpp"
 #include "rei/media/vk/video.hpp"
 
@@ -298,7 +301,8 @@ namespace rei::media::tests {
             EXPECT_TRUE(device.queue().submit(std::move(drawing)));
         }
 
-        auto encoded(const gpu::vk::device& device, media::vk::video_encoder& encoder, VkExtent2D extent,
+        template <typename EncoderType>
+        auto encoded(const gpu::vk::device& device, EncoderType& encoder, VkExtent2D extent,
                      std::uint32_t frames, std::span<const std::uint32_t> forced)
             -> std::vector<media::packet> {
             auto source = gpu::vk::image::make(
@@ -1476,5 +1480,476 @@ namespace rei::media::tests {
             return {std::istreambuf_iterator<char>{read}, std::istreambuf_iterator<char>{}};
         };
         EXPECT_EQ(bytes_of(straight), bytes_of(paused));
+    }
+
+    namespace {
+        constexpr auto h264_bound = bound{.luma = 51.0, .blue = 48.5, .red = 48.5};
+
+        auto codes_h264(const gpu::vk::device& device) -> bool {
+            return device.video_encode_queue() &&
+                   device.has_extension(VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME) &&
+                   device.video_decode_queue() &&
+                   device.has_extension(VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME);
+        }
+
+        template <typename ContainerType>
+        auto written_h264(const gpu::vk::device& device, const std::filesystem::path& file, VkExtent2D extent,
+                          std::uint32_t frames, std::span<const std::uint32_t> forced)
+            -> media::video_stream {
+            auto source = gpu::vk::image::make(
+                device, {
+                            .format = gpu::vk::format::r8g8b8a8_unorm,
+                            .extent = {.width = extent.width, .height = extent.height},
+                            .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                            .name = "moving",
+                        });
+            EXPECT_TRUE(source) << source.error();
+            using writer_type = media::vk::basic_video_writer<media::basic_muxer<ContainerType>,
+                                                              media::vk::basic_video_encoder<media::h264>>;
+            const auto options = media::vk::video_encoder_options{
+                .width = extent.width,
+                .height = extent.height,
+                .rate = {.numerator = 30, .denominator = 1},
+            };
+            auto writer = writer_type::create(device, file, options, {.key_interval = 8});
+            EXPECT_TRUE(writer) << writer.error();
+            if (!source || !writer) {
+                return {};
+            }
+
+            for (auto time = 0U; time < frames; time++) {
+                draw(device, *source, extent, time);
+                const auto written = writer->write(*source, {.key = std::ranges::contains(forced, time)});
+                EXPECT_TRUE(written) << "frame " << time << ": " << written.error();
+            }
+            auto stream = writer->stream();
+            const auto closed = writer->close();
+            EXPECT_TRUE(closed) << closed.error();
+            return stream;
+        }
+    } // namespace
+
+    TEST_F(media_encode, h264_pictures_come_back_through_rei_s_decoder_as_planned_and_within_the_psnr_bound) {
+        if (!codes_h264(device())) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.264";
+        }
+
+        for (const auto [width, height, frames, interval, level] :
+             std::to_array<std::array<std::uint32_t, 5>>({
+                 {320, 128, 270, 300, 12},
+                 {1280, 720, 12, 5, 31},
+             })) {
+            SCOPED_TRACE(std::format("{}x{}", width, height));
+            const auto extent = VkExtent2D{.width = width, .height = height};
+            auto encoder = media::vk::basic_video_encoder<media::h264>::make(
+                device(), {.width = width, .height = height, .rate = {.numerator = 30, .denominator = 1}},
+                {.key_interval = interval});
+            ASSERT_TRUE(encoder) << encoder.error();
+
+            const auto& stream = encoder->stream();
+            EXPECT_EQ(stream.codec, "h264");
+            EXPECT_EQ(stream.frames.width, width);
+            EXPECT_EQ(stream.frames.height, height);
+            EXPECT_EQ(stream.frames.format, media::frame_format::nv12);
+            EXPECT_EQ(stream.frames.color, (media::color_space{.primaries = media::primaries::bt709,
+                                                               .transfer = media::transfer::bt709}));
+            EXPECT_EQ(stream.frames.matrix, media::matrix::bt709);
+            EXPECT_EQ(stream.frames.range, media::range::limited);
+            EXPECT_EQ(stream.orientation, media::orientation::upright);
+            EXPECT_EQ(stream.time_base.numerator, 1U);
+            EXPECT_EQ(stream.time_base.denominator, 30U);
+            EXPECT_FALSE(stream.duration);
+            ASSERT_GE(stream.config.size(), 4U);
+            EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[3]), level)
+                << "the smallest level that holds the size at 30 frames a second";
+
+            const auto forced = std::to_array({7U});
+            const auto packets = encoded(device(), *encoder, extent, frames, forced);
+            ASSERT_EQ(packets.size(), frames);
+
+            auto front = media::h264::decoder::make(stream);
+            ASSERT_TRUE(front) << front.error();
+            auto last_key = 0U;
+            auto longest = 0U;
+            for (auto i = 0U; i < frames; i++) {
+                SCOPED_TRACE(std::format("frame {}", i));
+                const auto& packet = packets[i];
+                const auto key = i == 0 || i == 7 || i - last_key == interval;
+                last_key = key ? i : last_key;
+                const auto since = i - last_key;
+                longest = std::max(longest, since);
+                EXPECT_EQ(packet.time, static_cast<media::ticks>(i));
+                EXPECT_EQ(packet.decode_time, static_cast<media::ticks>(i));
+                EXPECT_EQ(packet.duration, 1);
+                EXPECT_EQ(packet.key, key);
+
+                const auto pictures = front->decode(packet);
+                ASSERT_TRUE(pictures) << pictures.error();
+                EXPECT_EQ(std::ranges::count_if(*pictures, &media::h264::picture::shown), 1)
+                    << "each picture comes out with its own packet";
+                const auto decoded =
+                    std::ranges::find_if(*pictures, [](const media::h264::picture& picture) -> bool {
+                        return picture.decode.has_value();
+                    });
+                ASSERT_NE(decoded, pictures->end());
+                const auto& info = decoded->decode->info;
+                EXPECT_EQ(info.flags.IdrPicFlag, key ? 1U : 0U);
+                EXPECT_EQ(info.flags.is_reference, 1U);
+                EXPECT_EQ(info.frame_num, static_cast<std::uint16_t>(since % 256))
+                    << "frame numbers wrap at the SPS's 256";
+                EXPECT_EQ(info.PicOrderCnt[0], static_cast<std::int32_t>(2 * since));
+                const auto& references = decoded->decode->references;
+                ASSERT_EQ(references.size(), key ? 0U : 1U);
+                if (!key) {
+                    EXPECT_EQ(references.front().info.FrameNum, static_cast<std::uint16_t>((since - 1) % 256))
+                        << "a P picture refers to the picture before it";
+                    EXPECT_EQ(references.front().info.PicOrderCnt[0],
+                              static_cast<std::int32_t>(2 * (since - 1)));
+                }
+            }
+            if (width == 320) {
+                EXPECT_GE(longest, 256U) << "the run crosses the frame number wrap";
+            }
+
+            const auto worst = worst_psnr(device(), stream, packets);
+            RecordProperty(std::format("h264_psnr_{}x{}", width, height),
+                           std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+            EXPECT_GE(worst[0], h264_bound.luma);
+            EXPECT_GE(worst[1], h264_bound.blue);
+            EXPECT_GE(worst[2], h264_bound.red);
+        }
+    }
+
+    TEST_F(media_encode,
+           an_h264_stream_written_into_matroska_and_mp4_reads_back_and_decodes_within_the_bound) {
+        if (!codes_h264(device())) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.264";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto frames = 24U;
+        const auto forced = std::to_array({13U});
+        const auto into_matroska = scratch() / "h264.mkv";
+        const auto into_mp4 = scratch() / "h264.mp4";
+        const auto by_matroska =
+            written_h264<media::matroska>(device(), into_matroska, extent, frames, forced);
+        const auto by_mp4 = written_h264<media::mp4>(device(), into_mp4, extent, frames, forced);
+
+        for (const auto& [file, written, timed] : {
+                 std::tuple{into_matroska, by_matroska, false},
+                 std::tuple{into_mp4, by_mp4, true},
+             }) {
+            SCOPED_TRACE(file.filename().string());
+            const auto [stream, packets] = read_clip(file.string());
+            EXPECT_EQ(stream.codec, "h264");
+            EXPECT_EQ(stream.config, written.config) << "the avcC record reads back byte for byte";
+            EXPECT_EQ(stream.frames.width, extent.width);
+            EXPECT_EQ(stream.frames.height, extent.height);
+            EXPECT_EQ(stream.frames.color, (media::color_space{.primaries = media::primaries::bt709,
+                                                               .transfer = media::transfer::bt709}));
+            EXPECT_EQ(stream.frames.matrix, media::matrix::bt709);
+            EXPECT_EQ(stream.frames.range, media::range::limited);
+            ASSERT_EQ(packets.size(), frames);
+
+            auto indexed = packets;
+            for (auto i = 0uz; i < packets.size(); i++) {
+                EXPECT_EQ(packets[i].key, i == 0 || i == 8 || i == 13 || i == 21) << "packet " << i;
+                if (timed) {
+                    EXPECT_EQ(packets[i].time, static_cast<media::ticks>(i)) << "packet " << i;
+                    EXPECT_EQ(packets[i].decode_time, packets[i].time) << "packet " << i;
+                }
+                indexed[i].time = static_cast<media::ticks>(i);
+            }
+
+            const auto worst = worst_psnr(device(), stream, indexed);
+            RecordProperty(std::format("h264_psnr_{}", file.extension().string().substr(1)),
+                           std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+            EXPECT_GE(worst[0], h264_bound.luma);
+            EXPECT_GE(worst[1], h264_bound.blue);
+            EXPECT_GE(worst[2], h264_bound.red);
+        }
+    }
+
+    TEST_F(media_encode, what_an_h264_encoder_refuses_it_refuses_by_name) {
+        if (!device().video_encode_queue() ||
+            !device().has_extension(VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device doesn't encode H.264";
+        }
+
+        using encoder = media::vk::basic_video_encoder<media::h264>;
+        const auto refused = std::to_array<std::pair<media::vk::video_encoder_options, std::string_view>>({
+            {
+                {.width = 100, .height = 128},
+                "codes h264 pictures in steps of 16x16, and 100x128 is no multiple of them",
+            },
+            {{.width = 1920, .height = 1080}, "and 1920x1080 is no multiple of them"},
+            {{.width = 80, .height = 32}, "and 80x32 was asked"},
+            {
+                {.width = 320, .height = 64},
+                "rei encodes h264 pictures of 128 rows and more, and 320x64 was asked",
+            },
+            {
+                {.width = 96, .height = 112},
+                "rei encodes h264 pictures of 128 rows and more, and 96x112 was asked",
+            },
+            {{.width = 4096, .height = 4096}, "encodes h264 up to level 5.2, and 4096x4096 needs level 6.0"},
+            {
+                {.width = 320, .height = 128, .rate = {.numerator = 200'000, .denominator = 1}},
+                "no level of h264 holds 320x128 at the rate and bitrate asked",
+            },
+        });
+        for (const auto& [asked, mentioned] : refused) {
+            EXPECT_TRUE(
+                has_error(encoder::supports(device(), asked), media::error_code::not_supported, mentioned));
+            EXPECT_TRUE(
+                has_error(encoder::make(device(), asked), media::error_code::not_supported, mentioned));
+        }
+
+        const auto options = media::vk::video_encoder_options{.width = 320, .height = 128};
+        EXPECT_TRUE(encoder::supports(device(), options));
+        EXPECT_TRUE(has_error(encoder::make(device(), options, {.quality = 101}),
+                              media::error_code::invalid_argument,
+                              "h264's quality goes from 0 to 100, and 101 was asked"));
+        EXPECT_TRUE(has_error(encoder::make(device(), options, {.key_interval = (1U << 30) + 1}),
+                              media::error_code::invalid_argument,
+                              "h264's key frame interval goes from 1 to"));
+    }
+
+    namespace {
+        using h265_encoder = media::vk::basic_video_encoder<media::h265>;
+
+        constexpr auto h265_bound = bound{.luma = 53.0, .blue = 49.0, .red = 49.0};
+
+        auto codes_h265(const gpu::vk::device& device) -> bool {
+            return device.video_encode_queue() && device.video_decode_queue() &&
+                   device.has_extension(VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME) &&
+                   device.has_extension(VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME);
+        }
+    } // namespace
+
+    TEST_F(media_encode,
+           an_h265_moving_picture_comes_back_through_rei_s_decoder_within_the_bound_as_planned) {
+        if (!codes_h265(device())) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.265";
+        }
+
+        for (const auto [width, height, frames, level] : std::to_array<std::array<std::uint32_t, 4>>({
+                 {384, 128, 150, 60},
+                 {4096, 128, 4, 120},
+                 {1280, 720, 12, 93},
+             })) {
+            SCOPED_TRACE(std::format("{}x{}", width, height));
+            auto encoder = h265_encoder::make(
+                device(), {.width = width, .height = height, .rate = {.numerator = 30, .denominator = 1}},
+                {.key_interval = 1000});
+            ASSERT_TRUE(encoder) << encoder.error();
+
+            const auto& stream = encoder->stream();
+            EXPECT_EQ(stream.codec, "h265");
+            EXPECT_EQ(stream.frames.width, width);
+            EXPECT_EQ(stream.frames.height, height);
+            EXPECT_EQ(stream.frames.format, media::frame_format::nv12);
+            EXPECT_EQ(stream.frames.color, (media::color_space{.primaries = media::primaries::bt709,
+                                                               .transfer = media::transfer::bt709}));
+            EXPECT_EQ(stream.frames.matrix, media::matrix::bt709);
+            EXPECT_EQ(stream.frames.range, media::range::limited);
+            EXPECT_EQ(stream.orientation, media::orientation::upright);
+            EXPECT_EQ(stream.time_base.numerator, 1U);
+            EXPECT_EQ(stream.time_base.denominator, 30U);
+            EXPECT_FALSE(stream.duration);
+            ASSERT_GE(stream.config.size(), 23U);
+            EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[12]), level)
+                << "the smallest level that holds the size at 30 frames a second";
+
+            const auto forced = std::to_array({5U});
+            const auto packets =
+                encoded(device(), *encoder, {.width = width, .height = height}, frames, forced);
+            ASSERT_EQ(packets.size(), frames);
+
+            auto front = media::h265::decoder::make(stream);
+            ASSERT_TRUE(front) << front.error();
+            auto last_key = 0U;
+            auto previous = std::uint8_t{};
+            for (auto i = 0U; i < frames; i++) {
+                SCOPED_TRACE(std::format("frame {}", i));
+                const auto& packet = packets[i];
+                const auto key = i == 0 || i == 5;
+                last_key = key ? i : last_key;
+                EXPECT_EQ(packet.time, static_cast<media::ticks>(i));
+                EXPECT_EQ(packet.decode_time, static_cast<media::ticks>(i));
+                EXPECT_EQ(packet.duration, 1);
+                EXPECT_EQ(packet.key, key);
+
+                const auto pictures = front->decode(packet);
+                ASSERT_TRUE(pictures) << pictures.error();
+                const auto made =
+                    std::ranges::find_if(*pictures, [](const media::h265::picture& picture) -> bool {
+                        return picture.decode.has_value();
+                    });
+                ASSERT_NE(made, pictures->end());
+                const auto& decode = *made->decode;
+                EXPECT_EQ(decode.type, key ? STD_VIDEO_H265_PICTURE_TYPE_IDR : STD_VIDEO_H265_PICTURE_TYPE_P);
+                EXPECT_EQ(decode.info.PicOrderCntVal, static_cast<std::int32_t>(i - last_key));
+                EXPECT_EQ(decode.slices.size(), 1U);
+                EXPECT_EQ(decode.references.size(), key ? 0U : 1U)
+                    << "nothing is kept but the picture before";
+                EXPECT_EQ(decode.info.RefPicSetStCurrBefore[0],
+                          key ? STD_VIDEO_H265_NO_REFERENCE_PICTURE : previous)
+                    << "a P picture predicts from the picture before";
+                EXPECT_EQ(decode.info.RefPicSetStCurrBefore[1], STD_VIDEO_H265_NO_REFERENCE_PICTURE);
+                previous = made->slot;
+            }
+
+            const auto worst = worst_psnr(device(), stream, packets);
+            RecordProperty(std::format("h265_psnr_{}x{}", width, height),
+                           std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+            EXPECT_GE(worst[0], h265_bound.luma);
+            EXPECT_GE(worst[1], h265_bound.blue);
+            EXPECT_GE(worst[2], h265_bound.red);
+        }
+    }
+
+    TEST_F(media_encode, h265_pictures_given_to_a_writer_come_back_from_matroska_and_mp4_within_the_bound) {
+        if (!codes_h265(device())) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.265";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
+        constexpr auto frames = 24U;
+        const auto forced = std::to_array({13U});
+        const auto options = media::vk::video_encoder_options{
+            .width = extent.width,
+            .height = extent.height,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        auto record = std::vector<std::byte>{};
+        const auto write_all = [&](auto created) -> void {
+            ASSERT_TRUE(created) << created.error();
+            record = created->stream().config;
+            for (auto time = 0U; time < frames; time++) {
+                draw(device(), *source, extent, time);
+                const auto written = created->write(*source, {.key = std::ranges::contains(forced, time)});
+                ASSERT_TRUE(written) << "frame " << time << ": " << written.error();
+            }
+            const auto closed = created->close();
+            ASSERT_TRUE(closed) << closed.error();
+        };
+
+        const auto into_matroska = scratch() / "h265.mkv";
+        const auto into_mp4 = scratch() / "h265.mp4";
+        write_all(media::vk::basic_video_writer<media::basic_muxer<media::matroska>, h265_encoder>::create(
+            device(), into_matroska, options, {.key_interval = 8}));
+        write_all(media::vk::basic_video_writer<media::basic_muxer<media::mp4>, h265_encoder>::create(
+            device(), into_mp4, options, {.key_interval = 8}));
+
+        for (const auto& file : {into_matroska, into_mp4}) {
+            SCOPED_TRACE(file.filename().string());
+            const auto [stream, packets] = read_clip(file.string());
+            EXPECT_EQ(stream.codec, "h265");
+            EXPECT_EQ(stream.config, record) << "the record as the encoder made it";
+            EXPECT_EQ(stream.frames.width, extent.width);
+            EXPECT_EQ(stream.frames.height, extent.height);
+            EXPECT_EQ(stream.frames.matrix, media::matrix::bt709);
+            EXPECT_EQ(stream.frames.range, media::range::limited);
+            ASSERT_EQ(packets.size(), frames);
+            for (auto i = 0uz; i < packets.size(); i++) {
+                const auto due = std::chrono::nanoseconds{static_cast<std::int64_t>(i) * 1'000'000'000 / 30};
+                EXPECT_LE(std::chrono::abs(stream.time_base.to_duration(packets[i].time) - due),
+                          std::chrono::microseconds{500})
+                    << "packet " << i;
+                EXPECT_EQ(packets[i].key, i == 0 || i == 8 || i == 13 || i == 21) << "packet " << i;
+                if (packets[i].decode_time) {
+                    EXPECT_EQ(packets[i].decode_time, packets[i].time) << "packet " << i;
+                }
+            }
+
+            auto video = media::vk::video::open(device(), file);
+            ASSERT_TRUE(video) << video.error();
+            auto worst = std::array{99.0, 99.0, 99.0};
+            auto shown = 0U;
+            while (true) {
+                const auto next = video->next();
+                ASSERT_TRUE(next) << next.error();
+                if (!*next) {
+                    break;
+                }
+
+                ASSERT_LT(shown, frames);
+                const auto planes = media::vk::read(device(), **next);
+                ASSERT_TRUE(planes) << planes.error();
+                const auto measured = psnr_of(
+                    *planes,
+                    reference(extent,
+                              [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
+                                  return moving(across, down, shown, extent);
+                              }),
+                    extent);
+                for (auto plane = 0uz; plane < 3; plane++) {
+                    worst[plane] = std::min(worst[plane], measured[plane]);
+                }
+                shown++;
+            }
+
+            EXPECT_EQ(shown, frames);
+            RecordProperty(std::format("h265_psnr_{}", file.extension().string().substr(1)),
+                           std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+            EXPECT_GE(worst[0], h265_bound.luma);
+            EXPECT_GE(worst[1], h265_bound.blue);
+            EXPECT_GE(worst[2], h265_bound.red);
+        }
+    }
+
+    TEST_F(media_encode, what_an_h265_encoder_can_t_encode_it_refuses_by_name) {
+        if (!codes_h265(device())) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.265";
+        }
+
+        const auto refused = std::to_array<
+            std::tuple<media::vk::video_encoder_options, media::h265, media::error_code, std::string_view>>({
+            {
+                {.width = 1920, .height = 1080},
+                {},
+                media::error_code::not_supported,
+                "codes h265 pictures in steps of 64x16, and 1920x1080 is no multiple of them",
+            },
+            {
+                {.width = 320, .height = 128},
+                {},
+                media::error_code::not_supported,
+                "encodes h265 from 384x128 up to 8192x4352, and 320x128 was asked",
+            },
+            {
+                {.width = 8192, .height = 4352, .rate = {.numerator = 61, .denominator = 1}},
+                {},
+                media::error_code::not_supported,
+                "encodes h265 up to level 6.1, and 8192x4352 needs level 6.2",
+            },
+            {
+                {.width = 1280, .height = 720},
+                {.bitrate = 500'000'000},
+                media::error_code::not_supported,
+                "no level of h265 holds 1280x720 at the rate and bitrate asked",
+            },
+        });
+        for (const auto& [asked, settings, code, mentioned] : refused) {
+            SCOPED_TRACE(mentioned);
+            EXPECT_TRUE(has_error(h265_encoder::supports(device(), asked, settings), code, mentioned));
+            EXPECT_TRUE(has_error(h265_encoder::make(device(), asked, settings), code, mentioned));
+        }
+
+        const auto options = media::vk::video_encoder_options{.width = 384, .height = 128};
+        EXPECT_TRUE(h265_encoder::supports(device(), options));
+        EXPECT_TRUE(has_error(h265_encoder::make(device(), options, {.quality = 101}),
+                              media::error_code::invalid_argument, "h265's quality goes from 0 to 100"));
+        EXPECT_TRUE(has_error(h265_encoder::make(device(), options, {.key_interval = 2'147'483'648}),
+                              media::error_code::invalid_argument, "at most 2147483647 frames"));
     }
 } // namespace rei::media::tests

@@ -280,7 +280,7 @@ cc_test(
 
 cc_test(
     name = "vk_video",
-    size = "small",
+    size = "medium",
 
     srcs = [
         "clips.hpp",
