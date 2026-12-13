@@ -62,6 +62,13 @@ make_clip() {
         $encode -display_rotation:v:0 90 -i "$scratch/h264.mp4" -map 0:a -map 0:v -c copy -movflags +write_colr \
             h264_bframes.mp4
         ;;
+    h264_fragmented.mp4)
+        $encode -i h264_bframes.mp4 -map 0 -c copy -movflags +frag_keyframe+delay_moov+write_colr h264_fragmented.mp4
+        ;;
+    h265_fragmented.mp4)
+        gst-launch-1.0 -q filesrc location=h265_10bit.mp4 ! qtdemux ! h265parse ! mp4mux fragment-duration=300 ! \
+            filesink location=h265_fragmented.mp4
+        ;;
     h264_cropped.mp4)
         $encode -f lavfi -i "testsrc2=size=320x180:rate=30:duration=0.4" \
             -vf "format=yuv420p" \
@@ -134,6 +141,7 @@ describe() {
                 substr(value["flags"], 1, 1) == "K", $NF
         }' > "$stem.packets"
     case "$1" in
+    *_fragmented.mp4) ;;
     *.mp4)
         $encode -noautorotate -i "$1" -map 0:v:0 -fps_mode passthrough -f framemd5 "$stem.framemd5"
         ;;
@@ -195,7 +203,7 @@ trace_nal() {
 if [ $# -eq 0 ]; then
     set -- av1_8bit.mp4 av1_10bit.mp4 av1_odd.mp4 av1_tools.mp4 av1_hidden_key.mp4 av1_lost_key.mp4 \
         h264_bframes.mp4 h264_tools.mp4 h264_open.mp4 h264_cropped.mp4 h265_10bit.mp4 h265_tools.mp4 av1_cues_last.mkv av1_cues_first.webm av1_live.webm av1_groups.mkv \
-        h264_interleaved.mkv h265_pq.mkv
+        h264_interleaved.mkv h265_pq.mkv h264_fragmented.mp4 h265_fragmented.mp4
 fi
 
 for name in "$@"; do
@@ -210,6 +218,9 @@ for name in "$@"; do
     av1_*.mp4)
         describe "$name"
         trace "$name"
+        ;;
+    *_fragmented.mp4)
+        describe "$name"
         ;;
     h264_*.mp4 | h265_*.mp4)
         describe "$name"

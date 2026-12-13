@@ -98,6 +98,9 @@ namespace rei::media::tests {
                       !std::copyable<muxer>);
         static_assert(media::file_muxer<media::basic_muxer<media::mp4>> &&
                       !std::copyable<media::mp4::writer>);
+        static_assert(media::writable_container<media::fragmented_mp4> &&
+                      media::file_muxer<media::basic_muxer<media::fragmented_mp4>> &&
+                      !std::copyable<media::fragmented_mp4::writer>);
 
         constexpr auto stored = std::to_array<std::uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14});
 
@@ -427,6 +430,32 @@ namespace rei::media::tests {
                 .orientation = media::orientation::upright,
                 .timescale = 12800,
                 .duration = 12800,
+            },
+            {
+                .name = "h264_fragmented.mp4",
+                .codec = "h264",
+                .width = 192,
+                .height = 128,
+                .format = media::frame_format::nv12,
+                .color = bt709,
+                .matrix = media::matrix::bt709,
+                .range = media::range::limited,
+                .orientation = media::orientation::rotated_270,
+                .timescale = 30000,
+                .duration = 24024,
+            },
+            {
+                .name = "h265_fragmented.mp4",
+                .codec = "h265",
+                .width = 192,
+                .height = 128,
+                .format = media::frame_format::p010,
+                .color = media::rec2020_pq,
+                .matrix = media::matrix::bt2020,
+                .range = media::range::limited,
+                .orientation = media::orientation::upright,
+                .timescale = 2500,
+                .duration = 2600,
             },
             {
                 .name = "av1_cues_last.mkv",
@@ -1059,6 +1088,333 @@ namespace rei::media::tests {
                               media::error_code::invalid_data, "the mdhd box has a timescale of 0"));
         EXPECT_TRUE(has_error(demuxer::open(written("frozen.mp4", file({.movie_timescale = 0}))),
                               media::error_code::invalid_data, "the mvhd box has a timescale of 0"));
+    }
+
+    TEST(media_mp4,
+         reads_another_muxers_fragments_as_their_plain_source_and_fragments_after_the_moovs_samples) {
+        auto plain = demuxer::open(fixture("h264_bframes.mp4"));
+        auto fragmented = demuxer::open(fixture("h264_fragmented.mp4"));
+        ASSERT_TRUE(plain) << plain.error();
+        ASSERT_TRUE(fragmented) << fragmented.error();
+        EXPECT_EQ(fragmented->video().config, plain->video().config);
+        EXPECT_EQ(fragmented->video().duration, plain->video().duration);
+
+        const auto copied = drained(*fragmented);
+        const auto source = drained(*plain);
+        EXPECT_EQ(timings(copied), timings(source));
+        EXPECT_EQ(copied | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>(),
+                  source | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>());
+
+        auto both_kinds = file({.mvex = box("mvex", {box("trex", {words({0, 1, 1, 100, 3, 0x10000})})})});
+        both_kinds.append_range(box("moof", {
+                                                box("mfhd", {words({0, 1})}),
+                                                box("traf",
+                                                    {
+                                                        box("tfhd", {words({1, 1}), field(32, 8)}),
+                                                        box("trun", {words({0x205, 2, 0, 0, 3, 5})}),
+                                                        box("trun", {words({0x201, 1, 8, 2})}),
+                                                        box("trun", {words({0x200, 1, 4})}),
+                                                    }),
+                                            }));
+        both_kinds.append_range(
+            box("moof", {
+                            box("mfhd", {words({0, 2})}),
+                            box("traf",
+                                {
+                                    box("tfhd", {words({1, 1}), field(32, 8)}),
+                                    box("tfdt", {words({0, 1000})}),
+                                    box("trun", {words({0x01000a00, 2, 2, 100, 2, 0xffffffce})}),
+                                }),
+                        }));
+        both_kinds.append_range(box("moof", {
+                                                box("mfhd", {words({0, 3})}),
+                                                box("traf",
+                                                    {
+                                                        box("tfhd", {words({1, 1}), field(32, 8)}),
+                                                        box("trun", {words({0, 1})}),
+                                                    }),
+                                            }));
+        both_kinds.append_range(box("moof", {
+                                                box("mfhd", {words({0, 4})}),
+                                                box("traf",
+                                                    {
+                                                        box("tfhd", {words({1, 1}), field(32, 8)}),
+                                                        box("tfdt", {words({0, 1200})}),
+                                                        box("trun", {words({0x800, 1, 100})}),
+                                                    }),
+                                            }));
+        auto continued = demuxer::open(written("continued.mp4", both_kinds));
+        ASSERT_TRUE(continued) << continued.error();
+        const auto read = drained(*continued);
+        EXPECT_EQ(timings(read), (std::vector<timing>{
+                                     {0, -50, 100, true},
+                                     {100, 50, 100, false},
+                                     {200, 150, 100, true},
+                                     {300, 250, 100, false},
+                                     {400, 350, 100, true},
+                                     {500, 450, 100, false},
+                                     {600, 550, 100, false},
+                                     {700, 650, 350, false},
+                                     {1100, 950, 100, false},
+                                     {1050, 1050, 50, false},
+                                     {1200, 1150, 100, false},
+                                     {1300, 1150, 100, false},
+                                 }));
+        EXPECT_EQ(std::span{read}.last(8) | std::views::transform(&media::packet::data) |
+                      std::ranges::to<std::vector>(),
+                  (std::vector{
+                      field(0x010203, 3),
+                      field(0x0405060708, 5),
+                      field(0x090a, 2),
+                      field(0x0b0c0d0e, 4),
+                      field(0x0102, 2),
+                      field(0x0304, 2),
+                      field(0x010203, 3),
+                      field(0x010203, 3),
+                  }));
+        EXPECT_EQ(continued->video().duration, 1400);
+    }
+
+    TEST(media_mp4, reads_a_cut_fragmented_file_up_to_its_last_whole_fragment_and_names_the_cut_once_a_pass) {
+        const auto whole = contents(fixture("h264_fragmented.mp4"));
+        auto tops = std::vector<std::pair<std::size_t, std::string>>{};
+        for (auto offset = 0uz; offset + 8 <= whole.size();) {
+            tops.emplace_back(offset,
+                              std::string{reinterpret_cast<const char*>(whole.data() + offset + 4), 4});
+            offset += media::detail::big_endian<std::uint32_t>(whole, offset);
+        }
+        const auto offset_of = [&](std::string_view type, std::size_t which) -> std::size_t {
+            auto found =
+                tops | std::views::filter([&](const auto& top) -> bool { return top.second == type; });
+            return std::ranges::next(found.begin(), static_cast<std::ptrdiff_t>(which))->first;
+        };
+        const auto second = offset_of("moof", 1);
+        const auto index = offset_of("mfra", 0);
+        const auto cuts = std::to_array<std::tuple<std::size_t, std::size_t, std::string>>({
+            {second + 10, 8, std::format("the moof box at offset {} is", second)},
+            {
+                offset_of("mdat", 1) + 100,
+                8,
+                std::format("in the moof box at offset {}, sample 1 of the trun box", second),
+            },
+            {offset_of("moof", 2), 16, ""},
+            {index + 3, 24, std::format("the file ends 3 bytes into the box at offset {}", index)},
+        });
+        for (const auto& [length, packets, mentioned] : cuts) {
+            SCOPED_TRACE(length);
+            auto cut = demuxer::open(written("cut.mp4", std::span{whole}.first(length)));
+            ASSERT_TRUE(cut) << cut.error();
+            for (auto pass = 0uz; pass < 2; pass++) {
+                auto count = 0uz;
+                auto error = std::optional<rei::error>{};
+                while (true) {
+                    auto packet = cut->read();
+                    if (!packet) {
+                        error = packet.error();
+                        break;
+                    }
+                    if (!*packet) {
+                        break;
+                    }
+
+                    count++;
+                }
+                EXPECT_EQ(count, packets);
+                EXPECT_EQ(error.has_value(), !mentioned.empty());
+                if (error) {
+                    EXPECT_EQ(error->code(), std::error_code{media::error_code::truncated});
+                    EXPECT_TRUE(error->detail().contains(mentioned)) << error->detail();
+                    const auto after = cut->read();
+                    ASSERT_TRUE(after) << after.error();
+                    EXPECT_FALSE(after->has_value());
+                }
+
+                ASSERT_TRUE(cut->seek(9000));
+                const auto landed = cut->read();
+                ASSERT_TRUE(landed && *landed);
+                EXPECT_EQ((*landed)->time, packets > 8 ? 8008 : 0);
+                ASSERT_TRUE(cut->seek(0));
+            }
+        }
+    }
+
+    TEST(media_mp4, gives_the_packets_before_a_damaged_or_hostile_fragment_then_names_what_stopped_it) {
+        const auto empty = movie{
+            .stts = box("stts", {words({0, 0})}),
+            .stsc = box("stsc", {words({0, 0})}),
+            .sizes = box("stsz", {words({0, 0, 0})}),
+            .chunks = box("stco", {words({0, 0})}),
+            .stss = {},
+            .mvex = box("mvex", {box("trex", {words({0, 1, 1, 100, 0, 0})})}),
+        };
+        const auto fragment =
+            [](std::initializer_list<std::vector<std::byte>> trafs) -> std::vector<std::byte> {
+            auto moof = box("mfhd", {words({0, 1})});
+            for (const auto& traf : trafs) {
+                moof.append_range(traf);
+            }
+
+            return box("moof", {moof});
+        };
+        const auto good = fragment({
+            box("traf",
+                {
+                    box("tfhd", {words({1, 1}), field(32, 8)}),
+                    box("trun", {words({0x200, 2, 3, 5})}),
+                }),
+        });
+        const auto start = file(empty).size() + good.size();
+        const auto farthest = std::uint64_t{1} << 62;
+
+        const auto damaged = std::to_array<
+            std::tuple<std::vector<std::byte>, media::error_code, std::string>>({
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({1, 1}), field(32, 8)}),
+                            box("trun", {words({0x200, 9, 3, 5})}),
+                        }),
+                }),
+                media::error_code::invalid_data,
+                std::format(
+                    "in the moof box at offset {}, the trun box lists 9 samples of 4 bytes, more than its "
+                    "16 bytes hold",
+                    start),
+            },
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({0x11, 1}), field(32, 8), words({1})}),
+                            box("trun", {words({0, 0xffffffff})}),
+                        }),
+                }),
+                media::error_code::limit_exceeded,
+                "the fragments hold more than the 4194304 samples rei indexes",
+            },
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({1, 1}), field(32, 8)}),
+                            box("tfdt", {words({0x01000000}), field(farthest + 1, 8)}),
+                            box("trun", {words({0x200, 1, 3})}),
+                        }),
+                }),
+                media::error_code::limit_exceeded,
+                "the tfdt box decodes at 4611686018427387905 ticks, past the 4611686018427387904 rei reads",
+            },
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({1, 1}), field(32, 8)}),
+                            box("tfdt", {words({0x01000000}), field(farthest - 50, 8)}),
+                            box("trun", {words({0x200, 1, 3})}),
+                        }),
+                }),
+                media::error_code::limit_exceeded,
+                "sample 1 of the trun box decodes past the 4611686018427387904 ticks rei reads",
+            },
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({1, 1}), field(32, 8)}),
+                            box("tfdt", {words({0, 50})}),
+                            box("trun", {words({0x200, 1, 3})}),
+                        }),
+                }),
+                media::error_code::invalid_data,
+                "the tfdt box decodes at 50 ticks, before the sample before it at 100",
+            },
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({0x20000, 1})}),
+                            box("trun", {words({0x201, 1, 0xfff00000, 3})}),
+                        }),
+                }),
+                media::error_code::invalid_data,
+                std::format("the trun box's data offset of -1048576 from offset {} falls outside", start),
+            },
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({1, 1}), field(1'000'000, 8)}),
+                            box("trun", {words({0x200, 1, 3})}),
+                        }),
+                }),
+                media::error_code::truncated,
+                "sample 1 of the trun box is 3 bytes at offset 1000000, past the end of the file at",
+            },
+            {
+                fragment({
+                    box("traf",
+                        {
+                            box("tfhd", {words({3, 1}), field(32, 8), words({2})}),
+                            box("trun", {words({0x200, 1, 3})}),
+                        }),
+                }),
+                media::error_code::not_supported,
+                "samples use sample description 2, rei reads the first only",
+            },
+            {
+                fragment({box("traf", {box("tfhd", {words({0x10009, 1}), field(32, 8), words({100})})})}),
+                media::error_code::not_supported,
+                "the traf box of track 1 says its fragment holds no samples",
+            },
+            {
+                fragment({
+                    box("traf",
+                        {box("tfhd", {words({1, 2}), field(32, 8)}), box("trun", {words({0x200, 1, 3})})}),
+                    box("traf", {box("tfhd", {words({0, 1})}), box("trun", {words({0x200, 1, 3})})}),
+                }),
+                media::error_code::not_supported,
+                "the traf box of track 1 takes its data from where another track's data end",
+            },
+            {
+                fragment({box("traf", {box("trun", {words({0x200, 1, 3})})})}),
+                media::error_code::invalid_data,
+                "the traf box has no tfhd box",
+            },
+            {
+                mkv::joined({words({4}), text("\x1b[2J")}),
+                media::error_code::invalid_data,
+                std::format("the ?[2J box at offset {} says it is 4 bytes, less than its header", start),
+            },
+        });
+        for (const auto& [bad, code, mentioned] : damaged) {
+            SCOPED_TRACE(mentioned);
+            auto bytes = file(empty);
+            bytes.append_range(good);
+            bytes.append_range(bad);
+            auto opened = demuxer::open(written("damaged.mp4", bytes));
+            ASSERT_TRUE(opened) << opened.error();
+            auto before = std::vector<media::packet>{};
+            for (auto i = 0uz; i < 2; i++) {
+                auto packet = opened->read();
+                ASSERT_TRUE(packet && *packet);
+                before.push_back(**std::move(packet));
+            }
+            EXPECT_EQ(timings(before), (std::vector<timing>{{0, 0, 100, true}, {100, 100, 100, true}}));
+            EXPECT_TRUE(has_error(opened->read(), code, mentioned));
+            const auto after = opened->read();
+            ASSERT_TRUE(after) << after.error();
+            EXPECT_FALSE(after->has_value());
+        }
+
+        auto foreign = empty;
+        foreign.mvex = box("mvex", {box("trex", {words({0, 2, 1, 100, 0, 0})})});
+        EXPECT_TRUE(has_error(demuxer::open(written("foreign.mp4", file(foreign))),
+                              media::error_code::invalid_data, "the mvex box has no trex box for track 1"));
+        auto described = empty;
+        described.mvex = box("mvex", {box("trex", {words({0, 1, 2, 100, 0, 0})})});
+        EXPECT_TRUE(has_error(demuxer::open(written("described.mp4", file(described))),
+                              media::error_code::not_supported, "samples use sample description 2"));
     }
 
     TEST(media_mp4, reports_damage_saying_what_is_wrong_and_where) {
@@ -2571,6 +2927,422 @@ namespace rei::media::tests {
                               "years rei's times hold"));
     }
 
+    TEST(media_muxer,
+         copies_every_fixture_with_decode_times_or_no_reordering_into_fragmented_mp4_and_reads_it_back) {
+        auto names = fixtures | std::views::transform(&fixture_stream::name) | std::ranges::to<std::vector>();
+        names.append_range(
+            std::to_array<std::string_view>({"av1_tools.mp4", "av1_hidden_key.mp4", "av1_lost_key.mp4"}));
+
+        for (const auto name : names) {
+            SCOPED_TRACE(name);
+            auto source = both::open(fixture(name));
+            ASSERT_TRUE(source) << source.error();
+
+            const auto original = source->video();
+            const auto packets = drained(*source);
+            const auto decodes = packets |
+                                 std::views::transform([](const media::packet& packet) -> media::ticks {
+                                     return packet.decode_time.value_or(packet.time);
+                                 }) |
+                                 std::ranges::to<std::vector>();
+            const auto path = scratch() / "copy.mp4";
+            auto writer = media::basic_muxer<media::fragmented_mp4>::create(path, original);
+            ASSERT_TRUE(writer) << writer.error();
+            const auto back = std::ranges::adjacent_find(decodes, std::ranges::greater{});
+            if (back != decodes.end()) {
+                const auto refused = static_cast<std::size_t>(back - decodes.begin()) + 1;
+                for (const auto& packet : std::span{packets}.first(refused)) {
+                    ASSERT_TRUE(writer->write(packet));
+                }
+                EXPECT_FALSE(packets[refused].decode_time.has_value());
+                EXPECT_TRUE(
+                    has_error(writer->write(packets[refused]), media::error_code::invalid_argument,
+                              "derives no decode times: plain MP4 derives them at close, and Matroska "
+                              "needs none"));
+                continue;
+            }
+
+            for (const auto& packet : packets) {
+                ASSERT_TRUE(writer->write(packet));
+            }
+            ASSERT_TRUE(writer->close());
+
+            auto copy = both::open(path);
+            ASSERT_TRUE(copy) << copy.error();
+            const auto& video = copy->video();
+            EXPECT_EQ(copy->format(), "mp4");
+            EXPECT_EQ(video.codec, original.codec);
+            EXPECT_EQ(video.config, original.config);
+            EXPECT_EQ(video.frames.width, original.frames.width);
+            EXPECT_EQ(video.frames.height, original.frames.height);
+            EXPECT_EQ(video.frames.format, original.frames.format);
+            EXPECT_EQ(video.frames.color, original.frames.color);
+            EXPECT_EQ(video.frames.matrix, original.frames.matrix);
+            EXPECT_EQ(video.frames.range, original.frames.range);
+            EXPECT_EQ(video.orientation, original.orientation);
+            EXPECT_EQ(video.time_base.numerator, original.time_base.numerator);
+            EXPECT_EQ(video.time_base.denominator, original.time_base.denominator);
+
+            auto durations = std::vector<media::ticks>{};
+            for (auto i = 1uz; i < decodes.size(); i++) {
+                durations.push_back(decodes[i] - decodes[i - 1]);
+            }
+            durations.push_back(packets.back().duration.value_or(durations.back()));
+            const auto indices = std::views::iota(0uz, packets.size());
+            auto order = indices | std::ranges::to<std::vector>();
+            std::ranges::stable_sort(order, {},
+                                     [&](std::size_t index) -> media::ticks { return packets[index].time; });
+            for (auto i = 0uz; i + 1 < order.size(); i++) {
+                durations[order[i]] = packets[order[i + 1]].time - packets[order[i]].time;
+            }
+
+            EXPECT_EQ(
+                video.duration,
+                std::ranges::max(indices | std::views::transform([&](std::size_t index) -> media::ticks {
+                                     return packets[index].time + durations[index];
+                                 })));
+            EXPECT_EQ(timings(drained(*copy)),
+                      indices | std::views::transform([&](std::size_t index) -> timing {
+                          return {
+                              packets[index].time,
+                              decodes[index],
+                              durations[index],
+                              packets[index].key,
+                          };
+                      }) | std::ranges::to<std::vector>());
+            ASSERT_TRUE(copy->seek(0));
+            EXPECT_EQ(drained(*copy) | std::views::transform(&media::packet::data) |
+                          std::ranges::to<std::vector>(),
+                      packets | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>());
+        }
+    }
+
+    TEST(
+        media_mp4,
+        writes_nothing_until_a_fragment_ends_then_ftyp_moov_and_each_moof_and_mdat_whole_and_the_mfra_at_close) {
+        const auto stream = media::video_stream{
+            .codec = "av1",
+            .config = words({0x81000c00}),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 1000},
+        };
+        const auto packets = std::vector<media::packet>{
+            {.data = field(0x010203, 3), .time = 0, .duration = 40, .key = true},
+            {.data = field(0x0405, 2), .time = 40, .duration = 40, .key = false},
+            {.data = field(0x06070809, 4), .time = 80, .duration = 50, .key = true},
+        };
+        const auto matrix = words({0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000});
+        const auto entry = box("av01", {
+                                           field(1, 8),
+                                           std::vector<std::byte>(16),
+                                           words({0x00400030, 0x480000, 0x480000, 0}),
+                                           field(1, 2),
+                                           std::vector<std::byte>(32),
+                                           field(0x0018ffff, 4),
+                                           box("av1C", {words({0x81000c00})}),
+                                           box("colr", {text("nclx"), field(0x0001000d0001, 6), field(0, 1)}),
+                                       });
+        const auto stbl = box("stbl", {
+                                          box("stsd", {words({0, 1}), entry}),
+                                          box("stts", {words({0, 0})}),
+                                          box("stsc", {words({0, 0})}),
+                                          box("stsz", {words({0, 0, 0})}),
+                                          box("stco", {words({0, 0})}),
+                                      });
+        const auto head = mkv::joined({
+            box("ftyp", {text("iso5"), words({0x200}), text("iso5iso6av01mp41")}),
+            box("moov",
+                {
+                    box("mvhd",
+                        {
+                            words({0, 0, 0, 1000, 0, 0x10000}),
+                            field(0x0100, 2),
+                            std::vector<std::byte>(10),
+                            matrix,
+                            std::vector<std::byte>(24),
+                            words({2}),
+                        }),
+                    box("trak",
+                        {
+                            box("tkhd",
+                                {words({3, 0, 0, 1, 0, 0, 0, 0, 0, 0}), matrix, words({0x400000, 0x300000})}),
+                            box("mdia",
+                                {
+                                    box("mdhd", {words({0, 0, 0, 1000, 0, 0x55c40000})}),
+                                    box("hdlr", {words({0, 0}), text("vide"), std::vector<std::byte>(13)}),
+                                    box("minf",
+                                        {
+                                            box("vmhd", {words({1, 0, 0})}),
+                                            box("dinf",
+                                                {box("dref", {words({0, 1}), box("url ", {words({1})})})}),
+                                            stbl,
+                                        }),
+                                }),
+                        }),
+                    box("mvex", {box("trex", {words({0, 1, 1, 0, 0, 0})})}),
+                }),
+        });
+        const auto first = mkv::joined({
+            box("moof",
+                {
+                    box("mfhd", {words({0, 1})}),
+                    box("traf",
+                        {
+                            box("tfhd", {words({0x20000, 1})}),
+                            box("tfdt", {words({0x01000000}), field(0, 8)}),
+                            box("trun", {words({0x701, 2, 120, 40, 3, 0, 40, 2, 0x10000})}),
+                        }),
+                }),
+            box("mdat", {field(0x010203, 3), field(0x0405, 2)}),
+        });
+        const auto second = mkv::joined({
+            box("moof",
+                {
+                    box("mfhd", {words({0, 2})}),
+                    box("traf",
+                        {
+                            box("tfhd", {words({0x20000, 1})}),
+                            box("tfdt", {words({0x01000000}), field(80, 8)}),
+                            box("trun", {words({0x701, 1, 108, 50, 4, 0})}),
+                        }),
+                }),
+            box("mdat", {field(0x06070809, 4)}),
+        });
+        const auto mfra = box("mfra", {
+                                          box("tfra",
+                                              {
+                                                  words({0x01000000, 1, 0, 2}),
+                                                  field(0, 8),
+                                                  field(head.size(), 8),
+                                                  field(0x010101, 3),
+                                                  field(80, 8),
+                                                  field(head.size() + first.size(), 8),
+                                                  field(0x010101, 3),
+                                              }),
+                                          box("mfro", {words({0, 86})}),
+                                      });
+
+        const auto path = scratch() / "fragments.mp4";
+        const auto finished = mkv::joined({head, first, second, mfra});
+        auto writer = media::basic_muxer<media::fragmented_mp4>::create(path, stream);
+        ASSERT_TRUE(writer) << writer.error();
+        EXPECT_TRUE(contents(path).empty());
+        ASSERT_TRUE(writer->write(packets[0]));
+        ASSERT_TRUE(writer->write(packets[1]));
+        EXPECT_TRUE(contents(path).empty());
+        ASSERT_TRUE(writer->write(packets[2]));
+        EXPECT_EQ(contents(path), mkv::joined({head, first}));
+        auto early = demuxer::open(path);
+        ASSERT_TRUE(early) << early.error();
+        EXPECT_EQ(timings(drained(*early)), (std::vector<timing>{{0, 0, 40, true}, {40, 40, 40, false}}));
+        ASSERT_TRUE(writer->close());
+        EXPECT_EQ(contents(path), finished);
+
+        auto late = demuxer::open(path);
+        ASSERT_TRUE(late) << late.error();
+        EXPECT_EQ(timings(drained(*late)),
+                  (std::vector<timing>{{0, 0, 40, true}, {40, 40, 40, false}, {80, 80, 50, true}}));
+
+        ASSERT_TRUE(media::basic_muxer<media::fragmented_mp4>::create(path, stream)->close());
+        EXPECT_EQ(contents(path), mkv::joined({head, box("mfra", {box("tfra", {words({0x01000000, 1, 0, 0})}),
+                                                                  box("mfro", {words({0, 48})})})}));
+        auto none = demuxer::open(path);
+        ASSERT_TRUE(none) << none.error();
+        EXPECT_FALSE(none->read()->has_value());
+    }
+
+    TEST(media_mp4,
+         cuts_fragments_at_key_frames_and_a_second_after_their_first_decode_and_shifts_the_start_by_an_edit) {
+        const auto stream = media::video_stream{
+            .codec = "h264",
+            .config = mkv::joined({field(0x0142001eff, 5), field(0xe000, 2)}),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 2000},
+        };
+        const auto fragments =
+            [](std::span<const std::byte> file) -> std::vector<std::pair<std::uint64_t, std::uint32_t>> {
+            auto found = std::vector<std::pair<std::uint64_t, std::uint32_t>>{};
+            for (auto offset = 0uz; offset + 8 <= file.size();) {
+                const auto size = media::detail::big_endian<std::uint32_t>(file, offset);
+                const auto top = file.subspan(offset, size);
+                if (std::ranges::equal(top.subspan(4, 4), text("moof"))) {
+                    const auto tfdt = inside(top, {"moof", "traf", "tfdt"});
+                    const auto trun = inside(top, {"moof", "traf", "trun"});
+                    found.emplace_back(media::detail::big_endian<std::uint64_t>(
+                                           tfdt.value_or(std::vector<std::byte>(12)), 4),
+                                       media::detail::big_endian<std::uint32_t>(
+                                           trun.value_or(std::vector<std::byte>(8)), 4));
+                }
+
+                offset += size;
+            }
+
+            return found;
+        };
+
+        auto packets = std::vector<media::packet>{};
+        for (const auto& [time, decode, key] : std::to_array<std::tuple<media::ticks, media::ticks, bool>>({
+                 {0, -2, true},
+                 {6, -1, false},
+                 {2, 0, false},
+                 {1999, 1997, false},
+                 {2000, 1998, false},
+                 {2102, 2100, true},
+                 {2101, 2101, false},
+                 {4100, 4100, false},
+             })) {
+            packets.push_back({
+                .data = field(packets.size() + 1, 1),
+                .time = time,
+                .decode_time = decode,
+                .duration = 1,
+                .key = key,
+            });
+        }
+        const auto path = scratch() / "cut.mp4";
+        ASSERT_TRUE(muxed<media::basic_muxer<media::fragmented_mp4>>(path, stream, packets).close());
+        const auto file = contents(path);
+        ASSERT_EQ(fragments(file), (std::vector<std::pair<std::uint64_t, std::uint32_t>>{
+                                       {0, 4},
+                                       {2000, 1},
+                                       {2102, 2},
+                                       {4102, 1},
+                                   }));
+        EXPECT_EQ(inside(file, {"moov", "trak", "edts", "elst"}), words({0, 1, 0, 2, 0x10000}));
+        EXPECT_TRUE(begins_with(inside(file, {"moof", "traf", "trun"}),
+                                words({0xf01, 4, 160, 1, 1, 0, 2, 1, 1, 0x10000, 7})));
+
+        auto opened = demuxer::open(path);
+        ASSERT_TRUE(opened) << opened.error();
+        EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{
+                                                 {0, -2, 2, true},
+                                                 {6, -1, 1993, false},
+                                                 {2, 0, 4, false},
+                                                 {1999, 1997, 1, false},
+                                                 {2000, 1998, 101, false},
+                                                 {2102, 2100, 1998, true},
+                                                 {2101, 2101, 1, false},
+                                                 {4100, 4100, 1, false},
+                                             }));
+        EXPECT_EQ(opened->video().duration, 4101);
+
+        const auto tfra = inside(file, {"mfra", "tfra"});
+        ASSERT_TRUE(tfra.has_value());
+        EXPECT_EQ(media::detail::big_endian<std::uint32_t>(*tfra, 12), 2U);
+        for (const auto& [entry, time, fragment] :
+             std::to_array<std::tuple<std::size_t, std::uint64_t, std::size_t>>({
+                 {16, 2, 0},
+                 {35, 2104, 2},
+             })) {
+            EXPECT_EQ(media::detail::big_endian<std::uint64_t>(*tfra, entry), time);
+            const auto moof = media::detail::big_endian<std::uint64_t>(*tfra, entry + 8);
+            ASSERT_LT(moof, file.size());
+            EXPECT_TRUE(
+                begins_with(inside(std::span{file}.subspan(moof), {"moof", "traf", "tfdt"}),
+                            mkv::joined({words({0x01000000}), field(fragments(file)[fragment].first, 8)})));
+        }
+
+        auto late = stream;
+        late.codec = "av1";
+        late.config = words({0x81000c00});
+        ASSERT_TRUE(
+            muxed<media::basic_muxer<media::fragmented_mp4>>(
+                path, late,
+                std::vector<media::packet>{{.data = field(1, 1), .time = 500, .duration = 40, .key = true}})
+                .close());
+        const auto started = contents(path);
+        EXPECT_FALSE(inside(started, {"moov", "trak", "edts"}).has_value());
+        EXPECT_EQ(fragments(started), (std::vector<std::pair<std::uint64_t, std::uint32_t>>{{500, 1}}));
+        auto starting = demuxer::open(path);
+        ASSERT_TRUE(starting) << starting.error();
+        EXPECT_EQ(timings(drained(*starting)), (std::vector<timing>{{500, 500, 40, true}}));
+    }
+
+    TEST(media_mp4, refuses_in_fragments_what_it_cannot_write_by_name_and_goes_on_after_a_refused_packet) {
+        const auto stream = media::video_stream{
+            .codec = "h264",
+            .config = mkv::joined({field(0x0142001eff, 5), field(0xe000, 2)}),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 1000},
+        };
+        using fragmented_muxer = media::basic_muxer<media::fragmented_mp4>;
+        const auto path = scratch() / "refused.mp4";
+        auto vp9 = stream;
+        vp9.codec = "vp9";
+        EXPECT_TRUE(has_error(fragmented_muxer::create(path, vp9), media::error_code::not_supported,
+                              "the stream's codec is \"vp9\", rei writes av1, h264 and h265 into MP4"));
+
+        auto writer = fragmented_muxer::create(path, stream);
+        ASSERT_TRUE(writer) << writer.error();
+        ASSERT_TRUE(writer->write({.data = field(1, 1), .time = 0, .duration = 33, .key = true}));
+        ASSERT_TRUE(writer->write({.data = field(2, 1), .time = 100, .duration = 33}));
+        EXPECT_TRUE(
+            has_error(writer->write({.data = field(3, 1), .time = 33, .duration = 33}),
+                      media::error_code::invalid_argument,
+                      "the packet has no decode time and its time of 33 ticks is before the packet before "
+                      "it at 100, and a fragmented MP4 is written as it goes and derives no decode times: "
+                      "plain MP4 derives them at close, and Matroska needs none"));
+        EXPECT_TRUE(
+            has_error(writer->write({.data = field(3, 1), .time = 150, .decode_time = 99, .duration = 33}),
+                      media::error_code::invalid_argument,
+                      "the packet decodes at 99 ticks, before the packet before it at 100"));
+        ASSERT_TRUE(writer->write({.data = field(4, 1), .time = 133, .decode_time = 101}));
+        ASSERT_TRUE(writer->close());
+        EXPECT_TRUE(has_error(writer->write({.time = 200, .duration = 1}),
+                              media::error_code::invalid_argument, "the fragmented MP4 writer is closed"));
+        EXPECT_TRUE(has_error(writer->close(), media::error_code::invalid_argument,
+                              "the fragmented MP4 writer is closed"));
+        auto opened = demuxer::open(path);
+        ASSERT_TRUE(opened) << opened.error();
+        EXPECT_EQ(timings(drained(*opened)),
+                  (std::vector<timing>{{0, 0, 100, true}, {100, 100, 33, false}, {133, 101, 1, false}}));
+
+        auto av1 = stream;
+        av1.codec = "av1";
+        av1.config = words({0x81000c00});
+        auto unordered = fragmented_muxer::create(path, av1);
+        ASSERT_TRUE(unordered) << unordered.error();
+        ASSERT_TRUE(unordered->write({.time = 5, .duration = 1}));
+        EXPECT_TRUE(
+            has_error(unordered->write({.time = 4, .duration = 1}), media::error_code::invalid_argument,
+                      "the av1 packet's time of 4 ticks is before the time of the packet before it, 5, and "
+                      "AV1 in MP4 has no composition offsets"));
+
+        EXPECT_TRUE(
+            has_error(muxed<fragmented_muxer>(path, stream, std::vector<media::packet>{{.time = 0}}).close(),
+                      media::error_code::invalid_argument,
+                      "the track's one sample has no duration, and there is no sample before it to take one "
+                      "from"));
+
+        auto finest = stream;
+        finest.time_base = {.numerator = 1, .denominator = 1'000'000'000};
+        constexpr auto farthest = std::int64_t{1} << 62;
+        auto far = fragmented_muxer::create(path, finest);
+        ASSERT_TRUE(far) << far.error();
+        EXPECT_TRUE(
+            has_error(far->write({.time = farthest + 1, .duration = 1}), media::error_code::limit_exceeded,
+                      "the packet decodes 4611686018427387905 ticks into the track's fragments, past the "
+                      "4611686018427387904 rei reads"));
+        ASSERT_TRUE(far->write({.time = farthest - 10, .key = true}));
+        ASSERT_TRUE(far->write({.time = farthest}));
+        EXPECT_TRUE(has_error(
+            far->close(), media::error_code::limit_exceeded,
+            "the last packet decodes 4611686018427387904 ticks into the track's fragments and lasts 10, "
+            "past the 4611686018427387904 rei reads"));
+
+        auto seconds = stream;
+        seconds.time_base = {.numerator = 1, .denominator = 1};
+        constexpr auto last_second = std::int64_t{9'223'372'037} - 300;
+        auto ending = fragmented_muxer::create(path, seconds);
+        ASSERT_TRUE(ending) << ending.error();
+        ASSERT_TRUE(ending->write({.time = last_second, .key = true}));
+        ASSERT_TRUE(ending->write({.time = last_second + 200}));
+        EXPECT_TRUE(
+            has_error(ending->close(), media::error_code::invalid_argument,
+                      "the last packet, at 9223371937 ticks, lasts 200 ticks, past the 292 years rei's times "
+                      "hold"));
+    }
+
     TEST(media_mp4, puts_the_mdat_size_in_32_bits_after_a_free_box_and_in_64_bits_over_it) {
         const auto narrow = [](std::uint64_t size) -> std::vector<std::byte> {
             return mkv::joined({box("free", {}), field(size, 4), text("mdat")});
@@ -2583,6 +3355,11 @@ namespace rei::media::tests {
                   mkv::joined({words({1}), text("mdat"), field(edge + 1 + 16, 8)}));
         EXPECT_EQ(media::detail::mdat_front(std::uint64_t{1} << 40),
                   mkv::joined({words({1}), text("mdat"), field((std::uint64_t{1} << 40) + 16, 8)}));
+
+        EXPECT_EQ(media::detail::mdat_header(0), mkv::joined({words({8}), text("mdat")}));
+        EXPECT_EQ(media::detail::mdat_header(edge), mkv::joined({words({0xffffffff}), text("mdat")}));
+        EXPECT_EQ(media::detail::mdat_header(edge + 1),
+                  mkv::joined({words({1}), text("mdat"), field(edge + 1 + 16, 8)}));
     }
 
     TEST(media_video, splits_an_annex_b_stream_at_its_start_codes_and_names_what_isnt_one) {
