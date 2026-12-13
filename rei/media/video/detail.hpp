@@ -27,6 +27,8 @@ namespace rei::media::detail {
         return value;
     }
 
+    auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void;
+
     class bit_reader {
       private:
         std::span<const std::byte> m_bytes;
@@ -180,4 +182,5 @@ namespace rei::media::detail {
         -> std::expected<std::vector<detail::nal_unit>, rei::error>;
     [[nodiscard]] auto unescaped(std::span<const std::byte> bytes, std::size_t limit)
         -> std::vector<std::byte>;
+    [[nodiscard]] auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte>;
 } // namespace rei::media::detail

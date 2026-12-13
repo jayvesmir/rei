@@ -91,7 +91,7 @@ namespace rei::media::tests {
                       media::readable_container<elsewhere::still>);
         static_assert(std::movable<both> && !std::copyable<both>);
         static_assert(media::byte_sink<media::file_sink> && !std::copyable<media::file_sink>);
-        static_assert(media::writable_container<media::matroska> && !media::writable_container<media::mp4>);
+        static_assert(media::writable_container<media::matroska> && media::writable_container<media::mp4>);
         static_assert(media::file_muxer<muxer> && !media::file_muxer<media::matroska::writer> &&
                       !std::copyable<muxer>);
 

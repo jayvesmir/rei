@@ -5,6 +5,7 @@
 #include <expected>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -19,6 +20,12 @@
 #include "rei/media/video/detail.hpp"
 
 namespace rei::media::detail {
+    auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
+        for (auto i = width; i > 0; i--) {
+            into.push_back(static_cast<std::byte>((value >> (8 * (i - 1))) & 0xff));
+        }
+    }
+
     auto printable(std::span<const std::byte> bytes) -> std::string {
         constexpr auto longest = 32uz;
         return bytes.first(std::min(bytes.size(), longest)) |
@@ -340,5 +347,25 @@ namespace rei::media::detail {
         }
 
         return plain;
+    }
+
+    auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte> {
+        constexpr auto widest_box = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
+        constexpr auto short_header = std::uint64_t{8};
+        constexpr auto long_header = std::uint64_t{16};
+
+        auto front = std::vector<std::byte>{};
+        if (payload && *payload > widest_box - short_header) {
+            detail::append_big_endian(front, 1, 4);
+            front.append_range(std::as_bytes(std::span{std::string_view{"mdat"}}));
+            detail::append_big_endian(front, *payload + long_header, 8);
+            return front;
+        }
+
+        detail::append_big_endian(front, short_header, 4);
+        front.append_range(std::as_bytes(std::span{std::string_view{"free"}}));
+        detail::append_big_endian(front, payload ? *payload + short_header : 0, 4);
+        front.append_range(std::as_bytes(std::span{std::string_view{"mdat"}}));
+        return front;
     }
 } // namespace rei::media::detail
