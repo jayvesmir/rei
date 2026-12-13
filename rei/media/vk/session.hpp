@@ -357,6 +357,49 @@ namespace rei::media::vk::detail {
         }
     };
 
+    template <> struct encode_codec<media::h264> {
+        using profile = VkVideoEncodeH264ProfileInfoKHR;
+        using capabilities = VkVideoEncodeH264CapabilitiesKHR;
+        using parameters = VkVideoEncodeH264SessionParametersCreateInfoKHR;
+        using picture = VkVideoEncodeH264PictureInfoKHR;
+        using slot = VkVideoEncodeH264DpbSlotInfoKHR;
+        using level = StdVideoH264LevelIdc;
+
+        static constexpr auto operation = VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR;
+        static constexpr auto capabilities_type = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_CAPABILITIES_KHR;
+        static constexpr auto extension = std::string_view{VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME};
+        static constexpr auto header = VkExtensionProperties{
+            .extensionName = VK_STD_VULKAN_VIDEO_CODEC_H264_ENCODE_EXTENSION_NAME,
+            .specVersion = VK_STD_VULKAN_VIDEO_CODEC_H264_ENCODE_SPEC_VERSION,
+        };
+        static constexpr auto parameter_sets = VkVideoEncodeH264SessionParametersGetInfoKHR{
+            .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_GET_INFO_KHR,
+            .writeStdSPS = VK_TRUE,
+            .writeStdPPS = VK_TRUE,
+            .stdSPSId = 0,
+            .stdPPSId = 0,
+        };
+        // On VCN 5 hardware, RADV's H.264 encoder (Mesa 26.3.1) writes streams that don't decode to its own
+        // reference pictures when a picture is 64 rows high, though it reports 96x32 as its smallest size.
+        // FFmpeg's h264_vulkan shows the same, so no client can avoid it. Pictures of 80 rows and more were
+        // clean, and 128 is the smallest height shown clean with several sessions in one process.
+        static constexpr auto least_rows = 128U;
+
+        static auto max_level(const capabilities& offered) noexcept -> level { return offered.maxLevelIdc; }
+
+        static auto level_name(level value) -> std::string {
+            return vulkan_codec<media::h264>::level_name(value);
+        }
+
+        static auto alignment([[maybe_unused]] const capabilities& offered) noexcept -> VkExtent2D {
+            return {.width = 16, .height = 16};
+        }
+
+        static auto predicts(const capabilities& offered) noexcept -> bool {
+            return offered.maxPPictureL0ReferenceCount > 0;
+        }
+    };
+
     template <typename CodecType> struct encode_shape {
         typename encode_codec<CodecType>::profile codec;
         VkExtent2D extent;
@@ -408,4 +451,5 @@ namespace rei::media::vk::detail {
     };
 
     extern template class encode_session<media::av1>;
+    extern template class encode_session<media::h264>;
 } // namespace rei::media::vk::detail

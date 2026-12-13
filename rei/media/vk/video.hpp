@@ -406,6 +406,7 @@ namespace rei::media::vk {
     };
 
     extern template class basic_video_encoder<media::av1>;
+    extern template class basic_video_encoder<media::h264>;
 
     using video_encoder = vk::basic_video_encoder<media::av1>;
 
