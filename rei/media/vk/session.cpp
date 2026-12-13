@@ -1123,6 +1123,15 @@ namespace rei::media::vk::detail {
                                 height),
                 });
             }
+            if constexpr (requires { codec_type::least_rows; }) {
+                if (height < codec_type::least_rows) {
+                    return std::unexpected(rei::error{
+                        media::error_code::not_supported,
+                        std::format("rei encodes {} pictures of {} rows and more, and {}x{} was asked", codec,
+                                    codec_type::least_rows, width, height),
+                    });
+                }
+            }
 
             const auto coded = codec_type::alignment(offered);
             const auto step = VkExtent2D{
@@ -1178,12 +1187,19 @@ namespace rei::media::vk::detail {
             }
 
             const auto most = codec_type::max_level(offered);
-            if (std::to_underlying(shape.level) > std::to_underlying(most)) {
+            if (!shape.level) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("no level of {} holds {}x{} at the rate and bitrate asked", codec, width,
+                                height),
+                });
+            }
+            if (std::to_underlying(*shape.level) > std::to_underlying(most)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format("'{}' encodes {} up to level {}, and {}x{} needs level {}", name, codec,
                                 codec_type::level_name(most), width, height,
-                                codec_type::level_name(shape.level)),
+                                codec_type::level_name(*shape.level)),
                 });
             }
 
@@ -1456,10 +1472,13 @@ namespace rei::media::vk::detail {
         }
         self.parameters = made;
 
-        const auto asked = VkVideoEncodeSessionParametersGetInfoKHR{
+        auto asked = VkVideoEncodeSessionParametersGetInfoKHR{
             .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR,
             .videoSessionParameters = self.parameters,
         };
+        if constexpr (requires { encode_codec<CodecType>::parameter_sets; }) {
+            asked.pNext = &encode_codec<CodecType>::parameter_sets;
+        }
         auto overrides = VkVideoEncodeSessionParametersFeedbackInfoKHR{
             .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR,
         };

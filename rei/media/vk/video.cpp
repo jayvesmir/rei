@@ -733,7 +733,8 @@ namespace rei::media::vk {
             }
 
             static auto level(VkExtent2D extent, const vk::frame_rate& rate,
-                              std::optional<std::uint32_t> bitrate) noexcept -> StdVideoAV1Level {
+                              std::optional<std::uint32_t> bitrate) noexcept
+                -> std::optional<StdVideoAV1Level> {
                 const auto picture = std::uint64_t{extent.width} * extent.height;
                 const auto fits = std::ranges::find_if(av1_levels, [&](const av1_level& limits) -> bool {
                     return picture <= limits.picture && extent.width <= limits.width &&
@@ -742,7 +743,13 @@ namespace rei::media::vk {
                            bitrate.value_or(0) <= limits.bitrate;
                 });
 
-                return fits == av1_levels.end() ? STD_VIDEO_AV1_LEVEL_7_3 : fits->level;
+                return fits == av1_levels.end() ? std::nullopt : std::optional{fits->level};
+            }
+
+            static auto quantizer(const media::av1::encoder& front,
+                                  const VkVideoEncodeAV1CapabilitiesKHR& offered) noexcept
+                -> std::optional<std::uint32_t> {
+                return front.q_index(offered.minQIndex, offered.maxQIndex);
             }
 
             struct parameter_chain {
@@ -751,7 +758,8 @@ namespace rei::media::vk {
                 StdVideoEncodeAV1OperatingPointInfo point;
                 VkVideoEncodeAV1SessionParametersCreateInfoKHR info;
 
-                parameter_chain(VkExtent2D extent, StdVideoAV1Level level) noexcept
+                parameter_chain(VkExtent2D extent, StdVideoAV1Level level,
+                                [[maybe_unused]] const vk::frame_rate& rate) noexcept
                     : color{
                           .flags = {.color_description_present_flag = 1},
                           .BitDepth = 8,
@@ -902,6 +910,26 @@ namespace rei::media::vk {
             }
 
             return {};
+        }
+
+        template <typename CodecType>
+        auto encode_shape_of(const vk::video_encoder_options& options, const CodecType& settings)
+            -> std::expected<detail::encode_shape<CodecType>, rei::error> {
+            if (options.rate.numerator == 0 || options.rate.denominator == 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("an encoder takes a frame rate of {}/{} frames a second, which is none",
+                                options.rate.numerator, options.rate.denominator),
+                });
+            }
+
+            const auto extent = VkExtent2D{.width = options.width, .height = options.height};
+            return detail::encode_shape<CodecType>{
+                .codec = encode_chains<CodecType>::profile(),
+                .extent = extent,
+                .level = encode_chains<CodecType>::level(extent, options.rate, settings.bitrate),
+                .bitrate = settings.bitrate,
+            };
         }
 
     } // namespace
@@ -1477,7 +1505,7 @@ namespace rei::media::vk {
         detail::encode_session<CodecType> session;
         detail::picture_pass pass;
         std::unique_ptr<typename chains::rate_chain> rate;
-        std::optional<std::uint32_t> q_index;
+        std::optional<std::uint32_t> quantizer;
         std::string name;
         std::array<setup_type, 2> slots{};
         std::deque<job> running{};
@@ -1520,7 +1548,7 @@ namespace rei::media::vk {
             const auto plan = front.plan(key);
             const auto chain = typename chains::picture_chain{
                 plan,
-                q_index,
+                quantizer,
                 plan.reference ? slots[*plan.reference] : setup_type{},
             };
             const auto step = detail::encode_step<CodecType>{
@@ -1588,24 +1616,10 @@ namespace rei::media::vk {
                                                   const vk::video_encoder_options& options,
                                                   const CodecType& settings)
         -> std::expected<void, rei::error> {
-        using chains = encode_chains<CodecType>;
-
-        if (options.rate.numerator == 0 || options.rate.denominator == 0) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format("an encoder takes a frame rate of {}/{} frames a second, which is none",
-                            options.rate.numerator, options.rate.denominator),
+        return encode_shape_of(options, settings)
+            .and_then([&](const detail::encode_shape<CodecType>& shape) -> std::expected<void, rei::error> {
+                return detail::encode_session<CodecType>::check(device, shape);
             });
-        }
-
-        const auto extent = VkExtent2D{.width = options.width, .height = options.height};
-        return detail::encode_session<CodecType>::check(
-            device, {
-                        .codec = chains::profile(),
-                        .extent = extent,
-                        .level = chains::level(extent, options.rate, settings.bitrate),
-                        .bitrate = settings.bitrate,
-                    });
     }
 
     template <media::video_codec CodecType>
@@ -1615,26 +1629,19 @@ namespace rei::media::vk {
         -> std::expected<basic_video_encoder, rei::error> {
         using chains = encode_chains<CodecType>;
 
-        if (auto supported = supports(device, options, settings); !supported) {
-            return std::unexpected(std::move(supported).error());
+        const auto shape = encode_shape_of(options, settings);
+        if (!shape) {
+            return std::unexpected(shape.error());
         }
 
-        const auto extent = VkExtent2D{.width = options.width, .height = options.height};
-        const auto level = chains::level(extent, options.rate, settings.bitrate);
+        const auto extent = shape->extent;
         const auto name = options.name.empty() ? std::string{CodecType::name()} : options.name;
-        auto session = detail::encode_session<CodecType>::make(device,
-                                                               {
-                                                                   .codec = chains::profile(),
-                                                                   .extent = extent,
-                                                                   .level = level,
-                                                                   .bitrate = settings.bitrate,
-                                                               },
-                                                               name);
+        auto session = detail::encode_session<CodecType>::make(device, *shape, name);
         if (!session) {
             return std::unexpected(std::move(session).error());
         }
 
-        const auto requested = typename chains::parameter_chain{extent, level};
+        const auto requested = typename chains::parameter_chain{extent, *shape->level, options.rate};
         const auto header = session->parameters(requested.info);
         if (!header) {
             return std::unexpected(header.error());
@@ -1664,8 +1671,7 @@ namespace rei::media::vk {
             return std::unexpected(std::move(pass).error());
         }
 
-        const auto& offered = session->capabilities();
-        const auto q_index = front->q_index(offered.minQIndex, offered.maxQIndex);
+        const auto quantizer = chains::quantizer(*front, session->capabilities());
         auto rate = std::make_unique<typename chains::rate_chain>(settings.bitrate, session->most_bitrate(),
                                                                   options.rate, front->interval());
 
@@ -1677,7 +1683,7 @@ namespace rei::media::vk {
                 .session = *std::move(session),
                 .pass = *std::move(pass),
                 .rate = std::move(rate),
-                .q_index = q_index,
+                .quantizer = quantizer,
                 .name = name,
             }),
         };

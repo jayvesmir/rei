@@ -360,7 +360,7 @@ namespace rei::media::vk::detail {
     template <typename CodecType> struct encode_shape {
         typename encode_codec<CodecType>::profile codec;
         VkExtent2D extent;
-        typename encode_codec<CodecType>::level level;
+        std::optional<typename encode_codec<CodecType>::level> level;
         std::optional<std::uint32_t> bitrate;
     };
 
