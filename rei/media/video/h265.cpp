@@ -1762,6 +1762,17 @@ namespace rei::media {
             pictures.front().new_sequence = std::exchange(current.changed, false);
             return pictures;
         }
+
+        auto nal_type_of(const detail::nal_unit& unit) -> std::expected<std::uint32_t, rei::error> {
+            if (unit.bytes.size() < 2) {
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the NAL unit at offset {} ends inside its header", unit.offset),
+                });
+            }
+
+            return (std::to_integer<std::uint32_t>(unit.bytes[0]) >> 1) & 0x3f;
+        }
     } // namespace
 
     struct h265::decoder::state {
@@ -1904,6 +1915,325 @@ namespace rei::media {
         current.waiting_for_irap = true;
         current.skipping_leading = false;
         current.after_end = false;
+    }
+
+    struct h265::encoder::state {
+        h265 settings;
+        media::video_stream stream;
+        std::uint32_t interval;
+        std::uint8_t video_set;
+        std::uint8_t sequence_set;
+        std::uint8_t picture_set;
+        bool sample_adaptive_offset;
+        media::ticks next{};
+        std::optional<std::uint32_t> since_key{};
+    };
+
+    h265::encoder::encoder(std::unique_ptr<encoder::state> state) noexcept : m_state(std::move(state)) {}
+    h265::encoder::encoder(encoder&& other) noexcept = default;
+    auto h265::encoder::operator=(encoder&& other) noexcept -> encoder& = default;
+    h265::encoder::~encoder() = default;
+
+    auto h265::encoder::make(const h265& settings, std::span<const std::byte> parameter_sets,
+                             media::time_base tick) -> std::expected<encoder, rei::error> {
+        constexpr auto most_interval = std::uint32_t{std::numeric_limits<std::int32_t>::max()};
+
+        if (settings.quality > 100) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("h265's quality goes from 0 to 100, and {} was asked", settings.quality),
+            });
+        }
+        if (settings.bitrate == 0U) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "h265's bitrate is at least 1 bit a second, and 0 was asked",
+            });
+        }
+        if (settings.key_interval == 0U) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "h265's key frame interval is at least 1 frame, and 0 was asked",
+            });
+        }
+        if (settings.key_interval > most_interval) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "h265's key frame interval is at most {} frames, as picture order counts are 32-bit, "
+                    "and {} was asked",
+                    most_interval, *settings.key_interval),
+            });
+        }
+        if (tick.numerator == 0 || tick.denominator == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("a frame lasts {}/{} s, which is no time", tick.numerator, tick.denominator),
+            });
+        }
+        if (parameter_sets.empty()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the encoder's parameter sets are empty",
+            });
+        }
+
+        const auto within = [](const rei::error& error) -> rei::error {
+            return rei::error{error.code(), "in the encoder's parameter sets, " + error.detail(),
+                              error.location()};
+        };
+
+        const auto units = detail::annex_b_units(parameter_sets);
+        if (!units) {
+            return std::unexpected(within(units.error()));
+        }
+
+        auto sets = std::array<std::optional<detail::nal_unit>, 3>{};
+        for (const auto& unit : *units) {
+            const auto type = nal_type_of(unit);
+            if (!type) {
+                return std::unexpected(within(type.error()));
+            }
+            if (*type < nal_video_set || *type > nal_picture_set || sets[*type - nal_video_set]) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format(
+                        "the encoder's parameter sets hold a NAL unit of type {} at offset {}, and rei "
+                        "takes one VPS (32), one SPS (33) and one PPS (34)",
+                        *type, unit.offset),
+                });
+            }
+
+            sets[*type - nal_video_set] = unit;
+        }
+        if (units->size() != sets.size()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the encoder's parameter sets hold {} of a VPS, an SPS and a PPS, and rei takes "
+                            "all three",
+                            units->size()),
+            });
+        }
+
+        const auto& [video_unit, sequence_unit, picture_unit] = sets;
+        const auto unspecified = media::frame_info{
+            .color = {.primaries = media::primaries::unspecified, .transfer = media::transfer::unspecified},
+            .matrix = media::matrix::unspecified,
+        };
+        const auto sequence_rbsp = detail::unescaped(sequence_unit->bytes, sequence_unit->bytes.size());
+        const auto video = read_video_set(detail::unescaped(video_unit->bytes, video_unit->bytes.size()),
+                                          video_unit->offset);
+        if (!video) {
+            return std::unexpected(within(video.error()));
+        }
+        const auto sequence = read_sequence(sequence_rbsp, sequence_unit->offset, unspecified);
+        if (!sequence) {
+            return std::unexpected(within(sequence.error()));
+        }
+        const auto picture =
+            read_picture_set(detail::unescaped(picture_unit->bytes, picture_unit->bytes.size()),
+                             picture_unit->offset, *sequence);
+        if (!picture) {
+            return std::unexpected(within(picture.error()));
+        }
+
+        const auto& header = sequence->header;
+        if (picture->header.pps_seq_parameter_set_id != header.sps_seq_parameter_set_id ||
+            header.sps_video_parameter_set_id != video->header.vps_video_parameter_set_id) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format(
+                    "the encoder's parameter sets don't chain: the PPS names SPS {}, the SPS is {} and names "
+                    "VPS {}, and the VPS is {}",
+                    picture->header.pps_seq_parameter_set_id, header.sps_seq_parameter_set_id,
+                    header.sps_video_parameter_set_id, video->header.vps_video_parameter_set_id),
+            });
+        }
+
+        auto config = std::vector<std::byte>{std::byte{1}};
+        config.append_range(std::span{sequence_rbsp}.subspan(3, 12));
+        detail::append_big_endian(config, 0xf000U | sequence->vui.min_spatial_segmentation_idc, 2);
+        config.push_back(std::byte{0xfc});
+        config.push_back(static_cast<std::byte>(0xfcU | std::to_underlying(header.chroma_format_idc)));
+        config.push_back(static_cast<std::byte>(0xf8U | header.bit_depth_luma_minus8));
+        config.push_back(static_cast<std::byte>(0xf8U | header.bit_depth_chroma_minus8));
+        detail::append_big_endian(config, 0, 2);
+        const auto layers =
+            std::max(video->header.vps_max_sub_layers_minus1, header.sps_max_sub_layers_minus1) + 1U;
+        config.push_back(
+            static_cast<std::byte>((layers << 3) | (header.flags.sps_temporal_id_nesting_flag << 2) | 3U));
+        config.push_back(static_cast<std::byte>(sets.size()));
+        for (auto i = 0uz; i < sets.size(); i++) {
+            const auto bytes = sets[i]->bytes;
+            if (bytes.size() > 0xffff) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the encoder's NAL unit of type {} is {} bytes, more than the 65535 an hvcC "
+                                "record holds",
+                                nal_video_set + i, bytes.size()),
+                });
+            }
+
+            config.push_back(static_cast<std::byte>(0x80U | (nal_video_set + i)));
+            detail::append_big_endian(config, 1, 2);
+            detail::append_big_endian(config, bytes.size(), 2);
+            config.append_range(bytes);
+        }
+
+        const auto two_seconds =
+            ((2 * std::uint64_t{tick.denominator}) + (tick.numerator / 2)) / tick.numerator;
+        const auto interval = settings.key_interval.value_or(
+            static_cast<std::uint32_t>(std::clamp<std::uint64_t>(two_seconds, 1, most_interval)));
+
+        return encoder{std::make_unique<encoder::state>(encoder::state{
+            .settings = settings,
+            .stream =
+                {
+                    .codec = std::string{h265::name()},
+                    .config = std::move(config),
+                    .frames = sequence->frames,
+                    .orientation = media::orientation::upright,
+                    .time_base = tick,
+                    .duration = std::nullopt,
+                },
+            .interval = interval,
+            .video_set = video->header.vps_video_parameter_set_id,
+            .sequence_set = header.sps_seq_parameter_set_id,
+            .picture_set = picture->header.pps_pic_parameter_set_id,
+            .sample_adaptive_offset = header.flags.sample_adaptive_offset_enabled_flag != 0,
+        })};
+    }
+
+    auto h265::encoder::stream() const noexcept -> const media::video_stream& {
+        return m_state->stream;
+    }
+
+    auto h265::encoder::interval() const noexcept -> std::uint32_t {
+        return m_state->interval;
+    }
+
+    auto h265::encoder::qp(std::uint32_t lowest, std::uint32_t highest) const noexcept
+        -> std::optional<std::uint32_t> {
+        if (m_state->settings.bitrate) {
+            return std::nullopt;
+        }
+
+        const auto span = std::max(highest, lowest) - lowest;
+        return lowest + span - (((m_state->settings.quality * span) + 50) / 100);
+    }
+
+    auto h265::encoder::plan(bool key) -> h265::plan {
+        auto& self = *m_state;
+        const auto time = self.next++;
+        const auto keyed = key || !self.since_key || *self.since_key >= self.interval;
+        const auto order = static_cast<std::int32_t>(keyed ? 0U : *self.since_key);
+        const auto slot = static_cast<std::uint8_t>(order % 2);
+        const auto previous = static_cast<std::uint8_t>(slot ^ 1U);
+        const auto type = keyed ? STD_VIDEO_H265_PICTURE_TYPE_IDR : STD_VIDEO_H265_PICTURE_TYPE_P;
+        const auto filtered = self.sample_adaptive_offset ? 1U : 0U;
+
+        auto made = h265::plan{
+            .time = time,
+            .key = keyed,
+            .slot = slot,
+            .reference = keyed ? std::nullopt : std::optional{previous},
+            .info =
+                {
+                    .flags =
+                        {
+                            .is_reference = 1,
+                            .IrapPicFlag = keyed ? 1U : 0U,
+                            .pic_output_flag = 1,
+                        },
+                    .pic_type = type,
+                    .sps_video_parameter_set_id = self.video_set,
+                    .pps_seq_parameter_set_id = self.sequence_set,
+                    .pps_pic_parameter_set_id = self.picture_set,
+                    .PicOrderCntVal = order,
+                },
+            .lists = {},
+            .short_term = {},
+            .slice =
+                {
+                    .flags =
+                        {
+                            .first_slice_segment_in_pic_flag = 1,
+                            .slice_sao_luma_flag = filtered,
+                            .slice_sao_chroma_flag = filtered,
+                            .collocated_from_l0_flag = 1,
+                        },
+                    .slice_type = keyed ? STD_VIDEO_H265_SLICE_TYPE_I : STD_VIDEO_H265_SLICE_TYPE_P,
+                    .MaxNumMergeCand = 5,
+                },
+            .setup = {.pic_type = type, .PicOrderCntVal = order},
+        };
+        std::ranges::fill(made.lists.RefPicList0, STD_VIDEO_H265_NO_REFERENCE_PICTURE);
+        std::ranges::fill(made.lists.RefPicList1, STD_VIDEO_H265_NO_REFERENCE_PICTURE);
+        if (!keyed) {
+            made.lists.RefPicList0[0] = previous;
+            made.short_term.num_negative_pics = 1;
+            made.short_term.used_by_curr_pic_s0_flag = 1;
+        }
+
+        self.since_key = keyed ? 1U : *self.since_key + 1;
+        return made;
+    }
+
+    auto h265::encoder::packet(std::span<const std::byte> coded, const h265::plan& planned) const
+        -> std::expected<media::packet, rei::error> {
+        const auto within = [&](const rei::error& error) -> rei::error {
+            return rei::error{
+                error.code(),
+                std::format("in the encoded picture at time {}, {}", planned.time, error.detail()),
+                error.location(),
+            };
+        };
+
+        const auto units = detail::annex_b_units(coded);
+        if (!units) {
+            return std::unexpected(within(units.error()));
+        }
+
+        auto data = std::vector<std::byte>{};
+        auto slices = 0uz;
+        for (const auto& unit : *units) {
+            const auto type = nal_type_of(unit);
+            if (!type) {
+                return std::unexpected(within(type.error()));
+            }
+            if (*type >= nal_video_set && *type <= nal_picture_set) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format(
+                        "the encoded picture at time {} holds a parameter set (NAL unit type {}) at offset "
+                        "{}, and its parameter sets are the record's",
+                        planned.time, *type, unit.offset),
+                });
+            }
+
+            slices += *type < nal_video_set ? 1 : 0;
+            detail::append_big_endian(data, unit.bytes.size(), 4);
+            data.append_range(unit.bytes);
+        }
+        if (slices == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the encoded picture at time {} has {} bytes and no slice segment", planned.time,
+                            coded.size()),
+            });
+        }
+
+        return media::packet{
+            .data = std::move(data),
+            .time = planned.time,
+            .decode_time = planned.time,
+            .duration = 1,
+            .key = planned.key,
+        };
+    }
+
+    auto h265::encoder::reset() noexcept -> void {
+        m_state->since_key.reset();
     }
 
     auto h265::name() noexcept -> std::string_view {

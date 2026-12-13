@@ -1,20 +1,27 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
 #include <vk_video/vulkan_video_codec_h265std_decode.h>
+#include <vk_video/vulkan_video_codec_h265std_encode.h>
 
 #include "rei/core/error.hpp"
 #include "rei/media/video/core.hpp"
 
 namespace rei::media {
     struct h265 {
+        std::uint8_t quality{75};
+        std::optional<std::uint32_t> bitrate{};
+        std::optional<std::uint32_t> key_interval{};
+
         struct video_set {
             StdVideoH265VideoParameterSet header{};
             StdVideoH265ProfileTierLevel profile{};
@@ -87,6 +94,44 @@ namespace rei::media {
             [[nodiscard]] auto sequence() const noexcept -> const std::optional<h265::sequence>&;
             auto decode(const media::packet& packet) -> std::expected<std::vector<h265::picture>, rei::error>;
             auto flush() -> std::vector<h265::picture>;
+            auto reset() noexcept -> void;
+        };
+
+        struct plan {
+            media::ticks time{};
+            bool key{};
+            std::uint8_t slot{};
+            std::optional<std::uint8_t> reference{};
+            StdVideoEncodeH265PictureInfo info{};
+            StdVideoEncodeH265ReferenceListsInfo lists{};
+            StdVideoH265ShortTermRefPicSet short_term{};
+            StdVideoEncodeH265SliceSegmentHeader slice{};
+            StdVideoEncodeH265ReferenceInfo setup{};
+        };
+
+        class encoder {
+          private:
+            struct state;
+
+            std::unique_ptr<encoder::state> m_state;
+
+            explicit encoder(std::unique_ptr<encoder::state> state) noexcept;
+
+          public:
+            encoder(encoder&& other) noexcept;
+            auto operator=(encoder&& other) noexcept -> encoder&;
+            ~encoder();
+
+            static auto make(const h265& settings, std::span<const std::byte> parameter_sets,
+                             media::time_base tick) -> std::expected<encoder, rei::error>;
+
+            [[nodiscard]] auto stream() const noexcept -> const media::video_stream&;
+            [[nodiscard]] auto interval() const noexcept -> std::uint32_t;
+            [[nodiscard]] auto qp(std::uint32_t lowest, std::uint32_t highest) const noexcept
+                -> std::optional<std::uint32_t>;
+            auto plan(bool key) -> h265::plan;
+            auto packet(std::span<const std::byte> coded, const h265::plan& planned) const
+                -> std::expected<media::packet, rei::error>;
             auto reset() noexcept -> void;
         };
 
