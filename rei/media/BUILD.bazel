@@ -178,7 +178,7 @@ cc_library(
     ],
 
     cxxopts = CXXOPTS,
-    visibility = ["//visibility:private"],
+    visibility = ["//rei/media:__subpackages__"],
 )
 
 cc_library(
