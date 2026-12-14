@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -15,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -855,16 +857,13 @@ namespace rei::media::tests {
         EXPECT_GE(worst[2], psnr_bound.red);
     }
 
-    TEST_F(media_encode, encode_waits_only_while_four_run_busy_says_so_and_encoding_goes_on_after_a_flush) {
+    TEST_F(media_encode,
+           encode_waits_only_while_in_flight_encodes_run_busy_says_so_and_encoding_goes_on_after_a_flush) {
         if (!encodes()) {
             GTEST_SKIP() << "the device has no video encode queue for AV1";
         }
 
         constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
-        auto encoder = media::vk::video_encoder::make(
-            device(),
-            {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}});
-        ASSERT_TRUE(encoder) << encoder.error();
         auto source = gpu::vk::image::make(
             device(), {
                           .format = gpu::vk::format::r8g8b8a8_unorm,
@@ -878,61 +877,73 @@ namespace rei::media::tests {
         drawing.upload(*source, pixels);
         ASSERT_TRUE(device().queue().submit(std::move(drawing)));
 
-        auto packets = std::vector<media::packet>{};
-        {
-            auto held = gpu::tests::gate{device(), *device().video_encode_queue()};
-            for (auto i = 0U; i < 4; i++) {
-                EXPECT_FALSE(encoder->busy()) << "before encode " << i;
+        for (const auto in_flight : {1U, 4U, 6U, 16U}) {
+            SCOPED_TRACE(std::format("{} in flight", in_flight));
+            auto encoder =
+                media::vk::video_encoder::make(device(), {
+                                                             .width = extent.width,
+                                                             .height = extent.height,
+                                                             .rate = {.numerator = 30, .denominator = 1},
+                                                             .in_flight = in_flight,
+                                                         });
+            ASSERT_TRUE(encoder) << encoder.error();
+
+            auto packets = std::vector<media::packet>{};
+            {
+                auto held = gpu::tests::gate{device(), *device().video_encode_queue()};
+                for (auto i = 0U; i < in_flight; i++) {
+                    EXPECT_FALSE(encoder->busy()) << "before encode " << i;
+                    const auto made = encoder->encode(*source);
+                    ASSERT_TRUE(made) << made.error();
+                    EXPECT_TRUE(made->empty()) << "the gate holds every encode";
+                }
+                EXPECT_TRUE(encoder->busy()) << "as many encodes run as the encoder keeps in flight";
+
+                auto opener = std::thread{[&] -> void {
+                    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+                    held.open();
+                }};
+                const auto next = encoder->encode(*source);
+                opener.join();
+                ASSERT_TRUE(next) << next.error();
+                ASSERT_FALSE(next->empty()) << "the next encode waited for the first";
+                EXPECT_EQ(next->front().time, 0);
+                packets.append_range(*next);
+                ASSERT_TRUE(device().wait_idle());
+            }
+
+            const auto rest = encoder->flush();
+            ASSERT_TRUE(rest) << rest.error();
+            packets.append_range(*rest);
+            EXPECT_FALSE(encoder->busy());
+            ASSERT_TRUE(
+                encoder->flush()
+                    .transform([](const std::vector<media::packet>& none) -> bool { return none.empty(); })
+                    .value_or(false))
+                << "a second flush has nothing left";
+
+            for (auto i = 0U; i < 2; i++) {
                 const auto made = encoder->encode(*source);
                 ASSERT_TRUE(made) << made.error();
-                EXPECT_TRUE(made->empty()) << "the gate holds every encode";
+                packets.append_range(*made);
             }
-            EXPECT_TRUE(encoder->busy()) << "four encodes are running";
+            const auto last = encoder->flush();
+            ASSERT_TRUE(last) << last.error();
+            packets.append_range(*last);
 
-            auto opener = std::thread{[&] -> void {
-                std::this_thread::sleep_for(std::chrono::milliseconds{300});
-                held.open();
-            }};
-            const auto fifth = encoder->encode(*source);
-            opener.join();
-            ASSERT_TRUE(fifth) << fifth.error();
-            ASSERT_FALSE(fifth->empty()) << "the fifth encode waited for the first";
-            EXPECT_EQ(fifth->front().time, 0);
-            packets.append_range(*fifth);
-            ASSERT_TRUE(device().wait_idle());
-        }
+            ASSERT_EQ(packets.size(), in_flight + 3);
+            for (auto i = 0uz; i < packets.size(); i++) {
+                EXPECT_EQ(packets[i].time, static_cast<media::ticks>(i));
+                EXPECT_EQ(packets[i].key, i == 0) << "encoding goes on after a flush without a key frame";
+            }
 
-        const auto rest = encoder->flush();
-        ASSERT_TRUE(rest) << rest.error();
-        packets.append_range(*rest);
-        EXPECT_FALSE(encoder->busy());
-        ASSERT_TRUE(
-            encoder->flush()
-                .transform([](const std::vector<media::packet>& none) -> bool { return none.empty(); })
-                .value_or(false))
-            << "a second flush has nothing left";
-
-        for (auto i = 0U; i < 2; i++) {
-            const auto made = encoder->encode(*source);
-            ASSERT_TRUE(made) << made.error();
-            packets.append_range(*made);
-        }
-        const auto last = encoder->flush();
-        ASSERT_TRUE(last) << last.error();
-        packets.append_range(*last);
-
-        ASSERT_EQ(packets.size(), 7U);
-        for (auto i = 0uz; i < packets.size(); i++) {
-            EXPECT_EQ(packets[i].time, static_cast<media::ticks>(i));
-            EXPECT_EQ(packets[i].key, i == 0) << "encoding goes on after a flush without a key frame";
-        }
-
-        auto front = media::av1::decoder::make(encoder->stream());
-        ASSERT_TRUE(front) << front.error();
-        for (const auto& packet : packets) {
-            const auto pictures = front->decode(packet);
-            ASSERT_TRUE(pictures) << packet.time << ": " << pictures.error();
-            EXPECT_EQ(pictures->size(), 1U);
+            auto front = media::av1::decoder::make(encoder->stream());
+            ASSERT_TRUE(front) << front.error();
+            for (const auto& packet : packets) {
+                const auto pictures = front->decode(packet);
+                ASSERT_TRUE(pictures) << packet.time << ": " << pictures.error();
+                EXPECT_EQ(pictures->size(), 1U);
+            }
         }
     }
 
@@ -1013,6 +1024,18 @@ namespace rei::media::tests {
                 {.bitrate = 4'000'000'000},
                 media::error_code::not_supported,
                 "and 4000000000 was asked",
+            },
+            {
+                {.width = 320, .height = 128, .in_flight = 0},
+                {},
+                media::error_code::invalid_argument,
+                "an encoder's in_flight goes from 1 to 16 pictures, and 0 was asked",
+            },
+            {
+                {.width = 320, .height = 128, .in_flight = 17},
+                {},
+                media::error_code::invalid_argument,
+                "an encoder's in_flight goes from 1 to 16 pictures, and 17 was asked",
             },
         });
         for (const auto& [asked, settings, code, mentioned] : refused) {
@@ -2350,7 +2373,7 @@ namespace rei::media::tests {
         }
     } // namespace
 
-    TEST_F(media_encode, rgba_pixels_given_on_the_cpu_write_the_file_the_same_pixels_in_a_gpu_image_write) {
+    TEST_F(media_encode, cpu_pixels_in_rgba8_or_bgra8_write_the_file_the_same_pixels_in_a_gpu_image_write) {
         if (!encodes() || !codes_h265(device())) {
             GTEST_SKIP() << "the device doesn't encode AV1 and H.265";
         }
@@ -2371,21 +2394,32 @@ namespace rei::media::tests {
                           .name = "moving",
                       });
         ASSERT_TRUE(source) << source.error();
-        auto pixels = media::image::make(
+        auto rgba = media::image::make(
             {.width = extent.width, .height = extent.height, .format = media::pixel_format::rgba8});
-        ASSERT_TRUE(pixels) << pixels.error();
+        auto bgra = media::image::make(
+            {.width = extent.width, .height = extent.height, .format = media::pixel_format::bgra8});
+        ASSERT_TRUE(rgba) << rgba.error();
+        ASSERT_TRUE(bgra) << bgra.error();
 
-        const auto write_all = [&](auto created, bool on_cpu) -> void {
+        enum class route : std::uint8_t { gpu, rgba, bgra_then_rgba };
+        const auto write_all = [&](auto created, route given_as) -> void {
             ASSERT_TRUE(created) << created.error();
             for (auto time = 0U; time < frames; time++) {
                 const auto given = media::vk::encode_options{.key = time == forced};
                 auto written = std::expected<void, rei::error>{};
-                if (on_cpu) {
-                    std::ranges::copy(moving_pixels(extent, time), pixels->bytes().begin());
-                    written = created->write(*pixels, given);
-                } else {
+                auto pixels = moving_pixels(extent, time);
+                if (given_as == route::gpu) {
                     draw(device(), *source, extent, time);
                     written = created->write(*source, given);
+                } else if (given_as == route::rgba || time % 2 == 1) {
+                    std::ranges::copy(pixels, rgba->bytes().begin());
+                    written = created->write(*rgba, given);
+                } else {
+                    for (auto i = 0uz; i < pixels.size(); i += 4) {
+                        std::swap(pixels[i], pixels[i + 2]);
+                    }
+                    std::ranges::copy(pixels, bgra->bytes().begin());
+                    written = created->write(*bgra, given);
                 }
                 ASSERT_TRUE(written) << "frame " << time << ": " << written.error();
             }
@@ -2395,15 +2429,30 @@ namespace rei::media::tests {
 
         using h265_writer = media::vk::basic_video_writer<media::basic_muxer<media::matroska>, h265_encoder>;
         const auto av1_gpu = scratch() / "av1_gpu_pixels.mkv";
-        const auto av1_cpu = scratch() / "av1_cpu_pixels.mkv";
+        const auto av1_rgba = scratch() / "av1_rgba_pixels.mkv";
+        const auto av1_both = scratch() / "av1_bgra_and_rgba_pixels.mkv";
         const auto h265_gpu = scratch() / "h265_gpu_pixels.mkv";
-        const auto h265_cpu = scratch() / "h265_cpu_pixels.mkv";
-        write_all(media::vk::video_writer::create(device(), av1_gpu, options, {.key_interval = 8}), false);
-        write_all(media::vk::video_writer::create(device(), av1_cpu, options, {.key_interval = 8}), true);
-        write_all(h265_writer::create(device(), h265_gpu, options, {.key_interval = 8}), false);
-        write_all(h265_writer::create(device(), h265_cpu, options, {.key_interval = 8}), true);
-        expect_same_files(av1_gpu, av1_cpu, frames, forced);
-        expect_same_files(h265_gpu, h265_cpu, frames, forced);
+        const auto h265_rgba = scratch() / "h265_rgba_pixels.mkv";
+        const auto h265_both = scratch() / "h265_bgra_and_rgba_pixels.mkv";
+        for (const auto& [file, given_as] : {
+                 std::pair{av1_gpu, route::gpu},
+                 std::pair{av1_rgba, route::rgba},
+                 std::pair{av1_both, route::bgra_then_rgba},
+             }) {
+            write_all(media::vk::video_writer::create(device(), file, options, {.key_interval = 8}),
+                      given_as);
+        }
+        for (const auto& [file, given_as] : {
+                 std::pair{h265_gpu, route::gpu},
+                 std::pair{h265_rgba, route::rgba},
+                 std::pair{h265_both, route::bgra_then_rgba},
+             }) {
+            write_all(h265_writer::create(device(), file, options, {.key_interval = 8}), given_as);
+        }
+        expect_same_files(av1_gpu, av1_rgba, frames, forced);
+        expect_same_files(av1_gpu, av1_both, frames, forced);
+        expect_same_files(h265_gpu, h265_rgba, frames, forced);
+        expect_same_files(h265_gpu, h265_both, frames, forced);
     }
 
     TEST_F(media_encode, planes_given_on_the_cpu_write_the_file_the_same_planes_in_a_decoded_frame_write) {
@@ -2644,10 +2693,13 @@ namespace rei::media::tests {
             media::vk::basic_video_writer<media::basic_muxer<media::mp4>, media::vk::video_encoder>;
         const auto matroska = scratch() / "shown_again.mkv";
         const auto mp4 = scratch() / "shown_again.mp4";
+        const auto rated = scratch() / "shown_again_at_a_bitrate.mkv";
         write_all(media::vk::video_writer::create(device(), matroska, options, {.key_interval = 8}));
         write_all(mp4_writer::create(device(), mp4, options, {.key_interval = 8}));
+        write_all(media::vk::video_writer::create(device(), rated, options,
+                                                  {.bitrate = 100'000, .key_interval = 8}));
 
-        for (const auto& file : {matroska, mp4}) {
+        for (const auto& file : {matroska, mp4, rated}) {
             SCOPED_TRACE(file.string());
             const auto [stream, packets] = read_clip(file.string());
             ASSERT_EQ(packets.size(), ticks);
@@ -2715,6 +2767,51 @@ namespace rei::media::tests {
         }
         take(with, repeating->flush());
         take(without, plain->flush());
+
+        const auto restated = [&](std::span<const std::uint32_t> pattern, std::optional<std::size_t> key_at,
+                                  bool one_at_a_time) -> std::vector<media::packet> {
+            auto rated =
+                media::vk::video_encoder::make(device(), options, {.bitrate = 100'000, .key_interval = 100});
+            EXPECT_TRUE(rated) << rated.error();
+            auto packets = std::vector<media::packet>{};
+            for (auto i = 0uz; i < pattern.size() && rated; i++) {
+                draw(device(), *source, extent, static_cast<std::uint32_t>(i));
+                take(packets, rated->encode(*source, {.key = key_at == i}));
+                for (auto again = 0U; again < pattern[i]; again++) {
+                    take(packets, rated->repeat());
+                }
+                if (one_at_a_time) {
+                    EXPECT_TRUE(device().wait_idle());
+                }
+            }
+            if (rated) {
+                take(packets, rated->flush());
+            }
+            return packets;
+        };
+        const auto flat_out = restated(repeats_after, std::nullopt, false);
+        const auto paused = restated(repeats_after, std::nullopt, true);
+        ASSERT_EQ(flat_out.size(), repeats_after.size() + 4);
+        EXPECT_TRUE(std::ranges::equal(flat_out, paused, {}, &media::packet::data, &media::packet::data))
+            << "under a bitrate, whose rate the repeats restate, the stream given flat out is the one given "
+               "an "
+               "encode at a time";
+
+        constexpr auto never = std::to_array<std::uint32_t>({0, 0, 0, 0, 0, 0, 0, 0});
+        constexpr auto once = std::to_array<std::uint32_t>({0, 0, 1, 0, 0, 0, 0, 0});
+        const auto coded = [&](std::span<const std::uint32_t> pattern,
+                               std::optional<std::size_t> key_at) -> std::vector<std::vector<std::byte>> {
+            return restated(pattern, key_at, false) |
+                   std::views::filter(
+                       [](const media::packet& packet) -> bool { return packet.data.size() != 3; }) |
+                   std::views::transform(&media::packet::data) | std::ranges::to<std::vector>();
+        };
+        EXPECT_NE(coded(once, std::nullopt), coded(never, std::nullopt))
+            << "under a bitrate the driver is told that the frame after a repeat stands for two ticks, so "
+               "its rate control doesn't code the frames it codes without the repeat";
+        EXPECT_EQ(coded(once, 3), coded(never, 3))
+            << "a key frame states the rate asked and the frames after it stand for one tick again, so a "
+               "repeat right before a key frame changes nothing the driver is told";
 
         ASSERT_EQ(without.size(), repeats_after.size());
         ASSERT_EQ(with.size(), repeats_after.size() + 4);
@@ -2912,6 +3009,50 @@ namespace rei::media::tests {
             into.resize(luma_bytes * 3 / 4);
             ASSERT_TRUE(readback->read(std::as_writable_bytes(std::span{into})));
         };
+        const auto convert = [&](const media::vk::detail::picture_pass& with, gpu::vk::format format,
+                                 std::span<const std::byte> pixels, std::span<const std::int32_t> expected,
+                                 std::string_view label) -> void {
+            const auto source = gpu::vk::image::make(
+                device(), {
+                              .format = format,
+                              .extent = {.width = extent.width, .height = extent.height},
+                              .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                              .name = "rendered",
+                          });
+            ASSERT_TRUE(source) << source.error();
+            auto commands = device().queue().record("convert");
+            commands.upload(*source, pixels);
+            ASSERT_TRUE(with.record(commands, *source, *picture));
+            ASSERT_TRUE(device().queue().submit(std::move(commands)));
+
+            auto words = std::vector<std::uint16_t>{};
+            read_planes(picture->image, extent, words);
+            ASSERT_EQ(words.size(), expected.size());
+            auto off_by_one = 0uz;
+            auto furthest = std::int32_t{};
+            auto low_bits = 0uz;
+            for (auto i = 0uz; i < words.size(); i++) {
+                const auto apart = std::abs((words[i] >> 6) - expected[i]);
+                off_by_one += apart == 1 ? 1 : 0;
+                furthest = std::max(furthest, apart);
+                low_bits += (words[i] & 0x3fU) != 0 ? 1 : 0;
+            }
+            RecordProperty(std::format("off_by_one_{}", label),
+                           std::format("{} of {}", off_by_one, words.size()));
+            EXPECT_LE(furthest, 1) << off_by_one << " of " << words.size() << " samples are one code off";
+            EXPECT_LT(off_by_one, words.size() / 100)
+                << "a code is rounded to the nearest, so only a tie between float and double is one off";
+            EXPECT_EQ(low_bits, 0uz) << "a P010 sample keeps its six low bits zero";
+        };
+        const auto small_float = [](std::uint32_t magnitude, std::uint32_t unit_bits,
+                                    std::uint32_t mantissa_bits) -> std::uint32_t {
+            if (magnitude == 0) {
+                return 0;
+            }
+            const auto top = static_cast<std::uint32_t>(std::bit_width(magnitude)) - 1;
+            return ((top + 15 - unit_bits) << mantissa_bits) |
+                   ((magnitude << (mantissa_bits - top)) & ((1U << mantissa_bits) - 1));
+        };
 
         for (const auto [matrix, weighting] : std::to_array<std::pair<media::matrix, weights>>({
                  {media::matrix::bt709, bt709_weights},
@@ -2966,38 +3107,92 @@ namespace rei::media::tests {
                                        return {red / 1023.0, green / 1023.0, blue / 1023.0};
                                    });
 
-                const auto source = gpu::vk::image::make(
-                    device(), {
-                                  .format = format,
-                                  .extent = {.width = extent.width, .height = extent.height},
-                                  .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
-                                  .name = "rendered",
-                              });
-                ASSERT_TRUE(source) << source.error();
-                auto commands = device().queue().record("convert");
-                commands.upload(*source, pixels);
-                ASSERT_TRUE(pass->record(commands, *source, *picture));
-                ASSERT_TRUE(device().queue().submit(std::move(commands)));
+                convert(*pass, format, pixels, expected,
+                        std::format("{}_{}", std::to_underlying(matrix), std::to_underlying(format)));
+            }
 
-                auto words = std::vector<std::uint16_t>{};
-                read_planes(picture->image, extent, words);
-                ASSERT_EQ(words.size(), expected.size());
-                auto off_by_one = 0uz;
-                auto furthest = std::int32_t{};
-                auto low_bits = 0uz;
-                for (auto i = 0uz; i < words.size(); i++) {
-                    const auto apart = std::abs((words[i] >> 6) - expected[i]);
-                    off_by_one += apart == 1 ? 1 : 0;
-                    furthest = std::max(furthest, apart);
-                    low_bits += (words[i] & 0x3fU) != 0 ? 1 : 0;
+            for (const auto format : {
+                     gpu::vk::format::r16g16b16a16_sfloat,
+                     gpu::vk::format::r32g32b32a32_sfloat,
+                     gpu::vk::format::b10g11r11_ufloat_pack32,
+                     gpu::vk::format::e5b9g9r9_ufloat_pack32,
+                 }) {
+                const auto packed = format == gpu::vk::format::b10g11r11_ufloat_pack32 ||
+                                    format == gpu::vk::format::e5b9g9r9_ufloat_pack32;
+                for (const auto outside : {false, true}) {
+                    SCOPED_TRACE(std::format("matrix {}, VkFormat {}, values {} 0..1",
+                                             std::to_underlying(matrix), std::to_underlying(format),
+                                             outside ? "outside" : "inside"));
+                    const auto unit = packed ? 32.0 : 1024.0;
+                    const auto steps_of = [&](std::uint32_t code) -> std::int32_t {
+                        if (packed) {
+                            return static_cast<std::int32_t>(outside ? code * 48 / 1023
+                                                                     : ((code * 32) + 511) / 1023);
+                        }
+                        return outside ? (2 * static_cast<std::int32_t>(code)) - 700
+                                       : static_cast<std::int32_t>(code);
+                    };
+
+                    auto pixels = std::vector<std::byte>{};
+                    const auto put = [&](std::uint32_t value, std::uint32_t bytes) -> void {
+                        for (auto shift = 0U; shift < bytes * 8; shift += 8) {
+                            pixels.push_back(static_cast<std::byte>((value >> shift) & 0xffU));
+                        }
+                    };
+                    for (auto down = 0U; down < extent.height; down++) {
+                        for (auto across = 0U; across < extent.width; across++) {
+                            const auto codes = rgb_of(across, down);
+                            const auto steps =
+                                std::array{steps_of(codes[0]), steps_of(codes[1]), steps_of(codes[2])};
+                            const auto magnitudes =
+                                steps | std::views::transform([](std::int32_t step) -> std::uint32_t {
+                                    return static_cast<std::uint32_t>(std::abs(step));
+                                }) |
+                                std::ranges::to<std::vector>();
+                            switch (format) {
+                            case gpu::vk::format::r16g16b16a16_sfloat:
+                                for (auto channel = 0uz; channel < 3; channel++) {
+                                    put((steps[channel] < 0 ? 0x8000U : 0U) |
+                                            small_float(magnitudes[channel], 10, 10),
+                                        2);
+                                }
+                                put(small_float(1024, 10, 10), 2);
+                                break;
+                            case gpu::vk::format::r32g32b32a32_sfloat:
+                                for (const auto step : steps) {
+                                    put(std::bit_cast<std::uint32_t>(static_cast<float>(step / unit)), 4);
+                                }
+                                put(std::bit_cast<std::uint32_t>(1.0f), 4);
+                                break;
+                            case gpu::vk::format::b10g11r11_ufloat_pack32:
+                                put(small_float(magnitudes[0], 5, 6) |
+                                        (small_float(magnitudes[1], 5, 6) << 11) |
+                                        (small_float(magnitudes[2], 5, 5) << 22),
+                                    4);
+                                break;
+                            default:
+                                put((magnitudes[0] * 8) | ((magnitudes[1] * 8) << 9) |
+                                        ((magnitudes[2] * 8) << 18) | (16U << 27),
+                                    4);
+                                break;
+                            }
+                        }
+                    }
+
+                    const auto expected = wide_reference(
+                        extent, weighting,
+                        [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
+                            const auto codes = rgb_of(across, down);
+                            return {
+                                std::clamp(steps_of(codes[0]) / unit, 0.0, 1.0),
+                                std::clamp(steps_of(codes[1]) / unit, 0.0, 1.0),
+                                std::clamp(steps_of(codes[2]) / unit, 0.0, 1.0),
+                            };
+                        });
+                    convert(*pass, format, pixels, expected,
+                            std::format("{}_{}_{}", std::to_underlying(matrix), std::to_underlying(format),
+                                        outside ? "outside" : "inside"));
                 }
-                RecordProperty(
-                    std::format("off_by_one_{}_{}", std::to_underlying(matrix), std::to_underlying(format)),
-                    std::format("{} of {}", off_by_one, words.size()));
-                EXPECT_LE(furthest, 1) << off_by_one << " of " << words.size() << " samples are one code off";
-                EXPECT_LT(off_by_one, words.size() / 100)
-                    << "a code is rounded to the nearest, so only a tie between float and double is one off";
-                EXPECT_EQ(low_bits, 0uz) << "a P010 sample keeps its six low bits zero";
             }
         }
 
@@ -3330,6 +3525,9 @@ namespace rei::media::tests {
         EXPECT_TRUE(has_error(encoder->encode(image_of(media::pixel_format::rgba8, options.color)),
                               media::error_code::invalid_argument,
                               "the image is in pixel format 3, and the encoder takes rgba16 images"));
+        EXPECT_TRUE(has_error(encoder->encode(image_of(media::pixel_format::bgra8, options.color)),
+                              media::error_code::invalid_argument,
+                              "the image is in pixel format 4, and the encoder takes rgba16 images:"));
         EXPECT_TRUE(has_error(encoder->encode(image_of(media::pixel_format::rgba16, media::srgb)),
                               media::error_code::invalid_argument,
                               "the image's colour is primaries 1 and transfer 13 in H.273's numbers, and the "
@@ -3369,5 +3567,56 @@ namespace rei::media::tests {
         ASSERT_EQ(written.size(), 2U) << "an untagged 10-bit frame is taken, the refused pictures aren't";
         EXPECT_EQ(written[0].time, 0);
         EXPECT_EQ(written[1].time, 1) << "a refused picture takes no time of the stream";
+    }
+
+    TEST_F(media_encode, a_stream_is_the_same_bytes_whatever_number_of_pictures_the_encoder_keeps_in_flight) {
+        if (!encodes() || !codes_h264(device())) {
+            GTEST_SKIP() << "the device doesn't encode AV1 and H.264";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto frames = 20U;
+        const auto forced = std::to_array({5U, 11U});
+        const auto stream_at =
+            [&]<typename CodecType>(std::uint32_t in_flight,
+                                    const CodecType& settings) -> std::vector<media::packet> {
+            auto encoder = media::vk::basic_video_encoder<CodecType>::make(
+                device(),
+                {
+                    .width = extent.width,
+                    .height = extent.height,
+                    .rate = {.numerator = 30, .denominator = 1},
+                    .in_flight = in_flight,
+                },
+                settings);
+            EXPECT_TRUE(encoder) << encoder.error();
+            if (!encoder) {
+                return {};
+            }
+            return encoded(device(), *encoder, extent, frames, forced);
+        };
+        const auto expect_same = [&](std::span<const media::packet> got, std::span<const media::packet> four,
+                                     std::uint32_t in_flight) -> void {
+            ASSERT_EQ(got.size(), frames) << in_flight << " in flight";
+            ASSERT_EQ(four.size(), frames);
+            for (auto i = 0uz; i < frames; i++) {
+                EXPECT_EQ(got[i].data, four[i].data) << in_flight << " in flight, packet " << i;
+                EXPECT_EQ(got[i].time, four[i].time) << in_flight << " in flight, packet " << i;
+                EXPECT_EQ(got[i].decode_time, four[i].decode_time) << in_flight << " in flight, packet " << i;
+                EXPECT_EQ(got[i].key, four[i].key) << in_flight << " in flight, packet " << i;
+            }
+        };
+
+        const auto av1 = media::av1{.key_interval = 8};
+        const auto av1_four = stream_at(4U, av1);
+        for (const auto in_flight : {1U, 2U, 8U, 16U}) {
+            expect_same(stream_at(in_flight, av1), av1_four, in_flight);
+        }
+
+        const auto h264 = media::h264{.key_interval = 8, .b_frames = 2};
+        const auto h264_four = stream_at(4U, h264);
+        for (const auto in_flight : {3U, 6U}) {
+            expect_same(stream_at(in_flight, h264), h264_four, in_flight);
+        }
     }
 } // namespace rei::media::tests
