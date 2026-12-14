@@ -17,6 +17,8 @@ struct conversion {
     uint orientation;
     uint gray;
     uint encodes;
+    uint across;
+    uint down;
 };
 
 [[vk::push_constant]] ConstantBuffer<conversion> constants;
@@ -58,6 +60,33 @@ float2 chroma_codes(int2 at) {
     return float2(code_of(pair.x), code_of(pair.y));
 }
 
+struct axis {
+    int far;
+    float near_weight;
+    float far_weight;
+};
+
+axis axis_of(uint siting, uint at, int near, int last) {
+    const bool odd = (at & 1) != 0;
+    axis made;
+    made.far = clamp(near + (odd ? 1 : -1), 0, last);
+    made.near_weight = 3.0;
+    made.far_weight = 1.0;
+    if (siting == 0) {
+        return made;
+    }
+    if ((siting == 1) == odd) {
+        made.near_weight = 2.0;
+        made.far_weight = 2.0;
+        return made;
+    }
+
+    made.far = near;
+    made.near_weight = 4.0;
+    made.far_weight = 0.0;
+    return made;
+}
+
 float quantized(float value) {
     return clamp(floor(value * constants.top + 0.5), 0.0, constants.top) / constants.top;
 }
@@ -84,12 +113,14 @@ float4 fragment(float4 position : SV_Position) : SV_Target {
 
     const int2 last = int2((constants.width + 1) / 2, (constants.height + 1) / 2) - 1;
     const int2 near = int2(at / 2);
-    const int2 step = select((at & 1) != 0, int2(1), int2(-1));
-    const int2 far = clamp(near + step, int2(0), last);
+    const axis across = axis_of(constants.across, at.x, near.x, last.x);
+    const axis down = axis_of(constants.down, at.y, near.y, last.y);
 
-    const float2 column = chroma_codes(near) * 3.0 + chroma_codes(int2(near.x, far.y));
-    const float2 side = chroma_codes(int2(far.x, near.y)) * 3.0 + chroma_codes(far);
-    const float2 sums = column * 3.0 + side;
+    const float2 column =
+        chroma_codes(near) * down.near_weight + chroma_codes(int2(near.x, down.far)) * down.far_weight;
+    const float2 side = chroma_codes(int2(across.far, near.y)) * down.near_weight +
+                        chroma_codes(int2(across.far, down.far)) * down.far_weight;
+    const float2 sums = column * across.near_weight + side * across.far_weight;
     const float blue = sums.x;
     const float red = sums.y;
 

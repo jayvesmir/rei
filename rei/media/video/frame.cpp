@@ -133,6 +133,19 @@ namespace rei::media {
             matrix = yuv::matrix::bt2020;
         }
 
+        const auto siting = info.siting;
+        auto across = yuv::siting::between;
+        if (siting == media::chroma_siting::left || siting == media::chroma_siting::top_left ||
+            siting == media::chroma_siting::bottom_left) {
+            across = yuv::siting::on_first;
+        }
+        auto down = yuv::siting::between;
+        if (siting == media::chroma_siting::top_left || siting == media::chroma_siting::top) {
+            down = yuv::siting::on_first;
+        } else if (siting == media::chroma_siting::bottom_left || siting == media::chroma_siting::bottom) {
+            down = yuv::siting::on_second;
+        }
+
         return {
             .width = info.width,
             .height = info.height,
@@ -145,6 +158,8 @@ namespace rei::media {
             .v = {},
             .interleaved = true,
             .high_bits = depth > 8,
+            .across = across,
+            .down = down,
         };
     }
 

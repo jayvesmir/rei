@@ -2206,6 +2206,8 @@ namespace rei::media::vk {
                                chosen->format == gpu::vk::format::b8g8r8a8_srgb
                            ? 1U
                            : 0U,
+            .across = std::to_underlying(planes.across),
+            .down = std::to_underlying(planes.down),
         };
 
         const auto queue = device.queue();

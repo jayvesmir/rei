@@ -232,16 +232,30 @@ namespace rei::media::yuv {
             }
         }
 
-        auto lines_of(const yuv::planes& source, std::uint32_t row) noexcept
-            -> std::pair<std::size_t, std::size_t> {
-            const auto vertical = source.layout == yuv::layout::yuv420;
-            const auto line = vertical ? row / 2 : row;
-            const auto edge = row == 0 || (row + 1 == source.height && row % 2 == 1);
-            if (!vertical || edge) {
-                return {line, line};
+        struct lines {
+            std::size_t near;
+            std::size_t far;
+            float near_weight;
+            float far_weight;
+        };
+
+        auto lines_of(const yuv::planes& source, std::uint32_t row) noexcept -> lines {
+            if (source.layout != yuv::layout::yuv420) {
+                return {.near = row, .far = row, .near_weight = 4.0f, .far_weight = 0.0f};
             }
 
-            return {line, row % 2 == 1 ? line + 1 : line - 1};
+            const auto line = std::size_t{row / 2};
+            const auto odd = row % 2 == 1;
+            const auto far = static_cast<std::size_t>(std::clamp<std::int64_t>(
+                static_cast<std::int64_t>(line) + (odd ? 1 : -1), 0, (std::int64_t{source.height} - 1) / 2));
+            if (source.down == yuv::siting::between) {
+                return {.near = line, .far = far, .near_weight = 3.0f, .far_weight = 1.0f};
+            }
+            if ((source.down == yuv::siting::on_first) == odd) {
+                return {.near = line, .far = far, .near_weight = 2.0f, .far_weight = 2.0f};
+            }
+
+            return {.near = line, .far = line, .near_weight = 4.0f, .far_weight = 0.0f};
         }
 
         template <typename SampleType>
@@ -255,22 +269,21 @@ namespace rei::media::yuv {
         }
 
         template <typename SampleType>
-        HWY_ATTR auto upsample(const yuv::planes& source, std::span<const SampleType> near,
+        HWY_ATTR auto upsample(const yuv::planes& source, const lines& rows, std::span<const SampleType> near,
                                std::span<const SampleType> far, std::span<float> sums,
                                std::span<float> chroma) noexcept -> void {
             const floats lanes;
             const portable::Rebind<SampleType, floats> narrow;
             const auto count = portable::Lanes(lanes);
             const auto width = near.size();
-            const auto vertical = source.layout == yuv::layout::yuv420;
 
             const auto load_some = [&](std::span<const SampleType> samples, std::size_t column) -> vector {
                 const auto loaded =
                     portable::LoadN(narrow, samples.subspan(column).data(), std::min(count, width - column));
                 return portable::ConvertTo(lanes, portable::PromoteTo(integers{}, loaded));
             };
-            const auto near_weight = portable::Set(lanes, vertical ? 3.0f : 4.0f);
-            const auto far_weight = portable::Set(lanes, vertical ? 1.0f : 0.0f);
+            const auto near_weight = portable::Set(lanes, rows.near_weight);
+            const auto far_weight = portable::Set(lanes, rows.far_weight);
             for (auto column = 0uz; column < width; column += count) {
                 const auto blended = portable::MulAdd(load_some(near, column), near_weight,
                                                       portable::Mul(load_some(far, column), far_weight));
@@ -280,13 +293,19 @@ namespace rei::media::yuv {
             sums[0] = sums[1];
             sums[width + 1] = sums[width];
 
-            const auto three = portable::Set(lanes, 3.0f);
+            const auto on_column = source.across == yuv::siting::on_first;
+            const auto even_own = portable::Set(lanes, on_column ? 4.0f : 3.0f);
+            const auto even_left = portable::Set(lanes, on_column ? 0.0f : 1.0f);
+            const auto odd_own = portable::Set(lanes, on_column ? 2.0f : 3.0f);
+            const auto odd_right = portable::Set(lanes, on_column ? 2.0f : 1.0f);
             for (auto column = 0uz; column < width; column += count) {
                 const auto centre = portable::LoadU(lanes, sums.subspan(column + 1).data());
-                const auto even =
-                    portable::MulAdd(centre, three, portable::LoadU(lanes, sums.subspan(column).data()));
-                const auto odd =
-                    portable::MulAdd(centre, three, portable::LoadU(lanes, sums.subspan(column + 2).data()));
+                const auto even = portable::MulAdd(
+                    centre, even_own,
+                    portable::Mul(portable::LoadU(lanes, sums.subspan(column).data()), even_left));
+                const auto odd = portable::MulAdd(
+                    centre, odd_own,
+                    portable::Mul(portable::LoadU(lanes, sums.subspan(column + 2).data()), odd_right));
                 portable::StoreInterleaved2(even, odd, lanes, chroma.subspan(column * 2).data());
             }
         }
@@ -318,19 +337,19 @@ namespace rei::media::yuv {
 
             for (auto row = std::uint32_t{}; row < source.height; row++) {
                 if (subsampled && source.interleaved) {
-                    const auto [line, neighbour] = lines_of(source, row);
-                    deinterleave<SampleType>(source.u, line, near_blue, near_red);
-                    deinterleave<SampleType>(source.u, neighbour, far_blue, far_red);
-                    upsample<SampleType>(source, near_blue, far_blue, sums, blue_sums);
-                    upsample<SampleType>(source, near_red, far_red, sums, red_sums);
+                    const auto rows = lines_of(source, row);
+                    deinterleave<SampleType>(source.u, rows.near, near_blue, near_red);
+                    deinterleave<SampleType>(source.u, rows.far, far_blue, far_red);
+                    upsample<SampleType>(source, rows, near_blue, far_blue, sums, blue_sums);
+                    upsample<SampleType>(source, rows, near_red, far_red, sums, red_sums);
                 } else if (subsampled) {
-                    const auto [line, neighbour] = lines_of(source, row);
-                    upsample<SampleType>(source, samples_of<SampleType>(source.u, line, chroma_width),
-                                         samples_of<SampleType>(source.u, neighbour, chroma_width), sums,
-                                         blue_sums);
-                    upsample<SampleType>(source, samples_of<SampleType>(source.v, line, chroma_width),
-                                         samples_of<SampleType>(source.v, neighbour, chroma_width), sums,
-                                         red_sums);
+                    const auto rows = lines_of(source, row);
+                    upsample<SampleType>(
+                        source, rows, samples_of<SampleType>(source.u, rows.near, chroma_width),
+                        samples_of<SampleType>(source.u, rows.far, chroma_width), sums, blue_sums);
+                    upsample<SampleType>(
+                        source, rows, samples_of<SampleType>(source.v, rows.near, chroma_width),
+                        samples_of<SampleType>(source.v, rows.far, chroma_width), sums, red_sums);
                 }
 
                 const auto empty = std::span<const SampleType>{};
