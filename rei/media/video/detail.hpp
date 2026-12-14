@@ -186,4 +186,5 @@ namespace rei::media::detail {
         -> std::vector<std::byte>;
     [[nodiscard]] auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte>;
     [[nodiscard]] auto mdat_header(std::uint64_t payload) -> std::vector<std::byte>;
+    [[nodiscard]] auto chunk_offsets(std::span<const std::uint64_t> offsets) -> std::vector<std::byte>;
 } // namespace rei::media::detail

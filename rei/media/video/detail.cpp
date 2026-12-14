@@ -428,4 +428,20 @@ namespace rei::media::detail {
         header.append_range(std::as_bytes(std::span{std::string_view{"mdat"}}));
         return header;
     }
+
+    auto chunk_offsets(std::span<const std::uint64_t> offsets) -> std::vector<std::byte> {
+        const auto wide =
+            std::ranges::any_of(offsets, [](std::uint64_t offset) -> bool { return offset > widest_box; });
+        const auto width = wide ? 8uz : 4uz;
+        auto table = std::vector<std::byte>{};
+        detail::append_big_endian(table, short_header + 8 + (offsets.size() * width), 4);
+        table.append_range(std::as_bytes(std::span{std::string_view{wide ? "co64" : "stco"}}));
+        detail::append_big_endian(table, 0, 4);
+        detail::append_big_endian(table, offsets.size(), 4);
+        for (const auto offset : offsets) {
+            detail::append_big_endian(table, offset, width);
+        }
+
+        return table;
+    }
 } // namespace rei::media::detail
