@@ -869,9 +869,9 @@ namespace rei::media::vk::detail {
     template class video_session<media::h264>;
     template class video_session<media::h265>;
 
-    auto free_output(std::span<const std::size_t> running, std::span<const std::size_t> held) noexcept
-        -> std::optional<std::size_t> {
-        for (auto output = 0uz; output < encode_outputs; output++) {
+    auto free_output(std::size_t outputs, std::span<const std::size_t> running,
+                     std::span<const std::size_t> held) noexcept -> std::optional<std::size_t> {
+        for (auto output = 0uz; output < outputs; output++) {
             if (!std::ranges::contains(running, output) && !std::ranges::contains(held, output)) {
                 return output;
             }
@@ -1527,7 +1527,7 @@ namespace rei::media::vk::detail {
             .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
             .pNext = &feedback,
             .queryType = VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR,
-            .queryCount = static_cast<std::uint32_t>(encode_outputs),
+            .queryCount = shape.in_flight,
         };
         if (const auto result = raw.vkCreateQueryPool(device.handle(), &pool, nullptr, &self.queries);
             result != VK_SUCCESS) {
@@ -1555,7 +1555,7 @@ namespace rei::media::vk::detail {
         const auto sample_bytes = shape.format == media::frame_format::nv12 ? 1U : 2U;
         const auto raw_size = std::uint64_t{shape.extent.width} * shape.extent.height * 3 / 2 * sample_bytes;
         const auto alignment = planned->size_alignment;
-        for (auto i = 0uz; i < encode_outputs; i++) {
+        for (auto i = 0U; i < shape.in_flight; i++) {
             auto input = detail::input_picture::make(device, self.wanted.list, shape.format, shape.extent,
                                                      std::format("{} input {}", name, i));
             if (!input) {
@@ -1589,6 +1589,10 @@ namespace rei::media::vk::detail {
     template <typename CodecType>
     auto encode_session<CodecType>::most_bitrate() const noexcept -> std::uint64_t {
         return m_state->chosen.most_bitrate;
+    }
+
+    template <typename CodecType> auto encode_session<CodecType>::outputs() const noexcept -> std::size_t {
+        return m_state->inputs.size();
     }
 
     template <typename CodecType>

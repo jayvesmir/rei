@@ -488,32 +488,93 @@ namespace rei::media::tests {
 
     TEST(media_vk_encode,
          a_new_encode_takes_an_output_no_encode_in_flight_or_held_picture_uses_and_none_else) {
-        static_assert(media::vk::detail::encode_outputs == 4);
-        for (auto set = 0U; set < 81; set++) {
-            auto running = std::vector<std::size_t>{};
-            auto held = std::vector<std::size_t>{};
-            auto place = set;
-            for (auto output = 0uz; output < 4; output++) {
-                if (place % 3 == 1) {
-                    running.push_back(output);
-                } else if (place % 3 == 2) {
-                    held.push_back(output);
-                }
-                place /= 3;
+        for (auto outputs = 1uz; outputs <= 6; outputs++) {
+            auto states = 1U;
+            for (auto i = 0uz; i < outputs; i++) {
+                states *= 3;
             }
+            for (auto set = 0U; set < states; set++) {
+                auto running = std::vector<std::size_t>{};
+                auto held = std::vector<std::size_t>{};
+                auto place = set;
+                for (auto output = 0uz; output < outputs; output++) {
+                    if (place % 3 == 1) {
+                        running.push_back(output);
+                    } else if (place % 3 == 2) {
+                        held.push_back(output);
+                    }
+                    place /= 3;
+                }
 
-            const auto chosen = media::vk::detail::free_output(running, held);
-            EXPECT_EQ(chosen.has_value(), running.size() + held.size() < 4) << "case " << set;
-            if (chosen) {
-                EXPECT_LT(*chosen, 4uz);
-                EXPECT_FALSE(std::ranges::contains(running, *chosen)) << "case " << set;
-                EXPECT_FALSE(std::ranges::contains(held, *chosen))
-                    << "case " << set << ": a held picture's input is never handed to another picture";
+                SCOPED_TRACE(std::format("{} outputs, case {}", outputs, set));
+                const auto chosen = media::vk::detail::free_output(outputs, running, held);
+                EXPECT_EQ(chosen.has_value(), running.size() + held.size() < outputs);
+                if (chosen) {
+                    EXPECT_LT(*chosen, outputs);
+                    EXPECT_FALSE(std::ranges::contains(running, *chosen));
+                    EXPECT_FALSE(std::ranges::contains(held, *chosen))
+                        << "a held picture's input is never handed to another picture";
+                }
             }
         }
-        EXPECT_EQ(media::vk::detail::free_output(std::vector<std::size_t>{2, 3, 0}, {}), 1uz);
-        EXPECT_EQ(media::vk::detail::free_output(std::vector<std::size_t>{2}, std::vector<std::size_t>{0, 1}),
-                  3uz);
+        EXPECT_EQ(media::vk::detail::free_output(4, std::vector<std::size_t>{2, 3, 0}, {}), 1uz);
+        EXPECT_EQ(
+            media::vk::detail::free_output(4, std::vector<std::size_t>{2}, std::vector<std::size_t>{0, 1}),
+            3uz);
+        EXPECT_EQ(
+            media::vk::detail::free_output(16, std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+                                           std::vector<std::size_t>{12, 14, 15}),
+            13uz)
+            << "the last free output of sixteen";
+    }
+
+    TEST(media_vk_encode,
+         a_coded_frame_states_the_rate_of_the_ticks_it_stands_after_and_a_key_frame_the_rate_asked) {
+        struct row {
+            media::vk::frame_rate asked;
+            std::uint32_t repeated;
+            bool key;
+            media::vk::frame_rate stated;
+        };
+        const auto ntsc = media::vk::frame_rate{.numerator = 30000, .denominator = 1001};
+        const auto rows = std::to_array<row>({
+            {.asked = {}, .repeated = 0, .key = false, .stated = {.numerator = 30, .denominator = 1}},
+            {.asked = {}, .repeated = 1, .key = false, .stated = {.numerator = 30, .denominator = 2}},
+            {.asked = {}, .repeated = 3, .key = false, .stated = {.numerator = 30, .denominator = 4}},
+            {.asked = {}, .repeated = 1, .key = true, .stated = {.numerator = 30, .denominator = 1}},
+            {.asked = ntsc, .repeated = 0, .key = false, .stated = ntsc},
+            {.asked = ntsc, .repeated = 2, .key = false, .stated = {.numerator = 30000, .denominator = 3003}},
+            {
+                .asked = ntsc,
+                .repeated = 4'290'675,
+                .key = false,
+                .stated = {.numerator = 30000, .denominator = 4'294'966'676},
+            },
+            {.asked = ntsc, .repeated = 4'290'676, .key = true, .stated = ntsc},
+            {
+                .asked = {.numerator = 1, .denominator = 1},
+                .repeated = 4'294'967'294,
+                .key = false,
+                .stated = {.numerator = 1, .denominator = 4'294'967'295},
+            },
+        });
+        for (const auto& [asked, repeated, key, stated] : rows) {
+            SCOPED_TRACE(
+                std::format("{}/{}, {} repeated, key {}", asked.numerator, asked.denominator, repeated, key));
+            const auto made = media::vk::detail::stated_rate(asked, repeated, key);
+            ASSERT_TRUE(made) << made.error();
+            EXPECT_EQ(made->numerator, stated.numerator);
+            EXPECT_EQ(made->denominator, stated.denominator);
+        }
+
+        EXPECT_TRUE(has_error(
+            media::vk::detail::stated_rate(ntsc, 4'290'676, false), media::error_code::invalid_argument,
+            "with a bitrate, a coded frame stands for at most 4290676 ticks at 30000/1001 frames a "
+            "second, since the driver is told its rate as a fraction of 32-bit numbers, and "
+            "4290677 were asked: give the picture again"));
+        EXPECT_TRUE(has_error(
+            media::vk::detail::stated_rate({.numerator = 1, .denominator = 1}, 4'294'967'295, false),
+            media::error_code::invalid_argument, "at most 4294967295 ticks at 1/1 frames"));
     }
 
     TEST(media_vk_encode, feedback_that_says_failure_or_lies_outside_the_buffer_is_an_error_by_name) {
@@ -1804,13 +1865,28 @@ namespace rei::media::tests {
                               media::error_code::invalid_argument,
                               "h264's key frame interval goes from 1 to"));
         EXPECT_TRUE(encoder::supports(device(), options, {.b_frames = 3}));
-        for (const auto& refused_by_count : {
-                 encoder::supports(device(), options, {.b_frames = 4}),
-                 encoder::make(device(), options, {.b_frames = 4}).transform([](const encoder&) -> void {}),
-             }) {
-            EXPECT_TRUE(has_error(refused_by_count, media::error_code::invalid_argument,
-                                  "h264's b_frames goes from 0 to 3, one fewer than the encoder's 4 input "
-                                  "pictures, and 4 was asked"));
+        auto single = options;
+        single.in_flight = 1;
+        auto deeper = options;
+        deeper.in_flight = 6;
+        EXPECT_TRUE(encoder::supports(device(), deeper, {.b_frames = 5})) << "b_frames follows in_flight";
+        const auto refused_by_count = std::to_array<
+            std::tuple<media::vk::video_encoder_options, std::uint32_t, std::string_view>>({
+            {
+                options,
+                4,
+                "h264's b_frames goes from 0 to 3, one fewer than the encoder's in_flight of 4, and 4 was "
+                "asked",
+            },
+            {deeper, 6, "h264's b_frames goes from 0 to 5, one fewer than the encoder's in_flight of 6"},
+            {single, 1, "h264's b_frames goes from 0 to 0, one fewer than the encoder's in_flight of 1"},
+        });
+        for (const auto& [asked, b_frames, mentioned] : refused_by_count) {
+            SCOPED_TRACE(mentioned);
+            EXPECT_TRUE(has_error(encoder::supports(device(), asked, {.b_frames = b_frames}),
+                                  media::error_code::invalid_argument, mentioned));
+            EXPECT_TRUE(has_error(encoder::make(device(), asked, {.b_frames = b_frames}),
+                                  media::error_code::invalid_argument, mentioned));
         }
     }
 

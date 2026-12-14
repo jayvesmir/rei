@@ -289,9 +289,7 @@ namespace rei::media::vk::detail {
     extern template class video_session<media::h264>;
     extern template class video_session<media::h265>;
 
-    inline constexpr auto encode_outputs = 4uz;
-
-    [[nodiscard]] auto free_output(std::span<const std::size_t> running,
+    [[nodiscard]] auto free_output(std::size_t outputs, std::span<const std::size_t> running,
                                    std::span<const std::size_t> held) noexcept -> std::optional<std::size_t>;
     [[nodiscard]] auto check_feedback(const std::array<std::uint64_t, 3>& results, std::uint64_t capacity)
         -> std::expected<void, rei::error>;
@@ -453,6 +451,7 @@ namespace rei::media::vk::detail {
         std::optional<typename encode_codec<CodecType>::level> level;
         std::optional<std::uint32_t> bitrate;
         std::uint32_t b_frames;
+        std::uint32_t in_flight;
     };
 
     template <typename CodecType> struct encode_reference {
@@ -489,6 +488,7 @@ namespace rei::media::vk::detail {
         [[nodiscard]] auto capabilities() const noexcept -> const
             typename encode_codec<CodecType>::capabilities&;
         [[nodiscard]] auto most_bitrate() const noexcept -> std::uint64_t;
+        [[nodiscard]] auto outputs() const noexcept -> std::size_t;
         [[nodiscard]] auto input(std::size_t output) const noexcept -> const detail::input_picture&;
 
         auto parameters(const typename encode_codec<CodecType>::parameters& codec)

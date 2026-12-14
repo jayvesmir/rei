@@ -45,6 +45,7 @@
 namespace rei::media::vk {
     namespace {
         constexpr auto most_running = 4uz;
+        constexpr auto most_in_flight = 16U;
         enum class wait_for : std::uint8_t { nothing, an_output, everything };
         constexpr auto h264_frames = 16U;
         constexpr auto h265_pictures = 16U;
@@ -1705,17 +1706,25 @@ namespace rei::media::vk {
                 });
             }
 
+            if (options.in_flight == 0 || options.in_flight > most_in_flight) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("an encoder's in_flight goes from 1 to {} pictures, and {} was asked",
+                                most_in_flight, options.in_flight),
+                });
+            }
+
             auto b_frames = 0U;
             if constexpr (requires { settings.b_frames; }) {
                 b_frames = settings.b_frames;
             }
-            if (std::cmp_greater(b_frames, detail::encode_outputs - 1)) {
+            if (b_frames >= options.in_flight) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
                     std::format(
-                        "{}'s b_frames goes from 0 to {}, one fewer than the encoder's {} input pictures, "
+                        "{}'s b_frames goes from 0 to {}, one fewer than the encoder's in_flight of {}, "
                         "and {} was asked",
-                        CodecType::name(), detail::encode_outputs - 1, detail::encode_outputs, b_frames),
+                        CodecType::name(), options.in_flight - 1, options.in_flight, b_frames),
                 });
             }
 
@@ -1727,6 +1736,7 @@ namespace rei::media::vk {
                 .level = encode_chains<CodecType>::level(extent, options.rate, settings.bitrate),
                 .bitrate = settings.bitrate,
                 .b_frames = b_frames,
+                .in_flight = options.in_flight,
             };
         }
 
@@ -2343,6 +2353,7 @@ namespace rei::media::vk {
 
         [[nodiscard]] auto free() const -> std::optional<std::size_t> {
             return detail::free_output(
+                session.outputs(),
                 running | std::views::transform(&job::output) | std::ranges::to<std::vector>(), held);
         }
 
