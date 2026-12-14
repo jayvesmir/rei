@@ -312,14 +312,15 @@ namespace rei::media::vk::detail {
         gpu::vk::compute_pipeline m_copy;
         media::frame_format m_format;
         media::matrix m_matrix;
+        media::chroma_siting m_siting;
 
         picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline,
                      gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy,
-                     media::frame_format format, media::matrix matrix) noexcept;
+                     media::frame_format format, media::matrix matrix, media::chroma_siting siting) noexcept;
 
       public:
-        static auto make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix)
-            -> std::expected<picture_pass, rei::error>;
+        static auto make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix,
+                         media::chroma_siting siting) -> std::expected<picture_pass, rei::error>;
 
         auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
                     const detail::input_picture& picture) const -> std::expected<void, rei::error>;

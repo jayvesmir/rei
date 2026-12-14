@@ -1,5 +1,7 @@
 struct conversion {
     uint decodes;
+    uint on_column;
+    uint on_row;
 };
 
 [[vk::push_constant]] ConstantBuffer<conversion> constants;
@@ -29,6 +31,13 @@ float code(float value) {
     return clamp(floor(value + 0.5), 0.0, 255.0) / 255.0;
 }
 
+float tap(int offset, uint cosited) {
+    if (cosited == 0) {
+        return 0.5;
+    }
+    return offset == 0 ? 0.5 : 0.25;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void picture(uint3 thread : SV_DispatchThreadID) {
@@ -40,17 +49,20 @@ void picture(uint3 thread : SV_DispatchThreadID) {
     }
 
     const int2 corner = int2(thread.xy) * 2;
-    float3 sum = float3(0.0);
-    for (int down = 0; down < 2; down++) {
-        for (int across = 0; across < 2; across++) {
+    const int first_column = constants.on_column != 0 ? -1 : 0;
+    const int first_row = constants.on_row != 0 ? -1 : 0;
+    float3 mean = float3(0.0);
+    for (int down = first_row; down < 2; down++) {
+        for (int across = first_column; across < 2; across++) {
             const int2 place = corner + int2(across, down);
             const float3 colour = texel(place);
-            luma[place] = code(16.0 + 219.0 * dot(weights, colour));
-            sum += colour;
+            if (down >= 0 && across >= 0) {
+                luma[place] = code(16.0 + 219.0 * dot(weights, colour));
+            }
+            mean += tap(down, constants.on_row) * tap(across, constants.on_column) * colour;
         }
     }
 
-    const float3 mean = sum / 4.0;
     const float level = dot(weights, mean);
     const float blue = 128.0 + 224.0 * (mean.b - level) / (2.0 * (1.0 - weights.b));
     const float red = 128.0 + 224.0 * (mean.r - level) / (2.0 * (1.0 - weights.r));

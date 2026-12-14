@@ -740,6 +740,8 @@ namespace rei::media::vk {
         template <> struct encode_chains<media::av1> {
             static constexpr auto formats =
                 std::to_array({media::frame_format::nv12, media::frame_format::p010});
+            static constexpr auto sitings =
+                std::to_array({media::chroma_siting::left, media::chroma_siting::top_left});
 
             static auto profile([[maybe_unused]] media::frame_format format) noexcept
                 -> VkVideoEncodeAV1ProfileInfoKHR {
@@ -790,7 +792,9 @@ namespace rei::media::vk {
                               std::to_underlying(options.color.transfer)),
                           .matrix_coefficients =
                               static_cast<StdVideoAV1MatrixCoefficients>(std::to_underlying(options.matrix)),
-                          .chroma_sample_position = STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN,
+                          .chroma_sample_position = options.siting == media::chroma_siting::top_left
+                                                        ? STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_COLOCATED
+                                                        : STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_VERTICAL,
                       },
                       header{
                           .flags = {.enable_order_hint = 1},
@@ -1052,6 +1056,11 @@ namespace rei::media::vk {
 
         template <> struct encode_chains<media::h264> {
             static constexpr auto formats = std::to_array({media::frame_format::nv12});
+            static constexpr auto sitings = std::to_array({
+                media::chroma_siting::left,
+                media::chroma_siting::center,
+                media::chroma_siting::top_left,
+            });
 
             static auto profile([[maybe_unused]] media::frame_format format) noexcept
                 -> VkVideoEncodeH264ProfileInfoKHR {
@@ -1104,8 +1113,8 @@ namespace rei::media::vk {
                           .colour_primaries = std::to_underlying(options.color.primaries),
                           .transfer_characteristics = std::to_underlying(options.color.transfer),
                           .matrix_coefficients = std::to_underlying(options.matrix),
-                          .chroma_sample_loc_type_top_field = 1,
-                          .chroma_sample_loc_type_bottom_field = 1,
+                          .chroma_sample_loc_type_top_field = std::to_underlying(options.siting),
+                          .chroma_sample_loc_type_bottom_field = std::to_underlying(options.siting),
                       },
                       sequence{
                           .flags =
@@ -1357,6 +1366,11 @@ namespace rei::media::vk {
         template <> struct encode_chains<media::h265> {
             static constexpr auto formats =
                 std::to_array({media::frame_format::nv12, media::frame_format::p010});
+            static constexpr auto sitings = std::to_array({
+                media::chroma_siting::left,
+                media::chroma_siting::center,
+                media::chroma_siting::top_left,
+            });
 
             static auto profile(media::frame_format format) noexcept -> VkVideoEncodeH265ProfileInfoKHR {
                 return {
@@ -1433,8 +1447,8 @@ namespace rei::media::vk {
                           .colour_primaries = std::to_underlying(options.color.primaries),
                           .transfer_characteristics = std::to_underlying(options.color.transfer),
                           .matrix_coeffs = std::to_underlying(options.matrix),
-                          .chroma_sample_loc_type_top_field = 1,
-                          .chroma_sample_loc_type_bottom_field = 1,
+                          .chroma_sample_loc_type_top_field = std::to_underlying(options.siting),
+                          .chroma_sample_loc_type_bottom_field = std::to_underlying(options.siting),
                           .vui_num_units_in_tick = options.rate.denominator,
                           .vui_time_scale = options.rate.numerator,
                       },
@@ -1597,6 +1611,25 @@ namespace rei::media::vk {
             return *std::ranges::find(frame_kinds, format, &frame_kind::format);
         }
 
+        struct siting_name {
+            media::chroma_siting siting;
+            std::string_view name;
+        };
+
+        constexpr auto siting_names = std::to_array<siting_name>({
+            {.siting = media::chroma_siting::left, .name = "left"},
+            {.siting = media::chroma_siting::center, .name = "center"},
+            {.siting = media::chroma_siting::top_left, .name = "top_left"},
+            {.siting = media::chroma_siting::top, .name = "top"},
+            {.siting = media::chroma_siting::bottom_left, .name = "bottom_left"},
+            {.siting = media::chroma_siting::bottom, .name = "bottom"},
+            {.siting = media::chroma_siting::unspecified, .name = "unspecified"},
+        });
+
+        auto name_of(media::chroma_siting siting) noexcept -> std::string_view {
+            return std::ranges::find(siting_names, siting, &siting_name::siting)->name;
+        }
+
         struct taken_format {
             media::pixel_format pixels;
             media::frame_format frames;
@@ -1703,6 +1736,18 @@ namespace rei::media::vk {
                         "take 10-bit p010 frames",
                         std::to_underlying(primaries), std::to_underlying(transfer),
                         std::to_underlying(options.matrix)),
+                });
+            }
+
+            constexpr auto& sitings = encode_chains<CodecType>::sitings;
+            if (!std::ranges::contains(sitings, options.siting)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("rei writes {} with its chroma sited {}, and {} was asked", CodecType::name(),
+                                sitings | std::views::transform(name_of) |
+                                    std::views::join_with(std::string_view{" or "}) |
+                                    std::ranges::to<std::string>(),
+                                name_of(options.siting)),
                 });
             }
 
@@ -2396,6 +2441,15 @@ namespace rei::media::vk {
                         std::to_underlying(frames.color.transfer)),
                 });
             }
+            if (info.siting != frames.siting && info.siting != media::chroma_siting::unspecified) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the frame's chroma is sited {}, and the encoder's stream sites it {}: it "
+                                "takes a frame sited so or unspecified, unconverted, so resample the frame's "
+                                "chroma first",
+                                name_of(info.siting), name_of(frames.siting)),
+                });
+            }
 
             return {};
         }
@@ -2650,8 +2704,16 @@ namespace rei::media::vk {
                     std::to_underlying(options.matrix)),
             });
         }
+        if (frames.siting != options.siting) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("'{}' codes {} frames with their chroma sited {}, where {} was asked",
+                            device.physical().name, CodecType::name(), name_of(frames.siting),
+                            name_of(options.siting)),
+            });
+        }
 
-        auto pass = detail::picture_pass::make(device, options.format, options.matrix);
+        auto pass = detail::picture_pass::make(device, options.format, options.matrix, options.siting);
         if (!pass) {
             return std::unexpected(std::move(pass).error());
         }

@@ -272,7 +272,37 @@ namespace rei::media::tests {
         }
 
         template <typename ColourType>
-        auto reference(VkExtent2D extent, const ColourType& colour_of) -> std::vector<std::int32_t> {
+        auto sited_mean(VkExtent2D extent, media::chroma_siting siting, std::uint32_t across,
+                        std::uint32_t down, const ColourType& colour_of) -> std::array<double, 3> {
+            const auto taps = [](bool cosited) -> std::array<double, 3> {
+                return cosited ? std::array{0.25, 0.5, 0.25} : std::array{0.0, 0.5, 0.5};
+            };
+            const auto columns =
+                taps(siting == media::chroma_siting::left || siting == media::chroma_siting::top_left);
+            const auto rows = taps(siting == media::chroma_siting::top_left);
+            const auto inside = [](std::uint32_t place, std::size_t tap,
+                                   std::uint32_t size) -> std::uint32_t {
+                return static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                    std::int64_t{place} + static_cast<std::int64_t>(tap) - 1, 0, size - 1));
+            };
+
+            auto mean = std::array<double, 3>{};
+            for (auto row = 0uz; row < 3; row++) {
+                for (auto column = 0uz; column < 3; column++) {
+                    const auto colour =
+                        colour_of(inside(across, column, extent.width), inside(down, row, extent.height));
+                    for (auto channel = 0uz; channel < 3; channel++) {
+                        mean[channel] += rows[row] * columns[column] * colour[channel];
+                    }
+                }
+            }
+
+            return mean;
+        }
+
+        template <typename ColourType>
+        auto reference(VkExtent2D extent, media::chroma_siting siting, const ColourType& colour_of)
+            -> std::vector<std::int32_t> {
             const auto luma_of = [](std::array<double, 3> rgb) -> double {
                 return (0.2126 * rgb[0]) + (0.7152 * rgb[1]) + (0.0722 * rgb[2]);
             };
@@ -289,19 +319,7 @@ namespace rei::media::tests {
             }
             for (auto down = 0U; down < extent.height; down += 2) {
                 for (auto across = 0U; across < extent.width; across += 2) {
-                    auto mean = std::array<double, 3>{};
-                    for (const auto [column, row] : std::to_array<std::pair<std::uint32_t, std::uint32_t>>({
-                             {across, down},
-                             {across + 1, down},
-                             {across, down + 1},
-                             {across + 1, down + 1},
-                         })) {
-                        const auto colour = unit(column, row);
-                        for (auto channel = 0uz; channel < 3; channel++) {
-                            mean[channel] += colour[channel] / 4.0;
-                        }
-                    }
-
+                    const auto mean = sited_mean(extent, siting, across, down, unit);
                     const auto level = luma_of(mean);
                     planes.push_back(rounded(128.0 + (224.0 * (mean[2] - level) / (2.0 * (1.0 - 0.0722)))));
                     planes.push_back(rounded(128.0 + (224.0 * (mean[0] - level) / (2.0 * (1.0 - 0.2126)))));
@@ -443,7 +461,8 @@ namespace rei::media::tests {
         }
 
         auto worst_psnr(const gpu::vk::device& device, const media::video_stream& stream,
-                        std::span<const media::packet> packets) -> std::array<double, 3> {
+                        std::span<const media::packet> packets, media::chroma_siting siting)
+            -> std::array<double, 3> {
             const auto extent = VkExtent2D{.width = stream.frames.width, .height = stream.frames.height};
             auto worst = std::array{99.0, 99.0, 99.0};
             auto decoder = media::vk::video_decoder::make(device, stream);
@@ -457,9 +476,10 @@ namespace rei::media::tests {
                 const auto planes = media::vk::read(device, frame);
                 ASSERT_TRUE(planes) << planes.error();
                 const auto time = static_cast<std::uint32_t>(frame.time());
+                EXPECT_EQ(frame.info().siting, siting) << "the decoder reads the siting the stream says";
                 const auto measured = psnr_of(
                     *planes,
-                    reference(extent,
+                    reference(extent, siting,
                               [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
                                   return moving(across, down, time, extent);
                               }),
@@ -618,7 +638,8 @@ namespace rei::media::tests {
         }
     }
 
-    TEST_F(media_encode, the_conversion_pass_writes_bt709_limited_planes_from_every_rgba_layout_it_takes) {
+    TEST_F(media_encode,
+           the_conversion_pass_writes_bt709_limited_planes_sited_as_asked_from_every_rgba_layout_it_takes) {
         if (!encodes()) {
             GTEST_SKIP() << "the device has no video encode queue for AV1";
         }
@@ -633,85 +654,96 @@ namespace rei::media::tests {
             };
         };
         const auto profiles = av1_profiles{};
-        const auto pass =
-            media::vk::detail::picture_pass::make(device(), media::frame_format::nv12, media::matrix::bt709);
-        ASSERT_TRUE(pass) << pass.error();
         const auto picture =
             media::vk::detail::input_picture::make(device(), profiles.list, media::frame_format::nv12,
                                                    {.width = width, .height = height}, "converted");
         ASSERT_TRUE(picture) << picture.error();
 
-        const auto expected = reference({.width = width, .height = height}, rgb_of);
-
-        for (const auto format : {
-                 gpu::vk::format::r8g8b8a8_unorm,
-                 gpu::vk::format::r8g8b8a8_srgb,
-                 gpu::vk::format::b8g8r8a8_unorm,
-                 gpu::vk::format::b8g8r8a8_srgb,
+        for (const auto siting : {
+                 media::chroma_siting::center,
+                 media::chroma_siting::left,
+                 media::chroma_siting::top_left,
              }) {
-            SCOPED_TRACE(std::format("VkFormat {}", std::to_underlying(format)));
-            const auto swapped =
-                format == gpu::vk::format::b8g8r8a8_unorm || format == gpu::vk::format::b8g8r8a8_srgb;
-            auto pixels = std::vector<std::byte>{};
-            for (auto down = 0U; down < height; down++) {
-                for (auto across = 0U; across < width; across++) {
-                    const auto [red, green, blue] = rgb_of(across, down);
-                    pixels.append_range(std::array{
-                        static_cast<std::byte>(swapped ? blue : red),
-                        static_cast<std::byte>(green),
-                        static_cast<std::byte>(swapped ? red : blue),
-                        std::byte{0xff},
-                    });
+            const auto pass = media::vk::detail::picture_pass::make(device(), media::frame_format::nv12,
+                                                                    media::matrix::bt709, siting);
+            ASSERT_TRUE(pass) << pass.error();
+            const auto expected = reference({.width = width, .height = height}, siting, rgb_of);
+
+            for (const auto format : {
+                     gpu::vk::format::r8g8b8a8_unorm,
+                     gpu::vk::format::r8g8b8a8_srgb,
+                     gpu::vk::format::b8g8r8a8_unorm,
+                     gpu::vk::format::b8g8r8a8_srgb,
+                 }) {
+                SCOPED_TRACE(std::format("siting {}, VkFormat {}", std::to_underlying(siting),
+                                         std::to_underlying(format)));
+                const auto swapped =
+                    format == gpu::vk::format::b8g8r8a8_unorm || format == gpu::vk::format::b8g8r8a8_srgb;
+                auto pixels = std::vector<std::byte>{};
+                for (auto down = 0U; down < height; down++) {
+                    for (auto across = 0U; across < width; across++) {
+                        const auto [red, green, blue] = rgb_of(across, down);
+                        pixels.append_range(std::array{
+                            static_cast<std::byte>(swapped ? blue : red),
+                            static_cast<std::byte>(green),
+                            static_cast<std::byte>(swapped ? red : blue),
+                            std::byte{0xff},
+                        });
+                    }
                 }
+
+                const auto source = gpu::vk::image::make(
+                    device(), {
+                                  .format = format,
+                                  .extent = {.width = width, .height = height},
+                                  .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                                  .name = "rendered",
+                              });
+                const auto readback =
+                    gpu::vk::buffer::make(device(), {
+                                                        .size = width * height * 3 / 2,
+                                                        .usage = gpu::vk::buffer_usage::transfer_dst,
+                                                        .host = gpu::vk::host_access::read_write,
+                                                        .name = "readback",
+                                                    });
+                ASSERT_TRUE(source) << source.error();
+                ASSERT_TRUE(readback) << readback.error();
+
+                const auto queue = device().queue();
+                auto commands = queue.record("convert");
+                commands.upload(*source, pixels);
+                ASSERT_TRUE(pass->record(commands, *source, *picture));
+                commands.copy(picture->image, *readback, {.plane = 0});
+                commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = width * height});
+                const auto ticket = queue.submit(std::move(commands));
+                ASSERT_TRUE(ticket) << ticket.error();
+                ASSERT_TRUE(device().wait(*ticket, patience));
+
+                auto planes = std::vector<std::byte>(width * height * 3 / 2);
+                ASSERT_TRUE(readback->read(planes));
+                const auto furthest = [&](std::span<const std::byte> written,
+                                          std::span<const std::int32_t> wanted) -> std::int32_t {
+                    auto most = std::int32_t{};
+                    for (auto i = 0uz; i < wanted.size(); i++) {
+                        most =
+                            std::max(most, std::abs(std::to_integer<std::int32_t>(written[i]) - wanted[i]));
+                    }
+                    return most;
+                };
+                EXPECT_LE(furthest(std::span{planes}.first(width * height),
+                                   std::span{expected}.first(width * height)),
+                          1)
+                    << "luma";
+                EXPECT_LE(furthest(std::span{planes}.subspan(width * height),
+                                   std::span{expected}.subspan(width * height)),
+                          1)
+                    << "chroma";
             }
-
-            const auto source = gpu::vk::image::make(
-                device(), {
-                              .format = format,
-                              .extent = {.width = width, .height = height},
-                              .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
-                              .name = "rendered",
-                          });
-            const auto readback =
-                gpu::vk::buffer::make(device(), {
-                                                    .size = width * height * 3 / 2,
-                                                    .usage = gpu::vk::buffer_usage::transfer_dst,
-                                                    .host = gpu::vk::host_access::read_write,
-                                                    .name = "readback",
-                                                });
-            ASSERT_TRUE(source) << source.error();
-            ASSERT_TRUE(readback) << readback.error();
-
-            const auto queue = device().queue();
-            auto commands = queue.record("convert");
-            commands.upload(*source, pixels);
-            ASSERT_TRUE(pass->record(commands, *source, *picture));
-            commands.copy(picture->image, *readback, {.plane = 0});
-            commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = width * height});
-            const auto ticket = queue.submit(std::move(commands));
-            ASSERT_TRUE(ticket) << ticket.error();
-            ASSERT_TRUE(device().wait(*ticket, patience));
-
-            auto planes = std::vector<std::byte>(width * height * 3 / 2);
-            ASSERT_TRUE(readback->read(planes));
-            const auto furthest = [&](std::span<const std::byte> written,
-                                      std::span<const std::int32_t> expected) -> std::int32_t {
-                auto most = std::int32_t{};
-                for (auto i = 0uz; i < expected.size(); i++) {
-                    most = std::max(most, std::abs(std::to_integer<std::int32_t>(written[i]) - expected[i]));
-                }
-                return most;
-            };
-            EXPECT_LE(
-                furthest(std::span{planes}.first(width * height), std::span{expected}.first(width * height)),
-                1)
-                << "luma";
-            EXPECT_LE(furthest(std::span{planes}.subspan(width * height),
-                               std::span{expected}.subspan(width * height)),
-                      1)
-                << "chroma";
         }
 
+        const auto pass = media::vk::detail::picture_pass::make(
+            device(), media::frame_format::nv12, media::matrix::bt709, media::chroma_siting::left);
+        ASSERT_TRUE(pass) << pass.error();
         const auto floating =
             gpu::vk::image::make(device(), {
                                                .format = gpu::vk::format::r16g16b16a16_sfloat,
@@ -751,6 +783,8 @@ namespace rei::media::tests {
                                                                .transfer = media::transfer::bt709}));
             EXPECT_EQ(stream.frames.matrix, media::matrix::bt709);
             EXPECT_EQ(stream.frames.range, media::range::limited);
+            EXPECT_EQ(stream.frames.siting, media::chroma_siting::left)
+                << "the default, as the driver's sets say it";
             EXPECT_EQ(stream.orientation, media::orientation::upright);
             EXPECT_EQ(stream.time_base.numerator, 1U);
             EXPECT_EQ(stream.time_base.denominator, 30U);
@@ -768,7 +802,7 @@ namespace rei::media::tests {
                 EXPECT_EQ(packets[i].key, i % 8 == 0) << "packet " << i;
             }
 
-            const auto worst = worst_psnr(device(), stream, packets);
+            const auto worst = worst_psnr(device(), stream, packets, media::chroma_siting::left);
             RecordProperty(std::format("psnr_{}x{}", width, height),
                            std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
             EXPECT_GE(worst[0], psnr_bound.luma);
@@ -850,7 +884,7 @@ namespace rei::media::tests {
             << "without a bitrate every frame has the q index quality 75 gives on the device's range, "
             << *expected;
 
-        const auto worst = worst_psnr(device(), encoder->stream(), packets);
+        const auto worst = worst_psnr(device(), encoder->stream(), packets, media::chroma_siting::left);
         RecordProperty("psnr_270_frames", std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
         EXPECT_GE(worst[0], psnr_bound.luma);
         EXPECT_GE(worst[1], psnr_bound.blue);
@@ -1036,6 +1070,18 @@ namespace rei::media::tests {
                 {},
                 media::error_code::invalid_argument,
                 "an encoder's in_flight goes from 1 to 16 pictures, and 17 was asked",
+            },
+            {
+                {.width = 320, .height = 128, .siting = media::chroma_siting::center},
+                {},
+                media::error_code::not_supported,
+                "rei writes av1 with its chroma sited left or top_left, and center was asked",
+            },
+            {
+                {.width = 320, .height = 128, .siting = media::chroma_siting::unspecified},
+                {},
+                media::error_code::not_supported,
+                "and unspecified was asked",
             },
         });
         for (const auto& [asked, settings, code, mentioned] : refused) {
@@ -1305,8 +1351,8 @@ namespace rei::media::tests {
         constexpr auto width = 320U;
         constexpr auto height = 180U;
         const auto profiles = av1_profiles{};
-        const auto pass =
-            media::vk::detail::picture_pass::make(device(), media::frame_format::nv12, media::matrix::bt709);
+        const auto pass = media::vk::detail::picture_pass::make(
+            device(), media::frame_format::nv12, media::matrix::bt709, media::chroma_siting::left);
         ASSERT_TRUE(pass) << pass.error();
         const auto picture = media::vk::detail::input_picture::make(
             device(), profiles.list, media::frame_format::nv12, {.width = width, .height = height}, "copied");
@@ -1367,6 +1413,8 @@ namespace rei::media::tests {
         const auto frames = decoded_frames(device(), stream, packets);
         ASSERT_GE(frames.size(), 2U);
         ASSERT_EQ(frames[0].info().matrix, media::matrix::unspecified) << "the fixture is untagged";
+        ASSERT_EQ(frames[0].info().siting, media::chroma_siting::left)
+            << "its VUI says no chroma position, which H.264 reads as left";
 
         auto bt601 = stream;
         bt601.frames.matrix = media::matrix::bt601;
@@ -1379,6 +1427,10 @@ namespace rei::media::tests {
         bright.frames.color.transfer = media::transfer::pq;
         auto turned = stream;
         turned.orientation = media::orientation::rotated_90;
+        auto centred = stream;
+        centred.frames.siting = media::chroma_siting::center;
+        auto top = stream;
+        top.frames.siting = media::chroma_siting::top;
         const auto other = gpu::vk::device::make(instance(), {.video_decode = true, .name = "other"});
         ASSERT_TRUE(other) << other.error();
         const auto deep = read_clip("av1_10bit.mp4");
@@ -1408,6 +1460,13 @@ namespace rei::media::tests {
                 first_of(device(), turned, packets),
                 "the frame is shown turned, orientation 6, and the encoder's stream is upright",
             },
+            {
+                first_of(device(), centred, packets),
+                "the frame's chroma is sited center, and the encoder's stream sites it left: it takes a "
+                "frame "
+                "sited so or unspecified, unconverted, so resample the frame's chroma first",
+            },
+            {first_of(device(), top, packets), "the frame's chroma is sited top"},
         });
 
         auto encoder = media::vk::video_encoder::make(device(), {.width = 320, .height = 180});
@@ -1453,11 +1512,16 @@ namespace rei::media::tests {
                       });
         ASSERT_TRUE(source) << source.error();
         {
-            auto writer = media::vk::video_writer::create(
-                device(), file,
-                {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}},
-                {.key_interval = 8});
+            auto writer = media::vk::video_writer::create(device(), file,
+                                                          {
+                                                              .width = extent.width,
+                                                              .height = extent.height,
+                                                              .rate = {.numerator = 30, .denominator = 1},
+                                                              .siting = media::chroma_siting::top_left,
+                                                          },
+                                                          {.key_interval = 8});
             ASSERT_TRUE(writer) << writer.error();
+            EXPECT_EQ(writer->stream().frames.siting, media::chroma_siting::top_left);
             for (auto time = 0U; time < frames; time++) {
                 draw(device(), *source, extent, time);
                 const auto written = writer->write(*source, {.key = std::ranges::contains(forced, time)});
@@ -1493,11 +1557,12 @@ namespace rei::media::tests {
 
             ASSERT_LT(shown, frames);
             EXPECT_EQ((*next)->time(), packets[shown].time);
+            EXPECT_EQ((*next)->info().siting, media::chroma_siting::top_left);
             const auto planes = media::vk::read(device(), **next);
             ASSERT_TRUE(planes) << planes.error();
             const auto measured = psnr_of(
                 *planes,
-                reference(extent,
+                reference(extent, media::chroma_siting::top_left,
                           [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
                               return moving(across, down, shown, extent);
                           }),
@@ -1722,6 +1787,8 @@ namespace rei::media::tests {
                                                                .transfer = media::transfer::bt709}));
             EXPECT_EQ(stream.frames.matrix, media::matrix::bt709);
             EXPECT_EQ(stream.frames.range, media::range::limited);
+            EXPECT_EQ(stream.frames.siting, media::chroma_siting::left)
+                << "the default, as the driver's sets say it";
             EXPECT_EQ(stream.orientation, media::orientation::upright);
             EXPECT_EQ(stream.time_base.numerator, 1U);
             EXPECT_EQ(stream.time_base.denominator, 30U);
@@ -1784,7 +1851,7 @@ namespace rei::media::tests {
                 EXPECT_GE(longest, 256U) << "the run crosses the frame number wrap";
             }
 
-            const auto worst = worst_psnr(device(), stream, packets);
+            const auto worst = worst_psnr(device(), stream, packets, media::chroma_siting::left);
             RecordProperty(std::format("h264_psnr_{}x{}", width, height),
                            std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
             EXPECT_GE(worst[0], h264_bound.luma);
@@ -1835,7 +1902,7 @@ namespace rei::media::tests {
                 indexed[i].time = static_cast<media::ticks>(i);
             }
 
-            const auto worst = worst_psnr(device(), stream, indexed);
+            const auto worst = worst_psnr(device(), stream, indexed, media::chroma_siting::left);
             RecordProperty(std::format("h264_psnr_{}", file.extension().string().substr(1)),
                            std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
             EXPECT_GE(worst[0], h264_bound.luma);
@@ -1870,6 +1937,14 @@ namespace rei::media::tests {
             {
                 {.width = 320, .height = 128, .rate = {.numerator = 200'000, .denominator = 1}},
                 "no level of h264 holds 320x128 at the rate and bitrate asked",
+            },
+            {
+                {.width = 320, .height = 128, .siting = media::chroma_siting::top},
+                "rei writes h264 with its chroma sited left or center or top_left, and top was asked",
+            },
+            {
+                {.width = 320, .height = 128, .siting = media::chroma_siting::bottom_left},
+                "and bottom_left was asked",
             },
         });
         for (const auto& [asked, mentioned] : refused) {
@@ -2059,7 +2134,7 @@ namespace rei::media::tests {
             EXPECT_EQ(std::ranges::count(qps, qps.front()), std::ssize(qps))
                 << "every picture, B pictures included, at the quality's one QP";
 
-            const auto worst = worst_psnr(device(), encoder->stream(), packets);
+            const auto worst = worst_psnr(device(), encoder->stream(), packets, media::chroma_siting::left);
             RecordProperty(std::format("h264_b{}_psnr", b_frames),
                            std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
             EXPECT_GE(worst[0], h264_bound.luma);
@@ -2115,7 +2190,7 @@ namespace rei::media::tests {
             EXPECT_EQ(times, std::views::iota(media::ticks{0}, media::ticks{frames}) |
                                  std::ranges::to<std::vector>());
 
-            const auto worst = worst_psnr(device(), stream, ticked);
+            const auto worst = worst_psnr(device(), stream, ticked, media::chroma_siting::left);
             EXPECT_GE(worst[0], h264_bound.luma);
             EXPECT_GE(worst[1], h264_bound.blue);
             EXPECT_GE(worst[2], h264_bound.red);
@@ -2160,6 +2235,8 @@ namespace rei::media::tests {
                                                                .transfer = media::transfer::bt709}));
             EXPECT_EQ(stream.frames.matrix, media::matrix::bt709);
             EXPECT_EQ(stream.frames.range, media::range::limited);
+            EXPECT_EQ(stream.frames.siting, media::chroma_siting::left)
+                << "the default, as the driver's sets say it";
             EXPECT_EQ(stream.orientation, media::orientation::upright);
             EXPECT_EQ(stream.time_base.numerator, 1U);
             EXPECT_EQ(stream.time_base.denominator, 30U);
@@ -2207,7 +2284,7 @@ namespace rei::media::tests {
                 previous = made->slot;
             }
 
-            const auto worst = worst_psnr(device(), stream, packets);
+            const auto worst = worst_psnr(device(), stream, packets, media::chroma_siting::left);
             RecordProperty(std::format("h265_psnr_{}x{}", width, height),
                            std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
             EXPECT_GE(worst[0], h265_bound.luma);
@@ -2228,6 +2305,7 @@ namespace rei::media::tests {
             .width = extent.width,
             .height = extent.height,
             .rate = {.numerator = 30, .denominator = 1},
+            .siting = media::chroma_siting::center,
         };
         auto source = gpu::vk::image::make(
             device(), {
@@ -2290,11 +2368,12 @@ namespace rei::media::tests {
                 }
 
                 ASSERT_LT(shown, frames);
+                EXPECT_EQ((*next)->info().siting, media::chroma_siting::center);
                 const auto planes = media::vk::read(device(), **next);
                 ASSERT_TRUE(planes) << planes.error();
                 const auto measured = psnr_of(
                     *planes,
-                    reference(extent,
+                    reference(extent, media::chroma_siting::center,
                               [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
                                   return moving(across, down, shown, extent);
                               }),
@@ -2344,6 +2423,12 @@ namespace rei::media::tests {
                 {.bitrate = 500'000'000},
                 media::error_code::not_supported,
                 "no level of h265 holds 1280x720 at the rate and bitrate asked",
+            },
+            {
+                {.width = 384, .height = 128, .siting = media::chroma_siting::bottom},
+                {},
+                media::error_code::not_supported,
+                "rei writes h265 with its chroma sited left or center or top_left, and bottom was asked",
             },
         });
         for (const auto& [asked, settings, code, mentioned] : refused) {
@@ -2607,6 +2692,14 @@ namespace rei::media::tests {
                 },
                 "primaries 1 and transfer 16",
             },
+            {
+                {.width = width, .height = height, .color = bt709, .siting = media::chroma_siting::top_left},
+                "the frame's chroma is sited top_left, and the encoder's stream sites it left",
+            },
+            {
+                {.width = width, .height = height, .color = bt709, .siting = media::chroma_siting::bottom},
+                "the frame's chroma is sited bottom",
+            },
         });
 
         auto encoder = media::vk::video_encoder::make(device(), {.width = width, .height = height});
@@ -2634,14 +2727,18 @@ namespace rei::media::tests {
             EXPECT_TRUE(has_error(encoder->encode(*frame), media::error_code::invalid_argument, mentioned));
         }
         take(media::frame::make({.width = width, .height = height, .color = bt709}));
+        take(media::frame::make(
+            {.width = width, .height = height, .color = bt709, .siting = media::chroma_siting::left}));
         auto rest = encoder->flush();
         ASSERT_TRUE(rest) << rest.error();
         written.append_range(*std::move(rest));
 
-        ASSERT_EQ(written.size(), 3U) << "two images and a frame are taken, the refused ones aren't";
+        ASSERT_EQ(written.size(), 4U)
+            << "two images, a frame of unspecified siting and a left one are taken, the refused ones aren't";
         EXPECT_EQ(written[0].time, 0);
         EXPECT_EQ(written[1].time, 1);
         EXPECT_EQ(written[2].time, 2) << "a refused picture takes no time of the stream";
+        EXPECT_EQ(written[3].time, 3);
         EXPECT_FALSE(written[2].key);
     }
     TEST_F(media_encode,
@@ -2875,8 +2972,8 @@ namespace rei::media::tests {
         constexpr auto bt2020_weights = weights{.red = 0.2627, .blue = 0.0593};
 
         template <typename ColourType>
-        auto wide_reference(VkExtent2D extent, weights matrix, const ColourType& colour_of)
-            -> std::vector<std::int32_t> {
+        auto wide_reference(VkExtent2D extent, weights matrix, media::chroma_siting siting,
+                            const ColourType& colour_of) -> std::vector<std::int32_t> {
             const auto luma_of = [&](std::array<double, 3> rgb) -> double {
                 return (matrix.red * rgb[0]) + ((1.0 - matrix.red - matrix.blue) * rgb[1]) +
                        (matrix.blue * rgb[2]);
@@ -2893,19 +2990,7 @@ namespace rei::media::tests {
             }
             for (auto down = 0U; down < extent.height; down += 2) {
                 for (auto across = 0U; across < extent.width; across += 2) {
-                    auto mean = std::array<double, 3>{};
-                    for (const auto [column, row] : std::to_array<std::pair<std::uint32_t, std::uint32_t>>({
-                             {across, down},
-                             {across + 1, down},
-                             {across, down + 1},
-                             {across + 1, down + 1},
-                         })) {
-                        const auto colour = colour_of(column, row);
-                        for (auto channel = 0uz; channel < 3; channel++) {
-                            mean[channel] += colour[channel] / 4.0;
-                        }
-                    }
-
+                    const auto mean = sited_mean(extent, siting, across, down, colour_of);
                     const auto level = luma_of(mean);
                     planes.push_back(code(512.0 + (896.0 * (mean[2] - level) / (2.0 * (1.0 - matrix.blue)))));
                     planes.push_back(code(512.0 + (896.0 * (mean[0] - level) / (2.0 * (1.0 - matrix.red)))));
@@ -2972,7 +3057,7 @@ namespace rei::media::tests {
 
     TEST_F(
         media_encode,
-        the_wide_pass_writes_limited_10_bit_planes_with_either_matrix_and_copies_16_bit_planes_word_for_word) {
+        the_wide_pass_writes_limited_10_bit_planes_with_either_matrix_at_every_siting_and_copies_16_bit_planes) {
         if (!encodes() || !codes_h265(device())) {
             GTEST_SKIP() << "the device doesn't encode AV1 and decode H.265";
         }
@@ -3054,20 +3139,25 @@ namespace rei::media::tests {
                    ((magnitude << (mantissa_bits - top)) & ((1U << mantissa_bits) - 1));
         };
 
-        for (const auto [matrix, weighting] : std::to_array<std::pair<media::matrix, weights>>({
-                 {media::matrix::bt709, bt709_weights},
-                 {media::matrix::bt2020, bt2020_weights},
+        for (const auto [matrix, weighting, siting] :
+             std::to_array<std::tuple<media::matrix, weights, media::chroma_siting>>({
+                 {media::matrix::bt709, bt709_weights, media::chroma_siting::center},
+                 {media::matrix::bt709, bt709_weights, media::chroma_siting::left},
+                 {media::matrix::bt709, bt709_weights, media::chroma_siting::top_left},
+                 {media::matrix::bt2020, bt2020_weights, media::chroma_siting::center},
+                 {media::matrix::bt2020, bt2020_weights, media::chroma_siting::left},
+                 {media::matrix::bt2020, bt2020_weights, media::chroma_siting::top_left},
              })) {
             const auto pass =
-                media::vk::detail::picture_pass::make(device(), media::frame_format::p010, matrix);
+                media::vk::detail::picture_pass::make(device(), media::frame_format::p010, matrix, siting);
             ASSERT_TRUE(pass) << pass.error();
             for (const auto format : {
                      gpu::vk::format::a2b10g10r10_unorm_pack32,
                      gpu::vk::format::a2r10g10b10_unorm_pack32,
                      gpu::vk::format::r16g16b16a16_unorm,
                  }) {
-                SCOPED_TRACE(std::format("matrix {}, VkFormat {}", std::to_underlying(matrix),
-                                         std::to_underlying(format)));
+                SCOPED_TRACE(std::format("matrix {}, siting {}, VkFormat {}", std::to_underlying(matrix),
+                                         std::to_underlying(siting), std::to_underlying(format)));
                 const auto sixteen = format == gpu::vk::format::r16g16b16a16_unorm;
                 auto pixels = std::vector<std::byte>{};
                 for (auto down = 0U; down < extent.height; down++) {
@@ -3094,7 +3184,7 @@ namespace rei::media::tests {
                 }
 
                 const auto expected =
-                    wide_reference(extent, weighting,
+                    wide_reference(extent, weighting, siting,
                                    [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
                                        const auto [red, green, blue] = rgb_of(across, down);
                                        if (sixteen) {
@@ -3108,7 +3198,8 @@ namespace rei::media::tests {
                                    });
 
                 convert(*pass, format, pixels, expected,
-                        std::format("{}_{}", std::to_underlying(matrix), std::to_underlying(format)));
+                        std::format("{}_{}_{}", std::to_underlying(matrix), std::to_underlying(siting),
+                                    std::to_underlying(format)));
             }
 
             for (const auto format : {
@@ -3120,9 +3211,9 @@ namespace rei::media::tests {
                 const auto packed = format == gpu::vk::format::b10g11r11_ufloat_pack32 ||
                                     format == gpu::vk::format::e5b9g9r9_ufloat_pack32;
                 for (const auto outside : {false, true}) {
-                    SCOPED_TRACE(std::format("matrix {}, VkFormat {}, values {} 0..1",
-                                             std::to_underlying(matrix), std::to_underlying(format),
-                                             outside ? "outside" : "inside"));
+                    SCOPED_TRACE(std::format("matrix {}, siting {}, VkFormat {}, values {} 0..1",
+                                             std::to_underlying(matrix), std::to_underlying(siting),
+                                             std::to_underlying(format), outside ? "outside" : "inside"));
                     const auto unit = packed ? 32.0 : 1024.0;
                     const auto steps_of = [&](std::uint32_t code) -> std::int32_t {
                         if (packed) {
@@ -3180,7 +3271,7 @@ namespace rei::media::tests {
                     }
 
                     const auto expected = wide_reference(
-                        extent, weighting,
+                        extent, weighting, siting,
                         [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
                             const auto codes = rgb_of(across, down);
                             return {
@@ -3190,8 +3281,8 @@ namespace rei::media::tests {
                             };
                         });
                     convert(*pass, format, pixels, expected,
-                            std::format("{}_{}_{}", std::to_underlying(matrix), std::to_underlying(format),
-                                        outside ? "outside" : "inside"));
+                            std::format("{}_{}_{}_{}", std::to_underlying(matrix), std::to_underlying(siting),
+                                        std::to_underlying(format), outside ? "outside" : "inside"));
                 }
             }
         }
@@ -3203,8 +3294,8 @@ namespace rei::media::tests {
         const auto copied = media::vk::detail::input_picture::make(device(), profiles.list,
                                                                    media::frame_format::p010, size, "copied");
         ASSERT_TRUE(copied) << copied.error();
-        const auto pass =
-            media::vk::detail::picture_pass::make(device(), media::frame_format::p010, media::matrix::bt2020);
+        const auto pass = media::vk::detail::picture_pass::make(
+            device(), media::frame_format::p010, media::matrix::bt2020, media::chroma_siting::left);
         ASSERT_TRUE(pass) << pass.error();
         for (auto i = 0uz; i < frames.size(); i++) {
             SCOPED_TRACE(std::format("frame {}", i));
@@ -3259,7 +3350,8 @@ namespace rei::media::tests {
             ASSERT_TRUE(closed) << closed.error();
         };
         const auto read_back = [&](const std::filesystem::path& file, const std::vector<std::byte>& record,
-                                   media::transfer transfer, const bound& least) -> void {
+                                   media::transfer transfer, media::chroma_siting siting,
+                                   const bound& least) -> void {
             SCOPED_TRACE(file.filename().string());
             const auto [stream, packets] = read_clip(file.string());
             EXPECT_EQ(stream.config, record) << "the record as the encoder made it";
@@ -3288,11 +3380,12 @@ namespace rei::media::tests {
 
                 ASSERT_LT(shown, frames);
                 EXPECT_EQ((*next)->info().format, media::frame_format::p010);
+                EXPECT_EQ((*next)->info().siting, siting);
                 const auto planes = media::vk::read(device(), **next);
                 ASSERT_TRUE(planes) << planes.error();
                 const auto measured = psnr_of(
                     *planes,
-                    wide_reference(extent, bt2020_weights,
+                    wide_reference(extent, bt2020_weights, siting,
                                    [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
                                        const auto [red, green, blue] =
                                            deep_moving(across, down, shown, extent);
@@ -3316,6 +3409,7 @@ namespace rei::media::tests {
         const auto& av1_options = deep_stream;
         auto h265_options = deep_stream;
         h265_options.color.transfer = media::transfer::hlg;
+        h265_options.siting = media::chroma_siting::top_left;
         const auto files = std::to_array({
             scratch() / "av1_10_bit.mkv",
             scratch() / "av1_10_bit.mp4",
@@ -3334,10 +3428,12 @@ namespace rei::media::tests {
         write_all(h265_mp4::create(device(), files[3], h265_options, {.key_interval = 8}), records[3]);
         EXPECT_EQ(read_clip(files[0].string()).video.codec, "av1");
         EXPECT_EQ(read_clip(files[2].string()).video.codec, "h265");
-        read_back(files[0], records[0], media::transfer::pq, deep_av1_bound);
-        read_back(files[1], records[1], media::transfer::pq, deep_av1_bound);
-        read_back(files[2], records[2], media::transfer::hlg, deep_h265_bound);
-        read_back(files[3], records[3], media::transfer::hlg, deep_h265_bound);
+        read_back(files[0], records[0], media::transfer::pq, media::chroma_siting::left, deep_av1_bound);
+        read_back(files[1], records[1], media::transfer::pq, media::chroma_siting::left, deep_av1_bound);
+        read_back(files[2], records[2], media::transfer::hlg, media::chroma_siting::top_left,
+                  deep_h265_bound);
+        read_back(files[3], records[3], media::transfer::hlg, media::chroma_siting::top_left,
+                  deep_h265_bound);
     }
 
     TEST_F(media_encode, ten_bit_pictures_write_the_same_file_through_the_gpu_and_through_the_cpu) {

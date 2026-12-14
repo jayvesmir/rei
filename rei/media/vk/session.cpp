@@ -960,12 +960,13 @@ namespace rei::media::vk::detail {
 
     picture_pass::picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline,
                                gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy,
-                               media::frame_format format, media::matrix matrix) noexcept
+                               media::frame_format format, media::matrix matrix,
+                               media::chroma_siting siting) noexcept
         : m_layout(std::move(layout)), m_pipeline(std::move(pipeline)), m_copy_layout(std::move(copy_layout)),
-          m_copy(std::move(copy)), m_format(format), m_matrix(matrix) {}
+          m_copy(std::move(copy)), m_format(format), m_matrix(matrix), m_siting(siting) {}
 
-    auto picture_pass::make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix)
-        -> std::expected<picture_pass, rei::error> {
+    auto picture_pass::make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix,
+                            media::chroma_siting siting) -> std::expected<picture_pass, rei::error> {
         namespace shaders = detail::picture_shaders;
         namespace copying = detail::copy_shaders;
         namespace wide = detail::wide_picture_shaders;
@@ -1024,7 +1025,8 @@ namespace rei::media::vk::detail {
                                         *std::move(copy_layout),
                                         std::move(copy),
                                         format,
-                                        matrix};
+                                        matrix,
+                                        siting};
                 });
         }
 
@@ -1079,7 +1081,8 @@ namespace rei::media::vk::detail {
                                     *std::move(copy_layout),
                                     std::move(copy),
                                     format,
-                                    matrix};
+                                    matrix,
+                                    siting};
             });
     }
 
@@ -1089,6 +1092,9 @@ namespace rei::media::vk::detail {
         namespace wide = detail::wide_picture_shaders;
 
         const auto format = source.format();
+        const auto on_column =
+            m_siting == media::chroma_siting::left || m_siting == media::chroma_siting::top_left ? 1U : 0U;
+        const auto on_row = m_siting == media::chroma_siting::top_left ? 1U : 0U;
         if (m_format != media::frame_format::nv12) {
             if (!std::ranges::contains(wide_sources, format)) {
                 return std::unexpected(rei::error{
@@ -1111,6 +1117,8 @@ namespace rei::media::vk::detail {
             pass.push_constants(wide::constants{
                 .red = bt2020 ? 0.2627f : 0.2126f,
                 .blue = bt2020 ? 0.0593f : 0.0722f,
+                .on_column = on_column,
+                .on_row = on_row,
             });
             pass.dispatch((extent.width + 15) / 16, (extent.height + 15) / 16);
             return {};
@@ -1137,7 +1145,11 @@ namespace rei::media::vk::detail {
             pass.bind(m_pipeline);
             pass.push_descriptors(
                 shaders::set_0{.source = source, .luma = picture.luma, .chroma = picture.chroma});
-            pass.push_constants(shaders::constants{.decodes = decoded ? 1U : 0U});
+            pass.push_constants(shaders::constants{
+                .decodes = decoded ? 1U : 0U,
+                .on_column = on_column,
+                .on_row = on_row,
+            });
             pass.dispatch((extent.width + 15) / 16, (extent.height + 15) / 16);
         }
 
