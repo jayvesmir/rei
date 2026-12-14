@@ -2227,7 +2227,9 @@ namespace rei::media {
         std::vector<std::byte> header;
         std::uint32_t interval;
         std::uint32_t hints;
+        bool presentation_times;
         media::ticks next{};
+        std::uint64_t planned{};
         std::optional<std::uint32_t> since_key{};
         std::array<std::uint8_t, STD_VIDEO_AV1_NUM_REF_FRAMES> held{};
     };
@@ -2359,6 +2361,8 @@ namespace rei::media {
             .header = std::move(framed_header),
             .interval = interval,
             .hints = header.order_hint_bits_minus_1 + 1U,
+            .presentation_times =
+                parsed->syntax.decoder_model_info_present && !parsed->syntax.equal_picture_interval,
         })};
     }
 
@@ -2383,9 +2387,10 @@ namespace rei::media {
     auto av1::encoder::plan(bool key) -> av1::plan {
         auto& self = *m_state;
         const auto time = self.next++;
+        const auto index = self.planned++;
         const auto keyed = key || !self.since_key || *self.since_key >= self.interval;
-        const auto slot = static_cast<std::uint8_t>(time % 2);
-        const auto hint = static_cast<std::uint8_t>(time % (std::int64_t{1} << self.hints));
+        const auto slot = static_cast<std::uint8_t>(index % 2);
+        const auto hint = static_cast<std::uint8_t>(index % (std::uint64_t{1} << self.hints));
         const auto previous = static_cast<std::uint8_t>(slot ^ 1U);
         const auto& frames = self.stream.frames;
 
@@ -2453,6 +2458,49 @@ namespace rei::media {
             .decode_time = std::nullopt,
             .duration = 1,
             .key = planned.key,
+        };
+    }
+
+    auto av1::encoder::repeat() -> std::expected<media::packet, rei::error> {
+        auto& self = *m_state;
+        if (self.presentation_times) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "the encoder's sequence header has a decoder model that times every frame, and rei shows "
+                "no frame again with a presentation time",
+            });
+        }
+        if (!self.since_key) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "there is no frame to show again at time {}: none has been given yet, or the last "
+                    "was lost and the next must be a key frame",
+                    self.next),
+            });
+        }
+        if (*self.since_key == 1) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the frame at time {} is a key frame, which av1 can't show again: give the "
+                            "picture again",
+                            self.next - 1),
+            });
+        }
+
+        const auto entry = static_cast<std::uint32_t>((self.planned - 1) % 2);
+        *self.since_key += 1;
+        return media::packet{
+            .data =
+                {
+                    static_cast<std::byte>((obu_frame_header << 3) | 0x02),
+                    std::byte{0x01},
+                    static_cast<std::byte>(0x80 | (entry << 4) | 0x08),
+                },
+            .time = self.next++,
+            .decode_time = std::nullopt,
+            .duration = 1,
+            .key = false,
         };
     }
 

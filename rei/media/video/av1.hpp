@@ -122,6 +122,7 @@ namespace rei::media {
             auto plan(bool key) -> av1::plan;
             auto packet(std::span<const std::byte> coded, const av1::plan& planned) const
                 -> std::expected<media::packet, rei::error>;
+            auto repeat() -> std::expected<media::packet, rei::error>;
             auto reset() noexcept -> void;
         };
 

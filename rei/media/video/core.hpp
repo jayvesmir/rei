@@ -201,6 +201,12 @@ namespace rei::media {
                               typename CodecType::decoder;
                           };
 
+    template <typename CodecType>
+    concept repeating_codec =
+        media::video_codec<CodecType> && requires(typename CodecType::encoder& encoder) {
+            { encoder.repeat() } -> std::same_as<std::expected<media::packet, rei::error>>;
+        };
+
     template <media::readable_container... ContainerTypes>
         requires(sizeof...(ContainerTypes) > 0)
     class basic_demuxer {
