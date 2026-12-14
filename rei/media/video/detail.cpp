@@ -59,8 +59,8 @@ namespace rei::media::detail {
         return coloured;
     }
 
-    auto coded_colour(const media::frame_info& container, std::array<std::uint32_t, 3> points,
-                      bool full) noexcept -> media::frame_info {
+    auto coded_colour(const media::frame_info& container, std::array<std::uint32_t, 3> points, bool full,
+                      media::chroma_siting siting) noexcept -> media::frame_info {
         const auto unspecified_primaries = container.color.primaries == media::primaries::unspecified;
         const auto unspecified_transfer = container.color.transfer == media::transfer::unspecified;
         const auto unspecified_matrix = container.matrix == media::matrix::unspecified;
@@ -75,6 +75,9 @@ namespace rei::media::detail {
         coloured.matrix = unspecified_matrix ? static_cast<media::matrix>(points[2]) : container.matrix;
         if (unspecified_primaries && unspecified_transfer && unspecified_matrix) {
             coloured.range = full ? media::range::full : media::range::limited;
+        }
+        if (container.siting == media::chroma_siting::unspecified) {
+            coloured.siting = siting;
         }
 
         return coloured;

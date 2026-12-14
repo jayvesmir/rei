@@ -24,6 +24,15 @@
 namespace rei::media {
     enum class matrix : std::uint8_t { identity = 0, bt709 = 1, unspecified = 2, bt601 = 6, bt2020 = 9 };
     enum class range : std::uint8_t { limited, full };
+    enum class chroma_siting : std::uint8_t {
+        left = 0,
+        center = 1,
+        top_left = 2,
+        top = 3,
+        bottom_left = 4,
+        bottom = 5,
+        unspecified = 6,
+    };
     enum class frame_format : std::uint8_t { nv12, p010, p012 };
 
     using ticks = std::int64_t;
@@ -43,6 +52,7 @@ namespace rei::media {
         media::color_space color{};
         media::matrix matrix{media::matrix::bt709};
         media::range range{media::range::limited};
+        media::chroma_siting siting{media::chroma_siting::unspecified};
     };
 
     struct video_stream {

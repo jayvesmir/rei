@@ -500,13 +500,15 @@ namespace rei::media {
 
             const auto signalled =
                 flags.vui_parameters_present_flag != 0 && vui.flags.video_signal_type_present_flag != 0;
-            sequence.frames = detail::coded_colour(container,
-                                                   {
-                                                       vui.colour_primaries,
-                                                       vui.transfer_characteristics,
-                                                       vui.matrix_coefficients,
-                                                   },
-                                                   signalled && vui.flags.video_full_range_flag != 0);
+            sequence.frames =
+                detail::coded_colour(container,
+                                     {
+                                         vui.colour_primaries,
+                                         vui.transfer_characteristics,
+                                         vui.matrix_coefficients,
+                                     },
+                                     signalled && vui.flags.video_full_range_flag != 0,
+                                     static_cast<media::chroma_siting>(vui.chroma_sample_loc_type_top_field));
             sequence.frames.width = (columns * 16) - (header.frame_crop_right_offset * 2);
             sequence.frames.height = (rows * 16) - (header.frame_crop_bottom_offset * 2);
             sequence.frames.format = media::frame_format::nv12;

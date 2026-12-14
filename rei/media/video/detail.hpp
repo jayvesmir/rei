@@ -173,7 +173,7 @@ namespace rei::media::detail {
     [[nodiscard]] auto with_colour(const media::frame_info& frames, std::array<std::uint64_t, 3> points,
                                    bool full) noexcept -> std::optional<media::frame_info>;
     [[nodiscard]] auto coded_colour(const media::frame_info& container, std::array<std::uint32_t, 3> points,
-                                    bool full) noexcept -> media::frame_info;
+                                    bool full, media::chroma_siting siting) noexcept -> media::frame_info;
     [[nodiscard]] auto read_avc_record(std::span<const std::byte> record)
         -> std::expected<avc_record, rei::error>;
     [[nodiscard]] auto frame_format_of(std::string_view codec, std::span<const std::byte> record)

@@ -511,6 +511,13 @@ namespace rei::media {
             }
             parsed.described.tier = static_cast<std::uint8_t>(tier);
 
+            auto siting = media::chroma_siting::unspecified;
+            if (color.chroma_sample_position == STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_VERTICAL) {
+                siting = media::chroma_siting::left;
+            } else if (color.chroma_sample_position == STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_COLOCATED) {
+                siting = media::chroma_siting::top_left;
+            }
+
             parsed.described.frames =
                 detail::coded_colour(container,
                                      {
@@ -518,7 +525,7 @@ namespace rei::media {
                                          static_cast<std::uint32_t>(color.transfer_characteristics),
                                          static_cast<std::uint32_t>(color.matrix_coefficients),
                                      },
-                                     color.flags.color_range != 0);
+                                     color.flags.color_range != 0, siting);
             parsed.described.frames.width = header.max_frame_width_minus_1 + 1U;
             parsed.described.frames.height = header.max_frame_height_minus_1 + 1U;
             parsed.described.frames.format =
