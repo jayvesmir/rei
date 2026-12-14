@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -50,6 +51,16 @@ namespace rei::media::tests {
         static_assert(media::vk::frame_encoder<media::vk::video_encoder>);
         static_assert(std::same_as<media::vk::video_encoder::codec, media::av1>);
         static_assert(!media::vk::frame_encoder<media::vk::video_decoder>);
+
+        template <typename EncoderType>
+        concept repeats = requires(EncoderType& encoder) { encoder.repeat(); };
+
+        static_assert(media::repeating_codec<media::av1>);
+        static_assert(!media::repeating_codec<media::h264> && !media::repeating_codec<media::h265>);
+        static_assert(repeats<media::vk::video_encoder> && repeats<media::vk::video_writer>);
+        static_assert(!repeats<media::vk::basic_video_encoder<media::h264>>);
+        static_assert(!repeats<media::vk::basic_video_writer<media::basic_muxer<media::mp4>,
+                                                             media::vk::basic_video_encoder<media::h265>>>);
 
         class media_encode : public testing::Test {
           private:
@@ -188,10 +199,12 @@ namespace rei::media::tests {
                 return _answer("encode planes");
             }
 
+            auto repeat() -> answer { return _answer("repeat"); }
+
             auto flush() -> answer { return _answer("flush"); }
         };
 
-        static_assert(media::vk::frame_encoder<scripted_encoder>);
+        static_assert(media::vk::repeating_encoder<scripted_encoder>);
 
         using scripted_writer =
             media::vk::basic_video_writer<media::basic_muxer<media::matroska>, scripted_encoder>;
@@ -965,7 +978,7 @@ namespace rei::media::tests {
         media_encode,
         a_writer_gives_its_file_every_packet_in_order_and_goes_on_after_a_refused_picture_or_failed_encode) {
         const auto clip = read_clip("av1_8bit.mp4");
-        ASSERT_GE(clip.packets.size(), 5U);
+        ASSERT_GE(clip.packets.size(), 6U);
         const auto& packets = clip.packets;
         const auto plan = std::make_shared<script>(script{
             .stream = clip.video,
@@ -977,12 +990,17 @@ namespace rei::media::tests {
                         "the picture is 640x128, and the encoder's frames are 176x144",
                     })},
                     answer{std::vector{packets[1], packets[2]}},
-                    answer{std::unexpected(
-                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 3 wasn't encoded"})},
+                    answer{std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        "the frame at time 2 is a key frame, which av1 can't show again",
+                    })},
                     answer{std::vector{packets[3]}},
                     answer{std::unexpected(
-                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 5 wasn't encoded"})},
+                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 4 wasn't encoded"})},
                     answer{std::vector{packets[4]}},
+                    answer{std::unexpected(
+                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 6 wasn't encoded"})},
+                    answer{std::vector{packets[5]}},
                 },
             .calls = {},
             .busy = false,
@@ -1008,16 +1026,22 @@ namespace rei::media::tests {
         EXPECT_TRUE(has_error(writer->write(*picture), media::error_code::invalid_argument,
                               "the picture is 640x128, and the encoder's frames are 176x144"));
         EXPECT_TRUE(writer->write(*picture)) << "a refused picture changes nothing";
+        EXPECT_TRUE(has_error(writer->repeat(), media::error_code::invalid_argument,
+                              "the frame at time 2 is a key frame, which av1 can't show again"));
+        EXPECT_TRUE(writer->repeat())
+            << "a refused repeat changes nothing, and a repeat's packets go in order";
         EXPECT_TRUE(has_error(writer->write(*picture), gpu::vk::error_code::driver_error,
-                              "the frame at time 3 wasn't encoded"));
+                              "the frame at time 4 wasn't encoded"));
         EXPECT_TRUE(writer->write(*picture)) << "a failed encode leaves the writer writing";
         EXPECT_TRUE(has_error(writer->close(), gpu::vk::error_code::driver_error,
-                              "the frame at time 5 wasn't encoded"))
+                              "the frame at time 6 wasn't encoded"))
             << "close returns its flush's error";
         EXPECT_EQ(plan->calls, (std::vector<std::string>{
                                    "encode an image",
                                    "encode an image",
                                    "encode an image",
+                                   "repeat",
+                                   "repeat",
                                    "encode an image",
                                    "encode an image",
                                    "flush",
@@ -1027,7 +1051,7 @@ namespace rei::media::tests {
         EXPECT_TRUE(plan->answers.empty());
 
         const auto written = read_clip(file.string());
-        ASSERT_EQ(written.packets.size(), 5U);
+        ASSERT_EQ(written.packets.size(), 6U);
         for (auto i = 0uz; i < written.packets.size(); i++) {
             EXPECT_EQ(written.packets[i].data, packets[i].data) << "packet " << i;
             EXPECT_EQ(written.packets[i].key, packets[i].key) << "packet " << i;
@@ -1065,10 +1089,15 @@ namespace rei::media::tests {
             has_error(writer->write(*picture), media::error_code::invalid_argument,
                       "takes no more frames after a failed write to its file: the packet's time is -1"));
         EXPECT_TRUE(
+            has_error(writer->repeat(), media::error_code::invalid_argument,
+                      "takes no more frames after a failed write to its file: the packet's time is -1"));
+        EXPECT_TRUE(
             has_error(writer->close(), media::error_code::invalid_argument, "the packet's time is -1 ticks"))
             << "close returns the failure again";
         EXPECT_TRUE(has_error(writer->write(*picture), media::error_code::invalid_argument,
                               "the video writer is closed"));
+        EXPECT_TRUE(
+            has_error(writer->repeat(), media::error_code::invalid_argument, "the video writer is closed"));
         EXPECT_TRUE(
             has_error(writer->close(), media::error_code::invalid_argument, "the video writer is closed"));
         EXPECT_EQ(plan->calls, (std::vector<std::string>{"encode an image", "encode an image"}))
@@ -2211,5 +2240,177 @@ namespace rei::media::tests {
         EXPECT_EQ(written[0].time, 0);
         EXPECT_EQ(written[1].time, 1) << "a refused picture takes no time of the stream";
         EXPECT_FALSE(written[1].key);
+    }
+    TEST_F(media_encode,
+           frames_shown_again_come_back_from_matroska_and_mp4_through_rei_s_decoder_as_the_one_before) {
+        if (!encodes() || !device().video_decode_queue() ||
+            !device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device doesn't encode and decode AV1";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto ticks = 12U;
+        constexpr auto shown_again = std::to_array({3U, 6U, 7U, 11U});
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        const auto write_all = [&](auto created) -> void {
+            ASSERT_TRUE(created) << created.error();
+            for (auto time = 0U; time < ticks; time++) {
+                if (std::ranges::contains(shown_again, time)) {
+                    const auto repeated = created->repeat();
+                    ASSERT_TRUE(repeated) << "tick " << time << ": " << repeated.error();
+                    continue;
+                }
+                if (time == 9) {
+                    EXPECT_TRUE(has_error(created->repeat(), media::error_code::invalid_argument,
+                                          "the frame at time 8 is a key frame, which av1 can't show again"))
+                        << "the key frame the interval of 8 put after two repeats";
+                }
+
+                draw(device(), *source, extent, time);
+                const auto written = created->write(*source);
+                ASSERT_TRUE(written) << "tick " << time << ": " << written.error();
+            }
+            const auto closed = created->close();
+            ASSERT_TRUE(closed) << closed.error();
+        };
+
+        const auto options = media::vk::video_encoder_options{
+            .width = extent.width,
+            .height = extent.height,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
+        using mp4_writer =
+            media::vk::basic_video_writer<media::basic_muxer<media::mp4>, media::vk::video_encoder>;
+        const auto matroska = scratch() / "shown_again.mkv";
+        const auto mp4 = scratch() / "shown_again.mp4";
+        write_all(media::vk::video_writer::create(device(), matroska, options, {.key_interval = 8}));
+        write_all(mp4_writer::create(device(), mp4, options, {.key_interval = 8}));
+
+        for (const auto& file : {matroska, mp4}) {
+            SCOPED_TRACE(file.string());
+            const auto [stream, packets] = read_clip(file.string());
+            ASSERT_EQ(packets.size(), ticks);
+            for (auto i = 0uz; i < ticks; i++) {
+                EXPECT_EQ(packets[i].data.size() == 3, std::ranges::contains(shown_again, i))
+                    << "packet " << i;
+                EXPECT_EQ(packets[i].key, i == 0 || i == 8) << "packet " << i;
+            }
+
+            const auto frames = decoded_frames(device(), stream, packets);
+            ASSERT_EQ(frames.size(), ticks);
+            auto previous = std::optional<media::frame>{};
+            for (auto i = 0uz; i < ticks; i++) {
+                EXPECT_EQ(frames[i].time(), packets[i].time) << "frame " << i;
+                auto planes = media::vk::read(device(), frames[i]);
+                ASSERT_TRUE(planes) << planes.error();
+                if (previous) {
+                    EXPECT_EQ(std::ranges::equal(planes->bytes(), previous->bytes()),
+                              std::ranges::contains(shown_again, i))
+                        << "frame " << i << " is the one before exactly where it was shown again";
+                }
+                previous = *std::move(planes);
+            }
+        }
+    }
+
+    TEST_F(media_encode,
+           frames_around_a_repeat_are_the_bytes_they_are_without_it_and_a_repeat_waits_for_nothing) {
+        if (!encodes()) {
+            GTEST_SKIP() << "the device has no video encode queue for AV1";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto repeats_after = std::to_array<std::uint32_t>({0, 0, 1, 2, 0, 0, 0, 1});
+        const auto options = media::vk::video_encoder_options{
+            .width = extent.width,
+            .height = extent.height,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
+        auto repeating = media::vk::video_encoder::make(device(), options, {.key_interval = 100});
+        auto plain = media::vk::video_encoder::make(device(), options, {.key_interval = 100});
+        ASSERT_TRUE(repeating && plain);
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+
+        auto with = std::vector<media::packet>{};
+        auto without = std::vector<media::packet>{};
+        const auto take = [](std::vector<media::packet>& into, answer made) -> void {
+            ASSERT_TRUE(made) << made.error();
+            into.append_range(*std::move(made));
+        };
+        for (auto i = 0uz; i < repeats_after.size(); i++) {
+            draw(device(), *source, extent, static_cast<std::uint32_t>(i));
+            take(with, repeating->encode(*source));
+            take(without, plain->encode(*source));
+            for (auto again = 0U; again < repeats_after[i]; again++) {
+                take(with, repeating->repeat());
+            }
+        }
+        take(with, repeating->flush());
+        take(without, plain->flush());
+
+        ASSERT_EQ(without.size(), repeats_after.size());
+        ASSERT_EQ(with.size(), repeats_after.size() + 4);
+        auto next = 0uz;
+        for (auto i = 0uz; i < repeats_after.size(); i++) {
+            EXPECT_EQ(with[next].data, without[i].data)
+                << "frame " << i << " is the bytes it is without the repeats";
+            EXPECT_EQ(with[next].key, i == 0);
+            EXPECT_EQ(with[next].time, static_cast<media::ticks>(next));
+            next++;
+            for (auto again = 0U; again < repeats_after[i]; again++) {
+                EXPECT_EQ(with[next].data,
+                          bytes_from({0x1a, 0x01, static_cast<std::uint8_t>(0x88U | ((i % 2) << 4U))}))
+                    << "frame " << i << " shown again from its own entry";
+                EXPECT_EQ(with[next].time, static_cast<media::ticks>(next));
+                EXPECT_EQ(with[next].duration, 1);
+                EXPECT_FALSE(with[next].key);
+                next++;
+            }
+        }
+
+        auto held_back = media::vk::video_encoder::make(device(), options);
+        ASSERT_TRUE(held_back) << held_back.error();
+        auto packets = std::vector<media::packet>{};
+        {
+            auto held = gpu::tests::gate{device(), *device().video_encode_queue()};
+            for (auto i = 0U; i < 4; i++) {
+                take(packets, held_back->encode(*source));
+            }
+            ASSERT_TRUE(packets.empty()) << "the gate holds every encode";
+            ASSERT_TRUE(held_back->busy());
+
+            auto opened = std::atomic<bool>{false};
+            auto opener = std::thread{[&] -> void {
+                std::this_thread::sleep_for(std::chrono::seconds{1});
+                opened = true;
+                held.open();
+            }};
+            const auto shown = held_back->repeat();
+            EXPECT_FALSE(opened) << "a repeat waits for no encode, though four are running";
+            opener.join();
+            ASSERT_TRUE(shown) << shown.error();
+            EXPECT_TRUE(shown->empty()) << "its packet waits behind the frames still being encoded";
+            ASSERT_TRUE(device().wait_idle());
+        }
+        take(packets, held_back->flush());
+        ASSERT_EQ(packets.size(), 5U);
+        for (auto i = 0uz; i < packets.size(); i++) {
+            EXPECT_EQ(packets[i].time, static_cast<media::ticks>(i));
+        }
+        EXPECT_EQ(packets.back().data, bytes_from({0x1a, 0x01, 0x98}));
     }
 } // namespace rei::media::tests

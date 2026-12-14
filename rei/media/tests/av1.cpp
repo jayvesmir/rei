@@ -70,7 +70,9 @@ namespace rei::media::tests {
                       std::has_unique_object_representations_v<StdVideoAV1TileInfo> &&
                       std::has_unique_object_representations_v<StdVideoAV1Segmentation> &&
                       std::has_unique_object_representations_v<StdVideoAV1CDEF> &&
-                      std::has_unique_object_representations_v<StdVideoAV1GlobalMotion>);
+                      std::has_unique_object_representations_v<StdVideoAV1GlobalMotion> &&
+                      std::has_unique_object_representations_v<StdVideoEncodeAV1PictureInfo> &&
+                      std::has_unique_object_representations_v<StdVideoEncodeAV1ReferenceInfo>);
 
         auto same(const media::av1::picture& left, const media::av1::picture& right) -> bool {
             const auto frame = [](const media::av1::picture& picture) -> auto {
@@ -1148,6 +1150,52 @@ namespace rei::media::tests {
             config[4 + (position / 8)] |= static_cast<std::byte>(0x80 >> (position % 8));
             return {.codec = "av1", .config = std::move(config), .frames = {}};
         }
+
+        auto written_header(bool hints, std::optional<bool> equal_intervals) -> std::vector<std::byte> {
+            auto bits = std::vector<bool>{};
+            const auto put = [&](std::uint32_t value, std::uint32_t count) -> void {
+                for (auto i = count; i > 0; i--) {
+                    bits.push_back(((value >> (i - 1)) & 1U) != 0);
+                }
+            };
+            if (equal_intervals) {
+                put(0, 5);
+                put(1, 1);
+                put(1, 32);
+                put(30, 32);
+                put(*equal_intervals ? 3 : 0, *equal_intervals ? 2 : 1);
+                put(1, 1);
+                put(9, 5);
+                put(1, 32);
+                put(9, 5);
+                put(9, 5);
+                put(0, 24);
+            } else {
+                put(0, 29);
+            }
+            put(8, 4);
+            put(6, 4);
+            put(319, 9);
+            put(127, 7);
+            put(0, 8);
+            put(hints ? 4 : 0, hints ? 3 : 1);
+            put(0, 2);
+            put(6, hints ? 3 : 0);
+            put(0, 11);
+            put(1, 1);
+            put(0, (8 - (bits.size() % 8)) % 8);
+
+            auto obu = bytes_from({0x0a, static_cast<std::uint8_t>(bits.size() / 8)});
+            for (auto i = 0uz; i < bits.size(); i += 8) {
+                auto value = 0U;
+                for (auto bit = i; bit < i + 8; bit++) {
+                    value = (value << 1) | (bits[bit] ? 1U : 0U);
+                }
+                obu.push_back(static_cast<std::byte>(value));
+            }
+
+            return obu;
+        }
     } // namespace
 
     TEST(media_av1, fills_the_std_structures_with_every_element_the_trace_holds) {
@@ -1750,44 +1798,13 @@ namespace rei::media::tests {
                               media::error_code::truncated,
                               "in the encoder's sequence header, the OBU at offset 0"));
 
-        const auto written = [](bool hints) -> std::vector<std::byte> {
-            auto bits = std::vector<bool>{};
-            const auto put = [&](std::uint32_t value, std::uint32_t count) -> void {
-                for (auto i = count; i > 0; i--) {
-                    bits.push_back(((value >> (i - 1)) & 1U) != 0);
-                }
-            };
-            put(0, 29);
-            put(8, 4);
-            put(6, 4);
-            put(319, 9);
-            put(127, 7);
-            put(0, 8);
-            put(hints ? 4 : 0, hints ? 3 : 1);
-            put(0, 2);
-            put(6, hints ? 3 : 0);
-            put(0, 11);
-            put(1, 1);
-            put(0, (8 - (bits.size() % 8)) % 8);
-
-            auto obu = bytes_from({0x0a, static_cast<std::uint8_t>(bits.size() / 8)});
-            for (auto i = 0uz; i < bits.size(); i += 8) {
-                auto value = 0U;
-                for (auto bit = i; bit < i + 8; bit++) {
-                    value = (value << 1) | (bits[bit] ? 1U : 0U);
-                }
-                obu.push_back(static_cast<std::byte>(value));
-            }
-
-            return obu;
-        };
-
-        const auto plain = media::av1::encoder::make({}, written(true), tick);
+        const auto plain = media::av1::encoder::make({}, written_header(true, std::nullopt), tick);
         ASSERT_TRUE(plain) << plain.error();
-        EXPECT_EQ(plain->stream().config, joined({bytes_from({0x81, 0x00, 0x0c, 0x00}), written(true)}).data);
+        EXPECT_EQ(plain->stream().config,
+                  joined({bytes_from({0x81, 0x00, 0x0c, 0x00}), written_header(true, std::nullopt)}).data);
         EXPECT_EQ(plain->stream().frames.width, 320U);
         EXPECT_EQ(plain->stream().frames.height, 128U);
-        EXPECT_TRUE(has_error(media::av1::encoder::make({}, written(false), tick),
+        EXPECT_TRUE(has_error(media::av1::encoder::make({}, written_header(false, std::nullopt), tick),
                               media::error_code::not_supported,
                               "has enable_order_hint 0, reduced_still_picture_header 0 and "
                               "frame_id_numbers_present_flag 0, and rei plans frames with order hints"));
@@ -1859,5 +1876,180 @@ namespace rei::media::tests {
         EXPECT_TRUE(has_error(encoder->packet(std::span{coded}.first(coded.size() - 1), inter),
                               media::error_code::truncated,
                               "in the encoded frame at time 1, the OBU at offset 967"));
+    }
+    TEST(media_av1, an_encoder_shows_the_last_p_frame_again_in_three_bytes_and_never_a_key_frame) {
+        const auto read = read_clip("av1_8bit.mp4");
+        const auto header = std::span{read.video.config}.subspan(4);
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        auto encoder = media::av1::encoder::make({.key_interval = 6}, header, tick);
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto expect_shown_again = [&](std::uint8_t entry, media::ticks time) -> void {
+            const auto again = encoder->repeat();
+            ASSERT_TRUE(again) << again.error();
+            EXPECT_EQ(again->data, bytes_from({0x1a, 0x01, static_cast<std::uint8_t>(0x88U | (entry << 4U))}))
+                << "a frame header OBU with a size field: show_existing_frame, entry " << +entry
+                << ", trailing bits";
+            EXPECT_EQ(again->time, time);
+            EXPECT_EQ(again->duration, 1);
+            EXPECT_FALSE(again->decode_time);
+            EXPECT_FALSE(again->key);
+        };
+        const auto expect_key_refused = [&](media::ticks time) -> void {
+            EXPECT_TRUE(has_error(encoder->repeat(), media::error_code::invalid_argument,
+                                  std::format("the frame at time {} is a key frame, which av1 can't show "
+                                              "again: give the picture again",
+                                              time)));
+        };
+
+        EXPECT_TRUE(has_error(encoder->repeat(), media::error_code::invalid_argument,
+                              "there is no frame to show again at time 0: none has been given yet"));
+        EXPECT_TRUE(encoder->plan(false).key);
+        expect_key_refused(0);
+        EXPECT_EQ(encoder->plan(false).slot, 1U);
+        expect_shown_again(1, 2);
+        expect_shown_again(1, 3);
+        const auto after = encoder->plan(false);
+        EXPECT_EQ(after.time, 4);
+        EXPECT_EQ(after.slot, 0U);
+        expect_shown_again(0, 5);
+
+        const auto due = encoder->plan(false);
+        EXPECT_EQ(due.time, 6);
+        EXPECT_TRUE(due.key) << "the interval of 6 counts the three repeats";
+        expect_key_refused(6);
+        EXPECT_FALSE(encoder->plan(false).key);
+        EXPECT_TRUE(encoder->plan(true).key);
+        expect_key_refused(8);
+        EXPECT_FALSE(encoder->plan(false).key);
+        expect_shown_again(0, 10);
+        encoder->reset();
+        EXPECT_TRUE(has_error(encoder->repeat(), media::error_code::invalid_argument,
+                              "there is no frame to show again at time 11"))
+            << "after a lost frame the next must be a key frame";
+        EXPECT_TRUE(encoder->plan(false).key);
+
+        auto timed = media::av1::encoder::make({}, written_header(true, false), tick);
+        auto even = media::av1::encoder::make({}, written_header(true, true), tick);
+        ASSERT_TRUE(timed && even);
+        for (auto i = 0U; i < 2; i++) {
+            timed->plan(false);
+            even->plan(false);
+        }
+        EXPECT_TRUE(has_error(timed->repeat(), media::error_code::not_supported,
+                              "has a decoder model that times every frame"));
+        const auto untimed = even->repeat();
+        ASSERT_TRUE(untimed) << untimed.error();
+        EXPECT_EQ(untimed->data, bytes_from({0x1a, 0x01, 0x98}))
+            << "a decoder model with equal picture intervals puts no time into a frame header";
+    }
+
+    TEST(media_av1, a_repeat_takes_a_tick_and_leaves_the_frames_after_it_planned_as_they_are_without_it) {
+        const auto read = read_clip("av1_8bit.mp4");
+        const auto header = std::span{read.video.config}.subspan(4);
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        auto repeating = media::av1::encoder::make({.key_interval = 1000}, header, tick);
+        auto plain = media::av1::encoder::make({.key_interval = 1000}, header, tick);
+        ASSERT_TRUE(repeating && plain);
+
+        auto time = media::ticks{};
+        auto wrapped = false;
+        for (auto i = 0uz; i < 300; i++) {
+            SCOPED_TRACE(std::format("frame {}", i));
+            const auto with = repeating->plan(false);
+            const auto without = plain->plan(false);
+            EXPECT_EQ(with.time, time);
+            EXPECT_EQ(without.time, static_cast<media::ticks>(i));
+            EXPECT_EQ(with.key, without.key);
+            EXPECT_EQ(with.slot, without.slot);
+            EXPECT_EQ(with.reference, without.reference);
+            EXPECT_EQ(bytes_of(with.info), bytes_of(without.info)) << "order hint and references included";
+            EXPECT_EQ(bytes_of(with.setup), bytes_of(without.setup));
+            wrapped = wrapped || (i > 0 && with.info.order_hint == 0);
+            time++;
+
+            for (auto again = 0uz; i > 0 && again < (i * 7) % 4; again++) {
+                const auto shown = repeating->repeat();
+                ASSERT_TRUE(shown) << shown.error();
+                EXPECT_EQ(shown->time, time);
+                time++;
+            }
+        }
+        EXPECT_TRUE(wrapped) << "the order hints wrap with repeats between the frames";
+        EXPECT_GT(time, 600);
+
+        auto keyed = media::av1::encoder::make({.key_interval = 4}, header, tick);
+        ASSERT_TRUE(keyed) << keyed.error();
+        for (auto i = 0U; i < 4; i++) {
+            EXPECT_EQ(keyed->plan(false).key, i == 0) << "frame " << i;
+        }
+        const auto on_the_key = keyed->repeat();
+        ASSERT_TRUE(on_the_key) << on_the_key.error();
+        EXPECT_EQ(on_the_key->time, 4);
+        EXPECT_FALSE(on_the_key->key);
+        const auto moved = keyed->plan(false);
+        EXPECT_EQ(moved.time, 5);
+        EXPECT_TRUE(moved.key) << "a key frame due on a repeat is the next frame planned";
+        EXPECT_FALSE(keyed->plan(false).key);
+    }
+
+    TEST(media_av1,
+         rei_s_decoder_reads_a_repeat_as_the_frame_before_shown_again_and_refuses_one_of_a_key_frame) {
+        const auto read = read_clip("av1_8bit.mp4");
+        auto writer = media::av1::encoder::make({}, std::span{read.video.config}.subspan(4),
+                                                {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(writer) << writer.error();
+        writer->plan(false);
+        writer->plan(false);
+        const auto entry_one = writer->repeat();
+        writer->plan(false);
+        const auto entry_zero = writer->repeat();
+        ASSERT_TRUE(entry_one && entry_zero);
+
+        auto plain = media::av1::decoder::make(read.video);
+        ASSERT_TRUE(plain) << plain.error();
+        const auto expected = decoded(*plain, read.packets);
+        auto spliced = std::vector<media::packet>{};
+        auto origins = std::vector<std::optional<std::size_t>>{};
+        for (auto i = 0uz; i < read.packets.size(); i++) {
+            spliced.push_back(read.packets[i]);
+            origins.emplace_back(i);
+            const auto last = i + 1 == read.packets.size();
+            const auto& pictures = expected[i];
+            const auto shows_entry_one = pictures.size() == 1 && pictures.front().shown &&
+                                         !pictures.front().decode && (last || read.packets[i + 1].key);
+            for (auto again = 0uz; shows_entry_one && again < (last ? 1uz : 2uz); again++) {
+                spliced.push_back(*entry_one);
+                origins.emplace_back();
+            }
+        }
+        ASSERT_EQ(spliced.size(), read.packets.size() + 5)
+            << "two repeats in each of two groups, one at the end";
+
+        auto decoder = media::av1::decoder::make(read.video);
+        ASSERT_TRUE(decoder) << decoder.error();
+        const auto got = decoded(*decoder, spliced);
+        auto last_shown = std::optional<std::uint8_t>{};
+        for (auto i = 0uz; i < spliced.size(); i++) {
+            SCOPED_TRACE(std::format("packet {}", i));
+            if (origins[i]) {
+                EXPECT_TRUE(std::ranges::equal(got[i], expected[*origins[i]], same))
+                    << "a repeat leaves every other packet's pictures as they are";
+            } else {
+                ASSERT_EQ(got[i].size(), 1uz);
+                EXPECT_TRUE(got[i].front().shown && !got[i].front().decode);
+                EXPECT_EQ(got[i].front().slot, last_shown) << "the picture shown last, shown again";
+            }
+            for (const auto& picture : got[i]) {
+                last_shown = picture.shown ? std::optional{picture.slot} : last_shown;
+            }
+        }
+
+        auto keyed = media::av1::decoder::make(read.video);
+        ASSERT_TRUE(keyed) << keyed.error();
+        ASSERT_TRUE(read.packets.front().key);
+        ASSERT_TRUE(keyed->decode(read.packets.front()));
+        EXPECT_TRUE(has_error(keyed->decode(*entry_zero), media::error_code::invalid_data,
+                              "shows reference entry 0, whose frame isn't showable"))
+            << "a shown key frame can't be shown again, so the encoder never writes this";
     }
 } // namespace rei::media::tests
