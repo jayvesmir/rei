@@ -41,6 +41,7 @@ For a complete list of packages please look inside the [rei](rei/) directory.
 - [brotli](https://github.com/google/brotli)
 - [zlib](https://github.com/madler/zlib)
 - [zstd](https://github.com/meta/zstd)
+- [Native Shell](https://github.com/longbridge/nsh)
 
 ## Documentation
 
