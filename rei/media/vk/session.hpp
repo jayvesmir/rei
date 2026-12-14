@@ -301,7 +301,7 @@ namespace rei::media::vk::detail {
         gpu::vk::image_view chroma;
 
         static auto make(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
-                         VkExtent2D extent, std::string_view name)
+                         media::frame_format format, VkExtent2D extent, std::string_view name)
             -> std::expected<input_picture, rei::error>;
     };
 
@@ -311,17 +311,21 @@ namespace rei::media::vk::detail {
         gpu::vk::compute_pipeline m_pipeline;
         gpu::vk::set_layout m_copy_layout;
         gpu::vk::compute_pipeline m_copy;
+        media::frame_format m_format;
+        media::matrix m_matrix;
 
         picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline,
-                     gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy) noexcept;
+                     gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy,
+                     media::frame_format format, media::matrix matrix) noexcept;
 
       public:
-        static auto make(const gpu::vk::device& device) -> std::expected<picture_pass, rei::error>;
+        static auto make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix)
+            -> std::expected<picture_pass, rei::error>;
 
         auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
                     const detail::input_picture& picture) const -> std::expected<void, rei::error>;
-        auto copy(gpu::vk::commands& commands, const gpu::vk::image_view& luma,
-                  const gpu::vk::image_view& chroma, const detail::input_picture& picture) const -> void;
+        auto copy(gpu::vk::commands& commands, const gpu::vk::image& frame,
+                  const detail::input_picture& picture) const -> std::expected<void, rei::error>;
     };
 
     template <typename CodecType> struct encode_codec;
@@ -439,6 +443,7 @@ namespace rei::media::vk::detail {
 
     template <typename CodecType> struct encode_shape {
         typename encode_codec<CodecType>::profile codec;
+        media::frame_format format;
         VkExtent2D extent;
         std::optional<typename encode_codec<CodecType>::level> level;
         std::optional<std::uint32_t> bitrate;

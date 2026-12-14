@@ -9,6 +9,8 @@ exports_files([
     "vk/frame.spv",
     "vk/picture.slang",
     "vk/picture.spv",
+    "vk/wide.slang",
+    "vk/wide.spv",
 ])
 
 cc_library(
@@ -353,6 +355,30 @@ vk_shaders(
     visibility = ["//visibility:private"],
 )
 
+vk_shaders(
+    name = "wide_picture_shaders",
+
+    srcs = ["vk/wide.spv"],
+    entry_points = ["picture"],
+
+    namespace = "rei::media::vk::detail::wide_picture_shaders",
+    out = "vk/wide_picture_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
+vk_shaders(
+    name = "wide_copy_shaders",
+
+    srcs = ["vk/wide.spv"],
+    entry_points = ["copy"],
+
+    namespace = "rei::media::vk::detail::wide_copy_shaders",
+    out = "vk/wide_copy_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
 cc_library(
     name = "vk_session",
     include_prefix = "media",
@@ -369,6 +395,8 @@ cc_library(
         ":h265",
         ":picture_shaders",
         ":video_core",
+        ":wide_copy_shaders",
+        ":wide_picture_shaders",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/gpu:vk_error",

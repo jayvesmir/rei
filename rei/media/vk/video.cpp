@@ -728,7 +728,11 @@ namespace rei::media::vk {
         template <typename CodecType> struct encode_chains;
 
         template <> struct encode_chains<media::av1> {
-            static auto profile() noexcept -> VkVideoEncodeAV1ProfileInfoKHR {
+            static constexpr auto formats =
+                std::to_array({media::frame_format::nv12, media::frame_format::p010});
+
+            static auto profile([[maybe_unused]] media::frame_format format) noexcept
+                -> VkVideoEncodeAV1ProfileInfoKHR {
                 return {
                     .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PROFILE_INFO_KHR,
                     .stdProfile = STD_VIDEO_AV1_PROFILE_MAIN,
@@ -762,15 +766,19 @@ namespace rei::media::vk {
                 VkVideoEncodeAV1SessionParametersCreateInfoKHR info;
 
                 parameter_chain(VkExtent2D extent, StdVideoAV1Level level,
-                                [[maybe_unused]] const vk::frame_rate& rate) noexcept
+                                const vk::video_encoder_options& options) noexcept
                     : color{
                           .flags = {.color_description_present_flag = 1},
-                          .BitDepth = 8,
+                          .BitDepth =
+                              static_cast<std::uint8_t>(options.format == media::frame_format::p010 ? 10 : 8),
                           .subsampling_x = 1,
                           .subsampling_y = 1,
-                          .color_primaries = STD_VIDEO_AV1_COLOR_PRIMARIES_BT_709,
-                          .transfer_characteristics = STD_VIDEO_AV1_TRANSFER_CHARACTERISTICS_BT_709,
-                          .matrix_coefficients = STD_VIDEO_AV1_MATRIX_COEFFICIENTS_BT_709,
+                          .color_primaries = static_cast<StdVideoAV1ColorPrimaries>(
+                              std::to_underlying(options.color.primaries)),
+                          .transfer_characteristics = static_cast<StdVideoAV1TransferCharacteristics>(
+                              std::to_underlying(options.color.transfer)),
+                          .matrix_coefficients =
+                              static_cast<StdVideoAV1MatrixCoefficients>(std::to_underlying(options.matrix)),
                           .chroma_sample_position = STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_UNKNOWN,
                       },
                       header{
@@ -1028,7 +1036,10 @@ namespace rei::media::vk {
         });
 
         template <> struct encode_chains<media::h264> {
-            static auto profile() noexcept -> VkVideoEncodeH264ProfileInfoKHR {
+            static constexpr auto formats = std::to_array({media::frame_format::nv12});
+
+            static auto profile([[maybe_unused]] media::frame_format format) noexcept
+                -> VkVideoEncodeH264ProfileInfoKHR {
                 return {
                     .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR,
                     .stdProfileIdc = STD_VIDEO_H264_PROFILE_IDC_HIGH,
@@ -1066,7 +1077,7 @@ namespace rei::media::vk {
                 VkVideoEncodeH264SessionParametersCreateInfoKHR info;
 
                 parameter_chain(VkExtent2D extent, StdVideoH264LevelIdc level,
-                                const vk::frame_rate& rate) noexcept
+                                const vk::video_encoder_options& options) noexcept
                     : vui{
                           .flags =
                               {
@@ -1075,9 +1086,9 @@ namespace rei::media::vk {
                                   .chroma_loc_info_present_flag = 1,
                               },
                           .video_format = 5,
-                          .colour_primaries = 1,
-                          .transfer_characteristics = 1,
-                          .matrix_coefficients = 1,
+                          .colour_primaries = std::to_underlying(options.color.primaries),
+                          .transfer_characteristics = std::to_underlying(options.color.transfer),
+                          .matrix_coefficients = std::to_underlying(options.matrix),
                           .chroma_sample_loc_type_top_field = 1,
                           .chroma_sample_loc_type_bottom_field = 1,
                       },
@@ -1115,6 +1126,7 @@ namespace rei::media::vk {
                           .maxStdPPSCount = 1,
                           .pParametersAddInfo = &sets,
                       } {
+                    const auto& rate = options.rate;
                     const auto divisor = std::gcd(rate.numerator, rate.denominator);
                     const auto scale = 2 * std::uint64_t{rate.numerator / divisor};
                     if (scale <= std::numeric_limits<std::uint32_t>::max()) {
@@ -1304,10 +1316,14 @@ namespace rei::media::vk {
         });
 
         template <> struct encode_chains<media::h265> {
-            static auto profile() noexcept -> VkVideoEncodeH265ProfileInfoKHR {
+            static constexpr auto formats =
+                std::to_array({media::frame_format::nv12, media::frame_format::p010});
+
+            static auto profile(media::frame_format format) noexcept -> VkVideoEncodeH265ProfileInfoKHR {
                 return {
                     .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR,
-                    .stdProfileIdc = STD_VIDEO_H265_PROFILE_IDC_MAIN,
+                    .stdProfileIdc = format == media::frame_format::p010 ? STD_VIDEO_H265_PROFILE_IDC_MAIN_10
+                                                                         : STD_VIDEO_H265_PROFILE_IDC_MAIN,
                 };
             }
 
@@ -1344,14 +1360,14 @@ namespace rei::media::vk {
                 VkVideoEncodeH265SessionParametersCreateInfoKHR info;
 
                 parameter_chain(VkExtent2D extent, StdVideoH265LevelIdc level,
-                                const vk::frame_rate& rate) noexcept
+                                const vk::video_encoder_options& options) noexcept
                     : profile_tier_level{
                           .flags =
                               {
                                   .general_progressive_source_flag = 1,
                                   .general_frame_only_constraint_flag = 1,
                               },
-                          .general_profile_idc = STD_VIDEO_H265_PROFILE_IDC_MAIN,
+                          .general_profile_idc = profile(options.format).stdProfileIdc,
                           .general_level_idc = level,
                       },
                       buffering{.max_dec_pic_buffering_minus1 = {1}},
@@ -1374,13 +1390,13 @@ namespace rei::media::vk {
                                   .vui_poc_proportional_to_timing_flag = 1,
                               },
                           .video_format = 5,
-                          .colour_primaries = 1,
-                          .transfer_characteristics = 1,
-                          .matrix_coeffs = 1,
+                          .colour_primaries = std::to_underlying(options.color.primaries),
+                          .transfer_characteristics = std::to_underlying(options.color.transfer),
+                          .matrix_coeffs = std::to_underlying(options.matrix),
                           .chroma_sample_loc_type_top_field = 1,
                           .chroma_sample_loc_type_bottom_field = 1,
-                          .vui_num_units_in_tick = rate.denominator,
-                          .vui_time_scale = rate.numerator,
+                          .vui_num_units_in_tick = options.rate.denominator,
+                          .vui_time_scale = options.rate.numerator,
                       },
                       sequence{
                           .flags =
@@ -1394,6 +1410,10 @@ namespace rei::media::vk {
                           .chroma_format_idc = STD_VIDEO_H265_CHROMA_FORMAT_IDC_420,
                           .pic_width_in_luma_samples = extent.width,
                           .pic_height_in_luma_samples = extent.height,
+                          .bit_depth_luma_minus8 =
+                              static_cast<std::uint8_t>(options.format == media::frame_format::p010 ? 2 : 0),
+                          .bit_depth_chroma_minus8 =
+                              static_cast<std::uint8_t>(options.format == media::frame_format::p010 ? 2 : 0),
                           .log2_max_pic_order_cnt_lsb_minus4 = 4,
                           .log2_diff_max_min_luma_coding_block_size = 3,
                           .log2_diff_max_min_luma_transform_block_size = 3,
@@ -1514,8 +1534,25 @@ namespace rei::media::vk {
             };
         };
 
+        struct frame_kind {
+            media::frame_format format;
+            std::uint32_t bits;
+            std::string_view name;
+        };
+
+        constexpr auto frame_kinds = std::to_array<frame_kind>({
+            {.format = media::frame_format::nv12, .bits = 8, .name = "nv12"},
+            {.format = media::frame_format::p010, .bits = 10, .name = "p010"},
+            {.format = media::frame_format::p012, .bits = 12, .name = "p012"},
+        });
+
+        auto kind_of(media::frame_format format) noexcept -> const frame_kind& {
+            return *std::ranges::find(frame_kinds, format, &frame_kind::format);
+        }
+
         struct taken_format {
             media::pixel_format pixels;
+            media::frame_format frames;
             gpu::vk::format format;
             std::string_view name;
         };
@@ -1523,8 +1560,15 @@ namespace rei::media::vk {
         constexpr auto taken_formats = std::to_array<taken_format>({
             {
                 .pixels = media::pixel_format::rgba8,
+                .frames = media::frame_format::nv12,
                 .format = gpu::vk::format::r8g8b8a8_unorm,
                 .name = "rgba8",
+            },
+            {
+                .pixels = media::pixel_format::rgba16,
+                .frames = media::frame_format::p010,
+                .format = gpu::vk::format::r16g16b16a16_unorm,
+                .name = "rgba16",
             },
         });
 
@@ -1553,9 +1597,66 @@ namespace rei::media::vk {
                 });
             }
 
+            constexpr auto& formats = encode_chains<CodecType>::formats;
+            if (!std::ranges::contains(formats, options.format)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "rei encodes {} from {} frames, and {} frames were asked", CodecType::name(),
+                        formats | std::views::transform([](media::frame_format format) -> std::string_view {
+                            return kind_of(format).name;
+                        }) | std::views::join_with(std::string_view{" or "}) |
+                            std::ranges::to<std::string>(),
+                        kind_of(options.format).name),
+                });
+            }
+
+            const auto primaries = options.color.primaries;
+            const auto transfer = options.color.transfer;
+            if (primaries != media::primaries::bt709 && primaries != media::primaries::bt2020) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "rei writes the primaries BT.709 (1) or BT.2020 (9), and {} in H.273's numbers "
+                        "was asked",
+                        std::to_underlying(primaries)),
+                });
+            }
+            if (transfer != media::transfer::bt709 && transfer != media::transfer::pq &&
+                transfer != media::transfer::hlg) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("rei writes the transfer BT.709 (1), PQ (16) or HLG (18), and {} in H.273's "
+                                "numbers was asked",
+                                std::to_underlying(transfer)),
+                });
+            }
+            if (options.matrix != media::matrix::bt709 && options.matrix != media::matrix::bt2020) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("rei writes the matrix BT.709 (1) or BT.2020 non-constant (9), and {} in "
+                                "H.273's numbers was asked",
+                                std::to_underlying(options.matrix)),
+                });
+            }
+            if (options.format == media::frame_format::nv12 &&
+                (primaries != media::primaries::bt709 || transfer != media::transfer::bt709 ||
+                 options.matrix != media::matrix::bt709)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "rei writes 8-bit nv12 frames as BT.709 (1) in primaries, transfer and matrix, "
+                        "and primaries {}, transfer {} and matrix {} were asked: BT.2020, PQ and HLG "
+                        "take 10-bit p010 frames",
+                        std::to_underlying(primaries), std::to_underlying(transfer),
+                        std::to_underlying(options.matrix)),
+                });
+            }
+
             const auto extent = VkExtent2D{.width = options.width, .height = options.height};
             return detail::encode_shape<CodecType>{
-                .codec = encode_chains<CodecType>::profile(),
+                .codec = encode_chains<CodecType>::profile(options.format),
+                .format = options.format,
                 .extent = extent,
                 .level = encode_chains<CodecType>::level(extent, options.rate, settings.bitrate),
                 .bitrate = settings.bitrate,
@@ -2150,11 +2251,13 @@ namespace rei::media::vk {
         }
 
         [[nodiscard]] auto fits(const media::frame_info& info) const -> std::expected<void, rei::error> {
-            if (info.format != media::frame_format::nv12) {
+            const auto& frames = front.stream().frames;
+            if (info.format != frames.format) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
-                    std::format("the frame has {} bits a sample, and the encoder takes 8-bit nv12 frames",
-                                info.format == media::frame_format::p010 ? 10 : 12),
+                    std::format("the frame has {} bits a sample, and the encoder takes {}-bit {} frames",
+                                kind_of(info.format).bits, kind_of(frames.format).bits,
+                                kind_of(frames.format).name),
                 });
             }
             if (info.width != extent.width || info.height != extent.height) {
@@ -2167,19 +2270,21 @@ namespace rei::media::vk {
 
             const auto primaries = info.color.primaries;
             const auto transfer = info.color.transfer;
-            if ((info.matrix != media::matrix::bt709 && info.matrix != media::matrix::unspecified) ||
-                (primaries != media::primaries::bt709 && primaries != media::primaries::unspecified) ||
-                (transfer != media::transfer::bt709 && transfer != media::transfer::unspecified) ||
-                info.range != media::range::limited) {
+            if ((info.matrix != frames.matrix && info.matrix != media::matrix::unspecified) ||
+                (primaries != frames.color.primaries && primaries != media::primaries::unspecified) ||
+                (transfer != frames.color.transfer && transfer != media::transfer::unspecified) ||
+                info.range != frames.range) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
                     std::format(
                         "the frame is tagged matrix {}, primaries {} and transfer {} in H.273's numbers "
-                        "and {} range, and the encoder's stream is BT.709 (1) in all three and limited "
-                        "range: it takes a frame tagged so or untagged (2), unconverted, so convert the "
-                        "frame first",
+                        "and {} range, and the encoder's stream is matrix {}, primaries {} and transfer {} "
+                        "and limited range: it takes a frame tagged so or untagged (2), unconverted, so "
+                        "convert the frame first",
                         std::to_underlying(info.matrix), std::to_underlying(primaries),
-                        std::to_underlying(transfer), info.range == media::range::full ? "full" : "limited"),
+                        std::to_underlying(transfer), info.range == media::range::full ? "full" : "limited",
+                        std::to_underlying(frames.matrix), std::to_underlying(frames.color.primaries),
+                        std::to_underlying(frames.color.transfer)),
                 });
             }
 
@@ -2281,21 +2386,14 @@ namespace rei::media::vk {
                 return std::unexpected(std::move(collected).error());
             }
 
-            const auto luma = gpu::vk::image_view::make(image, {.plane = 0});
-            if (!luma) {
-                return std::unexpected(luma.error());
-            }
-            const auto chroma = gpu::vk::image_view::make(image, {.plane = 1});
-            if (!chroma) {
-                return std::unexpected(chroma.error());
-            }
-
             const auto output = *free();
             const auto& input = session.input(output);
             const auto graphics = device.queue();
             auto commands = graphics.record(std::format("frame {}", name));
             commands.take(image);
-            pass.copy(commands, *luma, *chroma, input);
+            if (auto copied = pass.copy(commands, image, input); !copied) {
+                return std::unexpected(std::move(copied).error());
+            }
             commands.release(input.image, *device.video_encode_queue());
             if (auto copied = graphics.submit(std::move(commands), {after}); !copied) {
                 return std::unexpected(std::move(copied).error());
@@ -2349,7 +2447,7 @@ namespace rei::media::vk {
             return std::unexpected(std::move(session).error());
         }
 
-        const auto requested = typename chains::parameter_chain{extent, *shape->level, options.rate};
+        const auto requested = typename chains::parameter_chain{extent, *shape->level, options};
         const auto header = session->parameters(requested.info);
         if (!header) {
             return std::unexpected(header.error());
@@ -2373,8 +2471,24 @@ namespace rei::media::vk {
                             CodecType::name(), frames.width, frames.height, options.width, options.height),
             });
         }
+        if (frames.format != options.format || frames.color != options.color ||
+            frames.matrix != options.matrix || frames.range != media::range::limited) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format(
+                    "'{}' codes {} frames as {} with primaries {}, transfer {} and matrix {} in H.273's "
+                    "numbers and {} range, where {} with primaries {}, transfer {} and matrix {} and "
+                    "limited range was asked",
+                    device.physical().name, CodecType::name(), kind_of(frames.format).name,
+                    std::to_underlying(frames.color.primaries), std::to_underlying(frames.color.transfer),
+                    std::to_underlying(frames.matrix),
+                    frames.range == media::range::full ? "full" : "limited", kind_of(options.format).name,
+                    std::to_underlying(options.color.primaries), std::to_underlying(options.color.transfer),
+                    std::to_underlying(options.matrix)),
+            });
+        }
 
-        auto pass = detail::picture_pass::make(device);
+        auto pass = detail::picture_pass::make(device, options.format, options.matrix);
         if (!pass) {
             return std::unexpected(std::move(pass).error());
         }
@@ -2472,24 +2586,32 @@ namespace rei::media::vk {
                                                 const vk::encode_options& options)
         -> std::expected<std::vector<media::packet>, rei::error> {
         auto& self = *m_state;
-        const auto taken = std::ranges::find(taken_formats, picture.format(), &taken_format::pixels);
+        const auto& frames = self.front.stream().frames;
+        const auto taken = std::ranges::find_if(taken_formats, [&](const taken_format& format) -> bool {
+            return format.pixels == picture.format() && format.frames == frames.format;
+        });
         if (taken == taken_formats.end()) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_argument,
                 std::format(
                     "the image is in pixel format {}, and the encoder takes {} images: convert it first",
                     std::to_underlying(picture.format()),
-                    taken_formats | std::views::transform(&taken_format::name) |
+                    taken_formats | std::views::filter([&](const taken_format& format) -> bool {
+                        return format.frames == frames.format;
+                    }) | std::views::transform(&taken_format::name) |
                         std::views::join_with(std::string_view{" or "}) | std::ranges::to<std::string>()),
             });
         }
-        if (picture.color() != media::srgb) {
+
+        const auto wanted = frames.format == media::frame_format::nv12 ? media::srgb : frames.color;
+        if (picture.color() != wanted) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_argument,
                 std::format("the image's colour is primaries {} and transfer {} in H.273's numbers, and the "
-                            "encoder takes sRGB images (primaries 1, transfer 13): convert it first",
+                            "encoder takes images of primaries {} and transfer {}: convert it first",
                             std::to_underlying(picture.color().primaries),
-                            std::to_underlying(picture.color().transfer)),
+                            std::to_underlying(picture.color().transfer),
+                            std::to_underlying(wanted.primaries), std::to_underlying(wanted.transfer)),
             });
         }
         if (picture.width() != self.extent.width || picture.height() != self.extent.height) {
@@ -2534,9 +2656,11 @@ namespace rei::media::vk {
         }
 
         if (!self.planes) {
+            const auto deep = self.front.stream().frames.format == media::frame_format::p010;
             auto made = gpu::vk::image::make(
                 self.device, {
-                                 .format = gpu::vk::format::g8_b8r8_2plane_420_unorm,
+                                 .format = deep ? gpu::vk::format::g10x6_b10x6r10x6_2plane_420_unorm_3pack16
+                                                : gpu::vk::format::g8_b8r8_2plane_420_unorm,
                                  .extent = {.width = self.extent.width, .height = self.extent.height},
                                  .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
                                  .name = std::format("{} planes", self.name),

@@ -532,10 +532,12 @@ namespace rei::media::tests {
             };
         };
         const auto profiles = av1_profiles{};
-        const auto pass = media::vk::detail::picture_pass::make(device());
+        const auto pass =
+            media::vk::detail::picture_pass::make(device(), media::frame_format::nv12, media::matrix::bt709);
         ASSERT_TRUE(pass) << pass.error();
-        const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, {.width = width, .height = height}, "converted");
+        const auto picture =
+            media::vk::detail::input_picture::make(device(), profiles.list, media::frame_format::nv12,
+                                                   {.width = width, .height = height}, "converted");
         ASSERT_TRUE(picture) << picture.error();
 
         const auto expected = reference({.width = width, .height = height}, rgb_of);
@@ -1181,10 +1183,11 @@ namespace rei::media::tests {
         constexpr auto width = 320U;
         constexpr auto height = 180U;
         const auto profiles = av1_profiles{};
-        const auto pass = media::vk::detail::picture_pass::make(device());
+        const auto pass =
+            media::vk::detail::picture_pass::make(device(), media::frame_format::nv12, media::matrix::bt709);
         ASSERT_TRUE(pass) << pass.error();
         const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, {.width = width, .height = height}, "copied");
+            device(), profiles.list, media::frame_format::nv12, {.width = width, .height = height}, "copied");
         ASSERT_TRUE(picture) << picture.error();
         const auto readback =
             gpu::vk::buffer::make(device(), {
@@ -1205,13 +1208,10 @@ namespace rei::media::tests {
             auto expected = media::vk::read(device(), frame);
             ASSERT_TRUE(expected) << expected.error();
 
-            const auto luma = gpu::vk::image_view::make(frame.image(), {.plane = 0});
-            const auto chroma = gpu::vk::image_view::make(frame.image(), {.plane = 1});
-            ASSERT_TRUE(luma && chroma);
             const auto queue = device().queue();
             auto commands = queue.record("copy");
             commands.take(frame.image());
-            pass->copy(commands, *luma, *chroma, *picture);
+            ASSERT_TRUE(pass->copy(commands, frame.image(), *picture));
             commands.copy(picture->image, *readback, {.plane = 0});
             commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = width * height});
             const auto ticket = queue.submit(std::move(commands), {frame.ticket()});
@@ -1274,7 +1274,7 @@ namespace rei::media::tests {
             {
                 first_of(device(), bt601, packets),
                 "the frame is tagged matrix 6, primaries 2 and transfer 2 in H.273's numbers"
-                " and limited range, and the encoder's stream is BT.709 (1) in all three",
+                " and limited range, and the encoder's stream is matrix 1, primaries 1 and transfer 1",
             },
             {
                 first_of(device(), full, packets),
@@ -2160,7 +2160,7 @@ namespace rei::media::tests {
             {
                 {.width = width, .height = height, .color = media::linear_srgb},
                 "the image's colour is primaries 1 and transfer 8 in H.273's numbers, and the encoder "
-                "takes sRGB images (primaries 1, transfer 13): convert it first",
+                "takes images of primaries 1 and transfer 13: convert it first",
             },
             {{.width = width, .height = height, .color = media::display_p3}, "primaries 12 and transfer 13"},
             {{.width = width, .height = height, .color = bt709}, "primaries 1 and transfer 1"},

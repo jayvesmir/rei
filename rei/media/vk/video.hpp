@@ -368,6 +368,9 @@ namespace rei::media::vk {
         std::uint32_t width{};
         std::uint32_t height{};
         vk::frame_rate rate{};
+        media::frame_format format{media::frame_format::nv12};
+        media::color_space color{.primaries = media::primaries::bt709, .transfer = media::transfer::bt709};
+        media::matrix matrix{media::matrix::bt709};
         std::string name{};
     };
 

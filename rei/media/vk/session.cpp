@@ -29,6 +29,8 @@
 #include "rei/media/vk/copy_shaders.hpp"
 #include "rei/media/vk/picture_shaders.hpp"
 #include "rei/media/vk/session.hpp"
+#include "rei/media/vk/wide_copy_shaders.hpp"
+#include "rei/media/vk/wide_picture_shaders.hpp"
 
 namespace rei::media::vk::detail {
     namespace {
@@ -903,11 +905,11 @@ namespace rei::media::vk::detail {
     }
 
     auto input_picture::make(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
-                             VkExtent2D extent, std::string_view name)
+                             media::frame_format format, VkExtent2D extent, std::string_view name)
         -> std::expected<input_picture, rei::error> {
         auto image =
             gpu::vk::image::make(device, {
-                                             .format = gpu::vk::format::g8_b8r8_2plane_420_unorm,
+                                             .format = static_cast<gpu::vk::format>(format_of(format)),
                                              .extent = {.width = extent.width, .height = extent.height},
                                              .usage = input_usage,
                                              .video_profiles = profiles,
@@ -917,11 +919,22 @@ namespace rei::media::vk::detail {
             return std::unexpected(std::move(image).error());
         }
 
-        auto luma = gpu::vk::image_view::make(*image, {.plane = 0, .name = std::format("{} luma", name)});
+        const auto wide = format != media::frame_format::nv12;
+        auto luma = gpu::vk::image_view::make(
+            *image, {
+                        .plane = 0,
+                        .format = wide ? std::optional{gpu::vk::format::r16_uint} : std::nullopt,
+                        .name = std::format("{} luma", name),
+                    });
         if (!luma) {
             return std::unexpected(std::move(luma).error());
         }
-        auto chroma = gpu::vk::image_view::make(*image, {.plane = 1, .name = std::format("{} chroma", name)});
+        auto chroma = gpu::vk::image_view::make(
+            *image, {
+                        .plane = 1,
+                        .format = wide ? std::optional{gpu::vk::format::r16g16_uint} : std::nullopt,
+                        .name = std::format("{} chroma", name),
+                    });
         if (!chroma) {
             return std::unexpected(std::move(chroma).error());
         }
@@ -934,13 +947,74 @@ namespace rei::media::vk::detail {
     }
 
     picture_pass::picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline,
-                               gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy) noexcept
+                               gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy,
+                               media::frame_format format, media::matrix matrix) noexcept
         : m_layout(std::move(layout)), m_pipeline(std::move(pipeline)), m_copy_layout(std::move(copy_layout)),
-          m_copy(std::move(copy)) {}
+          m_copy(std::move(copy)), m_format(format), m_matrix(matrix) {}
 
-    auto picture_pass::make(const gpu::vk::device& device) -> std::expected<picture_pass, rei::error> {
+    auto picture_pass::make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix)
+        -> std::expected<picture_pass, rei::error> {
         namespace shaders = detail::picture_shaders;
         namespace copying = detail::copy_shaders;
+        namespace wide = detail::wide_picture_shaders;
+        namespace wide_copying = detail::wide_copy_shaders;
+
+        if (format != media::frame_format::nv12) {
+            auto layout = gpu::vk::set_layout::make(device, {
+                                                                .bindings = wide::set_0::bindings(),
+                                                                .pushed = true,
+                                                                .name = "wide input picture planes",
+                                                            });
+            if (!layout) {
+                return std::unexpected(std::move(layout).error());
+            }
+
+            const auto shader = wide::compute();
+            if (!shader) {
+                return std::unexpected(shader.error());
+            }
+
+            auto pipeline =
+                gpu::vk::compute_pipeline::make(device, {
+                                                            .shader = *shader,
+                                                            .sets = {*layout},
+                                                            .push_constant_size = sizeof(wide::constants),
+                                                            .name = "picture to wide input picture",
+                                                        });
+            if (!pipeline) {
+                return std::unexpected(std::move(pipeline).error());
+            }
+
+            auto copy_layout =
+                gpu::vk::set_layout::make(device, {
+                                                      .bindings = wide_copying::set_0::bindings(),
+                                                      .pushed = true,
+                                                      .name = "wide frame and input picture planes",
+                                                  });
+            if (!copy_layout) {
+                return std::unexpected(std::move(copy_layout).error());
+            }
+
+            const auto copier = wide_copying::compute();
+            if (!copier) {
+                return std::unexpected(copier.error());
+            }
+
+            return gpu::vk::compute_pipeline::make(device,
+                                                   {
+                                                       .shader = *copier,
+                                                       .sets = {*copy_layout},
+                                                       .name = "frame to wide input picture",
+                                                   })
+                .transform([&](gpu::vk::compute_pipeline copy) -> picture_pass {
+                    return picture_pass{*std::move(layout),
+                                        *std::move(pipeline),
+                                        *std::move(copy_layout),
+                                        std::move(copy),
+                                        format,
+                                        matrix};
+                });
+        }
 
         auto layout = gpu::vk::set_layout::make(device, {
                                                             .bindings = shaders::set_0::bindings(),
@@ -988,16 +1062,48 @@ namespace rei::media::vk::detail {
                                                    .name = "frame to input picture",
                                                })
             .transform([&](gpu::vk::compute_pipeline copy) -> picture_pass {
-                return picture_pass{*std::move(layout), *std::move(pipeline), *std::move(copy_layout),
-                                    std::move(copy)};
+                return picture_pass{*std::move(layout),
+                                    *std::move(pipeline),
+                                    *std::move(copy_layout),
+                                    std::move(copy),
+                                    format,
+                                    matrix};
             });
     }
 
     auto picture_pass::record(gpu::vk::commands& commands, const gpu::vk::image& source,
                               const detail::input_picture& picture) const -> std::expected<void, rei::error> {
         namespace shaders = detail::picture_shaders;
+        namespace wide = detail::wide_picture_shaders;
 
         const auto format = source.format();
+        if (m_format != media::frame_format::nv12) {
+            if (format != gpu::vk::format::a2b10g10r10_unorm_pack32 &&
+                format != gpu::vk::format::a2r10g10b10_unorm_pack32 &&
+                format != gpu::vk::format::r16g16b16a16_unorm) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the picture is in VkFormat {}, and an encoder of 10-bit frames takes "
+                                "a2b10g10r10, a2r10g10b10 or r16g16b16a16 pictures, unorm",
+                                std::to_underlying(format)),
+                });
+            }
+
+            const auto bt2020 = m_matrix == media::matrix::bt2020;
+            const auto extent = picture.image.extent();
+            commands.claim(picture.image);
+            auto pass = commands.compute({.name = "wide input picture"});
+            pass.bind(m_pipeline);
+            pass.push_descriptors(
+                wide::set_0{.source = source, .luma = picture.luma, .chroma = picture.chroma});
+            pass.push_constants(wide::constants{
+                .red = bt2020 ? 0.2627f : 0.2126f,
+                .blue = bt2020 ? 0.0593f : 0.0722f,
+            });
+            pass.dispatch((extent.width + 15) / 16, (extent.height + 15) / 16);
+            return {};
+        }
+
         const auto encoded =
             format == gpu::vk::format::r8g8b8a8_unorm || format == gpu::vk::format::b8g8r8a8_unorm;
         const auto decoded =
@@ -1026,20 +1132,41 @@ namespace rei::media::vk::detail {
         return {};
     }
 
-    auto picture_pass::copy(gpu::vk::commands& commands, const gpu::vk::image_view& luma,
-                            const gpu::vk::image_view& chroma, const detail::input_picture& picture) const
-        -> void {
+    auto picture_pass::copy(gpu::vk::commands& commands, const gpu::vk::image& frame,
+                            const detail::input_picture& picture) const -> std::expected<void, rei::error> {
+        const auto wide = m_format != media::frame_format::nv12;
+        const auto luma = gpu::vk::image_view::make(
+            frame, {.plane = 0, .format = wide ? std::optional{gpu::vk::format::r16_uint} : std::nullopt});
+        if (!luma) {
+            return std::unexpected(luma.error());
+        }
+        const auto chroma = gpu::vk::image_view::make(
+            frame, {.plane = 1, .format = wide ? std::optional{gpu::vk::format::r16g16_uint} : std::nullopt});
+        if (!chroma) {
+            return std::unexpected(chroma.error());
+        }
+
         const auto extent = picture.image.extent();
         commands.claim(picture.image);
         auto pass = commands.compute({.name = "frame into input picture"});
         pass.bind(m_copy);
-        pass.push_descriptors(detail::copy_shaders::set_0{
-            .frame_luma = luma,
-            .frame_chroma = chroma,
-            .luma = picture.luma,
-            .chroma = picture.chroma,
-        });
+        if (wide) {
+            pass.push_descriptors(detail::wide_copy_shaders::set_0{
+                .frame_luma = *luma,
+                .frame_chroma = *chroma,
+                .luma = picture.luma,
+                .chroma = picture.chroma,
+            });
+        } else {
+            pass.push_descriptors(detail::copy_shaders::set_0{
+                .frame_luma = *luma,
+                .frame_chroma = *chroma,
+                .luma = picture.luma,
+                .chroma = picture.chroma,
+            });
+        }
         pass.dispatch((extent.width + 15) / 16, (extent.height + 15) / 16);
+        return {};
     }
 
     namespace {
@@ -1060,6 +1187,7 @@ namespace rei::media::vk::detail {
             const auto& name = device.physical().name;
             const auto codec = CodecType::name();
             const auto [width, height] = shape.extent;
+            const auto depth = depth_of(shape.format);
 
             if (!device.video_encode_queue()) {
                 return std::unexpected(rei::error{
@@ -1092,7 +1220,7 @@ namespace rei::media::vk::detail {
             if (refuses(asked)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' has no encoder for {} at 8 bits", name, codec),
+                    std::format("'{}' has no encoder for {} at {} bits", name, codec, depth),
                 });
             }
             if (asked != VK_SUCCESS) {
@@ -1212,11 +1340,11 @@ namespace rei::media::vk::detail {
 
             const auto mutable_extended =
                 VkImageCreateFlags{VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT};
+            const auto wanted_format = format_of(shape.format);
             const auto offered_inputs = inputs.value_or(std::vector<VkVideoFormatPropertiesKHR>{});
             const auto input =
                 std::ranges::find_if(offered_inputs, [&](const VkVideoFormatPropertiesKHR& format) -> bool {
-                    return format.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
-                           format.imageType == VK_IMAGE_TYPE_2D &&
+                    return format.format == wanted_format && format.imageType == VK_IMAGE_TYPE_2D &&
                            format.imageTiling == VK_IMAGE_TILING_OPTIMAL &&
                            (format.imageUsageFlags & usage) == usage &&
                            (format.imageCreateFlags & mutable_extended) == mutable_extended;
@@ -1224,9 +1352,10 @@ namespace rei::media::vk::detail {
             if (input == offered_inputs.end()) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' offers no optimal NV12 input picture for {} that is mutable in format, "
-                                "has extended usage and serves video_encode_src, storage and transfer_src",
-                                name, codec),
+                    std::format(
+                        "'{}' offers no optimal {}-bit input picture for {} that is mutable in format, "
+                        "has extended usage and serves video_encode_src, storage and transfer_src",
+                        name, depth, codec),
                 });
             }
 
@@ -1239,15 +1368,14 @@ namespace rei::media::vk::detail {
 
             const auto offered_references = references.value_or(std::vector<VkVideoFormatPropertiesKHR>{});
             const auto reference = std::ranges::find_if(
-                offered_references, [](const VkVideoFormatPropertiesKHR& format) -> bool {
-                    return format.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
-                           format.imageType == VK_IMAGE_TYPE_2D &&
+                offered_references, [&](const VkVideoFormatPropertiesKHR& format) -> bool {
+                    return format.format == wanted_format && format.imageType == VK_IMAGE_TYPE_2D &&
                            format.imageTiling == VK_IMAGE_TILING_OPTIMAL;
                 });
             if (reference == offered_references.end()) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
-                    std::format("'{}' offers no optimal NV12 reference picture for {}", name, codec),
+                    std::format("'{}' offers no optimal {}-bit reference picture for {}", name, depth, codec),
                 });
             }
 
@@ -1282,9 +1410,8 @@ namespace rei::media::vk::detail {
 
         state(gpu::vk::device device, gpu::vk::queue queue, const detail::encode_shape<CodecType>& shape,
               const encode_plan<CodecType>& chosen, std::string_view name)
-            : device(std::move(device)), queue(std::move(queue)),
-              wanted(shape.codec, media::frame_format::nv12), chosen(chosen), extent(shape.extent),
-              name(name) {}
+            : device(std::move(device)), queue(std::move(queue)), wanted(shape.codec, shape.format),
+              chosen(chosen), extent(shape.extent), name(name) {}
 
         state(const state& other) = delete;
         auto operator=(const state& other) -> state& = delete;
@@ -1326,7 +1453,7 @@ namespace rei::media::vk::detail {
     auto encode_session<CodecType>::check(const gpu::vk::device& device,
                                           const detail::encode_shape<CodecType>& shape)
         -> std::expected<void, rei::error> {
-        const auto wanted = profile<encode_codec<CodecType>>{shape.codec, media::frame_format::nv12};
+        const auto wanted = profile<encode_codec<CodecType>>{shape.codec, shape.format};
         return encode_plan_for(device, wanted, shape).transform([](const encode_plan<CodecType>&) -> void {});
     }
 
@@ -1335,7 +1462,7 @@ namespace rei::media::vk::detail {
                                          const detail::encode_shape<CodecType>& shape, std::string_view name)
         -> std::expected<encode_session, rei::error> {
         const auto planned = [&] -> std::expected<encode_plan<CodecType>, rei::error> {
-            const auto wanted = profile<encode_codec<CodecType>>{shape.codec, media::frame_format::nv12};
+            const auto wanted = profile<encode_codec<CodecType>>{shape.codec, shape.format};
             return encode_plan_for(device, wanted, shape);
         }();
         if (!planned) {
@@ -1401,10 +1528,11 @@ namespace rei::media::vk::detail {
         }
         self.references = std::move(*references);
 
-        const auto raw_size = std::uint64_t{shape.extent.width} * shape.extent.height * 3 / 2;
+        const auto sample_bytes = shape.format == media::frame_format::nv12 ? 1U : 2U;
+        const auto raw_size = std::uint64_t{shape.extent.width} * shape.extent.height * 3 / 2 * sample_bytes;
         const auto alignment = planned->size_alignment;
         for (auto i = 0uz; i < encode_outputs; i++) {
-            auto input = detail::input_picture::make(device, self.wanted.list, shape.extent,
+            auto input = detail::input_picture::make(device, self.wanted.list, shape.format, shape.extent,
                                                      std::format("{} input {}", name, i));
             if (!input) {
                 return std::unexpected(std::move(input).error());
