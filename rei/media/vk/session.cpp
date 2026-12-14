@@ -42,6 +42,15 @@ namespace rei::media::vk::detail {
         constexpr auto bidirectional_slots = 3U;
         constexpr auto input_usage = gpu::vk::image_usage::video_encode_src | gpu::vk::image_usage::storage |
                                      gpu::vk::image_usage::transfer_src;
+        constexpr auto wide_sources = std::to_array({
+            gpu::vk::format::a2b10g10r10_unorm_pack32,
+            gpu::vk::format::a2r10g10b10_unorm_pack32,
+            gpu::vk::format::r16g16b16a16_unorm,
+            gpu::vk::format::r16g16b16a16_sfloat,
+            gpu::vk::format::r32g32b32a32_sfloat,
+            gpu::vk::format::b10g11r11_ufloat_pack32,
+            gpu::vk::format::e5b9g9r9_ufloat_pack32,
+        });
 
         struct bitstream {
             gpu::vk::buffer buffer;
@@ -1081,14 +1090,14 @@ namespace rei::media::vk::detail {
 
         const auto format = source.format();
         if (m_format != media::frame_format::nv12) {
-            if (format != gpu::vk::format::a2b10g10r10_unorm_pack32 &&
-                format != gpu::vk::format::a2r10g10b10_unorm_pack32 &&
-                format != gpu::vk::format::r16g16b16a16_unorm) {
+            if (!std::ranges::contains(wide_sources, format)) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
-                    std::format("the picture is in VkFormat {}, and an encoder of 10-bit frames takes "
-                                "a2b10g10r10, a2r10g10b10 or r16g16b16a16 pictures, unorm",
-                                std::to_underlying(format)),
+                    std::format(
+                        "the picture is in VkFormat {}, and an encoder of 10-bit frames takes "
+                        "a2b10g10r10 or a2r10g10b10 unorm, r16g16b16a16 unorm or sfloat, r32g32b32a32 "
+                        "sfloat, or b10g11r11 or e5b9g9r9 ufloat pictures",
+                        std::to_underlying(format)),
                 });
             }
 

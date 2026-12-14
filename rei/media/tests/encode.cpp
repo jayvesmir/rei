@@ -3324,8 +3324,9 @@ namespace rei::media::tests {
             {.format = media::frame_format::p010, .color = options.color, .matrix = options.matrix}));
         EXPECT_TRUE(
             has_error(encoder->encode(*narrow_image), media::error_code::invalid_argument,
-                      "the picture is in VkFormat 37, and an encoder of 10-bit frames takes a2b10g10r10, "
-                      "a2r10g10b10 or r16g16b16a16 pictures, unorm"));
+                      "the picture is in VkFormat 37, and an encoder of 10-bit frames takes a2b10g10r10 or "
+                      "a2r10g10b10 unorm, r16g16b16a16 unorm or sfloat, r32g32b32a32 sfloat, or b10g11r11 or "
+                      "e5b9g9r9 ufloat pictures"));
         EXPECT_TRUE(has_error(encoder->encode(image_of(media::pixel_format::rgba8, options.color)),
                               media::error_code::invalid_argument,
                               "the image is in pixel format 3, and the encoder takes rgba16 images"));

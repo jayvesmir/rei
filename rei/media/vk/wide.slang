@@ -20,7 +20,7 @@ float3 texel(int2 place) {
     uint height;
     source.GetDimensions(width, height);
 
-    return source.Load(int3(clamp(place, int2(0), int2(width, height) - 1), 0)).rgb;
+    return saturate(source.Load(int3(clamp(place, int2(0), int2(width, height) - 1), 0)).rgb);
 }
 
 uint code(float value) {
