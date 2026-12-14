@@ -1091,7 +1091,9 @@ namespace rei::media::tests {
                 encoder->reset();
             }
 
-            const auto plan = encoder->plan(forced);
+            const auto plans = encoder->plan(forced);
+            ASSERT_EQ(plans.size(), 1U) << "without B pictures each picture is planned when it is given";
+            const auto& plan = plans.front();
             const auto key = i == 0 || forced || i == 200 || i - last_key == 40;
             last_key = key ? i : last_key;
             const auto since = static_cast<std::uint32_t>(i - last_key);
@@ -1212,8 +1214,8 @@ namespace rei::media::tests {
         auto encoder = media::h264::encoder::make({}, parameter_sets_of(read.video),
                                                   {.numerator = 1, .denominator = 30});
         ASSERT_TRUE(encoder) << encoder.error();
-        const auto key = encoder->plan(false);
-        const auto inter = encoder->plan(false);
+        const auto key = encoder->plan(false).front();
+        const auto inter = encoder->plan(false).front();
 
         const auto coded = [](const media::packet& packet,
                               std::span<const std::byte> start) -> std::vector<std::byte> {

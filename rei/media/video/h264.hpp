@@ -21,6 +21,7 @@ namespace rei::media {
         std::uint8_t quality{75};
         std::optional<std::uint32_t> bitrate{};
         std::optional<std::uint32_t> key_interval{};
+        std::uint32_t b_frames{};
 
         struct picture_set {
             StdVideoH264PictureParameterSet header{};
@@ -88,6 +89,7 @@ namespace rei::media {
 
         struct plan {
             media::ticks time{};
+            media::ticks decode_time{};
             bool key{};
             std::uint8_t slot{};
             std::optional<std::uint8_t> reference{};
@@ -117,7 +119,8 @@ namespace rei::media {
             [[nodiscard]] auto interval() const noexcept -> std::uint32_t;
             [[nodiscard]] auto qp(std::uint32_t lowest, std::uint32_t highest) const noexcept
                 -> std::optional<std::uint32_t>;
-            auto plan(bool key) -> h264::plan;
+            auto plan(bool key) -> std::vector<h264::plan>;
+            auto flush() -> std::vector<h264::plan>;
             auto packet(std::span<const std::byte> coded, const h264::plan& planned) const
                 -> std::expected<media::packet, rei::error>;
             auto reset() noexcept -> void;

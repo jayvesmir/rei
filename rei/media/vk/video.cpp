@@ -47,6 +47,13 @@ namespace rei::media::vk {
         constexpr auto h264_frames = 16U;
         constexpr auto h265_pictures = 16U;
 
+        template <typename CodecType>
+        concept reordering =
+            media::video_codec<CodecType> && requires(typename CodecType::encoder& encoder, bool key) {
+                { encoder.plan(key) } -> std::same_as<std::vector<typename CodecType::plan>>;
+                { encoder.flush() } -> std::same_as<std::vector<typename CodecType::plan>>;
+            };
+
         template <typename CodecType> struct chains;
 
         template <> struct chains<media::av1> {
@@ -766,7 +773,8 @@ namespace rei::media::vk {
                 VkVideoEncodeAV1SessionParametersCreateInfoKHR info;
 
                 parameter_chain(VkExtent2D extent, StdVideoAV1Level level,
-                                const vk::video_encoder_options& options) noexcept
+                                const vk::video_encoder_options& options,
+                                [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : color{
                           .flags = {.color_description_present_flag = 1},
                           .BitDepth =
@@ -824,13 +832,15 @@ namespace rei::media::vk {
                 VkVideoEncodeAV1PictureInfoKHR picture;
                 VkVideoEncodeAV1DpbSlotInfoKHR setup;
                 VkVideoEncodeAV1DpbSlotInfoKHR reference;
+                std::vector<detail::encode_reference<media::av1>> references;
 
                 picture_chain(const media::av1::plan& plan, std::optional<std::uint32_t> q_index,
-                              const StdVideoEncodeAV1ReferenceInfo& referenced) noexcept
+                              std::span<const StdVideoEncodeAV1ReferenceInfo> slots)
                     : quantization{.base_q_idx = static_cast<std::uint8_t>(q_index.value_or(0))},
                       loop_filter{.loop_filter_ref_deltas = {1, 0, 0, 0, -1, 0, -1, -1}}, cdef{},
                       restoration{}, motion{}, info(plan.info), setup_info(plan.setup),
-                      reference_info(referenced),
+                      reference_info(plan.reference ? slots[*plan.reference]
+                                                    : StdVideoEncodeAV1ReferenceInfo{}),
                       picture{
                           .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_PICTURE_INFO_KHR,
                           .predictionMode = plan.key
@@ -858,6 +868,7 @@ namespace rei::media::vk {
                     std::ranges::fill(picture.referenceNameSlotIndices, -1);
                     if (plan.reference) {
                         picture.referenceNameSlotIndices[0] = *plan.reference;
+                        references.push_back({.slot = *plan.reference, .codec = reference});
                     }
                 }
 
@@ -872,7 +883,8 @@ namespace rei::media::vk {
                 VkVideoEncodeRateControlInfoKHR info;
 
                 rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
-                           const vk::frame_rate& rate, std::uint32_t interval) noexcept
+                           const vk::frame_rate& rate, std::uint32_t interval,
+                           [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_RATE_CONTROL_LAYER_INFO_KHR},
                       layer{
                           .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR,
@@ -1077,7 +1089,7 @@ namespace rei::media::vk {
                 VkVideoEncodeH264SessionParametersCreateInfoKHR info;
 
                 parameter_chain(VkExtent2D extent, StdVideoH264LevelIdc level,
-                                const vk::video_encoder_options& options) noexcept
+                                const vk::video_encoder_options& options, std::uint32_t b_frames) noexcept
                     : vui{
                           .flags =
                               {
@@ -1135,6 +1147,11 @@ namespace rei::media::vk {
                         vui.num_units_in_tick = rate.denominator / divisor;
                         vui.time_scale = static_cast<std::uint32_t>(scale);
                     }
+                    if (b_frames > 0) {
+                        sequence.pic_order_cnt_type = STD_VIDEO_H264_POC_TYPE_0;
+                        sequence.log2_max_pic_order_cnt_lsb_minus4 = 4;
+                        sequence.max_num_ref_frames = 2;
+                    }
                 }
 
                 parameter_chain(const parameter_chain& other) = delete;
@@ -1147,15 +1164,23 @@ namespace rei::media::vk {
                 StdVideoEncodeH264PictureInfo info;
                 StdVideoEncodeH264ReferenceInfo setup_info;
                 StdVideoEncodeH264ReferenceInfo reference_info;
+                StdVideoEncodeH264ReferenceInfo following_info;
                 VkVideoEncodeH264NaluSliceInfoKHR slice;
                 VkVideoEncodeH264PictureInfoKHR picture;
                 VkVideoEncodeH264DpbSlotInfoKHR setup;
                 VkVideoEncodeH264DpbSlotInfoKHR reference;
+                VkVideoEncodeH264DpbSlotInfoKHR following;
+                std::vector<detail::encode_reference<media::h264>> references;
 
                 picture_chain(const media::h264::plan& plan, std::optional<std::uint32_t> quantizer,
-                              const StdVideoEncodeH264ReferenceInfo& referenced) noexcept
+                              std::span<const StdVideoEncodeH264ReferenceInfo> slots)
                     : lists(plan.lists), header(plan.slice), info(plan.info), setup_info(plan.setup),
-                      reference_info(referenced),
+                      reference_info(lists.RefPicList0[0] == STD_VIDEO_H264_NO_REFERENCE_PICTURE
+                                         ? StdVideoEncodeH264ReferenceInfo{}
+                                         : slots[lists.RefPicList0[0]]),
+                      following_info(lists.RefPicList1[0] == STD_VIDEO_H264_NO_REFERENCE_PICTURE
+                                         ? StdVideoEncodeH264ReferenceInfo{}
+                                         : slots[lists.RefPicList1[0]]),
                       slice{
                           .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_NALU_SLICE_INFO_KHR,
                           .constantQp = static_cast<std::int32_t>(quantizer.value_or(0)),
@@ -1175,8 +1200,18 @@ namespace rei::media::vk {
                       reference{
                           .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR,
                           .pStdReferenceInfo = &reference_info,
+                      },
+                      following{
+                          .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR,
+                          .pStdReferenceInfo = &following_info,
                       } {
                     info.pRefLists = &lists;
+                    if (lists.RefPicList0[0] != STD_VIDEO_H264_NO_REFERENCE_PICTURE) {
+                        references.push_back({.slot = lists.RefPicList0[0], .codec = reference});
+                    }
+                    if (lists.RefPicList1[0] != STD_VIDEO_H264_NO_REFERENCE_PICTURE) {
+                        references.push_back({.slot = lists.RefPicList1[0], .codec = following});
+                    }
                 }
 
                 picture_chain(const picture_chain& other) = delete;
@@ -1190,7 +1225,8 @@ namespace rei::media::vk {
                 VkVideoEncodeRateControlInfoKHR info;
 
                 rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
-                           const vk::frame_rate& rate, std::uint32_t interval) noexcept
+                           const vk::frame_rate& rate, std::uint32_t interval,
+                           std::uint32_t b_frames) noexcept
                     : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_LAYER_INFO_KHR},
                       layer{
                           .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR,
@@ -1205,7 +1241,7 @@ namespace rei::media::vk {
                           .flags = VK_VIDEO_ENCODE_H264_RATE_CONTROL_REGULAR_GOP_BIT_KHR,
                           .gopFrameCount = interval,
                           .idrPeriod = interval,
-                          .consecutiveBFrameCount = 0,
+                          .consecutiveBFrameCount = std::min(b_frames, std::max(interval, 2U) - 2),
                           .temporalLayerCount = 1,
                       },
                       info{
@@ -1360,7 +1396,8 @@ namespace rei::media::vk {
                 VkVideoEncodeH265SessionParametersCreateInfoKHR info;
 
                 parameter_chain(VkExtent2D extent, StdVideoH265LevelIdc level,
-                                const vk::video_encoder_options& options) noexcept
+                                const vk::video_encoder_options& options,
+                                [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : profile_tier_level{
                           .flags =
                               {
@@ -1457,11 +1494,14 @@ namespace rei::media::vk {
                 VkVideoEncodeH265PictureInfoKHR picture;
                 VkVideoEncodeH265DpbSlotInfoKHR setup;
                 VkVideoEncodeH265DpbSlotInfoKHR reference;
+                std::vector<detail::encode_reference<media::h265>> references;
 
                 picture_chain(const media::h265::plan& plan, std::optional<std::uint32_t> constant_qp,
-                              const StdVideoEncodeH265ReferenceInfo& referenced) noexcept
+                              std::span<const StdVideoEncodeH265ReferenceInfo> slots)
                     : slice(plan.slice), lists(plan.lists), short_term(plan.short_term), long_term{},
-                      info(plan.info), setup_info(plan.setup), reference_info(referenced),
+                      info(plan.info), setup_info(plan.setup),
+                      reference_info(plan.reference ? slots[*plan.reference]
+                                                    : StdVideoEncodeH265ReferenceInfo{}),
                       segment{
                           .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_NALU_SLICE_SEGMENT_INFO_KHR,
                           .constantQp = static_cast<std::int32_t>(constant_qp.value_or(0)),
@@ -1484,6 +1524,9 @@ namespace rei::media::vk {
                     info.pRefLists = &lists;
                     info.pShortTermRefPicSet = &short_term;
                     info.pLongTermRefPics = &long_term;
+                    if (plan.reference) {
+                        references.push_back({.slot = *plan.reference, .codec = reference});
+                    }
                 }
 
                 picture_chain(const picture_chain& other) = delete;
@@ -1497,7 +1540,8 @@ namespace rei::media::vk {
                 VkVideoEncodeRateControlInfoKHR info;
 
                 rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
-                           const vk::frame_rate& rate, std::uint32_t interval) noexcept
+                           const vk::frame_rate& rate, std::uint32_t interval,
+                           [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_LAYER_INFO_KHR},
                       layer{
                           .sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR,
@@ -1653,6 +1697,20 @@ namespace rei::media::vk {
                 });
             }
 
+            auto b_frames = 0U;
+            if constexpr (requires { settings.b_frames; }) {
+                b_frames = settings.b_frames;
+            }
+            if (std::cmp_greater(b_frames, detail::encode_outputs - 1)) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "{}'s b_frames goes from 0 to {}, one fewer than the encoder's {} input pictures, "
+                        "and {} was asked",
+                        CodecType::name(), detail::encode_outputs - 1, detail::encode_outputs, b_frames),
+                });
+            }
+
             const auto extent = VkExtent2D{.width = options.width, .height = options.height};
             return detail::encode_shape<CodecType>{
                 .codec = encode_chains<CodecType>::profile(options.format),
@@ -1660,6 +1718,7 @@ namespace rei::media::vk {
                 .extent = extent,
                 .level = encode_chains<CodecType>::level(extent, options.rate, settings.bitrate),
                 .bitrate = settings.bitrate,
+                .b_frames = b_frames,
             };
         }
 
@@ -2219,8 +2278,8 @@ namespace rei::media::vk {
     }
 
     template <media::video_codec CodecType> struct basic_video_encoder<CodecType>::state {
-        using plan_type = decltype(std::declval<typename CodecType::encoder&>().plan(false));
-        using setup_type = decltype(std::declval<plan_type>().setup);
+        using plan_type = typename CodecType::plan;
+        using setup_type = decltype(plan_type::setup);
         using chains = encode_chains<CodecType>;
 
         struct job {
@@ -2239,15 +2298,16 @@ namespace rei::media::vk {
         std::unique_ptr<typename chains::rate_chain> rate;
         std::optional<std::uint32_t> quantizer;
         std::string name;
-        std::array<setup_type, 2> slots{};
+        std::array<setup_type, 3> slots{};
         std::deque<job> running{};
+        std::vector<std::size_t> held{};
         std::vector<media::packet> ready{};
         std::optional<gpu::vk::image> pixels{};
         std::optional<gpu::vk::image> planes{};
 
         [[nodiscard]] auto free() const -> std::optional<std::size_t> {
-            return detail::free_output(running | std::views::transform(&job::output) |
-                                       std::ranges::to<std::vector>());
+            return detail::free_output(
+                running | std::views::transform(&job::output) | std::ranges::to<std::vector>(), held);
         }
 
         [[nodiscard]] auto fits(const media::frame_info& info) const -> std::expected<void, rei::error> {
@@ -2302,11 +2362,12 @@ namespace rei::media::vk {
                             return front.packet(coded, done.plan);
                         });
             if (!made) {
-                auto lost = done.repeats.size();
+                auto lost = done.repeats.size() + held.size();
                 for (auto& later : running) {
                     later.dropped = true;
                     lost += 1 + later.repeats.size();
                 }
+                held.clear();
                 front.reset();
                 return std::unexpected(rei::error{
                     made.error().code(),
@@ -2322,38 +2383,67 @@ namespace rei::media::vk {
             return {};
         }
 
-        auto encode(std::size_t output, bool key) -> std::expected<std::vector<media::packet>, rei::error> {
-            const auto plan = front.plan(key);
-            const auto chain = typename chains::picture_chain{
-                plan,
-                quantizer,
-                plan.reference ? slots[*plan.reference] : setup_type{},
-            };
-            const auto step = detail::encode_step<CodecType>{
-                .output = output,
-                .slot = plan.slot,
-                .setup = chain.setup,
-                .reference = plan.reference ? std::optional{detail::encode_reference<CodecType>{
-                                                  .slot = *plan.reference,
-                                                  .codec = chain.reference,
-                                              },}
-                                            : std::nullopt,
-                .codec = chain.picture,
-            };
-            const auto ticket = session.encode(step, rate->info);
-            if (!ticket) {
-                front.reset();
-                return std::unexpected(ticket.error());
+        auto code(const std::vector<plan_type>& plans) -> std::expected<void, rei::error> {
+            auto times = plans | std::views::transform(&plan_type::time) | std::ranges::to<std::vector>();
+            std::ranges::sort(times);
+            for (auto i = 0uz; i < plans.size(); i++) {
+                const auto& plan = plans[i];
+                const auto shown = std::ranges::lower_bound(times, plan.time) - times.begin();
+                const auto output = held[static_cast<std::size_t>(shown)];
+                const auto chain = typename chains::picture_chain{plan, quantizer, slots};
+                const auto step = detail::encode_step<CodecType>{
+                    .output = output,
+                    .slot = plan.slot,
+                    .setup = chain.setup,
+                    .references = chain.references,
+                    .codec = chain.picture,
+                };
+                const auto ticket = session.encode(step, rate->info);
+                if (!ticket) {
+                    const auto lost = plans.size() - i - 1;
+                    held.clear();
+                    front.reset();
+                    if (lost == 0) {
+                        return std::unexpected(ticket.error());
+                    }
+                    return std::unexpected(rei::error{
+                        ticket.error().code(),
+                        std::format(
+                            "the picture at time {} wasn't encoded, and the {} planned after it are lost "
+                            "with it: {}",
+                            plan.time, lost, ticket.error().detail()),
+                        ticket.error().location(),
+                    });
+                }
+
+                slots[plan.slot] = plan.setup;
+                running.push_back(job{
+                    .plan = plan,
+                    .output = output,
+                    .ticket = *ticket,
+                    .dropped = false,
+                    .repeats = {},
+                });
             }
 
-            slots[plan.slot] = plan.setup;
-            running.push_back(job{
-                .plan = plan,
-                .output = output,
-                .ticket = *ticket,
-                .dropped = false,
-                .repeats = {},
-            });
+            if (!plans.empty()) {
+                held.clear();
+            }
+            return {};
+        }
+
+        auto encode(std::size_t output, bool key) -> std::expected<std::vector<media::packet>, rei::error> {
+            held.push_back(output);
+            auto plans = std::vector<plan_type>{};
+            if constexpr (reordering<CodecType>) {
+                plans = front.plan(key);
+            } else {
+                plans = {front.plan(key)};
+            }
+            if (auto coded = code(plans); !coded) {
+                return std::unexpected(std::move(coded).error());
+            }
+
             return std::exchange(ready, {});
         }
 
@@ -2447,7 +2537,8 @@ namespace rei::media::vk {
             return std::unexpected(std::move(session).error());
         }
 
-        const auto requested = typename chains::parameter_chain{extent, *shape->level, options};
+        const auto requested =
+            typename chains::parameter_chain{extent, *shape->level, options, shape->b_frames};
         const auto header = session->parameters(requested.info);
         if (!header) {
             return std::unexpected(header.error());
@@ -2494,8 +2585,8 @@ namespace rei::media::vk {
         }
 
         const auto quantizer = chains::quantizer(*front, session->capabilities());
-        auto rate = std::make_unique<typename chains::rate_chain>(settings.bitrate, session->most_bitrate(),
-                                                                  options.rate, front->interval());
+        auto rate = std::make_unique<typename chains::rate_chain>(
+            settings.bitrate, session->most_bitrate(), options.rate, front->interval(), shape->b_frames);
 
         return basic_video_encoder{
             std::make_unique<basic_video_encoder::state>(basic_video_encoder::state{
@@ -2708,6 +2799,11 @@ namespace rei::media::vk {
     template <media::video_codec CodecType>
     auto basic_video_encoder<CodecType>::flush() -> std::expected<std::vector<media::packet>, rei::error> {
         auto& self = *m_state;
+        if constexpr (reordering<CodecType>) {
+            if (auto coded = self.code(self.front.flush()); !coded) {
+                return std::unexpected(std::move(coded).error());
+            }
+        }
         if (auto collected = self.collect(wait_for::everything); !collected) {
             return std::unexpected(std::move(collected).error());
         }

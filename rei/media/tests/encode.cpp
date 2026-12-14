@@ -474,24 +474,34 @@ namespace rei::media::tests {
         }
     } // namespace
 
-    TEST(media_vk_encode, a_new_encode_takes_an_output_no_encode_in_flight_uses_and_none_while_four_run) {
+    TEST(media_vk_encode,
+         a_new_encode_takes_an_output_no_encode_in_flight_or_held_picture_uses_and_none_else) {
         static_assert(media::vk::detail::encode_outputs == 4);
-        for (auto set = 0U; set < 16; set++) {
+        for (auto set = 0U; set < 81; set++) {
             auto running = std::vector<std::size_t>{};
+            auto held = std::vector<std::size_t>{};
+            auto place = set;
             for (auto output = 0uz; output < 4; output++) {
-                if (((set >> output) & 1U) != 0) {
+                if (place % 3 == 1) {
                     running.push_back(output);
+                } else if (place % 3 == 2) {
+                    held.push_back(output);
                 }
+                place /= 3;
             }
 
-            const auto chosen = media::vk::detail::free_output(running);
-            EXPECT_EQ(chosen.has_value(), running.size() < 4) << "running " << set;
+            const auto chosen = media::vk::detail::free_output(running, held);
+            EXPECT_EQ(chosen.has_value(), running.size() + held.size() < 4) << "case " << set;
             if (chosen) {
                 EXPECT_LT(*chosen, 4uz);
-                EXPECT_FALSE(std::ranges::contains(running, *chosen)) << "running " << set;
+                EXPECT_FALSE(std::ranges::contains(running, *chosen)) << "case " << set;
+                EXPECT_FALSE(std::ranges::contains(held, *chosen))
+                    << "case " << set << ": a held picture's input is never handed to another picture";
             }
         }
-        EXPECT_EQ(media::vk::detail::free_output(std::vector<std::size_t>{2, 3, 0}), 1uz);
+        EXPECT_EQ(media::vk::detail::free_output(std::vector<std::size_t>{2, 3, 0}, {}), 1uz);
+        EXPECT_EQ(media::vk::detail::free_output(std::vector<std::size_t>{2}, std::vector<std::size_t>{0, 1}),
+                  3uz);
     }
 
     TEST(media_vk_encode, feedback_that_says_failure_or_lies_outside_the_buffer_is_an_error_by_name) {

@@ -38,6 +38,7 @@ namespace rei::media::vk::detail {
                                       gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled;
         constexpr auto smallest_bitstream = std::uint64_t{1} << 18;
         constexpr auto encode_slots = 2U;
+        constexpr auto bidirectional_slots = 3U;
         constexpr auto input_usage = gpu::vk::image_usage::video_encode_src | gpu::vk::image_usage::storage |
                                      gpu::vk::image_usage::transfer_src;
 
@@ -867,9 +868,10 @@ namespace rei::media::vk::detail {
     template class video_session<media::h264>;
     template class video_session<media::h265>;
 
-    auto free_output(std::span<const std::size_t> running) noexcept -> std::optional<std::size_t> {
+    auto free_output(std::span<const std::size_t> running, std::span<const std::size_t> held) noexcept
+        -> std::optional<std::size_t> {
         for (auto output = 0uz; output < encode_outputs; output++) {
-            if (!std::ranges::contains(running, output)) {
+            if (!std::ranges::contains(running, output) && !std::ranges::contains(held, output)) {
                 return output;
             }
         }
@@ -1177,6 +1179,8 @@ namespace rei::media::vk::detail {
             VkFormat reference;
             VkDeviceSize size_alignment;
             std::uint64_t most_bitrate;
+            std::uint32_t slots;
+            std::uint32_t references;
         };
 
         template <typename CodecType>
@@ -1285,6 +1289,23 @@ namespace rei::media::vk::detail {
                         encode_slots),
                 });
             }
+            if (shape.b_frames > 0) {
+                auto both_ways = false;
+                if constexpr (requires { codec_type::bidirectional(offered); }) {
+                    both_ways = codec_type::bidirectional(offered);
+                }
+                if (!both_ways || capabilities.maxDpbSlots < bidirectional_slots ||
+                    capabilities.maxActiveReferencePictures < 2) {
+                    return std::unexpected(rei::error{
+                        media::error_code::not_supported,
+                        std::format("'{}' has no B pictures for {} as rei plans them: they need a reference "
+                                    "each way, {} reference pictures and 2 active, and it keeps {} with {} "
+                                    "active",
+                                    name, codec, bidirectional_slots, capabilities.maxDpbSlots,
+                                    capabilities.maxActiveReferencePictures),
+                    });
+                }
+            }
 
             const auto mode = shape.bitrate ? VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR
                                             : VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR;
@@ -1387,6 +1408,8 @@ namespace rei::media::vk::detail {
                 .reference = reference->format,
                 .size_alignment = std::max<VkDeviceSize>(capabilities.minBitstreamBufferSizeAlignment, 1),
                 .most_bitrate = encode.maxBitrate,
+                .slots = shape.b_frames > 0 ? bidirectional_slots : encode_slots,
+                .references = shape.b_frames > 0 ? 2U : 1U,
             };
         }
     } // namespace
@@ -1481,8 +1504,8 @@ namespace rei::media::vk::detail {
             .pictureFormat = planned->input,
             .maxCodedExtent = shape.extent,
             .referencePictureFormat = planned->reference,
-            .maxDpbSlots = encode_slots,
-            .maxActiveReferencePictures = 1,
+            .maxDpbSlots = planned->slots,
+            .maxActiveReferencePictures = planned->references,
             .pStdHeaderVersion = &self.chosen.header,
         };
         if (const auto result = raw.vkCreateVideoSessionKHR(device.handle(), &info, nullptr, &self.session);
@@ -1519,7 +1542,7 @@ namespace rei::media::vk::detail {
                                                      .height = shape.extent.height,
                                                  },
                                              .usage = gpu::vk::image_usage::video_encode_dpb,
-                                             .array_layers = encode_slots,
+                                             .array_layers = planned->slots,
                                              .video_profiles = self.wanted.list,
                                              .name = std::format("{} references", name),
                                          });
@@ -1683,18 +1706,18 @@ namespace rei::media::vk::detail {
 
         const VkImageView dpb = self.references->view().handle();
         auto resources = std::vector<VkVideoPictureResourceInfoKHR>{};
-        if (step.reference) {
-            resources.push_back(resource(dpb, step.reference->slot, self.extent));
+        for (const auto& reference : step.references) {
+            resources.push_back(resource(dpb, reference.slot, self.extent));
         }
         resources.push_back(resource(dpb, step.slot, self.extent));
 
         auto slots = std::vector<VkVideoReferenceSlotInfoKHR>{};
-        if (step.reference) {
+        for (auto i = 0uz; i < step.references.size(); i++) {
             slots.push_back({
                 .sType = VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR,
-                .pNext = &step.reference->codec,
-                .slotIndex = step.reference->slot,
-                .pPictureResource = &resources.front(),
+                .pNext = &step.references[i].codec,
+                .slotIndex = step.references[i].slot,
+                .pPictureResource = &resources[i],
             });
         }
         slots.push_back({
@@ -1735,8 +1758,8 @@ namespace rei::media::vk::detail {
             .dstBufferRange = bitstream.size(),
             .srcPictureResource = resource(input.image.view().handle(), 0, self.extent),
             .pSetupReferenceSlot = &setup,
-            .referenceSlotCount = step.reference ? 1U : 0U,
-            .pReferenceSlots = step.reference ? slots.data() : nullptr,
+            .referenceSlotCount = static_cast<std::uint32_t>(step.references.size()),
+            .pReferenceSlots = step.references.empty() ? nullptr : slots.data(),
         };
         raw.vkCmdEncodeVideoKHR(recording, &encode);
         raw.vkCmdEndQuery(recording, self.queries, query);

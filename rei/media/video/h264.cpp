@@ -1620,15 +1620,101 @@ namespace rei::media {
     }
 
     struct h264::encoder::state {
+        struct held {
+            media::ticks time;
+            std::uint32_t since;
+        };
+
         h264 settings;
         media::video_stream stream;
         std::uint32_t interval;
         std::uint8_t sequence_id;
         std::uint8_t picture_set_id;
         std::uint32_t frame_nums;
+        media::ticks shift;
         media::ticks next{};
         std::optional<std::uint32_t> since_key{};
+        std::uint32_t references{};
         std::uint16_t idrs{};
+        std::vector<held> waiting{};
+
+        [[nodiscard]] auto planned(StdVideoH264PictureType type, const held& picture, std::uint8_t slot,
+                                   std::optional<std::uint8_t> before,
+                                   std::optional<std::uint8_t> after) const -> h264::plan {
+            const auto keyed = type == STD_VIDEO_H264_PICTURE_TYPE_IDR;
+            const auto bidirectional = type == STD_VIDEO_H264_PICTURE_TYPE_B;
+            const auto frame_num = keyed ? 0U : references % frame_nums;
+            const auto order = static_cast<std::int32_t>(2 * picture.since);
+            auto slice_type = STD_VIDEO_H264_SLICE_TYPE_P;
+            if (keyed) {
+                slice_type = STD_VIDEO_H264_SLICE_TYPE_I;
+            } else if (bidirectional) {
+                slice_type = STD_VIDEO_H264_SLICE_TYPE_B;
+            }
+
+            auto made = h264::plan{
+                .time = picture.time,
+                .key = keyed,
+                .slot = slot,
+                .reference = before,
+                .info =
+                    {
+                        .flags = {.IdrPicFlag = keyed ? 1U : 0U, .is_reference = bidirectional ? 0U : 1U},
+                        .seq_parameter_set_id = sequence_id,
+                        .pic_parameter_set_id = picture_set_id,
+                        .idr_pic_id = keyed ? idrs : std::uint16_t{},
+                        .primary_pic_type = type,
+                        .frame_num = frame_num,
+                        .PicOrderCnt = order,
+                    },
+                .slice =
+                    {
+                        .flags = {.direct_spatial_mv_pred_flag = bidirectional ? 1U : 0U},
+                        .slice_type = slice_type,
+                        .cabac_init_idc = STD_VIDEO_H264_CABAC_INIT_IDC_0,
+                        .disable_deblocking_filter_idc =
+                            STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED,
+                    },
+                .setup =
+                    {
+                        .primary_pic_type = type,
+                        .FrameNum = frame_num,
+                        .PicOrderCnt = order,
+                    },
+            };
+            std::ranges::fill(made.lists.RefPicList0, std::uint8_t{STD_VIDEO_H264_NO_REFERENCE_PICTURE});
+            std::ranges::fill(made.lists.RefPicList1, std::uint8_t{STD_VIDEO_H264_NO_REFERENCE_PICTURE});
+            if (before) {
+                made.lists.RefPicList0[0] = *before;
+            }
+            if (after) {
+                made.lists.RefPicList1[0] = *after;
+            }
+
+            return made;
+        }
+
+        auto group() -> std::vector<h264::plan> {
+            auto plans = std::vector<h264::plan>{};
+            if (waiting.empty()) {
+                return plans;
+            }
+
+            const auto before = static_cast<std::uint8_t>((references - 1) % 2);
+            const auto slot = static_cast<std::uint8_t>(references % 2);
+            plans.push_back(
+                planned(STD_VIDEO_H264_PICTURE_TYPE_P, waiting.back(), slot, before, std::nullopt));
+            references++;
+            for (const auto& picture : std::span{waiting}.first(waiting.size() - 1)) {
+                plans.push_back(planned(STD_VIDEO_H264_PICTURE_TYPE_B, picture, 2, before, slot));
+            }
+
+            for (auto i = 0uz; i < plans.size(); i++) {
+                plans[i].decode_time = waiting[i].time - shift;
+            }
+            waiting.clear();
+            return plans;
+        }
     };
 
     h264::encoder::encoder(std::unique_ptr<encoder::state> state) noexcept : m_state(std::move(state)) {}
@@ -1757,6 +1843,26 @@ namespace rei::media {
                     std::to_underlying(header.pic_order_cnt_type), header.max_num_ref_frames),
             });
         }
+        if (settings.b_frames > 0 &&
+            (header.pic_order_cnt_type != STD_VIDEO_H264_POC_TYPE_0 || header.max_num_ref_frames < 2)) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format(
+                    "the encoder's SPS has pic_order_cnt_type {} and max_num_ref_frames {}, and rei's B "
+                    "pictures need order count type 0 and two reference frames",
+                    std::to_underlying(header.pic_order_cnt_type), header.max_num_ref_frames),
+            });
+        }
+        const auto order_wrap = std::uint64_t{1} << (header.log2_max_pic_order_cnt_lsb_minus4 + 4U);
+        if (settings.b_frames > 0 && order_wrap <= 4 * (std::uint64_t{settings.b_frames} + 1)) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format(
+                    "the encoder's SPS wraps picture order counts at {}, and a group of {} B pictures "
+                    "and its P picture needs a wrap above {}",
+                    order_wrap, settings.b_frames, 4 * (std::uint64_t{settings.b_frames} + 1)),
+            });
+        }
 
         const auto& sequence_bytes = sequence_unit.bytes;
         auto config = std::vector<std::byte>{
@@ -1792,6 +1898,7 @@ namespace rei::media {
             .sequence_id = header.seq_parameter_set_id,
             .picture_set_id = set->header.pic_parameter_set_id,
             .frame_nums = std::uint32_t{1} << (header.log2_max_frame_num_minus4 + 4U),
+            .shift = settings.b_frames > 0 ? 1 : 0,
         })};
     }
 
@@ -1813,54 +1920,32 @@ namespace rei::media {
         return lowest + span - (((m_state->settings.quality * span) + 50) / 100);
     }
 
-    auto h264::encoder::plan(bool key) -> h264::plan {
+    auto h264::encoder::plan(bool key) -> std::vector<h264::plan> {
         auto& self = *m_state;
         const auto time = self.next++;
-        const auto keyed = key || !self.since_key || *self.since_key >= self.interval;
-        const auto since = keyed ? 0U : *self.since_key;
-        const auto slot = static_cast<std::uint8_t>(since % 2);
-        const auto type = keyed ? STD_VIDEO_H264_PICTURE_TYPE_IDR : STD_VIDEO_H264_PICTURE_TYPE_P;
-        const auto frame_num = since % self.frame_nums;
-        const auto order = static_cast<std::int32_t>(2 * since);
-        const auto reference = keyed ? std::nullopt : std::optional{static_cast<std::uint8_t>(slot ^ 1U)};
-
-        auto made = h264::plan{
-            .time = time,
-            .key = keyed,
-            .slot = slot,
-            .reference = reference,
-            .info =
-                {
-                    .flags = {.IdrPicFlag = keyed ? 1U : 0U, .is_reference = 1},
-                    .seq_parameter_set_id = self.sequence_id,
-                    .pic_parameter_set_id = self.picture_set_id,
-                    .idr_pic_id = keyed ? self.idrs : std::uint16_t{},
-                    .primary_pic_type = type,
-                    .frame_num = frame_num,
-                    .PicOrderCnt = order,
-                },
-            .slice =
-                {
-                    .slice_type = keyed ? STD_VIDEO_H264_SLICE_TYPE_I : STD_VIDEO_H264_SLICE_TYPE_P,
-                    .cabac_init_idc = STD_VIDEO_H264_CABAC_INIT_IDC_0,
-                    .disable_deblocking_filter_idc = STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED,
-                },
-            .setup =
-                {
-                    .primary_pic_type = type,
-                    .FrameNum = frame_num,
-                    .PicOrderCnt = order,
-                },
-        };
-        std::ranges::fill(made.lists.RefPicList0, std::uint8_t{STD_VIDEO_H264_NO_REFERENCE_PICTURE});
-        std::ranges::fill(made.lists.RefPicList1, std::uint8_t{STD_VIDEO_H264_NO_REFERENCE_PICTURE});
-        if (reference) {
-            made.lists.RefPicList0[0] = *reference;
+        if (key || !self.since_key || *self.since_key >= self.interval) {
+            auto plans = self.group();
+            auto idr = self.planned(STD_VIDEO_H264_PICTURE_TYPE_IDR, {.time = time, .since = 0}, 0,
+                                    std::nullopt, std::nullopt);
+            idr.decode_time = time - self.shift;
+            plans.push_back(idr);
+            self.idrs++;
+            self.since_key = 1;
+            self.references = 1;
+            return plans;
         }
-        self.idrs = keyed ? static_cast<std::uint16_t>(self.idrs + 1U) : self.idrs;
-        self.since_key = keyed ? 1U : *self.since_key + 1;
 
-        return made;
+        self.waiting.push_back({.time = time, .since = *self.since_key});
+        *self.since_key += 1;
+        if (self.waiting.size() <= self.settings.b_frames) {
+            return {};
+        }
+
+        return self.group();
+    }
+
+    auto h264::encoder::flush() -> std::vector<h264::plan> {
+        return m_state->group();
     }
 
     auto h264::encoder::packet(std::span<const std::byte> coded, const h264::plan& planned) const
@@ -1903,7 +1988,7 @@ namespace rei::media {
         return media::packet{
             .data = std::move(data),
             .time = planned.time,
-            .decode_time = planned.time,
+            .decode_time = planned.decode_time,
             .duration = 1,
             .key = planned.key,
         };
@@ -1911,6 +1996,7 @@ namespace rei::media {
 
     auto h264::encoder::reset() noexcept -> void {
         m_state->since_key.reset();
+        m_state->waiting.clear();
     }
 
     auto h264::name() noexcept -> std::string_view {

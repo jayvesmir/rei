@@ -290,8 +290,8 @@ namespace rei::media::vk::detail {
 
     inline constexpr auto encode_outputs = 4uz;
 
-    [[nodiscard]] auto free_output(std::span<const std::size_t> running) noexcept
-        -> std::optional<std::size_t>;
+    [[nodiscard]] auto free_output(std::span<const std::size_t> running,
+                                   std::span<const std::size_t> held) noexcept -> std::optional<std::size_t>;
     [[nodiscard]] auto check_feedback(const std::array<std::uint64_t, 3>& results, std::uint64_t capacity)
         -> std::expected<void, rei::error>;
 
@@ -402,6 +402,10 @@ namespace rei::media::vk::detail {
         static auto predicts(const capabilities& offered) noexcept -> bool {
             return offered.maxPPictureL0ReferenceCount > 0;
         }
+
+        static auto bidirectional(const capabilities& offered) noexcept -> bool {
+            return offered.maxBPictureL0ReferenceCount > 0 && offered.maxL1ReferenceCount > 0;
+        }
     };
 
     template <> struct encode_codec<media::h265> {
@@ -447,6 +451,7 @@ namespace rei::media::vk::detail {
         VkExtent2D extent;
         std::optional<typename encode_codec<CodecType>::level> level;
         std::optional<std::uint32_t> bitrate;
+        std::uint32_t b_frames;
     };
 
     template <typename CodecType> struct encode_reference {
@@ -458,7 +463,7 @@ namespace rei::media::vk::detail {
         std::size_t output;
         std::uint8_t slot;
         const typename encode_codec<CodecType>::slot& setup;
-        std::optional<detail::encode_reference<CodecType>> reference;
+        std::span<const detail::encode_reference<CodecType>> references;
         const typename encode_codec<CodecType>::picture& codec;
     };
 
