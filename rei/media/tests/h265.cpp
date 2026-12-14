@@ -1023,7 +1023,8 @@ namespace rei::media::tests {
             return started;
         }
 
-        auto distinct_sets() -> std::vector<std::byte> {
+        auto distinct_sets(std::optional<std::uint32_t> chroma_type = std::nullopt)
+            -> std::vector<std::byte> {
             const auto unit_header = [](std::uint32_t type) -> bit_writer {
                 auto writer = bit_writer{};
                 writer.bits(type << 1U, 8).bits(1, 8);
@@ -1051,7 +1052,11 @@ namespace rei::media::tests {
             sequence.golomb(2).golomb(1).golomb(64).golomb(64).bits(0, 1).golomb(0).golomb(0).golomb(4);
             sequence.bits(1, 1).golomb(2).golomb(0).golomb(0).golomb(2).golomb(0).golomb(0);
             sequence.golomb(0).golomb(3).golomb(0).golomb(3).golomb(0).golomb(0).bits(0, 4);
-            sequence.golomb(0).bits(0, 3).bits(1, 1).bits(0, 9).bits(1, 1).bits(0, 3);
+            sequence.golomb(0).bits(0, 3).bits(1, 1).bits(0, 3).bits(chroma_type ? 1 : 0, 1);
+            if (chroma_type) {
+                sequence.golomb(*chroma_type).golomb(0);
+            }
+            sequence.bits(0, 5).bits(1, 1).bits(0, 3);
             sequence.golomb(5).golomb(0).golomb(0).golomb(15).golomb(15).bits(0, 1);
 
             auto picture = unit_header(34);
@@ -1748,6 +1753,51 @@ namespace rei::media::tests {
         const auto again = media::h265::decoder::make(distinct->stream());
         ASSERT_TRUE(again && again->sequence()) << (again ? "no sequence" : again.error().detail());
         EXPECT_EQ(again->sequence()->header.sps_seq_parameter_set_id, 2U);
+    }
+
+    TEST(media_h265, reads_the_chroma_position_its_vui_says_and_left_where_it_says_none) {
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        for (const auto& [chroma_type, siting] :
+             std::to_array<std::pair<std::optional<std::uint32_t>, media::chroma_siting>>({
+                 {std::nullopt, media::chroma_siting::left},
+                 {0, media::chroma_siting::left},
+                 {1, media::chroma_siting::center},
+                 {2, media::chroma_siting::top_left},
+                 {3, media::chroma_siting::top},
+                 {4, media::chroma_siting::bottom_left},
+                 {5, media::chroma_siting::bottom},
+             })) {
+            SCOPED_TRACE(chroma_type
+                             .transform([](std::uint32_t type) -> std::string {
+                                 return std::format("chroma_sample_loc_type {}", type);
+                             })
+                             .value_or("no chroma_loc_info"));
+            const auto encoder = media::h265::encoder::make({}, distinct_sets(chroma_type), tick);
+            ASSERT_TRUE(encoder) << encoder.error();
+            EXPECT_EQ(encoder->stream().frames.siting, siting);
+
+            auto bare = encoder->stream();
+            bare.frames.siting = media::chroma_siting::unspecified;
+            const auto read = media::h265::decoder::make(bare);
+            ASSERT_TRUE(read) << read.error();
+            ASSERT_TRUE(read->sequence());
+            EXPECT_EQ(read->sequence()->frames.siting, siting) << "the record read back";
+        }
+
+        for (const auto clip : h265_clips) {
+            SCOPED_TRACE(clip);
+            auto read = read_clip(std::string{clip} + ".mp4");
+            const auto decoder = media::h265::decoder::make(read.video);
+            ASSERT_TRUE(decoder && decoder->sequence());
+            EXPECT_EQ(decoder->sequence()->frames.siting, media::chroma_siting::left)
+                << "a VUI without chroma_loc_info";
+
+            read.video.frames.siting = media::chroma_siting::top_left;
+            const auto stated = media::h265::decoder::make(read.video);
+            ASSERT_TRUE(stated && stated->sequence());
+            EXPECT_EQ(stated->sequence()->frames.siting, media::chroma_siting::top_left)
+                << "a siting the container states stands, as its colour does";
+        }
     }
 
     TEST(media_h265, an_encoder_frames_the_driver_s_annex_b_picture_as_a_reader_gives_it_and_nothing_else) {

@@ -1751,6 +1751,70 @@ namespace rei::media::tests {
         EXPECT_EQ(described, 6uz);
     }
 
+    TEST(media_av1,
+         reads_the_chroma_position_its_sequence_header_says_and_unspecified_for_unknown_or_reserved) {
+        const auto left_header = bytes_from({
+            0x0a,
+            0x8e,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x04,
+            0x3c,
+            0xfd,
+            0xfc,
+            0x02,
+            0x1c,
+            0x10,
+            0x10,
+            0x10,
+            0x12,
+            0x40,
+        });
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        for (const auto& [position, siting] : std::to_array<std::pair<std::uint32_t, media::chroma_siting>>({
+                 {0, media::chroma_siting::unspecified},
+                 {1, media::chroma_siting::left},
+                 {2, media::chroma_siting::top_left},
+                 {3, media::chroma_siting::unspecified},
+             })) {
+            SCOPED_TRACE(std::format("chroma_sample_position {}", position));
+            auto header = left_header;
+            header[15] = static_cast<std::byte>(0x10U | (position << 1U));
+            const auto encoder = media::av1::encoder::make({}, header, tick);
+            ASSERT_TRUE(encoder) << encoder.error();
+            const auto& stream = encoder->stream();
+            EXPECT_EQ(stream.frames.siting, siting);
+            ASSERT_GE(stream.config.size(), 4U);
+            EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[2]) & 3U, position)
+                << "av1C says the position its sequence header says";
+
+            auto bare = stream;
+            bare.frames.siting = media::chroma_siting::unspecified;
+            const auto read = media::av1::decoder::make(bare);
+            ASSERT_TRUE(read) << read.error();
+            ASSERT_TRUE(read->sequence());
+            EXPECT_EQ(read->sequence()->frames.siting, siting) << "the record read back";
+        }
+
+        for (const std::string_view file :
+             {"av1_8bit.mp4", "av1_10bit.mp4", "av1_odd.mp4", "av1_tools.mp4"}) {
+            SCOPED_TRACE(file);
+            auto read = read_clip(file);
+            const auto decoder = media::av1::decoder::make(read.video);
+            ASSERT_TRUE(decoder && decoder->sequence());
+            EXPECT_EQ(decoder->sequence()->frames.siting, media::chroma_siting::unspecified)
+                << "chroma_sample_position 0";
+
+            read.video.frames.siting = media::chroma_siting::center;
+            const auto stated = media::av1::decoder::make(read.video);
+            ASSERT_TRUE(stated && stated->sequence());
+            EXPECT_EQ(stated->sequence()->frames.siting, media::chroma_siting::center)
+                << "a siting the container states stands, as its colour does";
+        }
+    }
+
     TEST(media_av1, an_encoder_maps_quality_onto_the_q_index_range_and_refuses_settings_by_name) {
         const auto read = read_clip("av1_8bit.mp4");
         const auto header = std::span{read.video.config}.subspan(4);

@@ -651,6 +651,7 @@ namespace rei::media::tests {
             bool frames_only{true};
             std::uint32_t crop_left{0};
             std::uint32_t width_in_macroblocks{11};
+            std::optional<std::uint32_t> chroma_type;
         };
 
         auto sequence_set(const sequence_parameters& parameters) -> std::vector<std::byte> {
@@ -672,6 +673,10 @@ namespace rei::media::tests {
             writer.bits(1, 1).bits(parameters.crop_left != 0 ? 1 : 0, 1);
             if (parameters.crop_left != 0) {
                 writer.golomb(parameters.crop_left).golomb(0).golomb(0).golomb(0);
+            }
+            if (parameters.chroma_type) {
+                writer.bits(1, 1).bits(0, 3).bits(1, 1).golomb(*parameters.chroma_type);
+                return writer.golomb(0).bits(0, 5).nal();
             }
 
             return writer.bits(0, 1).nal();
@@ -1386,6 +1391,60 @@ namespace rei::media::tests {
         ASSERT_TRUE(reread && reread->sequence()) << "rei's reader reads the record back";
         EXPECT_EQ(reread->sequence()->frames.width, 176U);
         EXPECT_EQ(reread->sequence()->frames.height, 112U);
+    }
+
+    TEST(media_h264, reads_the_chroma_position_its_vui_says_and_left_where_it_says_none) {
+        const auto set = picture_set(0, 0);
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        for (const auto& [chroma_type, siting] :
+             std::to_array<std::pair<std::optional<std::uint32_t>, media::chroma_siting>>({
+                 {std::nullopt, media::chroma_siting::left},
+                 {0, media::chroma_siting::left},
+                 {1, media::chroma_siting::center},
+                 {2, media::chroma_siting::top_left},
+                 {3, media::chroma_siting::top},
+                 {4, media::chroma_siting::bottom_left},
+                 {5, media::chroma_siting::bottom},
+             })) {
+            SCOPED_TRACE(chroma_type
+                             .transform([](std::uint32_t type) -> std::string {
+                                 return std::format("chroma_sample_loc_type {}", type);
+                             })
+                             .value_or("no VUI"));
+            const auto sequence = sequence_set({.chroma_type = chroma_type});
+            const auto read = media::h264::decoder::make({
+                .codec = "h264",
+                .config = record_of(sequence, set),
+                .frames = {.siting = media::chroma_siting::unspecified},
+            });
+            ASSERT_TRUE(read) << read.error();
+            ASSERT_TRUE(read->sequence());
+            EXPECT_EQ(read->sequence()->frames.siting, siting);
+
+            const auto encoder = media::h264::encoder::make({}, start_coded({sequence, set}), tick);
+            ASSERT_TRUE(encoder) << encoder.error();
+            EXPECT_EQ(encoder->stream().frames.siting, siting)
+                << "an encoder's stream says what its SPS says";
+        }
+
+        const auto stated = media::h264::decoder::make({
+            .codec = "h264",
+            .config = record_of(sequence_set({.chroma_type = 2}), set),
+            .frames = {.siting = media::chroma_siting::center},
+        });
+        ASSERT_TRUE(stated && stated->sequence());
+        EXPECT_EQ(stated->sequence()->frames.siting, media::chroma_siting::center)
+            << "a siting the container states stands, as its colour does";
+
+        for (const auto clip : h264_clips) {
+            SCOPED_TRACE(clip);
+            const auto read = read_clip(std::string{clip} + ".mp4");
+            EXPECT_EQ(read.video.frames.siting, media::chroma_siting::unspecified) << "MP4 says nothing";
+            const auto decoder = media::h264::decoder::make(read.video);
+            ASSERT_TRUE(decoder && decoder->sequence());
+            EXPECT_EQ(decoder->sequence()->frames.siting, media::chroma_siting::left)
+                << "a VUI without chroma_loc_info";
+        }
     }
 
     TEST(media_h264, an_encoder_frames_each_packet_as_a_reader_gives_it_with_four_byte_lengths_and_its_time) {

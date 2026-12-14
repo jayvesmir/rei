@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -13,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -266,4 +268,99 @@ namespace rei::media::tests {
             return bytes;
         }
     };
+
+    struct tap {
+        std::size_t near;
+        std::size_t far;
+        double near_weight;
+        double far_weight;
+    };
+
+    inline auto sited_rgba(const media::frame& planes, media::chroma_siting siting)
+        -> std::vector<std::byte> {
+        const auto& info = planes.info();
+        const auto deep = info.format != media::frame_format::nv12;
+        const auto sample = [&](const media::frame_plane& plane, std::size_t row,
+                                std::size_t index) -> double {
+            const auto bytes = plane.data.subspan(row * plane.stride);
+            if (!deep) {
+                return std::to_integer<std::uint32_t>(bytes[index]);
+            }
+            return (std::to_integer<std::uint32_t>(bytes[index * 2]) |
+                    (std::to_integer<std::uint32_t>(bytes[(index * 2) + 1]) << 8U)) >>
+                   6U;
+        };
+        const auto tap_of = [](std::size_t place, std::size_t last, std::uint32_t sited) -> tap {
+            const auto own = place / 2;
+            const auto odd = place % 2 == 1;
+            const auto next = std::min(own + 1, last);
+            const auto previous = own == 0 ? own : own - 1;
+            if (sited == 0) {
+                return {.near = own, .far = odd ? next : previous, .near_weight = 0.75, .far_weight = 0.25};
+            }
+            if ((sited == 1) == odd) {
+                return {.near = own, .far = odd ? next : previous, .near_weight = 0.5, .far_weight = 0.5};
+            }
+            return {.near = own, .far = own, .near_weight = 1.0, .far_weight = 0.0};
+        };
+        const auto across = siting == media::chroma_siting::left ||
+                                    siting == media::chroma_siting::top_left ||
+                                    siting == media::chroma_siting::bottom_left
+                                ? 1U
+                                : 0U;
+        auto down = 0U;
+        if (siting == media::chroma_siting::top_left || siting == media::chroma_siting::top) {
+            down = 1U;
+        } else if (siting == media::chroma_siting::bottom_left || siting == media::chroma_siting::bottom) {
+            down = 2U;
+        }
+
+        auto weights = std::pair{0.299, 0.114};
+        if (info.matrix == media::matrix::bt709) {
+            weights = {0.2126, 0.0722};
+        } else if (info.matrix == media::matrix::bt2020) {
+            weights = {0.2627, 0.0593};
+        }
+        const auto [red_weight, blue_weight] = weights;
+        const auto scale = deep ? 4.0 : 1.0;
+        const auto top = deep ? 65535.0 : 255.0;
+        const auto luma = planes.luma();
+        const auto chroma = planes.chroma();
+        auto pixels = std::vector<std::byte>{};
+        const auto put = [&](double value) -> void {
+            const auto code =
+                static_cast<std::uint32_t>(std::floor((std::clamp(value, 0.0, 1.0) * top) + 0.5));
+            pixels.push_back(static_cast<std::byte>(code & 0xffU));
+            if (deep) {
+                pixels.push_back(static_cast<std::byte>(code >> 8U));
+            }
+        };
+        for (auto row = 0uz; row < info.height; row++) {
+            const auto rows = tap_of(row, (info.height - 1) / 2, down);
+            for (auto column = 0uz; column < info.width; column++) {
+                const auto columns = tap_of(column, (info.width - 1) / 2, across);
+                const auto mixed = [&](std::size_t component) -> double {
+                    const auto chroma_at = [&](std::size_t line, std::size_t index) -> double {
+                        return sample(chroma, line, (index * 2) + component);
+                    };
+                    return (rows.near_weight * ((columns.near_weight * chroma_at(rows.near, columns.near)) +
+                                                (columns.far_weight * chroma_at(rows.near, columns.far)))) +
+                           (rows.far_weight * ((columns.near_weight * chroma_at(rows.far, columns.near)) +
+                                               (columns.far_weight * chroma_at(rows.far, columns.far))));
+                };
+                const auto level = (sample(luma, row, column) - (16.0 * scale)) / (219.0 * scale);
+                const auto blue = (mixed(0) - (128.0 * scale)) / (224.0 * scale);
+                const auto red = (mixed(1) - (128.0 * scale)) / (224.0 * scale);
+                const auto red_value = level + (2.0 * (1.0 - red_weight) * red);
+                const auto blue_value = level + (2.0 * (1.0 - blue_weight) * blue);
+                put(red_value);
+                put((level - (red_weight * red_value) - (blue_weight * blue_value)) /
+                    (1.0 - red_weight - blue_weight));
+                put(blue_value);
+                put(1.0);
+            }
+        }
+
+        return pixels;
+    }
 } // namespace rei::media::tests

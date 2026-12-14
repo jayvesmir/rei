@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -443,6 +444,69 @@ namespace rei::media::tests {
             EXPECT_FALSE(std::ranges::any_of(trace, [](std::string_view line) -> bool {
                 return line.starts_with("hand over");
             })) << name;
+        }
+    }
+
+    TEST_F(media_video,
+           a_frame_converts_with_its_chroma_where_its_stream_says_it_sits_on_the_gpu_and_the_cpu) {
+        const auto cases = std::to_array<
+            std::tuple<std::string_view, std::optional<media::chroma_siting>, media::chroma_siting>>({
+            {"h264_tools", std::nullopt, media::chroma_siting::left},
+            {"h264_tools", media::chroma_siting::center, media::chroma_siting::center},
+            {"h264_tools", media::chroma_siting::top_left, media::chroma_siting::top_left},
+            {"h264_tools", media::chroma_siting::top, media::chroma_siting::top},
+            {"h264_tools", media::chroma_siting::bottom_left, media::chroma_siting::bottom_left},
+            {"h264_tools", media::chroma_siting::bottom, media::chroma_siting::bottom},
+            {"av1_8bit", std::nullopt, media::chroma_siting::unspecified},
+            {"h265_10bit", std::nullopt, media::chroma_siting::left},
+            {"h265_10bit", media::chroma_siting::top_left, media::chroma_siting::top_left},
+            {"h265_10bit", media::chroma_siting::bottom, media::chroma_siting::bottom},
+        });
+        for (const auto& [name, stated, siting] : cases) {
+            SCOPED_TRACE(std::format("{}, chroma sited {}", name, std::to_underlying(siting)));
+            if (!decodes(name)) {
+                continue;
+            }
+
+            auto [stream, packets] = read_clip(std::string{name} + ".mp4");
+            if (stated) {
+                stream.frames.siting = *stated;
+            }
+            auto decoder = media::vk::video_decoder::make(device(), stream);
+            ASSERT_TRUE(decoder) << decoder.error();
+            auto frames = std::vector<media::vk::frame>{};
+            for (const auto& packet : packets) {
+                auto decoded = decoder->decode(packet);
+                ASSERT_TRUE(decoded) << decoded.error();
+                frames.append_range(*std::move(decoded));
+            }
+            ASSERT_FALSE(frames.empty());
+
+            auto from_centred = std::int32_t{};
+            for (const auto& frame : frames) {
+                EXPECT_EQ(frame.info().siting, siting);
+                const auto planes = media::vk::read(device(), frame);
+                ASSERT_TRUE(planes) << planes.error();
+                const auto texture = media::vk::texture(device(), frame, {.orient = false});
+                ASSERT_TRUE(texture) << texture.error();
+                const auto shown = media::vk::read(device(), *texture);
+                ASSERT_TRUE(shown) << shown.error();
+                const auto converted = planes->to_image(shown->info().format);
+                ASSERT_TRUE(converted) << converted.error();
+
+                const auto wide = planes->info().format != media::frame_format::nv12;
+                const auto expected = sited_rgba(*planes, siting);
+                EXPECT_LE(deviation(shown->bytes(), expected, wide), 1)
+                    << "the texture, frame " << frame.time();
+                EXPECT_LE(deviation(converted->bytes(), expected, wide), 1)
+                    << "the cpu, frame " << frame.time();
+                from_centred = std::max(
+                    from_centred,
+                    deviation(converted->bytes(), sited_rgba(*planes, media::chroma_siting::center), wide));
+            }
+            if (siting != media::chroma_siting::center && siting != media::chroma_siting::unspecified) {
+                EXPECT_GT(from_centred, 1) << "the picture tells this siting from centred";
+            }
         }
     }
 

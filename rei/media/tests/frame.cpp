@@ -1,6 +1,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -13,6 +14,7 @@
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/image/yuv.hpp"
+#include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/core.hpp"
 
@@ -144,6 +146,55 @@ namespace rei::media::tests {
                 ASSERT_TRUE(converted) << converted.error();
                 EXPECT_TRUE(std::ranges::equal(converted->bytes(), expected->bytes()))
                     << std::uint32_t{depth} << " bits, case " << index;
+            }
+        }
+    }
+
+    TEST(media_frame,
+         converts_its_chroma_from_where_its_siting_says_it_sits_and_an_unspecified_one_as_centred) {
+        for (const auto [width, height] :
+             std::to_array<std::pair<std::uint32_t, std::uint32_t>>({{16, 8}, {7, 5}})) {
+            for (const auto deep : {false, true}) {
+                const auto top = deep ? 1023U : 255U;
+                for (const auto siting : {
+                         media::chroma_siting::left,
+                         media::chroma_siting::center,
+                         media::chroma_siting::top_left,
+                         media::chroma_siting::top,
+                         media::chroma_siting::bottom_left,
+                         media::chroma_siting::bottom,
+                         media::chroma_siting::unspecified,
+                     }) {
+                    SCOPED_TRACE(std::format("{}x{}, {} bits, siting {}", width, height, deep ? 10 : 8,
+                                             std::to_underlying(siting)));
+                    auto frame = media::frame::make({
+                        .width = width,
+                        .height = height,
+                        .format = deep ? media::frame_format::p010 : media::frame_format::nv12,
+                        .matrix = media::matrix::bt709,
+                        .siting = siting,
+                    });
+                    ASSERT_TRUE(frame) << frame.error();
+                    const auto bytes = frame->bytes();
+                    const auto luma_samples = frame->luma().data.size() / (deep ? 2 : 1);
+                    for (auto i = 0uz; i < bytes.size() / (deep ? 2 : 1); i++) {
+                        const auto value = i < luma_samples ? ((i * 37) + 11) % (top + 1)
+                                                            : ((i * 149) + ((i % 2) * 400)) % (top + 1);
+                        store(bytes, i, static_cast<std::uint32_t>(value) << (deep ? 6U : 0U), deep);
+                    }
+
+                    const auto converted =
+                        frame->to_image(deep ? media::pixel_format::rgba16 : media::pixel_format::rgba8);
+                    ASSERT_TRUE(converted) << converted.error();
+                    EXPECT_LE(deviation(converted->bytes(), sited_rgba(*frame, siting), deep), 1);
+                    if (siting != media::chroma_siting::center &&
+                        siting != media::chroma_siting::unspecified) {
+                        EXPECT_GT(deviation(converted->bytes(),
+                                            sited_rgba(*frame, media::chroma_siting::center), deep),
+                                  1)
+                            << "the planes tell this siting from centred";
+                    }
+                }
             }
         }
     }
