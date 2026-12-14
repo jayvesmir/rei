@@ -228,7 +228,12 @@ namespace rei::media::tests {
                 .pProfiles = &profile,
             };
 
-            av1_profiles() = default;
+            explicit av1_profiles(
+                VkVideoComponentBitDepthFlagBitsKHR depth = VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR) noexcept {
+                profile.lumaBitDepth = depth;
+                profile.chromaBitDepth = depth;
+            }
+
             av1_profiles(const av1_profiles& other) = delete;
             auto operator=(const av1_profiles& other) -> av1_profiles& = delete;
         };
@@ -366,14 +371,26 @@ namespace rei::media::tests {
 
         auto psnr_of(const media::frame& planes, std::span<const std::int32_t> expected, VkExtent2D extent)
             -> std::array<double, 3> {
+            const auto deep = planes.info().format == media::frame_format::p010;
+            const auto sample_bytes = deep ? 2uz : 1uz;
+            const auto top = deep ? 1023.0 : 255.0;
+            const auto sample = [&](const media::frame_plane& plane, std::size_t down,
+                                    std::size_t across) -> std::int32_t {
+                const auto place = (down * plane.stride) + (across * sample_bytes);
+                if (!deep) {
+                    return std::to_integer<std::int32_t>(plane.data[place]);
+                }
+                return ((std::to_integer<std::int32_t>(plane.data[place + 1]) << 8) |
+                        std::to_integer<std::int32_t>(plane.data[place])) >>
+                       6;
+            };
+
             auto squared = std::array<double, 3>{};
             const auto luma = planes.luma();
             const auto chroma = planes.chroma();
             for (auto down = 0uz; down < extent.height; down++) {
                 for (auto across = 0uz; across < extent.width; across++) {
-                    const auto apart =
-                        std::to_integer<std::int32_t>(luma.data[(down * luma.stride) + across]) -
-                        expected[(down * extent.width) + across];
+                    const auto apart = sample(luma, down, across) - expected[(down * extent.width) + across];
                     squared[0] += static_cast<double>(apart * apart);
                 }
             }
@@ -381,8 +398,7 @@ namespace rei::media::tests {
             for (auto down = 0uz; down < extent.height / 2; down++) {
                 for (auto across = 0uz; across < extent.width; across++) {
                     const auto apart =
-                        std::to_integer<std::int32_t>(chroma.data[(down * chroma.stride) + across]) -
-                        expected[luma_size + (down * extent.width) + across];
+                        sample(chroma, down, across) - expected[luma_size + (down * extent.width) + across];
                     squared[1 + (across % 2)] += static_cast<double>(apart * apart);
                 }
             }
@@ -391,7 +407,7 @@ namespace rei::media::tests {
             auto measured = std::array<double, 3>{};
             for (auto plane = 0uz; plane < 3; plane++) {
                 const auto mean = std::max(squared[plane] / static_cast<double>(counts[plane]), 1e-10);
-                measured[plane] = 10.0 * std::log10(255.0 * 255.0 / mean);
+                measured[plane] = 10.0 * std::log10(top * top / mean);
             }
 
             return measured;
@@ -2412,5 +2428,607 @@ namespace rei::media::tests {
             EXPECT_EQ(packets[i].time, static_cast<media::ticks>(i));
         }
         EXPECT_EQ(packets.back().data, bytes_from({0x1a, 0x01, 0x98}));
+    }
+
+    namespace {
+        struct weights {
+            double red;
+            double blue;
+        };
+
+        constexpr auto bt709_weights = weights{.red = 0.2126, .blue = 0.0722};
+        constexpr auto bt2020_weights = weights{.red = 0.2627, .blue = 0.0593};
+
+        template <typename ColourType>
+        auto wide_reference(VkExtent2D extent, weights matrix, const ColourType& colour_of)
+            -> std::vector<std::int32_t> {
+            const auto luma_of = [&](std::array<double, 3> rgb) -> double {
+                return (matrix.red * rgb[0]) + ((1.0 - matrix.red - matrix.blue) * rgb[1]) +
+                       (matrix.blue * rgb[2]);
+            };
+            const auto code = [](double value) -> std::int32_t {
+                return static_cast<std::int32_t>(std::clamp(std::floor(value + 0.5), 0.0, 1023.0));
+            };
+
+            auto planes = std::vector<std::int32_t>{};
+            for (auto down = 0U; down < extent.height; down++) {
+                for (auto across = 0U; across < extent.width; across++) {
+                    planes.push_back(code(64.0 + (876.0 * luma_of(colour_of(across, down)))));
+                }
+            }
+            for (auto down = 0U; down < extent.height; down += 2) {
+                for (auto across = 0U; across < extent.width; across += 2) {
+                    auto mean = std::array<double, 3>{};
+                    for (const auto [column, row] : std::to_array<std::pair<std::uint32_t, std::uint32_t>>({
+                             {across, down},
+                             {across + 1, down},
+                             {across, down + 1},
+                             {across + 1, down + 1},
+                         })) {
+                        const auto colour = colour_of(column, row);
+                        for (auto channel = 0uz; channel < 3; channel++) {
+                            mean[channel] += colour[channel] / 4.0;
+                        }
+                    }
+
+                    const auto level = luma_of(mean);
+                    planes.push_back(code(512.0 + (896.0 * (mean[2] - level) / (2.0 * (1.0 - matrix.blue)))));
+                    planes.push_back(code(512.0 + (896.0 * (mean[0] - level) / (2.0 * (1.0 - matrix.red)))));
+                }
+            }
+
+            return planes;
+        }
+
+        auto widened(std::uint32_t code) -> std::uint16_t {
+            return static_cast<std::uint16_t>((code << 6) | (code >> 4));
+        }
+
+        auto deep_moving(std::uint32_t across, std::uint32_t down, std::uint32_t time, VkExtent2D extent)
+            -> std::array<std::uint16_t, 3> {
+            const auto wave = [](std::uint32_t value) -> std::uint16_t {
+                const auto phase = value % 2048;
+                return widened(phase < 1024 ? phase : 2047 - phase);
+            };
+            const auto side = extent.height / 8;
+            const auto left = (time * 4) % extent.width;
+            const auto top = (extent.height / 4) + ((time * 3) % (extent.height / 2));
+            if (across >= left && across < left + (2 * side) && down >= top && down < top + (2 * side)) {
+                return {widened(920), widened(160), widened(240)};
+            }
+
+            return {
+                wave((across * 8) + (time * 24)),
+                wave((down * 12) + (time * 16) + 512),
+                wave((across * 4) + (down * 4) + (time * 40) + 1200),
+            };
+        }
+
+        auto deep_pixels(VkExtent2D extent, std::uint32_t time) -> std::vector<std::byte> {
+            auto pixels = std::vector<std::byte>{};
+            pixels.reserve(std::size_t{extent.width} * extent.height * 8);
+            for (auto down = 0U; down < extent.height; down++) {
+                for (auto across = 0U; across < extent.width; across++) {
+                    const auto [red, green, blue] = deep_moving(across, down, time, extent);
+                    for (const auto sample : {red, green, blue, std::uint16_t{0xffff}}) {
+                        pixels.append_range(std::array{
+                            static_cast<std::byte>(sample & 0xffU),
+                            static_cast<std::byte>(sample >> 8U),
+                        });
+                    }
+                }
+            }
+
+            return pixels;
+        }
+
+        const auto deep_stream = media::vk::video_encoder_options{
+            .width = 384,
+            .height = 128,
+            .rate = {.numerator = 30, .denominator = 1},
+            .format = media::frame_format::p010,
+            .color = {.primaries = media::primaries::bt2020, .transfer = media::transfer::pq},
+            .matrix = media::matrix::bt2020,
+        };
+
+        constexpr auto deep_av1_bound = bound{.luma = 51.0, .blue = 47.0, .red = 47.0};
+        constexpr auto deep_h265_bound = bound{.luma = 55.0, .blue = 52.5, .red = 52.5};
+    } // namespace
+
+    TEST_F(
+        media_encode,
+        the_wide_pass_writes_limited_10_bit_planes_with_either_matrix_and_copies_16_bit_planes_word_for_word) {
+        if (!encodes() || !codes_h265(device())) {
+            GTEST_SKIP() << "the device doesn't encode AV1 and decode H.265";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 64, .height = 32};
+        const auto profiles = av1_profiles{VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR};
+        const auto picture = media::vk::detail::input_picture::make(
+            device(), profiles.list, media::frame_format::p010, extent, "wide");
+        ASSERT_TRUE(picture) << picture.error();
+        const auto rgb_of = [](std::uint32_t across, std::uint32_t down) -> std::array<std::uint32_t, 3> {
+            return {
+                std::min((across * 33) + (down * 9), 1023U),
+                ((across * 151) + (down * 67)) & 1023U,
+                1023 - std::min(((across ^ down) & 7U) * 146, 1023U),
+            };
+        };
+        const auto read_planes = [&](const gpu::vk::image& image, VkExtent2D size,
+                                     std::vector<std::uint16_t>& into) -> void {
+            const auto luma_bytes = std::size_t{size.width} * size.height * 2;
+            const auto readback =
+                gpu::vk::buffer::make(device(), {
+                                                    .size = luma_bytes * 3 / 2,
+                                                    .usage = gpu::vk::buffer_usage::transfer_dst,
+                                                    .host = gpu::vk::host_access::read_write,
+                                                    .name = "wide readback",
+                                                });
+            ASSERT_TRUE(readback) << readback.error();
+            auto commands = device().queue().record("wide readback");
+            commands.copy(image, *readback, {.plane = 0});
+            commands.copy(image, *readback, {.plane = 1, .buffer_offset = luma_bytes});
+            const auto ticket = device().queue().submit(std::move(commands));
+            ASSERT_TRUE(ticket) << ticket.error();
+            ASSERT_TRUE(device().wait(*ticket, patience));
+            into.resize(luma_bytes * 3 / 4);
+            ASSERT_TRUE(readback->read(std::as_writable_bytes(std::span{into})));
+        };
+
+        for (const auto [matrix, weighting] : std::to_array<std::pair<media::matrix, weights>>({
+                 {media::matrix::bt709, bt709_weights},
+                 {media::matrix::bt2020, bt2020_weights},
+             })) {
+            const auto pass =
+                media::vk::detail::picture_pass::make(device(), media::frame_format::p010, matrix);
+            ASSERT_TRUE(pass) << pass.error();
+            for (const auto format : {
+                     gpu::vk::format::a2b10g10r10_unorm_pack32,
+                     gpu::vk::format::a2r10g10b10_unorm_pack32,
+                     gpu::vk::format::r16g16b16a16_unorm,
+                 }) {
+                SCOPED_TRACE(std::format("matrix {}, VkFormat {}", std::to_underlying(matrix),
+                                         std::to_underlying(format)));
+                const auto sixteen = format == gpu::vk::format::r16g16b16a16_unorm;
+                auto pixels = std::vector<std::byte>{};
+                for (auto down = 0U; down < extent.height; down++) {
+                    for (auto across = 0U; across < extent.width; across++) {
+                        const auto [red, green, blue] = rgb_of(across, down);
+                        if (sixteen) {
+                            for (const auto sample :
+                                 {widened(red), widened(green), widened(blue), widened(1023)}) {
+                                pixels.append_range(std::array{
+                                    static_cast<std::byte>(sample & 0xffU),
+                                    static_cast<std::byte>(sample >> 8U),
+                                });
+                            }
+                            continue;
+                        }
+
+                        const auto low = format == gpu::vk::format::a2b10g10r10_unorm_pack32 ? red : blue;
+                        const auto high = format == gpu::vk::format::a2b10g10r10_unorm_pack32 ? blue : red;
+                        const auto word = (3U << 30) | (high << 20) | (green << 10) | low;
+                        for (auto shift = 0U; shift < 32; shift += 8) {
+                            pixels.push_back(static_cast<std::byte>((word >> shift) & 0xffU));
+                        }
+                    }
+                }
+
+                const auto expected =
+                    wide_reference(extent, weighting,
+                                   [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
+                                       const auto [red, green, blue] = rgb_of(across, down);
+                                       if (sixteen) {
+                                           return {
+                                               widened(red) / 65535.0,
+                                               widened(green) / 65535.0,
+                                               widened(blue) / 65535.0,
+                                           };
+                                       }
+                                       return {red / 1023.0, green / 1023.0, blue / 1023.0};
+                                   });
+
+                const auto source = gpu::vk::image::make(
+                    device(), {
+                                  .format = format,
+                                  .extent = {.width = extent.width, .height = extent.height},
+                                  .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                                  .name = "rendered",
+                              });
+                ASSERT_TRUE(source) << source.error();
+                auto commands = device().queue().record("convert");
+                commands.upload(*source, pixels);
+                ASSERT_TRUE(pass->record(commands, *source, *picture));
+                ASSERT_TRUE(device().queue().submit(std::move(commands)));
+
+                auto words = std::vector<std::uint16_t>{};
+                read_planes(picture->image, extent, words);
+                ASSERT_EQ(words.size(), expected.size());
+                auto off_by_one = 0uz;
+                auto furthest = std::int32_t{};
+                auto low_bits = 0uz;
+                for (auto i = 0uz; i < words.size(); i++) {
+                    const auto apart = std::abs((words[i] >> 6) - expected[i]);
+                    off_by_one += apart == 1 ? 1 : 0;
+                    furthest = std::max(furthest, apart);
+                    low_bits += (words[i] & 0x3fU) != 0 ? 1 : 0;
+                }
+                RecordProperty(
+                    std::format("off_by_one_{}_{}", std::to_underlying(matrix), std::to_underlying(format)),
+                    std::format("{} of {}", off_by_one, words.size()));
+                EXPECT_LE(furthest, 1) << off_by_one << " of " << words.size() << " samples are one code off";
+                EXPECT_LT(off_by_one, words.size() / 100)
+                    << "a code is rounded to the nearest, so only a tie between float and double is one off";
+                EXPECT_EQ(low_bits, 0uz) << "a P010 sample keeps its six low bits zero";
+            }
+        }
+
+        const auto clip = read_clip("h265_10bit.mp4");
+        const auto frames = decoded_frames(device(), clip.video, clip.packets);
+        ASSERT_EQ(frames.size(), clip.packets.size());
+        const auto size = VkExtent2D{.width = clip.video.frames.width, .height = clip.video.frames.height};
+        const auto copied = media::vk::detail::input_picture::make(device(), profiles.list,
+                                                                   media::frame_format::p010, size, "copied");
+        ASSERT_TRUE(copied) << copied.error();
+        const auto pass =
+            media::vk::detail::picture_pass::make(device(), media::frame_format::p010, media::matrix::bt2020);
+        ASSERT_TRUE(pass) << pass.error();
+        for (auto i = 0uz; i < frames.size(); i++) {
+            SCOPED_TRACE(std::format("frame {}", i));
+            const auto& frame = frames[i];
+            ASSERT_EQ(frame.info().format, media::frame_format::p010);
+            auto expected = media::vk::read(device(), frame);
+            ASSERT_TRUE(expected) << expected.error();
+
+            auto commands = device().queue().record("copy");
+            commands.take(frame.image());
+            ASSERT_TRUE(pass->copy(commands, frame.image(), *copied));
+            ASSERT_TRUE(device().queue().submit(std::move(commands), {frame.ticket()}));
+
+            auto words = std::vector<std::uint16_t>{};
+            read_planes(copied->image, size, words);
+            EXPECT_TRUE(std::ranges::equal(std::as_bytes(std::span{words}), expected->bytes()))
+                << "both planes word for word, the low bits included";
+        }
+    }
+
+    TEST_F(
+        media_encode,
+        ten_bit_pictures_of_both_codecs_come_back_from_matroska_and_mp4_with_their_colour_within_the_bound) {
+        if (!encodes() || !codes_h265(device()) ||
+            !device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device doesn't encode and decode AV1 and H.265";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
+        constexpr auto frames = 24U;
+        const auto forced = std::to_array({13U});
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r16g16b16a16_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "deep moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        auto records = std::array<std::vector<std::byte>, 4>{};
+        const auto write_all = [&](auto created, std::vector<std::byte>& record) -> void {
+            ASSERT_TRUE(created) << created.error();
+            record = created->stream().config;
+            for (auto time = 0U; time < frames; time++) {
+                auto drawing = device().queue().record("draw");
+                drawing.upload(*source, deep_pixels(extent, time));
+                ASSERT_TRUE(device().queue().submit(std::move(drawing)));
+                const auto written = created->write(*source, {.key = std::ranges::contains(forced, time)});
+                ASSERT_TRUE(written) << "frame " << time << ": " << written.error();
+            }
+            const auto closed = created->close();
+            ASSERT_TRUE(closed) << closed.error();
+        };
+        const auto read_back = [&](const std::filesystem::path& file, const std::vector<std::byte>& record,
+                                   media::transfer transfer, const bound& least) -> void {
+            SCOPED_TRACE(file.filename().string());
+            const auto [stream, packets] = read_clip(file.string());
+            EXPECT_EQ(stream.config, record) << "the record as the encoder made it";
+            EXPECT_EQ(stream.frames.width, extent.width);
+            EXPECT_EQ(stream.frames.height, extent.height);
+            EXPECT_EQ(stream.frames.format, media::frame_format::p010);
+            EXPECT_EQ(stream.frames.color,
+                      (media::color_space{.primaries = media::primaries::bt2020, .transfer = transfer}));
+            EXPECT_EQ(stream.frames.matrix, media::matrix::bt2020);
+            EXPECT_EQ(stream.frames.range, media::range::limited);
+            ASSERT_EQ(packets.size(), frames);
+            for (auto i = 0uz; i < packets.size(); i++) {
+                EXPECT_EQ(packets[i].key, i == 0 || i == 8 || i == 13 || i == 21) << "packet " << i;
+            }
+
+            auto video = media::vk::video::open(device(), file);
+            ASSERT_TRUE(video) << video.error();
+            auto worst = std::array{99.0, 99.0, 99.0};
+            auto shown = 0U;
+            while (true) {
+                const auto next = video->next();
+                ASSERT_TRUE(next) << next.error();
+                if (!*next) {
+                    break;
+                }
+
+                ASSERT_LT(shown, frames);
+                EXPECT_EQ((*next)->info().format, media::frame_format::p010);
+                const auto planes = media::vk::read(device(), **next);
+                ASSERT_TRUE(planes) << planes.error();
+                const auto measured = psnr_of(
+                    *planes,
+                    wide_reference(extent, bt2020_weights,
+                                   [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
+                                       const auto [red, green, blue] =
+                                           deep_moving(across, down, shown, extent);
+                                       return {red / 65535.0, green / 65535.0, blue / 65535.0};
+                                   }),
+                    extent);
+                for (auto plane = 0uz; plane < 3; plane++) {
+                    worst[plane] = std::min(worst[plane], measured[plane]);
+                }
+                shown++;
+            }
+
+            EXPECT_EQ(shown, frames);
+            RecordProperty(std::format("psnr_10_bit_{}", file.filename().string()),
+                           std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+            EXPECT_GE(worst[0], least.luma);
+            EXPECT_GE(worst[1], least.blue);
+            EXPECT_GE(worst[2], least.red);
+        };
+
+        const auto& av1_options = deep_stream;
+        auto h265_options = deep_stream;
+        h265_options.color.transfer = media::transfer::hlg;
+        const auto files = std::to_array({
+            scratch() / "av1_10_bit.mkv",
+            scratch() / "av1_10_bit.mp4",
+            scratch() / "h265_10_bit.mkv",
+            scratch() / "h265_10_bit.mp4",
+        });
+        using av1_mp4 =
+            media::vk::basic_video_writer<media::basic_muxer<media::mp4>, media::vk::video_encoder>;
+        using h265_matroska =
+            media::vk::basic_video_writer<media::basic_muxer<media::matroska>, h265_encoder>;
+        using h265_mp4 = media::vk::basic_video_writer<media::basic_muxer<media::mp4>, h265_encoder>;
+        write_all(media::vk::video_writer::create(device(), files[0], av1_options, {.key_interval = 8}),
+                  records[0]);
+        write_all(av1_mp4::create(device(), files[1], av1_options, {.key_interval = 8}), records[1]);
+        write_all(h265_matroska::create(device(), files[2], h265_options, {.key_interval = 8}), records[2]);
+        write_all(h265_mp4::create(device(), files[3], h265_options, {.key_interval = 8}), records[3]);
+        EXPECT_EQ(read_clip(files[0].string()).video.codec, "av1");
+        EXPECT_EQ(read_clip(files[2].string()).video.codec, "h265");
+        read_back(files[0], records[0], media::transfer::pq, deep_av1_bound);
+        read_back(files[1], records[1], media::transfer::pq, deep_av1_bound);
+        read_back(files[2], records[2], media::transfer::hlg, deep_h265_bound);
+        read_back(files[3], records[3], media::transfer::hlg, deep_h265_bound);
+    }
+
+    TEST_F(media_encode, ten_bit_pictures_write_the_same_file_through_the_gpu_and_through_the_cpu) {
+        if (!encodes() || !codes_h265(device()) ||
+            !device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device doesn't encode and decode AV1 and H.265";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
+        constexpr auto frames = 12U;
+        constexpr auto forced = 5U;
+        const auto& options = deep_stream;
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r16g16b16a16_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "deep moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        auto pixels = media::image::make({
+            .width = extent.width,
+            .height = extent.height,
+            .format = media::pixel_format::rgba16,
+            .color = options.color,
+        });
+        ASSERT_TRUE(pixels) << pixels.error();
+
+        const auto write_pixels = [&](auto created, bool on_cpu) -> void {
+            ASSERT_TRUE(created) << created.error();
+            for (auto time = 0U; time < frames; time++) {
+                const auto given = media::vk::encode_options{.key = time == forced};
+                auto written = std::expected<void, rei::error>{};
+                if (on_cpu) {
+                    std::ranges::copy(deep_pixels(extent, time), pixels->bytes().begin());
+                    written = created->write(*pixels, given);
+                } else {
+                    auto drawing = device().queue().record("draw");
+                    drawing.upload(*source, deep_pixels(extent, time));
+                    ASSERT_TRUE(device().queue().submit(std::move(drawing)));
+                    written = created->write(*source, given);
+                }
+                ASSERT_TRUE(written) << "frame " << time << ": " << written.error();
+            }
+            const auto closed = created->close();
+            ASSERT_TRUE(closed) << closed.error();
+        };
+
+        using h265_writer = media::vk::basic_video_writer<media::basic_muxer<media::matroska>, h265_encoder>;
+        const auto av1_gpu = scratch() / "av1_gpu_deep_pixels.mkv";
+        const auto av1_cpu = scratch() / "av1_cpu_deep_pixels.mkv";
+        const auto h265_gpu = scratch() / "h265_gpu_deep_pixels.mkv";
+        const auto h265_cpu = scratch() / "h265_cpu_deep_pixels.mkv";
+        write_pixels(media::vk::video_writer::create(device(), av1_gpu, options, {.key_interval = 8}), false);
+        write_pixels(media::vk::video_writer::create(device(), av1_cpu, options, {.key_interval = 8}), true);
+        write_pixels(h265_writer::create(device(), h265_gpu, options, {.key_interval = 8}), false);
+        write_pixels(h265_writer::create(device(), h265_cpu, options, {.key_interval = 8}), true);
+        expect_same_files(av1_gpu, av1_cpu, frames, forced);
+        expect_same_files(h265_gpu, h265_cpu, frames, forced);
+
+        const auto decoded =
+            decoded_frames(device(), read_clip(av1_gpu.string()).video, read_clip(av1_gpu.string()).packets);
+        ASSERT_EQ(decoded.size(), frames);
+        ASSERT_EQ(decoded.front().info().format, media::frame_format::p010);
+        const auto write_frames = [&](auto created, bool on_cpu) -> void {
+            ASSERT_TRUE(created) << created.error();
+            for (auto i = 0uz; i < decoded.size(); i++) {
+                const auto given = media::vk::encode_options{.key = i == forced};
+                auto written = std::expected<void, rei::error>{};
+                if (on_cpu) {
+                    const auto planes = media::vk::read(device(), decoded[i]);
+                    ASSERT_TRUE(planes) << planes.error();
+                    written = created->write(*planes, given);
+                } else {
+                    written = created->write(decoded[i], given);
+                }
+                ASSERT_TRUE(written) << "frame " << i << ": " << written.error();
+            }
+            const auto closed = created->close();
+            ASSERT_TRUE(closed) << closed.error();
+        };
+
+        const auto frames_av1_gpu = scratch() / "av1_gpu_deep_planes.mkv";
+        const auto frames_av1_cpu = scratch() / "av1_cpu_deep_planes.mkv";
+        const auto frames_h265_gpu = scratch() / "h265_gpu_deep_planes.mkv";
+        const auto frames_h265_cpu = scratch() / "h265_cpu_deep_planes.mkv";
+        write_frames(media::vk::video_writer::create(device(), frames_av1_gpu, options, {.key_interval = 8}),
+                     false);
+        write_frames(media::vk::video_writer::create(device(), frames_av1_cpu, options, {.key_interval = 8}),
+                     true);
+        write_frames(h265_writer::create(device(), frames_h265_gpu, options, {.key_interval = 8}), false);
+        write_frames(h265_writer::create(device(), frames_h265_cpu, options, {.key_interval = 8}), true);
+        expect_same_files(frames_av1_gpu, frames_av1_cpu, frames, forced);
+        expect_same_files(frames_h265_gpu, frames_h265_cpu, frames, forced);
+    }
+
+    TEST_F(media_encode,
+           what_a_10_bit_encoder_refuses_it_refuses_by_name_and_a_refused_picture_takes_no_time) {
+        if (!encodes()) {
+            GTEST_SKIP() << "the device has no video encode queue for AV1";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        auto options = deep_stream;
+        options.width = extent.width;
+        auto twelve = options;
+        twelve.format = media::frame_format::p012;
+        auto display = options;
+        display.color.primaries = media::primaries::display_p3;
+        auto encoded_srgb = options;
+        encoded_srgb.color.transfer = media::transfer::srgb;
+        auto bt601 = options;
+        bt601.matrix = media::matrix::bt601;
+        auto narrow = options;
+        narrow.format = media::frame_format::nv12;
+        const auto refused = std::to_array<std::pair<media::vk::video_encoder_options, std::string_view>>({
+            {twelve, "rei encodes av1 from nv12 or p010 frames, and p012 frames were asked"},
+            {
+                display,
+                "rei writes the primaries BT.709 (1) or BT.2020 (9), and 12 in H.273's numbers was asked",
+            },
+            {encoded_srgb, "rei writes the transfer BT.709 (1), PQ (16) or HLG (18), and 13 in H.273's"},
+            {bt601, "rei writes the matrix BT.709 (1) or BT.2020 non-constant (9), and 6 in H.273's"},
+            {
+                narrow,
+                "rei writes 8-bit nv12 frames as BT.709 (1) in primaries, transfer and matrix, and primaries "
+                "9, "
+                "transfer 16 and matrix 9 were asked: BT.2020, PQ and HLG take 10-bit p010 frames",
+            },
+        });
+        for (const auto& [asked, mentioned] : refused) {
+            SCOPED_TRACE(mentioned);
+            EXPECT_TRUE(has_error(media::vk::video_encoder::supports(device(), asked),
+                                  media::error_code::not_supported, mentioned));
+            EXPECT_TRUE(has_error(media::vk::video_encoder::make(device(), asked),
+                                  media::error_code::not_supported, mentioned));
+        }
+        if (device().has_extension(VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME)) {
+            EXPECT_TRUE(has_error(media::vk::basic_video_encoder<media::h264>::make(device(), deep_stream),
+                                  media::error_code::not_supported,
+                                  "rei encodes h264 from nv12 frames, and p010 frames were asked"));
+        }
+
+        auto encoder = media::vk::video_encoder::make(device(), options);
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto narrow_image = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "narrow",
+                      });
+        ASSERT_TRUE(narrow_image) << narrow_image.error();
+        const auto image_of = [&](media::pixel_format format, media::color_space color) -> media::image {
+            auto made = media::image::make(
+                {.width = extent.width, .height = extent.height, .format = format, .color = color});
+            EXPECT_TRUE(made) << made.error();
+            return *std::move(made);
+        };
+        const auto frame_of = [&](media::frame_info info) -> media::frame {
+            info.width = extent.width;
+            info.height = extent.height;
+            auto made = media::frame::make(info);
+            EXPECT_TRUE(made) << made.error();
+            return *std::move(made);
+        };
+        const auto untagged = media::color_space{
+            .primaries = media::primaries::unspecified,
+            .transfer = media::transfer::unspecified,
+        };
+
+        auto written = std::vector<media::packet>{};
+        const auto take = [&](const media::frame& planes) -> void {
+            auto made = encoder->encode(planes);
+            ASSERT_TRUE(made) << made.error();
+            written.append_range(*std::move(made));
+        };
+        take(frame_of(
+            {.format = media::frame_format::p010, .color = options.color, .matrix = options.matrix}));
+        EXPECT_TRUE(
+            has_error(encoder->encode(*narrow_image), media::error_code::invalid_argument,
+                      "the picture is in VkFormat 37, and an encoder of 10-bit frames takes a2b10g10r10, "
+                      "a2r10g10b10 or r16g16b16a16 pictures, unorm"));
+        EXPECT_TRUE(has_error(encoder->encode(image_of(media::pixel_format::rgba8, options.color)),
+                              media::error_code::invalid_argument,
+                              "the image is in pixel format 3, and the encoder takes rgba16 images"));
+        EXPECT_TRUE(has_error(encoder->encode(image_of(media::pixel_format::rgba16, media::srgb)),
+                              media::error_code::invalid_argument,
+                              "the image's colour is primaries 1 and transfer 13 in H.273's numbers, and the "
+                              "encoder takes images of primaries 9 and transfer 16"));
+        EXPECT_TRUE(has_error(encoder->encode(frame_of({.color = options.color, .matrix = options.matrix})),
+                              media::error_code::invalid_argument,
+                              "the frame has 8 bits a sample, and the encoder takes 10-bit p010 frames"));
+        EXPECT_TRUE(
+            has_error(encoder->encode(frame_of({
+                          .format = media::frame_format::p010,
+                          .color = untagged,
+                          .matrix = media::matrix::bt709,
+                      })),
+                      media::error_code::invalid_argument,
+                      "the frame is tagged matrix 1, primaries 2 and transfer 2 in H.273's numbers and "
+                      "limited range, and the encoder's stream is matrix 9, primaries 9 and transfer 16"));
+        EXPECT_TRUE(
+            has_error(encoder->encode(frame_of({
+                          .format = media::frame_format::p010,
+                          .color = {.primaries = media::primaries::bt2020, .transfer = media::transfer::hlg},
+                          .matrix = options.matrix,
+                      })),
+                      media::error_code::invalid_argument, "primaries 9 and transfer 18"));
+        EXPECT_TRUE(has_error(encoder->encode(frame_of({
+                                  .format = media::frame_format::p010,
+                                  .color = options.color,
+                                  .matrix = options.matrix,
+                                  .range = media::range::full,
+                              })),
+                              media::error_code::invalid_argument, "and full range"));
+        take(frame_of(
+            {.format = media::frame_format::p010, .color = untagged, .matrix = media::matrix::unspecified}));
+        auto rest = encoder->flush();
+        ASSERT_TRUE(rest) << rest.error();
+        written.append_range(*std::move(rest));
+
+        ASSERT_EQ(written.size(), 2U) << "an untagged 10-bit frame is taken, the refused pictures aren't";
+        EXPECT_EQ(written[0].time, 0);
+        EXPECT_EQ(written[1].time, 1) << "a refused picture takes no time of the stream";
     }
 } // namespace rei::media::tests
