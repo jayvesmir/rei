@@ -1103,6 +1103,7 @@ namespace rei::media::tests {
 
             const auto& info = plan.info;
             EXPECT_EQ(plan.time, static_cast<media::ticks>(i));
+            EXPECT_EQ(plan.decode_time, plan.time);
             EXPECT_EQ(plan.key, key);
             EXPECT_EQ(plan.slot, slot)
                 << "every IDR picture is set up in slot 0, the frames after it alternate";
@@ -1154,6 +1155,184 @@ namespace rei::media::tests {
             ASSERT_TRUE(made) << made.error();
             EXPECT_EQ(made->interval(), interval) << "two seconds' worth of frames at " << tick.numerator
                                                   << "/" << tick.denominator << ", at most 2^30";
+        }
+    }
+
+    namespace {
+        auto ordered_sets(std::uint32_t order_type, std::uint32_t order_bits_minus4, std::uint32_t references)
+            -> std::vector<std::byte> {
+            auto writer = bit_writer{};
+            writer.bits(0x67, 8).bits(100, 8).bits(0, 8).bits(10, 8).golomb(0).golomb(1).golomb(0).golomb(0);
+            writer.bits(0, 2).golomb(4).golomb(order_type);
+            if (order_type == 0) {
+                writer.golomb(order_bits_minus4);
+            }
+            writer.golomb(references).bits(0, 1);
+            const auto sequence = writer.golomb(5).golomb(1).bits(0b1100, 4).nal();
+            return start_coded({sequence, picture_set(0, 0)});
+        }
+    } // namespace
+
+    TEST(media_h264,
+         an_encoder_with_b_pictures_holds_them_codes_each_group_p_first_and_closes_it_early_at_a_key) {
+        using row = std::tuple<std::uint32_t, media::ticks, media::ticks, StdVideoH264PictureType,
+                               std::uint32_t, std::int32_t, std::uint8_t, std::uint8_t, std::uint8_t>;
+        constexpr auto none = std::uint8_t{STD_VIDEO_H264_NO_REFERENCE_PICTURE};
+        constexpr auto idr_picture = STD_VIDEO_H264_PICTURE_TYPE_IDR;
+        constexpr auto p_picture = STD_VIDEO_H264_PICTURE_TYPE_P;
+        constexpr auto b_picture = STD_VIDEO_H264_PICTURE_TYPE_B;
+        constexpr auto flushed = 100U;
+        const auto expected = std::to_array<row>({
+            {0, 0, -1, idr_picture, 0, 0, 0, none, none},
+            {3, 3, 0, p_picture, 1, 6, 1, 0, none},
+            {3, 1, 1, b_picture, 2, 2, 2, 0, 1},
+            {3, 2, 2, b_picture, 2, 4, 2, 0, 1},
+            {6, 6, 3, p_picture, 2, 12, 0, 1, none},
+            {6, 4, 4, b_picture, 3, 8, 2, 1, 0},
+            {6, 5, 5, b_picture, 3, 10, 2, 1, 0},
+            {8, 7, 6, p_picture, 3, 14, 1, 0, none},
+            {8, 8, 7, idr_picture, 0, 0, 0, none, none},
+            {11, 10, 8, p_picture, 1, 4, 1, 0, none},
+            {11, 9, 9, b_picture, 2, 2, 2, 0, 1},
+            {11, 11, 10, idr_picture, 0, 0, 0, none, none},
+            {14, 14, 11, p_picture, 1, 6, 1, 0, none},
+            {14, 12, 12, b_picture, 2, 2, 2, 0, 1},
+            {14, 13, 13, b_picture, 2, 4, 2, 0, 1},
+            {flushed + 16, 16, 14, p_picture, 2, 10, 0, 1, none},
+            {flushed + 16, 15, 15, b_picture, 3, 8, 2, 1, 0},
+        });
+
+        auto encoder = media::h264::encoder::make({.key_interval = 8, .b_frames = 2}, ordered_sets(0, 4, 2),
+                                                  {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(encoder) << encoder.error();
+        auto planned = std::vector<std::pair<std::uint32_t, media::h264::plan>>{};
+        for (auto i = 0U; i < 17; i++) {
+            for (const auto& plan : encoder->plan(i == 11)) {
+                planned.emplace_back(i, plan);
+            }
+            if (i == 14) {
+                EXPECT_TRUE(encoder->flush().empty()) << "the group that closed at 14 leaves nothing held";
+            }
+        }
+        for (const auto& plan : encoder->flush()) {
+            planned.emplace_back(flushed + 16, plan);
+        }
+        EXPECT_TRUE(encoder->flush().empty()) << "a flush leaves nothing held";
+
+        ASSERT_EQ(planned.size(), expected.size());
+        for (auto i = 0uz; i < expected.size(); i++) {
+            SCOPED_TRACE(std::format("decode order {}", i));
+            const auto& [call, time, decode_time, type, frame_num, order, slot, before, after] = expected[i];
+            const auto& [returned_by, plan] = planned[i];
+            const auto bidirectional = type == b_picture;
+            const auto keyed = type == idr_picture;
+            EXPECT_EQ(returned_by, call) << "the call that returns the plan";
+            EXPECT_EQ(plan.time, time);
+            EXPECT_EQ(plan.decode_time, decode_time) << "the group's times in order, one tick earlier";
+            EXPECT_EQ(plan.key, keyed);
+            EXPECT_EQ(plan.info.primary_pic_type, type);
+            EXPECT_EQ(plan.info.flags.IdrPicFlag, keyed ? 1U : 0U);
+            EXPECT_EQ(plan.info.flags.is_reference, bidirectional ? 0U : 1U)
+                << "a B picture is never a reference";
+            EXPECT_EQ(plan.info.frame_num, frame_num) << "references coded since the IDR";
+            EXPECT_EQ(plan.info.PicOrderCnt, order);
+            EXPECT_EQ(plan.slot, slot) << "references alternate in slots 0 and 1, B pictures use slot 2";
+            EXPECT_EQ(plan.reference, before == none ? std::nullopt : std::optional{before});
+            EXPECT_EQ(plan.lists.RefPicList0[0], before);
+            EXPECT_EQ(plan.lists.RefPicList1[0], after);
+            EXPECT_EQ(plan.lists.num_ref_idx_l0_active_minus1, 0U);
+            EXPECT_EQ(plan.lists.num_ref_idx_l1_active_minus1, 0U);
+            EXPECT_EQ(plan.lists.RefPicList0[1], none);
+            EXPECT_EQ(plan.lists.RefPicList1[1], none);
+            EXPECT_EQ(plan.lists.refList0ModOpCount + plan.lists.refList1ModOpCount +
+                          plan.lists.refPicMarkingOpCount,
+                      0);
+            auto slice = STD_VIDEO_H264_SLICE_TYPE_P;
+            if (keyed) {
+                slice = STD_VIDEO_H264_SLICE_TYPE_I;
+            } else if (bidirectional) {
+                slice = STD_VIDEO_H264_SLICE_TYPE_B;
+            }
+            EXPECT_EQ(plan.slice.slice_type, slice);
+            EXPECT_EQ(plan.slice.flags.direct_spatial_mv_pred_flag, bidirectional ? 1U : 0U);
+            EXPECT_EQ(plan.setup.primary_pic_type, type);
+            EXPECT_EQ(plan.setup.FrameNum, frame_num);
+            EXPECT_EQ(plan.setup.PicOrderCnt, order);
+        }
+
+        auto single = media::h264::encoder::make({.b_frames = 1}, ordered_sets(0, 4, 2),
+                                                 {.numerator = 1, .denominator = 30});
+        ASSERT_TRUE(single) << single.error();
+        const auto shape = std::to_array<std::vector<media::ticks>>({{0}, {}, {2, 1}, {}, {4, 3}, {}});
+        for (const auto& times : shape) {
+            const auto plans = single->plan(false);
+            EXPECT_EQ(plans | std::views::transform(&media::h264::plan::time) |
+                          std::ranges::to<std::vector>(),
+                      times)
+                << "groups of a P and one B";
+        }
+        single->reset();
+        const auto after = single->plan(false);
+        ASSERT_EQ(after.size(), 1U) << "a reset drops the held picture, and the next is an IDR alone";
+        EXPECT_EQ(after.front().time, 6);
+        EXPECT_TRUE(after.front().key);
+        EXPECT_EQ(after.front().decode_time, 5);
+        EXPECT_TRUE(single->flush().empty());
+    }
+
+    TEST(media_h264,
+         b_pictures_are_off_unless_asked_and_refused_by_name_where_the_parameter_sets_can_t_order_them) {
+        static_assert(media::h264{}.b_frames == 0);
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        auto plain = media::h264::encoder::make({}, ordered_sets(0, 4, 2), tick);
+        ASSERT_TRUE(plain) << plain.error();
+        for (auto i = 0U; i < 3U; i++) {
+            const auto plans = plain->plan(false);
+            ASSERT_EQ(plans.size(), 1U) << "without b_frames nothing is held";
+            EXPECT_EQ(plans.front().decode_time, plans.front().time);
+        }
+
+        auto ordered = media::h264::encoder::make({.b_frames = 2}, ordered_sets(0, 0, 2), tick);
+        ASSERT_TRUE(ordered) << ordered.error()
+                             << ": two B pictures and their P fit order counts that wrap at 16";
+        ASSERT_EQ(ordered->plan(false).size(), 1U);
+        EXPECT_TRUE(ordered->plan(false).empty());
+        EXPECT_TRUE(ordered->plan(false).empty());
+        const auto later = ordered->plan(false);
+        ASSERT_EQ(later.size(), 3U);
+        const auto bidirectional = ordered->packet(start_coded({bytes_from({0x01, 0x9e, 0x80})}), later[1]);
+        ASSERT_TRUE(bidirectional) << bidirectional.error();
+        EXPECT_EQ(bidirectional->time, 1);
+        EXPECT_EQ(bidirectional->decode_time, 1) << "a packet takes its plan's decode time";
+        EXPECT_FALSE(bidirectional->key);
+        const auto forward = ordered->packet(start_coded({bytes_from({0x41, 0x9a, 0x80})}), later[0]);
+        ASSERT_TRUE(forward) << forward.error();
+        EXPECT_EQ(forward->time, 3);
+        EXPECT_EQ(forward->decode_time, 0);
+
+        const auto refused = std::to_array<
+            std::tuple<media::h264, std::vector<std::byte>, std::string_view>>({
+            {
+                {.b_frames = 1},
+                ordered_sets(2, 0, 2),
+                "the encoder's SPS has pic_order_cnt_type 2 and max_num_ref_frames 2, and rei's B pictures "
+                "need order count type 0 and two reference frames",
+            },
+            {
+                {.b_frames = 1},
+                ordered_sets(0, 4, 1),
+                "has pic_order_cnt_type 0 and max_num_ref_frames 1, and rei's B pictures need",
+            },
+            {
+                {.b_frames = 3},
+                ordered_sets(0, 0, 2),
+                "the encoder's SPS wraps picture order counts at 16, and a group of 3 B pictures and its P "
+                "picture needs a wrap above 16",
+            },
+        });
+        for (const auto& [settings, sets, mentioned] : refused) {
+            EXPECT_TRUE(has_error(media::h264::encoder::make(settings, sets, tick),
+                                  media::error_code::not_supported, mentioned));
         }
     }
 

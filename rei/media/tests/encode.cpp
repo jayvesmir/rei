@@ -37,6 +37,7 @@
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/detail.hpp"
 #include "rei/media/video/h264.hpp"
 #include "rei/media/video/h265.hpp"
 #include "rei/media/video/matroska.hpp"
@@ -61,6 +62,12 @@ namespace rei::media::tests {
         static_assert(!repeats<media::vk::basic_video_encoder<media::h264>>);
         static_assert(!repeats<media::vk::basic_video_writer<media::basic_muxer<media::mp4>,
                                                              media::vk::basic_video_encoder<media::h265>>>);
+
+        template <typename CodecType>
+        concept holds_b_pictures = requires(CodecType& settings) { settings.b_frames; };
+
+        static_assert(holds_b_pictures<media::h264>);
+        static_assert(!holds_b_pictures<media::h265> && !holds_b_pictures<media::av1>);
 
         class media_encode : public testing::Test {
           private:
@@ -467,6 +474,11 @@ namespace rei::media::tests {
                 for (const auto& frame : frames.value_or(std::vector<media::vk::frame>{})) {
                     compare(frame);
                 }
+            }
+            const auto rest = decoder->flush();
+            EXPECT_TRUE(rest) << rest.error();
+            for (const auto& frame : rest.value_or(std::vector<media::vk::frame>{})) {
+                compare(frame);
             }
             EXPECT_EQ(decoded, packets.size()) << "every packet decodes to a frame";
 
@@ -1565,8 +1577,8 @@ namespace rei::media::tests {
 
         template <typename ContainerType>
         auto written_h264(const gpu::vk::device& device, const std::filesystem::path& file, VkExtent2D extent,
-                          std::uint32_t frames, std::span<const std::uint32_t> forced)
-            -> media::video_stream {
+                          std::uint32_t frames, std::span<const std::uint32_t> forced,
+                          const media::h264& settings) -> media::video_stream {
             auto source = gpu::vk::image::make(
                 device, {
                             .format = gpu::vk::format::r8g8b8a8_unorm,
@@ -1582,7 +1594,7 @@ namespace rei::media::tests {
                 .height = extent.height,
                 .rate = {.numerator = 30, .denominator = 1},
             };
-            auto writer = writer_type::create(device, file, options, {.key_interval = 8});
+            auto writer = writer_type::create(device, file, options, settings);
             EXPECT_TRUE(writer) << writer.error();
             if (!source || !writer) {
                 return {};
@@ -1633,6 +1645,12 @@ namespace rei::media::tests {
             ASSERT_GE(stream.config.size(), 4U);
             EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[3]), level)
                 << "the smallest level that holds the size at 30 frames a second";
+
+            const auto described = media::h264::decoder::make(stream);
+            ASSERT_TRUE(described && described->sequence()) << "rei's reader takes the record";
+            EXPECT_EQ(described->sequence()->header.pic_order_cnt_type, STD_VIDEO_H264_POC_TYPE_2)
+                << "without b_frames, which is the default, the stream is the one without B pictures";
+            EXPECT_EQ(described->sequence()->header.max_num_ref_frames, 1U);
 
             const auto forced = std::to_array({7U});
             const auto packets = encoded(device(), *encoder, extent, frames, forced);
@@ -1702,9 +1720,10 @@ namespace rei::media::tests {
         const auto forced = std::to_array({13U});
         const auto into_matroska = scratch() / "h264.mkv";
         const auto into_mp4 = scratch() / "h264.mp4";
-        const auto by_matroska =
-            written_h264<media::matroska>(device(), into_matroska, extent, frames, forced);
-        const auto by_mp4 = written_h264<media::mp4>(device(), into_mp4, extent, frames, forced);
+        const auto by_matroska = written_h264<media::matroska>(device(), into_matroska, extent, frames,
+                                                               forced, {.key_interval = 8});
+        const auto by_mp4 =
+            written_h264<media::mp4>(device(), into_mp4, extent, frames, forced, {.key_interval = 8});
 
         for (const auto& [file, written, timed] : {
                  std::tuple{into_matroska, by_matroska, false},
@@ -1784,6 +1803,224 @@ namespace rei::media::tests {
         EXPECT_TRUE(has_error(encoder::make(device(), options, {.key_interval = (1U << 30) + 1}),
                               media::error_code::invalid_argument,
                               "h264's key frame interval goes from 1 to"));
+        EXPECT_TRUE(encoder::supports(device(), options, {.b_frames = 3}));
+        for (const auto& refused_by_count : {
+                 encoder::supports(device(), options, {.b_frames = 4}),
+                 encoder::make(device(), options, {.b_frames = 4}).transform([](const encoder&) -> void {}),
+             }) {
+            EXPECT_TRUE(has_error(refused_by_count, media::error_code::invalid_argument,
+                                  "h264's b_frames goes from 0 to 3, one fewer than the encoder's 4 input "
+                                  "pictures, and 4 was asked"));
+        }
+    }
+
+    TEST_F(media_encode,
+           h264_b_pictures_come_back_through_rei_s_decoder_each_at_its_time_in_decode_order_at_the_p_qp) {
+        if (!codes_h264(device())) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.264";
+        }
+
+        struct coded_slice {
+            std::uint32_t reference_idc;
+            std::uint32_t type;
+            std::int64_t qp;
+        };
+
+        const auto slice_of = [](const media::packet& packet) -> coded_slice {
+            const auto units = media::detail::nal_units(packet.data, 4);
+            EXPECT_TRUE(units && units->size() == 1) << "one slice a picture at " << packet.time;
+            if (!units || units->empty()) {
+                return {};
+            }
+
+            const auto bytes = units->front().bytes;
+            const auto head = std::to_integer<std::uint32_t>(bytes[0]);
+            const auto rbsp = media::detail::unescaped(bytes.subspan(1), bytes.size());
+            auto fields = media::detail::bit_reader{rbsp};
+            const auto idr = (head & 0x1fU) == 5;
+            fields.golomb();
+            const auto type = fields.golomb() % 5;
+            const auto predicted = type != 2;
+            const auto bidirectional = type == 1;
+            fields.golomb();
+            fields.bits(8);
+            if (idr) {
+                fields.golomb();
+            }
+            fields.bits(8);
+            if (bidirectional) {
+                EXPECT_TRUE(fields.flag()) << "spatial direct prediction at " << packet.time;
+            }
+            if (predicted && fields.flag()) {
+                fields.golomb();
+                if (bidirectional) {
+                    fields.golomb();
+                }
+            }
+            if (predicted) {
+                EXPECT_FALSE(fields.flag()) << "the default list 0 at " << packet.time;
+            }
+            if (bidirectional) {
+                EXPECT_FALSE(fields.flag()) << "the default list 1 at " << packet.time;
+            }
+            if ((head >> 5) != 0) {
+                fields.bits(idr ? 2 : 1);
+            }
+            if (predicted) {
+                fields.golomb();
+            }
+
+            return {.reference_idc = head >> 5, .type = type, .qp = 26 + fields.signed_golomb()};
+        };
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto frames = 20U;
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        auto odd = gpu::vk::image::make(device(), {
+                                                      .format = gpu::vk::format::r8g8b8a8_unorm,
+                                                      .extent = {.width = 336, .height = 128},
+                                                      .usage = gpu::vk::image_usage::sampled,
+                                                      .name = "odd",
+                                                  });
+        ASSERT_TRUE(odd) << odd.error();
+
+        const auto bidirectional = std::to_array<std::pair<std::uint32_t, std::vector<media::ticks>>>({
+            {1, {1, 3, 5, 9, 13, 15, 17}},
+            {2, {1, 2, 4, 5, 9, 13, 14, 16, 17}},
+        });
+        for (const auto& [b_frames, b_times] : bidirectional) {
+            SCOPED_TRACE(std::format("b_frames {}", b_frames));
+            auto encoder = media::vk::basic_video_encoder<media::h264>::make(
+                device(),
+                {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}},
+                {.key_interval = 8, .b_frames = b_frames});
+            ASSERT_TRUE(encoder) << encoder.error();
+
+            const auto described = media::h264::decoder::make(encoder->stream());
+            ASSERT_TRUE(described && described->sequence());
+            const auto& sequence = *described->sequence();
+            EXPECT_EQ(sequence.header.pic_order_cnt_type, STD_VIDEO_H264_POC_TYPE_0);
+            EXPECT_EQ(sequence.header.max_num_ref_frames, 2U);
+            EXPECT_EQ(sequence.vui.flags.bitstream_restriction_flag, 0U)
+                << "no restriction, whose motion vector limits the driver would have to make up";
+
+            auto packets = std::vector<media::packet>{};
+            for (auto time = 0U; time < frames; time++) {
+                if (time == 5) {
+                    EXPECT_TRUE(has_error(encoder->encode(*odd), media::error_code::invalid_argument,
+                                          "the picture is 336x128"))
+                        << "a refused picture in a group takes no time";
+                }
+                draw(device(), *source, extent, time);
+                auto made = encoder->encode(*source, {.key = time == 11});
+                ASSERT_TRUE(made) << "frame " << time << ": " << made.error();
+                packets.append_range(*std::move(made));
+                if (time == 12) {
+                    auto flushed = encoder->flush();
+                    ASSERT_TRUE(flushed) << flushed.error();
+                    packets.append_range(*std::move(flushed));
+                    const auto again = encoder->flush();
+                    ASSERT_TRUE(again && again->empty()) << "a flush in a group leaves nothing held";
+                }
+            }
+            auto rest = encoder->flush();
+            ASSERT_TRUE(rest) << rest.error();
+            packets.append_range(*std::move(rest));
+
+            ASSERT_EQ(packets.size(), frames);
+            auto times =
+                packets | std::views::transform(&media::packet::time) | std::ranges::to<std::vector>();
+            std::ranges::sort(times);
+            EXPECT_EQ(times, std::views::iota(media::ticks{0}, media::ticks{frames}) |
+                                 std::ranges::to<std::vector>())
+                << "every picture given once, at its tick";
+            auto qps = std::vector<std::int64_t>{};
+            for (auto i = 0uz; i < packets.size(); i++) {
+                SCOPED_TRACE(std::format("packet {}", i));
+                const auto& packet = packets[i];
+                const auto b_picture = std::ranges::contains(b_times, packet.time);
+                EXPECT_EQ(packet.decode_time, static_cast<media::ticks>(i) - 1)
+                    << "in decode order, one tick early, never going back";
+                EXPECT_LE(packet.decode_time, packet.time);
+                EXPECT_EQ(packet.key,
+                          packet.time == 0 || packet.time == 8 || packet.time == 11 || packet.time == 19);
+                EXPECT_EQ(packet.duration, 1);
+                const auto slice = slice_of(packet);
+                EXPECT_EQ(slice.type == 1, b_picture);
+                EXPECT_EQ(slice.reference_idc == 0, b_picture) << "a B picture is never a reference";
+                qps.push_back(slice.qp);
+            }
+            EXPECT_EQ(std::ranges::count(qps, qps.front()), std::ssize(qps))
+                << "every picture, B pictures included, at the quality's one QP";
+
+            const auto worst = worst_psnr(device(), encoder->stream(), packets);
+            RecordProperty(std::format("h264_b{}_psnr", b_frames),
+                           std::format("{:.2f} {:.2f} {:.2f}", worst[0], worst[1], worst[2]));
+            EXPECT_GE(worst[0], h264_bound.luma);
+            EXPECT_GE(worst[1], h264_bound.blue);
+            EXPECT_GE(worst[2], h264_bound.red);
+        }
+    }
+
+    TEST_F(media_encode, h264_b_pictures_written_into_matroska_mp4_and_fragmented_mp4_read_back_as_given) {
+        if (!codes_h264(device())) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.264";
+        }
+
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto frames = 24U;
+        const auto forced = std::to_array({13U});
+        const auto settings = media::h264{.key_interval = 10, .b_frames = 2};
+        const auto into_matroska = scratch() / "h264_b.mkv";
+        const auto into_mp4 = scratch() / "h264_b.mp4";
+        const auto into_fragments = scratch() / "h264_b_fragmented.mp4";
+        const auto by_matroska =
+            written_h264<media::matroska>(device(), into_matroska, extent, frames, forced, settings);
+        const auto by_mp4 = written_h264<media::mp4>(device(), into_mp4, extent, frames, forced, settings);
+        const auto by_fragments =
+            written_h264<media::fragmented_mp4>(device(), into_fragments, extent, frames, forced, settings);
+
+        const auto keys = std::to_array<media::ticks>({0, 10, 13, 23});
+        for (const auto& [file, written, timed] : {
+                 std::tuple{into_matroska, by_matroska, false},
+                 std::tuple{into_mp4, by_mp4, true},
+                 std::tuple{into_fragments, by_fragments, true},
+             }) {
+            SCOPED_TRACE(file.filename().string());
+            const auto [stream, packets] = read_clip(file.string());
+            EXPECT_EQ(stream.config, written.config);
+            ASSERT_EQ(packets.size(), frames);
+
+            auto ticked = packets;
+            for (auto i = 0uz; i < packets.size(); i++) {
+                ticked[i].time =
+                    std::llround(static_cast<double>(packets[i].time) * stream.time_base.numerator * 30.0 /
+                                 stream.time_base.denominator);
+                EXPECT_EQ(packets[i].key, std::ranges::contains(keys, ticked[i].time)) << "packet " << i;
+                if (timed) {
+                    EXPECT_EQ(packets[i].decode_time, static_cast<media::ticks>(i) - 1)
+                        << "packet " << i << ": the encoder's decode times, the first before 0, read back";
+                }
+            }
+            auto times =
+                ticked | std::views::transform(&media::packet::time) | std::ranges::to<std::vector>();
+            EXPECT_FALSE(std::ranges::is_sorted(times)) << "packets in decode order";
+            std::ranges::sort(times);
+            EXPECT_EQ(times, std::views::iota(media::ticks{0}, media::ticks{frames}) |
+                                 std::ranges::to<std::vector>());
+
+            const auto worst = worst_psnr(device(), stream, ticked);
+            EXPECT_GE(worst[0], h264_bound.luma);
+            EXPECT_GE(worst[1], h264_bound.blue);
+            EXPECT_GE(worst[2], h264_bound.red);
+        }
     }
 
     namespace {

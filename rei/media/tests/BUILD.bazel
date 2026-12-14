@@ -376,6 +376,7 @@ cc_test(
         "//rei/media:mp4",
         "//rei/media:video_core",
         "//rei/media:vk_core",
+        "//rei/media:video_detail",
         "//rei/media:vk_session",
         "//rei/media:vk_video",
         "@googletest//:gtest_main",
