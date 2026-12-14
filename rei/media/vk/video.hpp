@@ -406,6 +406,8 @@ namespace rei::media::vk {
             -> std::expected<std::vector<media::packet>, rei::error>;
         auto encode(const media::frame& picture, const vk::encode_options& options = {})
             -> std::expected<std::vector<media::packet>, rei::error>;
+        auto repeat() -> std::expected<std::vector<media::packet>, rei::error>
+            requires media::repeating_codec<CodecType>;
         auto flush() -> std::expected<std::vector<media::packet>, rei::error>;
     };
 
@@ -442,8 +444,15 @@ namespace rei::media::vk {
             { encoder.flush() } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
         };
 
+    template <typename EncoderType>
+    concept repeating_encoder = vk::frame_encoder<EncoderType> && requires(EncoderType& encoder) {
+        { encoder.repeat() } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
+    };
+
     template <media::file_muxer MuxerType, vk::frame_encoder EncoderType> class basic_video_writer {
       private:
+        using encoded = std::expected<std::vector<media::packet>, rei::error>;
+
         EncoderType m_encoder;
         std::optional<MuxerType> m_muxer;
         std::optional<rei::error> m_failure;
@@ -451,9 +460,8 @@ namespace rei::media::vk {
         basic_video_writer(EncoderType encoder, MuxerType muxer) noexcept
             : m_encoder(std::move(encoder)), m_muxer(std::move(muxer)) {}
 
-        template <typename PictureType>
-        auto _write(const PictureType& picture, const vk::encode_options& options)
-            -> std::expected<void, rei::error> {
+        template <typename EncodeType>
+        auto _write(const EncodeType& encode) -> std::expected<void, rei::error> {
             if (!m_muxer) {
                 return std::unexpected(
                     rei::error{media::error_code::invalid_argument, "the video writer is closed"});
@@ -466,7 +474,7 @@ namespace rei::media::vk {
                 });
             }
 
-            auto packets = m_encoder.encode(picture, options);
+            auto packets = encode();
             if (!packets) {
                 return std::unexpected(std::move(packets).error());
             }
@@ -506,22 +514,28 @@ namespace rei::media::vk {
 
         auto write(const gpu::vk::image& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
-            return _write(picture, options);
+            return _write([&] -> encoded { return m_encoder.encode(picture, options); });
         }
 
         auto write(const vk::frame& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
-            return _write(picture, options);
+            return _write([&] -> encoded { return m_encoder.encode(picture, options); });
         }
 
         auto write(const media::image& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
-            return _write(picture, options);
+            return _write([&] -> encoded { return m_encoder.encode(picture, options); });
         }
 
         auto write(const media::frame& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
-            return _write(picture, options);
+            return _write([&] -> encoded { return m_encoder.encode(picture, options); });
+        }
+
+        auto repeat() -> std::expected<void, rei::error>
+            requires vk::repeating_encoder<EncoderType>
+        {
+            return _write([&] -> encoded { return m_encoder.repeat(); });
         }
 
         auto close() -> std::expected<void, rei::error> {

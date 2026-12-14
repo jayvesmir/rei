@@ -43,6 +43,7 @@
 namespace rei::media::vk {
     namespace {
         constexpr auto most_running = 4uz;
+        enum class wait_for : std::uint8_t { nothing, an_output, everything };
         constexpr auto h264_frames = 16U;
         constexpr auto h265_pictures = 16U;
 
@@ -2126,6 +2127,7 @@ namespace rei::media::vk {
             std::size_t output;
             gpu::vk::ticket ticket;
             bool dropped;
+            std::vector<media::packet> repeats;
         };
 
         gpu::vk::device device;
@@ -2185,7 +2187,7 @@ namespace rei::media::vk {
         }
 
         auto finish() -> std::expected<void, rei::error> {
-            const auto done = std::move(running.front());
+            auto done = std::move(running.front());
             running.pop_front();
 
             auto made =
@@ -2195,20 +2197,23 @@ namespace rei::media::vk {
                             return front.packet(coded, done.plan);
                         });
             if (!made) {
+                auto lost = done.repeats.size();
                 for (auto& later : running) {
                     later.dropped = true;
+                    lost += 1 + later.repeats.size();
                 }
                 front.reset();
                 return std::unexpected(rei::error{
                     made.error().code(),
                     std::format(
                         "the frame at time {} wasn't encoded, and the {} after it are lost with it: {}",
-                        done.plan.time, running.size(), made.error().detail()),
+                        done.plan.time, lost, made.error().detail()),
                     made.error().location(),
                 });
             }
 
             ready.push_back(*std::move(made));
+            ready.append_range(std::move(done.repeats));
             return {};
         }
 
@@ -2237,15 +2242,21 @@ namespace rei::media::vk {
             }
 
             slots[plan.slot] = plan.setup;
-            running.push_back(job{.plan = plan, .output = output, .ticket = *ticket, .dropped = false});
+            running.push_back(job{
+                .plan = plan,
+                .output = output,
+                .ticket = *ticket,
+                .dropped = false,
+                .repeats = {},
+            });
             return std::exchange(ready, {});
         }
 
-        auto collect(bool all) -> std::expected<void, rei::error> {
+        auto collect(wait_for until) -> std::expected<void, rei::error> {
             while (!running.empty()) {
                 const auto& oldest = running.front();
                 if (!device.done(oldest.ticket)) {
-                    if (!all && free()) {
+                    if (until == wait_for::nothing || (until == wait_for::an_output && free())) {
                         break;
                     }
                     if (auto waited = device.wait(oldest.ticket); !waited) {
@@ -2266,7 +2277,7 @@ namespace rei::media::vk {
 
         auto copy(const gpu::vk::image& image, gpu::vk::ticket after, bool key)
             -> std::expected<std::vector<media::packet>, rei::error> {
-            if (auto collected = collect(false); !collected) {
+            if (auto collected = collect(wait_for::an_output); !collected) {
                 return std::unexpected(std::move(collected).error());
             }
 
@@ -2409,7 +2420,7 @@ namespace rei::media::vk {
                             size.height, self.extent.width, self.extent.height),
             });
         }
-        if (auto collected = self.collect(false); !collected) {
+        if (auto collected = self.collect(wait_for::an_output); !collected) {
             return std::unexpected(std::move(collected).error());
         }
 
@@ -2549,9 +2560,31 @@ namespace rei::media::vk {
     }
 
     template <media::video_codec CodecType>
+    auto basic_video_encoder<CodecType>::repeat() -> std::expected<std::vector<media::packet>, rei::error>
+        requires media::repeating_codec<CodecType>
+    {
+        auto& self = *m_state;
+        if (auto collected = self.collect(wait_for::nothing); !collected) {
+            return std::unexpected(std::move(collected).error());
+        }
+
+        auto again = self.front.repeat();
+        if (!again) {
+            return std::unexpected(std::move(again).error());
+        }
+        if (self.running.empty()) {
+            self.ready.push_back(*std::move(again));
+        } else {
+            self.running.back().repeats.push_back(*std::move(again));
+        }
+
+        return std::exchange(self.ready, {});
+    }
+
+    template <media::video_codec CodecType>
     auto basic_video_encoder<CodecType>::flush() -> std::expected<std::vector<media::packet>, rei::error> {
         auto& self = *m_state;
-        if (auto collected = self.collect(true); !collected) {
+        if (auto collected = self.collect(wait_for::everything); !collected) {
             return std::unexpected(std::move(collected).error());
         }
 
