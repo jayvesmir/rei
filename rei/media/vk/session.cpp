@@ -6,6 +6,7 @@
 #include <cstring>
 #include <expected>
 #include <format>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1652,8 +1653,9 @@ namespace rei::media::vk::detail {
     }
 
     template <typename CodecType>
-    auto encode_session<CodecType>::encode(const detail::encode_step<CodecType>& step,
-                                           const VkVideoEncodeRateControlInfoKHR& rate)
+    auto encode_session<CodecType>::encode(
+        const detail::encode_step<CodecType>& step, const VkVideoEncodeRateControlInfoKHR& rate,
+        std::optional<std::reference_wrapper<const VkVideoEncodeRateControlInfoKHR>> restated)
         -> std::expected<gpu::vk::ticket, rei::error> {
         auto& self = *m_state;
         const auto& raw = self.device.raw();
@@ -1737,12 +1739,15 @@ namespace rei::media::vk::detail {
         };
         raw.vkCmdBeginVideoCodingKHR(recording, &begin);
 
-        if (!self.started) {
+        if (!self.started || restated) {
+            auto flags = VkVideoCodingControlFlagsKHR{VK_VIDEO_CODING_CONTROL_ENCODE_RATE_CONTROL_BIT_KHR};
+            if (!self.started) {
+                flags |= VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR;
+            }
             const auto control = VkVideoCodingControlInfoKHR{
                 .sType = VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR,
-                .pNext = &rate,
-                .flags = VK_VIDEO_CODING_CONTROL_RESET_BIT_KHR |
-                         VK_VIDEO_CODING_CONTROL_ENCODE_RATE_CONTROL_BIT_KHR,
+                .pNext = restated ? &restated->get() : &rate,
+                .flags = flags,
             };
             raw.vkCmdControlVideoCodingKHR(recording, &control);
         }

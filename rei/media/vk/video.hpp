@@ -378,6 +378,11 @@ namespace rei::media::vk {
         bool key{false};
     };
 
+    namespace detail {
+        [[nodiscard]] auto stated_rate(vk::frame_rate asked, std::uint32_t repeated, bool key)
+            -> std::expected<vk::frame_rate, rei::error>;
+    } // namespace detail
+
     template <media::video_codec CodecType> class basic_video_encoder {
       private:
         struct state;

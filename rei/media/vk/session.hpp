@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -492,7 +493,8 @@ namespace rei::media::vk::detail {
 
         auto parameters(const typename encode_codec<CodecType>::parameters& codec)
             -> std::expected<std::vector<std::byte>, rei::error>;
-        auto encode(const detail::encode_step<CodecType>& step, const VkVideoEncodeRateControlInfoKHR& rate)
+        auto encode(const detail::encode_step<CodecType>& step, const VkVideoEncodeRateControlInfoKHR& rate,
+                    std::optional<std::reference_wrapper<const VkVideoEncodeRateControlInfoKHR>> restated)
             -> std::expected<gpu::vk::ticket, rei::error>;
         auto read(std::size_t output) const -> std::expected<std::vector<std::byte>, rei::error>;
     };

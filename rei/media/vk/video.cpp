@@ -6,6 +6,8 @@
 #include <deque>
 #include <expected>
 #include <format>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -2283,6 +2285,32 @@ namespace rei::media::vk {
         return made;
     }
 
+    auto detail::stated_rate(vk::frame_rate asked, std::uint32_t repeated, bool key)
+        -> std::expected<vk::frame_rate, rei::error> {
+        if (key) {
+            return asked;
+        }
+
+        const auto ticks = std::uint64_t{repeated} + 1;
+        const auto denominator = std::uint64_t{asked.denominator} * ticks;
+        if (denominator > std::numeric_limits<std::uint32_t>::max()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "with a bitrate, a coded frame stands for at most {} ticks at {}/{} frames a second, "
+                    "since the driver is told its rate as a fraction of 32-bit numbers, and {} were asked: "
+                    "give the picture again",
+                    std::numeric_limits<std::uint32_t>::max() / asked.denominator, asked.numerator,
+                    asked.denominator, ticks),
+            });
+        }
+
+        return vk::frame_rate{
+            .numerator = asked.numerator,
+            .denominator = static_cast<std::uint32_t>(denominator),
+        };
+    }
+
     template <media::video_codec CodecType> struct basic_video_encoder<CodecType>::state {
         using plan_type = typename CodecType::plan;
         using setup_type = decltype(plan_type::setup);
@@ -2302,6 +2330,7 @@ namespace rei::media::vk {
         detail::encode_session<CodecType> session;
         detail::picture_pass pass;
         std::unique_ptr<typename chains::rate_chain> rate;
+        vk::frame_rate tick_rate;
         std::optional<std::uint32_t> quantizer;
         std::string name;
         std::array<setup_type, 3> slots{};
@@ -2405,7 +2434,28 @@ namespace rei::media::vk {
                     .references = chain.references,
                     .codec = chain.picture,
                 };
-                const auto ticket = session.encode(step, rate->info);
+                auto layer = rate->layer;
+                auto restated = rate->info;
+                auto restating = std::expected<bool, rei::error>{false};
+                if constexpr (media::repeating_codec<CodecType>) {
+                    if (rate->info.layerCount > 0) {
+                        restating = detail::stated_rate(tick_rate, repeated, plan.key)
+                                        .transform([&](vk::frame_rate wanted) -> bool {
+                                            const auto changed =
+                                                wanted.numerator != layer.frameRateNumerator ||
+                                                wanted.denominator != layer.frameRateDenominator;
+                                            layer.frameRateNumerator = wanted.numerator;
+                                            layer.frameRateDenominator = wanted.denominator;
+                                            restated.pLayers = &layer;
+                                            return changed;
+                                        });
+                    }
+                }
+                const auto ticket =
+                    restating.and_then([&](bool changed) -> std::expected<gpu::vk::ticket, rei::error> {
+                        return session.encode(step, rate->info,
+                                              changed ? std::optional{std::cref(restated)} : std::nullopt);
+                    });
                 if (!ticket) {
                     const auto lost = plans.size() - i - 1;
                     held.clear();
@@ -2423,6 +2473,8 @@ namespace rei::media::vk {
                     });
                 }
 
+                rate->layer = layer;
+                repeated = 0;
                 slots[plan.slot] = plan.setup;
                 running.push_back(job{
                     .plan = plan,
@@ -2603,6 +2655,7 @@ namespace rei::media::vk {
                 .session = *std::move(session),
                 .pass = *std::move(pass),
                 .rate = std::move(rate),
+                .tick_rate = options.rate,
                 .quantizer = quantizer,
                 .name = name,
             }),
@@ -2791,11 +2844,17 @@ namespace rei::media::vk {
         if (auto collected = self.collect(wait_for::nothing); !collected) {
             return std::unexpected(std::move(collected).error());
         }
+        if (self.rate->info.layerCount > 0) {
+            if (auto slower = detail::stated_rate(self.tick_rate, self.repeated + 1, false); !slower) {
+                return std::unexpected(std::move(slower).error());
+            }
+        }
 
         auto again = self.front.repeat();
         if (!again) {
             return std::unexpected(std::move(again).error());
         }
+        self.repeated++;
         if (self.running.empty()) {
             self.ready.push_back(*std::move(again));
         } else {
