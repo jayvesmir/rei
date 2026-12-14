@@ -1609,6 +1609,12 @@ namespace rei::media::vk {
                 .name = "rgba8",
             },
             {
+                .pixels = media::pixel_format::bgra8,
+                .frames = media::frame_format::nv12,
+                .format = gpu::vk::format::b8g8r8a8_unorm,
+                .name = "bgra8",
+            },
+            {
                 .pixels = media::pixel_format::rgba16,
                 .frames = media::frame_format::p010,
                 .format = gpu::vk::format::r16g16b16a16_unorm,
@@ -2302,8 +2308,9 @@ namespace rei::media::vk {
         std::deque<job> running{};
         std::vector<std::size_t> held{};
         std::vector<media::packet> ready{};
-        std::optional<gpu::vk::image> pixels{};
+        std::vector<gpu::vk::image> pixels{};
         std::optional<gpu::vk::image> planes{};
+        std::uint32_t repeated{};
 
         [[nodiscard]] auto free() const -> std::optional<std::size_t> {
             return detail::free_output(
@@ -2713,28 +2720,30 @@ namespace rei::media::vk {
             });
         }
 
-        if (!self.pixels) {
+        auto pixels = std::ranges::find(self.pixels, taken->format, &gpu::vk::image::format);
+        if (pixels == self.pixels.end()) {
             auto made = gpu::vk::image::make(
                 self.device, {
                                  .format = taken->format,
                                  .extent = {.width = self.extent.width, .height = self.extent.height},
                                  .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
-                                 .name = std::format("{} pixels", self.name),
+                                 .name = std::format("{} {} pixels", self.name, taken->name),
                              });
             if (!made) {
                 return std::unexpected(std::move(made).error());
             }
-            self.pixels = *std::move(made);
+            self.pixels.push_back(*std::move(made));
+            pixels = std::prev(self.pixels.end());
         }
 
         const auto graphics = self.device.queue();
         auto commands = graphics.record(std::format("pixels {}", self.name));
-        commands.upload(*self.pixels, picture.bytes());
+        commands.upload(*pixels, picture.bytes());
         if (auto uploaded = graphics.submit(std::move(commands)); !uploaded) {
             return std::unexpected(std::move(uploaded).error());
         }
 
-        return encode(*self.pixels, options);
+        return encode(*pixels, options);
     }
 
     template <media::video_codec CodecType>

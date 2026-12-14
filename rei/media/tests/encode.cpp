@@ -2415,11 +2415,24 @@ namespace rei::media::tests {
         };
         const auto refused_images = std::to_array<std::pair<media::image_info, std::string_view>>({
             {
-                {.width = width, .height = height, .format = media::pixel_format::bgra8},
-                "the image is in pixel format 4, and the encoder takes rgba8 images: convert it first",
+                {.width = width, .height = height, .format = media::pixel_format::rgb8},
+                "the image is in pixel format 2, and the encoder takes rgba8 or bgra8 images: convert it "
+                "first",
             },
-            {{.width = width, .height = height, .format = media::pixel_format::rgb8}, "in pixel format 2"},
+            {
+                {.width = width, .height = height, .format = media::pixel_format::gray_alpha8},
+                "in pixel format 1",
+            },
             {{.width = width, .height = height, .format = media::pixel_format::rgba16}, "in pixel format 8"},
+            {
+                {
+                    .width = width,
+                    .height = height,
+                    .format = media::pixel_format::bgra8,
+                    .color = media::linear_srgb,
+                },
+                "the image's colour is primaries 1 and transfer 8",
+            },
             {
                 {.width = width, .height = height, .color = media::linear_srgb},
                 "the image's colour is primaries 1 and transfer 8 in H.273's numbers, and the encoder "
@@ -2482,6 +2495,7 @@ namespace rei::media::tests {
         };
 
         take(media::image::make({.width = width, .height = height}));
+        take(media::image::make({.width = width, .height = height, .format = media::pixel_format::bgra8}));
         for (const auto& [info, mentioned] : refused_images) {
             SCOPED_TRACE(mentioned);
             const auto image = media::image::make(info);
@@ -2499,10 +2513,11 @@ namespace rei::media::tests {
         ASSERT_TRUE(rest) << rest.error();
         written.append_range(*std::move(rest));
 
-        ASSERT_EQ(written.size(), 2U) << "an image and a frame are taken, the refused ones aren't";
+        ASSERT_EQ(written.size(), 3U) << "two images and a frame are taken, the refused ones aren't";
         EXPECT_EQ(written[0].time, 0);
-        EXPECT_EQ(written[1].time, 1) << "a refused picture takes no time of the stream";
-        EXPECT_FALSE(written[1].key);
+        EXPECT_EQ(written[1].time, 1);
+        EXPECT_EQ(written[2].time, 2) << "a refused picture takes no time of the stream";
+        EXPECT_FALSE(written[2].key);
     }
     TEST_F(media_encode,
            frames_shown_again_come_back_from_matroska_and_mp4_through_rei_s_decoder_as_the_one_before) {
