@@ -17,6 +17,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
+#include "rei/gpu/vk/detail/formats.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
 
@@ -146,6 +147,19 @@ namespace rei::gpu::vk {
                                                            descriptor.m_binding, detail::type_name(type),
                                                            detail::quoted(image->name, "image"),
                                                            storing ? "storage" : "sampled"));
+                    }
+
+                    if (!view->plane && !detail::info_of(image->format).planes.empty()) {
+                        return std::unexpected(
+                            std::format("binding {}: shaders read {} one plane at a time, so "
+                                        "write a view of one of its planes",
+                                        descriptor.m_binding, detail::quoted(image->name, "image")));
+                    }
+                    if (!vk::has(view->usage,
+                                 storing ? vk::image_usage::storage : vk::image_usage::sampled)) {
+                        return std::unexpected(std::format(
+                            "binding {} is a {}, and {} in {} can't be one", descriptor.m_binding,
+                            detail::type_name(type), view->quoted(), detail::info_of(view->format).name));
                     }
 
                     const auto home = image->home;

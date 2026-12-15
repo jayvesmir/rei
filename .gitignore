@@ -6,3 +6,7 @@ bazel-*
 compile_commands.json
 
 testbed/
+
+rei/media/tests/clips/*
+!rei/media/tests/clips/fixtures.sh
+!rei/media/tests/clips/handwritten.py

@@ -19,12 +19,7 @@
 
 namespace rei::media::vk {
     namespace {
-        struct texture_format {
-            gpu::vk::format format;
-            media::pixel_format storage;
-        };
-
-        constexpr auto formats = std::to_array<texture_format>({
+        constexpr auto formats = std::to_array<detail::texture_format>({
             {.format = gpu::vk::format::r8_unorm, .storage = media::pixel_format::gray8},
             {.format = gpu::vk::format::r8g8_unorm, .storage = media::pixel_format::gray_alpha8},
             {.format = gpu::vk::format::r8g8b8a8_unorm, .storage = media::pixel_format::rgba8},
@@ -52,22 +47,14 @@ namespace rei::media::vk {
         }
     } // namespace
 
-    auto detail::stage(const gpu::vk::device& device, const media::image_info& source,
-                       const vk::texture_options& options) -> std::expected<detail::staging, rei::error> {
-        if (options.home == gpu::vk::access::manual) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                "a texture rei fills can't have the manual home: rei records the copy itself and needs a "
-                "home to leave the image in",
-            });
-        }
-
+    auto detail::format_for(const media::image_info& source, std::optional<gpu::vk::format> chosen)
+        -> std::expected<detail::texture_format, rei::error> {
         const auto transfer = source.color.transfer;
         const auto encoded = transfer == media::transfer::srgb || transfer == media::transfer::bt709 ||
                              transfer == media::transfer::unspecified;
         auto format = encoded ? gpu::vk::format::r8g8b8a8_srgb : gpu::vk::format::r8g8b8a8_unorm;
-        if (options.format) {
-            format = *options.format;
+        if (chosen) {
+            format = *chosen;
         } else if (media::detail::layout_of(source.format).sample_bytes == 2) {
             format = gpu::vk::format::r16g16b16a16_unorm;
         }
@@ -81,10 +68,28 @@ namespace rei::media::vk {
             });
         }
 
+        return detail::texture_format{.format = format, .storage = *storage};
+    }
+
+    auto detail::stage(const gpu::vk::device& device, const media::image_info& source,
+                       const vk::texture_options& options) -> std::expected<detail::staging, rei::error> {
+        if (options.home == gpu::vk::access::manual) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "a texture rei fills can't have the manual home: rei records the copy itself and needs a "
+                "home to leave the image in",
+            });
+        }
+
+        const auto chosen = detail::format_for(source, options.format);
+        if (!chosen) {
+            return std::unexpected(chosen.error());
+        }
+
         const auto extent = gpu::vk::extent{.width = source.width, .height = source.height};
         auto texture = gpu::vk::image::make(
             device, {
-                        .format = format,
+                        .format = chosen->format,
                         .extent = extent,
                         .usage = options.usage | gpu::vk::image_usage::transfer_src |
                                  gpu::vk::image_usage::transfer_dst,
@@ -97,7 +102,7 @@ namespace rei::media::vk {
         }
 
         auto target = source;
-        target.format = *storage;
+        target.format = chosen->storage;
         auto buffer = gpu::vk::buffer::make(device, {
                                                         .size = target.size_bytes(),
                                                         .usage = gpu::vk::buffer_usage::transfer_src,

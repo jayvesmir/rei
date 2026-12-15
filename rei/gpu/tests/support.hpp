@@ -14,11 +14,15 @@
 #include <utility>
 #include <vector>
 
+#include <vulkan/vulkan_core.h>
+
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
+#include "rei/gpu/tests/gate.hpp"
 #include "rei/gpu/vk.hpp"
+#include "rei/gpu/vk/raw.hpp"
 
 namespace rei::gpu::tests {
     using pixel = std::array<std::uint8_t, 4>;

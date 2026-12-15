@@ -181,6 +181,23 @@ namespace rei::media::tests {
         };
     }
 
+    inline constexpr auto has_value = [](const auto& held) -> bool { return held.has_value(); };
+
+    inline auto has_prefix(std::span<const std::byte> bytes, std::span<const std::byte> prefix) -> bool {
+        return bytes.size() >= prefix.size() && std::ranges::equal(bytes.first(prefix.size()), prefix);
+    }
+
+    inline auto has_suffix(std::span<const std::byte> bytes, std::span<const std::byte> suffix) -> bool {
+        return bytes.size() >= suffix.size() && std::ranges::equal(bytes.last(suffix.size()), suffix);
+    }
+
+    inline auto fixture(std::string_view name) -> std::filesystem::path {
+        const auto* const anchor = std::getenv("REI_MEDIA_VIDEO_FIXTURES");
+        EXPECT_NE(anchor, nullptr) << "REI_MEDIA_VIDEO_FIXTURES should name one of the fixtures";
+        return anchor == nullptr ? std::filesystem::path{name}
+                                 : std::filesystem::path{anchor}.parent_path() / name;
+    }
+
     inline auto scratch() -> std::filesystem::path {
         const auto* const directory = std::getenv("TEST_TMPDIR");
         return directory != nullptr ? std::filesystem::path{directory}

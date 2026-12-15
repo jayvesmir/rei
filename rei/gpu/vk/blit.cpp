@@ -17,7 +17,7 @@ namespace rei::gpu::vk {
         -> void {
         auto& self = *m_state;
 
-        if (!self.outside("blit from an image view") ||
+        if (!self.allowed("blit from an image view") ||
             !self.usable(source.m_state, "blit from an image view", "image view") ||
             !self.usable(destination.m_state, "blit into an image view", "image view")) {
             return;
@@ -106,7 +106,10 @@ namespace rei::gpu::vk {
         self.begin(workflow);
         self.enter(workflow, *origin, origin_range, vk::access::transfer_src, false);
         self.enter(workflow, *target, target_range, vk::access::transfer_dst, true);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto region = VkImageBlit{
             .srcSubresource =
@@ -154,7 +157,7 @@ namespace rei::gpu::vk {
     auto commands::generate_mipmaps(const vk::image& image) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("generate_mipmaps") || !self.usable(image.m_state, "generate_mipmaps", "image")) {
+        if (!self.allowed("generate_mipmaps") || !self.usable(image.m_state, "generate_mipmaps", "image")) {
             return;
         }
 
@@ -208,7 +211,10 @@ namespace rei::gpu::vk {
         self.enter(workflow, target, levels(1, target.mip_levels - 1), vk::access::transfer_dst, true);
 
         for (auto mip = 1U; mip < target.mip_levels; mip++) {
-            self.flush(workflow);
+            if (!self.flush(workflow)) {
+                self.end();
+                return;
+            }
 
             const auto larger = target.extent_of(mip - 1);
             const auto smaller = target.extent_of(mip);

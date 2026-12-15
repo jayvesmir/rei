@@ -62,6 +62,15 @@ namespace rei::gpu::vk {
                 {VK_ERROR_SURFACE_LOST_KHR, "VK_ERROR_SURFACE_LOST_KHR"},
                 {VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR"},
                 {VK_ERROR_OUT_OF_DATE_KHR, "VK_ERROR_OUT_OF_DATE_KHR"},
+                {VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR, "VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR"},
+                {VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR,
+                 "VK_ERROR_VIDEO_PICTURE_LAYOUT_NOT_SUPPORTED_KHR"},
+                {VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR,
+                 "VK_ERROR_VIDEO_PROFILE_OPERATION_NOT_SUPPORTED_KHR"},
+                {VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR,
+                 "VK_ERROR_VIDEO_PROFILE_FORMAT_NOT_SUPPORTED_KHR"},
+                {VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR,
+                 "VK_ERROR_VIDEO_PROFILE_CODEC_NOT_SUPPORTED_KHR"},
             });
 
             auto code = vk::error_code::driver_error;
@@ -132,6 +141,11 @@ namespace rei::gpu::vk {
             return name.empty() ? std::format("an unnamed {}", kind) : std::format("{} '{}'", kind, name);
         }
 
+        inline auto spelled(vk::ticket ticket) -> std::string {
+            return ticket.queue == 0 ? std::format("ticket {}", ticket.value)
+                                     : std::format("ticket {} on queue {}", ticket.value, ticket.queue);
+        }
+
         inline auto type_name(vk::descriptor_type type) noexcept -> std::string_view {
             switch (static_cast<VkDescriptorType>(type)) {
             case VK_DESCRIPTOR_TYPE_SAMPLER:
@@ -160,6 +174,7 @@ namespace rei::gpu::vk {
         struct command_pool {
             VkCommandPool pool{};
             VkCommandBuffer buffer{};
+            std::uint32_t family{};
         };
 
         struct retired {
@@ -169,6 +184,7 @@ namespace rei::gpu::vk {
             VkImage image{};
             VkImageSubresourceRange range{};
             std::optional<vk::access> pending_home;
+            std::optional<std::uint32_t> holder;
             VkImageView view{};
             VkSampler sampler{};
             VkDescriptorSetLayout set_layout{};
@@ -182,7 +198,7 @@ namespace rei::gpu::vk {
             VkSwapchainKHR swapchain{};
             std::vector<VkSemaphore> semaphores;
             std::optional<vk::surface> surface;
-            std::uint64_t ticket{};
+            vk::ticket ticket{};
         };
 
         struct barrier {
@@ -275,11 +291,18 @@ namespace rei::gpu::vk {
 
     struct queue::state {
         vk::device::state& device;
-        VkQueue handle{};
+        std::uint32_t index{};
         std::uint32_t family{};
+        VkQueueFlags flags{};
+        std::string_view name;
+        VkQueue handle{};
         VkSemaphore timeline{};
         std::atomic<std::uint64_t> submitted{};
         std::mutex mutex;
+        std::vector<std::weak_ptr<vk::image::state>> new_images;
+
+        state(vk::device::state& device, std::uint32_t index, std::uint32_t family, VkQueueFlags flags,
+              std::string_view name) noexcept;
     };
 
     struct device::state {
@@ -295,13 +318,14 @@ namespace rei::gpu::vk {
         bool tracing{};
         bool labeling{};
         bool presenting{};
-        vk::queue::state queue;
+        std::vector<std::unique_ptr<vk::queue::state>> queues;
+        std::optional<std::uint32_t> video_decode;
+        std::optional<std::uint32_t> video_encode;
 
         std::mutex mutex;
         std::uint64_t next_serial{1};
-        std::map<std::uint64_t, std::uint64_t> unfinished;
+        std::map<std::uint64_t, std::optional<vk::ticket>> unfinished;
         std::vector<detail::retired> retired;
-        std::vector<std::weak_ptr<vk::image::state>> new_images;
         std::vector<detail::command_pool> free_pools;
 
         std::mutex descriptor_mutex;
@@ -315,13 +339,14 @@ namespace rei::gpu::vk {
         auto operator=(const state& other) -> state& = delete;
         ~state();
 
-        auto end_commands(std::uint64_t serial, std::optional<std::uint64_t> ticket,
+        auto end_commands(std::uint64_t serial, std::optional<vk::ticket> ticket,
                           std::vector<detail::retired> items) -> void;
-        auto take_pool() -> std::expected<detail::command_pool, rei::error>;
+        auto take_pool(std::uint32_t family) -> std::expected<detail::command_pool, rei::error>;
+        [[nodiscard]] auto home_queue(vk::access home) const -> std::uint32_t;
 
         auto retire(detail::retired item) -> void;
         [[nodiscard]] auto allows(const detail::capability_enable& enable) const -> bool;
-        auto collect(std::uint64_t idle_through = 0) -> void;
+        auto collect(bool idle = false) -> void;
         auto release(std::span<const detail::retired> items) -> void;
 
         auto name(VkObjectType type, std::uint64_t object, std::string_view name) const -> void;
@@ -352,7 +377,7 @@ namespace rei::gpu::vk {
         ~state();
     };
 
-    struct image::state {
+    struct image::state : std::enable_shared_from_this<image::state> {
         std::shared_ptr<vk::device::state> device;
         VkImage handle{};
         VmaAllocation allocation{};
@@ -364,14 +389,23 @@ namespace rei::gpu::vk {
         std::uint32_t array_layers{1};
         std::uint32_t samples{1};
         bool cube{};
+        bool mutable_format{};
+        bool extended_usage{};
         vk::access home{vk::access::manual};
         std::string name;
         std::weak_ptr<vk::swapchain::generation> swapchain;
         std::uint32_t swapchain_index{};
         bool moved_home{};
+        std::uint32_t holder{};
+        std::optional<vk::ticket> released;
 
         ~state();
 
+        [[nodiscard]] auto resting(std::uint32_t queue) const -> std::optional<vk::access>;
+        [[nodiscard]] auto release_barrier(std::uint32_t sender, std::uint32_t receiver) const
+            -> VkImageMemoryBarrier2;
+        [[nodiscard]] auto acquire_barrier(std::uint32_t sender, std::uint32_t receiver) const
+            -> VkImageMemoryBarrier2;
         [[nodiscard]] auto range() const noexcept -> VkImageSubresourceRange;
         [[nodiscard]] auto extent_of(std::uint32_t mip) const noexcept -> vk::extent;
         [[nodiscard]] auto label(const VkImageSubresourceRange& range) const -> std::string;
@@ -385,6 +419,8 @@ namespace rei::gpu::vk {
         vk::format format{vk::format::undefined};
         vk::extent extent{};
         VkImageSubresourceRange range{};
+        std::optional<std::uint32_t> plane;
+        vk::image_usage usage{};
         std::string name;
         bool own{};
 
@@ -521,6 +557,22 @@ namespace rei::gpu::vk {
             std::uint64_t acquisition{};
         };
 
+        struct image_use {
+            std::weak_ptr<const vk::image::state> image;
+            VkImage handle{};
+            std::string name;
+        };
+
+        struct hand_over {
+            std::weak_ptr<vk::image::state> image;
+            VkImage handle{};
+            std::string name;
+            bool acquires{};
+            bool takes{};
+            bool claims{};
+            std::optional<std::uint32_t> released_to;
+        };
+
         struct bound_set {
             bool pushed{};
             std::shared_ptr<const vk::descriptor_set::state> allocated;
@@ -562,24 +614,29 @@ namespace rei::gpu::vk {
         };
 
         std::shared_ptr<vk::device::state> device;
+        std::uint32_t queue{};
         std::uint64_t serial{};
         std::string name;
         detail::command_pool pool{};
         std::vector<detail::retired> staging;
         std::vector<detail::barrier> pending;
         std::vector<state::frame_use> frames;
+        std::vector<state::image_use> touched;
+        std::vector<state::hand_over> hand_overs;
         std::optional<state::compute_scope> compute;
         std::optional<state::render_scope> render;
         std::optional<rei::error> failure;
         bool settled{};
 
-        state(std::shared_ptr<vk::device::state> device, std::uint64_t serial, std::string name) noexcept;
+        state(std::shared_ptr<vk::device::state> device, std::uint32_t queue, std::uint64_t serial,
+              std::string name) noexcept;
         state(const state& other) = delete;
         auto operator=(const state& other) -> state& = delete;
         ~state();
 
         auto fail(std::error_code code, std::string detail) -> void;
         auto outside(std::string_view call) -> bool;
+        auto allowed(std::string_view call) -> bool;
         auto inside(bool open, std::string_view call, std::string_view pass) -> bool;
 
         template <typename StateType>
@@ -620,8 +677,10 @@ namespace rei::gpu::vk {
         auto end() const -> void;
 
         auto add(std::string_view workflow, detail::barrier barrier) -> void;
-        auto flush(std::string_view workflow) -> void;
-        auto touch(const image::state& image) -> void;
+        auto flush(std::string_view workflow) -> bool;
+        auto touch(std::string_view call, const image::state& image) -> void;
+        auto handing(std::string_view call, const std::shared_ptr<image::state>& image)
+            -> std::optional<std::reference_wrapper<state::hand_over>>;
 
         auto enter(std::string_view workflow, const image::state& image, const VkImageSubresourceRange& range,
                    vk::access needed, bool discard) -> void;

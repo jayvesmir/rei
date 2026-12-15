@@ -1,5 +1,17 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
+load("//rei/gpu:vk/shaders.bzl", "vk_shaders")
+
+exports_files([
+    "vk/copy.slang",
+    "vk/copy.spv",
+    "vk/frame.slang",
+    "vk/frame.spv",
+    "vk/picture.slang",
+    "vk/picture.spv",
+    "vk/wide.slang",
+    "vk/wide.spv",
+])
 
 cc_library(
     name = "error",
@@ -132,6 +144,147 @@ cc_library(
 )
 
 cc_library(
+    name = "video_core",
+    include_prefix = "media",
+
+    srcs = [
+        "video/core.cpp",
+        "video/frame.cpp",
+    ],
+
+    hdrs = ["video/core.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":yuv",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "video_detail",
+    include_prefix = "media",
+
+    srcs = ["video/detail.cpp"],
+
+    hdrs = ["video/detail.hpp"],
+
+    deps = [
+        ":error",
+        ":video_core",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "mp4",
+    include_prefix = "media",
+
+    srcs = ["video/mp4.cpp"],
+
+    hdrs = ["video/mp4.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":video_core",
+        ":video_detail",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "matroska",
+    include_prefix = "media",
+
+    srcs = ["video/matroska.cpp"],
+
+    hdrs = ["video/matroska.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":video_core",
+        ":video_detail",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "av1",
+    include_prefix = "media",
+
+    srcs = ["video/av1.cpp"],
+
+    hdrs = ["video/av1.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":video_core",
+        ":video_detail",
+        "//rei/core:error",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "h264",
+    include_prefix = "media",
+
+    srcs = ["video/h264.cpp"],
+
+    hdrs = ["video/h264.hpp"],
+
+    deps = [
+        ":error",
+        ":video_core",
+        ":video_detail",
+        "//rei/core:error",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "h265",
+    include_prefix = "media",
+
+    srcs = ["video/h265.cpp"],
+
+    hdrs = ["video/h265.hpp"],
+
+    deps = [
+        ":error",
+        ":video_core",
+        ":video_detail",
+        "//rei/core:error",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "vk_core",
     include_prefix = "media",
 
@@ -163,6 +316,125 @@ cc_library(
         ":vk_core",
         "//rei/core:error",
         "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+vk_shaders(
+    name = "frame_shaders",
+
+    srcs = ["vk/frame.spv"],
+
+    namespace = "rei::media::vk::detail::frame_shaders",
+    out = "vk/frame_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
+vk_shaders(
+    name = "copy_shaders",
+
+    srcs = ["vk/copy.spv"],
+
+    namespace = "rei::media::vk::detail::copy_shaders",
+    out = "vk/copy_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
+vk_shaders(
+    name = "picture_shaders",
+
+    srcs = ["vk/picture.spv"],
+
+    namespace = "rei::media::vk::detail::picture_shaders",
+    out = "vk/picture_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
+vk_shaders(
+    name = "wide_picture_shaders",
+
+    srcs = ["vk/wide.spv"],
+    entry_points = ["picture"],
+
+    namespace = "rei::media::vk::detail::wide_picture_shaders",
+    out = "vk/wide_picture_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
+vk_shaders(
+    name = "wide_copy_shaders",
+
+    srcs = ["vk/wide.spv"],
+    entry_points = ["copy"],
+
+    namespace = "rei::media::vk::detail::wide_copy_shaders",
+    out = "vk/wide_copy_shaders.hpp",
+
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "vk_session",
+    include_prefix = "media",
+
+    srcs = ["vk/session.cpp"],
+
+    hdrs = ["vk/session.hpp"],
+
+    deps = [
+        ":av1",
+        ":copy_shaders",
+        ":error",
+        ":h264",
+        ":h265",
+        ":picture_shaders",
+        ":video_core",
+        ":wide_copy_shaders",
+        ":wide_picture_shaders",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/gpu:vk_error",
+        "@volk",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "vk_video",
+    include_prefix = "media",
+
+    srcs = ["vk/video.cpp"],
+
+    hdrs = ["vk/video.hpp"],
+
+    deps = [
+        ":av1",
+        ":error",
+        ":frame_shaders",
+        ":h264",
+        ":h265",
+        ":image_core",
+        ":matroska",
+        ":mp4",
+        ":video_core",
+        ":video_detail",
+        ":vk_core",
+        ":vk_session",
+        ":yuv",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/gpu:vk_error",
+        "@volk",
+        "@vulkan_headers",
     ],
 
     cxxopts = CXXOPTS,

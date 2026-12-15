@@ -3,7 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -33,6 +35,33 @@ namespace rei::gpu::vk {
             return columns * rows * slices * format.block_size;
         }
 
+        struct texels {
+            detail::format_info format;
+            vk::extent extent;
+            VkImageAspectFlags aspect{};
+            std::string part;
+        };
+
+        auto texels_of(vk::format image, vk::extent extent, std::uint32_t plane) -> texels {
+            const auto format = detail::info_of(image);
+            if (format.planes.empty()) {
+                return {.format = format, .extent = extent, .aspect = format.aspects, .part = {}};
+            }
+
+            const auto& part = format.planes[plane];
+            return {
+                .format = detail::info_of(part.format),
+                .extent =
+                    {
+                        .width = extent.width / part.width_divisor,
+                        .height = extent.height / part.height_divisor,
+                        .depth = extent.depth,
+                    },
+                .aspect = static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_PLANE_0_BIT << plane),
+                .part = std::format(" plane {}", plane),
+            };
+        }
+
         auto buffer_use(vk::access access) noexcept -> std::optional<detail::use> {
             auto use = detail::use_of(access);
             use.layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -52,9 +81,9 @@ namespace rei::gpu::vk {
         }
     } // namespace
 
-    commands::state::state(std::shared_ptr<device::state> device, std::uint64_t serial,
+    commands::state::state(std::shared_ptr<device::state> device, std::uint32_t queue, std::uint64_t serial,
                            std::string name) noexcept
-        : device(std::move(device)), serial(serial), name(std::move(name)) {}
+        : device(std::move(device)), queue(queue), serial(serial), name(std::move(name)) {}
 
     commands::state::~state() {
         if (settled) {
@@ -87,6 +116,18 @@ namespace rei::gpu::vk {
         return !failure;
     }
 
+    auto commands::state::allowed(std::string_view call) -> bool {
+        constexpr auto general = VkQueueFlags{VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT};
+
+        const auto& runner = *device->queues[queue];
+        if (outside(call) && (runner.flags & general) != general) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: the {} runs barriers and raw commands only", call, runner.name));
+        }
+
+        return !failure;
+    }
+
     auto commands::state::begin(std::string_view workflow) const -> void {
         if (!device->labeling) {
             return;
@@ -107,6 +148,15 @@ namespace rei::gpu::vk {
     }
 
     auto commands::state::add(std::string_view workflow, detail::barrier barrier) -> void {
+        const auto& runner = *device->queues[queue];
+        if (((barrier.from.stages | barrier.to.stages) & ~detail::stages_of(runner.flags)) != 0) {
+            const auto where = workflow.empty() ? std::string{} : std::format("{}: ", workflow);
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}{} can't go {} → {} on the {}", where, barrier.target, barrier.from.name,
+                             barrier.to.name, runner.name));
+            return;
+        }
+
         const auto folding = std::ranges::find_if(pending, [&](const detail::barrier& other) -> bool {
             return other.buffer == barrier.buffer && other.image == barrier.image &&
                    other.range.aspectMask == barrier.range.aspectMask &&
@@ -142,9 +192,13 @@ namespace rei::gpu::vk {
         pending.push_back(std::move(barrier));
     }
 
-    auto commands::state::flush(std::string_view workflow) -> void {
+    auto commands::state::flush(std::string_view workflow) -> bool {
+        if (failure) {
+            pending.clear();
+            return false;
+        }
         if (pending.empty()) {
-            return;
+            return true;
         }
 
         auto memory = std::vector<VkMemoryBarrier2>{};
@@ -210,9 +264,24 @@ namespace rei::gpu::vk {
                       std::ranges::to<std::string>());
         }
         pending.clear();
+
+        return true;
     }
 
-    auto commands::state::touch(const image::state& image) -> void {
+    auto commands::state::touch(std::string_view call, const image::state& image) -> void {
+        if (image.home != vk::access::manual) {
+            touched.push_back({.image = image.weak_from_this(), .handle = image.handle, .name = image.name});
+        }
+
+        const auto handed = std::ranges::find(hand_overs, image.handle, &state::hand_over::handle);
+        if (handed != hand_overs.end() && handed->released_to) {
+            const auto where = call.empty() ? std::string{} : std::format("{}: ", call);
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}{} was released to the {} earlier in these commands", where,
+                             detail::quoted(image.name, "image"),
+                             device->queues[*handed->released_to]->name));
+        }
+
         const auto generation = image.swapchain.lock();
         if (!generation) {
             return;
@@ -231,10 +300,46 @@ namespace rei::gpu::vk {
         }
     }
 
+    auto commands::state::handing(std::string_view call, const std::shared_ptr<image::state>& image)
+        -> std::optional<std::reference_wrapper<state::hand_over>> {
+        const auto& runner = *device->queues[queue];
+
+        if (image->home == vk::access::manual) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: its home is manual, so handing it over is yours", call));
+            return std::nullopt;
+        }
+        if (image->home == vk::access::present) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: swapchain images stay on the graphics queue", call));
+            return std::nullopt;
+        }
+        if (!image->resting(queue)) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: its usage gives it no place on the {}", call, runner.name));
+            return std::nullopt;
+        }
+
+        auto handed = std::ranges::find(hand_overs, image->handle, &state::hand_over::handle);
+        if (handed == hand_overs.end()) {
+            hand_overs.push_back({.image = image, .handle = image->handle, .name = image->name});
+            handed = std::prev(hand_overs.end());
+        }
+
+        if (handed->released_to) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{}: these commands released it to the {} before", call,
+                             device->queues[*handed->released_to]->name));
+            return std::nullopt;
+        }
+
+        return std::ref(*handed);
+    }
+
     auto commands::state::enter(std::string_view workflow, const image::state& image,
                                 const VkImageSubresourceRange& range, vk::access needed, bool discard)
         -> void {
-        touch(image);
+        touch(workflow, image);
 
         if (image.home == vk::access::manual || image.home == needed) {
             return;
@@ -269,7 +374,8 @@ namespace rei::gpu::vk {
         add(workflow, {
                           .target = detail::label(buffer.name, "buffer"),
                           .buffer = buffer.handle,
-                          .from = detail::home_of(buffer.usage, buffer.host),
+                          .from = detail::home_of(buffer.usage, buffer.host,
+                                                  detail::stages_of(device->queues[queue]->flags)),
                           .to = detail::use_of(vk::access::transfer_dst),
                       });
     }
@@ -279,7 +385,8 @@ namespace rei::gpu::vk {
                           .target = detail::label(buffer.name, "buffer"),
                           .buffer = buffer.handle,
                           .from = detail::use_of(vk::access::transfer_dst),
-                          .to = detail::home_of(buffer.usage, buffer.host),
+                          .to = detail::home_of(buffer.usage, buffer.host,
+                                                detail::stages_of(device->queues[queue]->flags)),
                       });
     }
 
@@ -336,7 +443,7 @@ namespace rei::gpu::vk {
     auto commands::compute(const vk::compute_options& options) -> vk::compute_pass {
         auto& self = *m_state;
 
-        if (self.outside("compute")) {
+        if (self.allowed("compute")) {
             auto& scope = self.compute.emplace();
             scope.kind = "compute pass";
             scope.name = options.name;
@@ -356,7 +463,7 @@ namespace rei::gpu::vk {
                           std::uint64_t offset) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("upload into a buffer") ||
+        if (!self.allowed("upload into a buffer") ||
             !self.usable(destination.m_state, "upload into a buffer", "buffer")) {
             return;
         }
@@ -389,7 +496,10 @@ namespace rei::gpu::vk {
         }
 
         self.enter(workflow, target);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto region = VkBufferCopy{.srcOffset = 0, .dstOffset = offset, .size = data.size()};
         self.device->table.vkCmdCopyBuffer(self.pool.buffer, *staged, target.handle, 1, &region);
@@ -403,7 +513,7 @@ namespace rei::gpu::vk {
                           const vk::image_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("upload into an image") ||
+        if (!self.allowed("upload into an image") ||
             !self.usable(destination.m_state, "upload into an image", "image")) {
             return;
         }
@@ -423,12 +533,10 @@ namespace rei::gpu::vk {
                                   call, region.buffer_offset));
             return;
         }
-        if (format.planar || !std::has_single_bit(format.aspects) || target.samples != 1) {
+        if (!std::has_single_bit(format.aspects) || target.samples != 1) {
             self.fail(
                 vk::error_code::invalid_argument,
-                std::format("{}: copies into multisampled, multi-planar and depth-stencil images aren't "
-                            "supported",
-                            call));
+                std::format("{}: copies into multisampled and depth-stencil images aren't supported", call));
             return;
         }
         if (region.mip >= target.mip_levels || region.layer >= target.array_layers) {
@@ -437,13 +545,19 @@ namespace rei::gpu::vk {
                                   region.layer, target.mip_levels, target.array_layers));
             return;
         }
+        if (const auto planes = std::max(format.planes.size(), 1uz); region.plane >= planes) {
+            self.fail(vk::error_code::invalid_argument, std::format("{}: plane {} isn't in it, {} has {}",
+                                                                    call, region.plane, format.name, planes));
+            return;
+        }
 
-        const auto extent = target.extent_of(region.mip);
-        if (const auto expected = level_size(format, extent); pixels.size() != expected) {
+        const auto copied = texels_of(target.format, target.extent_of(region.mip), region.plane);
+        const auto& extent = copied.extent;
+        if (const auto expected = level_size(copied.format, extent); pixels.size() != expected) {
             self.fail(vk::error_code::invalid_argument,
-                      std::format("{}: {} bytes given, and mip {} of {} {}x{}x{} holds {}", call,
-                                  pixels.size(), region.mip, format.name, extent.width, extent.height,
-                                  extent.depth, expected));
+                      std::format("{}: {} bytes given, and mip {}{} of {} {}x{}x{} holds {}", call,
+                                  pixels.size(), region.mip, copied.part, copied.format.name, extent.width,
+                                  extent.height, extent.depth, expected));
             return;
         }
 
@@ -463,13 +577,16 @@ namespace rei::gpu::vk {
             return;
         }
 
-        self.enter(workflow, target, range, vk::access::transfer_dst, true);
-        self.flush(workflow);
+        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferImageCopy{
             .imageSubresource =
                 {
-                    .aspectMask = format.aspects,
+                    .aspectMask = copied.aspect,
                     .mipLevel = region.mip,
                     .baseArrayLayer = region.layer,
                     .layerCount = 1,
@@ -478,7 +595,7 @@ namespace rei::gpu::vk {
         };
         self.device->table.vkCmdCopyBufferToImage(self.pool.buffer, *staged, target.handle,
                                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-        self.trace(workflow, "copy staging → {}", target.label(range));
+        self.trace(workflow, "copy staging → {}{}", target.label(range), copied.part);
 
         self.leave(workflow, target, range, vk::access::transfer_dst, true);
         self.end();
@@ -488,7 +605,7 @@ namespace rei::gpu::vk {
                         const vk::buffer_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from a buffer") ||
+        if (!self.allowed("copy from a buffer") ||
             !self.usable(source.m_state, "copy from a buffer", "buffer") ||
             !self.usable(destination.m_state, "copy into a buffer", "buffer")) {
             return;
@@ -528,7 +645,10 @@ namespace rei::gpu::vk {
                                           detail::label(target.name, "buffer"));
         self.begin(workflow);
         self.enter(workflow, target);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferCopy{
             .srcOffset = region.source_offset,
@@ -545,7 +665,7 @@ namespace rei::gpu::vk {
                         const vk::image_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from a buffer") ||
+        if (!self.allowed("copy from a buffer") ||
             !self.usable(source.m_state, "copy from a buffer", "buffer") ||
             !self.usable(destination.m_state, "copy into an image", "image")) {
             return;
@@ -564,12 +684,10 @@ namespace rei::gpu::vk {
                                   call));
             return;
         }
-        if (format.planar || !std::has_single_bit(format.aspects) || target.samples != 1) {
+        if (!std::has_single_bit(format.aspects) || target.samples != 1) {
             self.fail(
                 vk::error_code::invalid_argument,
-                std::format("{}: copies into multisampled, multi-planar and depth-stencil images aren't "
-                            "supported",
-                            call));
+                std::format("{}: copies into multisampled and depth-stencil images aren't supported", call));
             return;
         }
         if (region.mip >= target.mip_levels || region.layer >= target.array_layers) {
@@ -578,16 +696,24 @@ namespace rei::gpu::vk {
                                   region.mip, region.layer, target.mip_levels, target.array_layers));
             return;
         }
+        if (const auto planes = std::max(format.planes.size(), 1uz); region.plane >= planes) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: plane {} isn't in the image, {} has {}", call, region.plane,
+                                  format.name, planes));
+            return;
+        }
 
-        const auto extent = target.extent_of(region.mip);
-        const auto size = level_size(format, extent);
-        const auto alignment = format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? format.block_size : 4U;
+        const auto copied = texels_of(target.format, target.extent_of(region.mip), region.plane);
+        const auto& extent = copied.extent;
+        const auto size = level_size(copied.format, extent);
+        const auto alignment =
+            copied.format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? copied.format.block_size : 4U;
         if (region.buffer_offset % alignment != 0 || !detail::fits(origin.size, region.buffer_offset, size)) {
-            self.fail(
-                vk::error_code::invalid_argument,
-                std::format("{}: mip {} needs {} bytes at an offset that is a multiple of {}, and the buffer "
-                            "has {} at offset {}",
-                            call, region.mip, size, alignment, origin.size, region.buffer_offset));
+            self.fail(vk::error_code::invalid_argument,
+                      std::format(
+                          "{}: mip {}{} needs {} bytes at an offset that is a multiple of {}, and the buffer "
+                          "has {} at offset {}",
+                          call, region.mip, copied.part, size, alignment, origin.size, region.buffer_offset));
             return;
         }
 
@@ -601,14 +727,17 @@ namespace rei::gpu::vk {
         const auto workflow = std::format("copy {} → {}", detail::label(origin.name, "buffer"),
                                           detail::label(target.name, "image"));
         self.begin(workflow);
-        self.enter(workflow, target, range, vk::access::transfer_dst, true);
-        self.flush(workflow);
+        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferImageCopy{
             .bufferOffset = region.buffer_offset,
             .imageSubresource =
                 {
-                    .aspectMask = format.aspects,
+                    .aspectMask = copied.aspect,
                     .mipLevel = region.mip,
                     .baseArrayLayer = region.layer,
                     .layerCount = 1,
@@ -626,7 +755,7 @@ namespace rei::gpu::vk {
                         const vk::image_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from an image") ||
+        if (!self.allowed("copy from an image") ||
             !self.usable(source.m_state, "copy from an image", "image") ||
             !self.usable(destination.m_state, "copy into a buffer", "buffer")) {
             return;
@@ -645,12 +774,10 @@ namespace rei::gpu::vk {
                                   call));
             return;
         }
-        if (format.planar || !std::has_single_bit(format.aspects) || origin.samples != 1) {
+        if (!std::has_single_bit(format.aspects) || origin.samples != 1) {
             self.fail(
                 vk::error_code::invalid_argument,
-                std::format("{}: copies from multisampled, multi-planar and depth-stencil images aren't "
-                            "supported",
-                            call));
+                std::format("{}: copies from multisampled and depth-stencil images aren't supported", call));
             return;
         }
         if (region.mip >= origin.mip_levels || region.layer >= origin.array_layers) {
@@ -659,16 +786,24 @@ namespace rei::gpu::vk {
                                   region.mip, region.layer, origin.mip_levels, origin.array_layers));
             return;
         }
+        if (const auto planes = std::max(format.planes.size(), 1uz); region.plane >= planes) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: plane {} isn't in the image, {} has {}", call, region.plane,
+                                  format.name, planes));
+            return;
+        }
 
-        const auto extent = origin.extent_of(region.mip);
-        const auto size = level_size(format, extent);
-        const auto alignment = format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? format.block_size : 4U;
+        const auto copied = texels_of(origin.format, origin.extent_of(region.mip), region.plane);
+        const auto& extent = copied.extent;
+        const auto size = level_size(copied.format, extent);
+        const auto alignment =
+            copied.format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? copied.format.block_size : 4U;
         if (region.buffer_offset % alignment != 0 || !detail::fits(target.size, region.buffer_offset, size)) {
-            self.fail(
-                vk::error_code::invalid_argument,
-                std::format("{}: mip {} needs {} bytes at an offset that is a multiple of {}, and the buffer "
-                            "has {} at offset {}",
-                            call, region.mip, size, alignment, target.size, region.buffer_offset));
+            self.fail(vk::error_code::invalid_argument,
+                      std::format(
+                          "{}: mip {}{} needs {} bytes at an offset that is a multiple of {}, and the buffer "
+                          "has {} at offset {}",
+                          call, region.mip, copied.part, size, alignment, target.size, region.buffer_offset));
             return;
         }
 
@@ -684,13 +819,16 @@ namespace rei::gpu::vk {
         self.begin(workflow);
         self.enter(workflow, origin, range, vk::access::transfer_src, false);
         self.enter(workflow, target);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
         const auto copy = VkBufferImageCopy{
             .bufferOffset = region.buffer_offset,
             .imageSubresource =
                 {
-                    .aspectMask = format.aspects,
+                    .aspectMask = copied.aspect,
                     .mipLevel = region.mip,
                     .baseArrayLayer = region.layer,
                     .layerCount = 1,
@@ -708,7 +846,7 @@ namespace rei::gpu::vk {
     auto commands::copy(const vk::image& source, const vk::image& destination) -> void {
         auto& self = *m_state;
 
-        if (!self.outside("copy from an image") ||
+        if (!self.allowed("copy from an image") ||
             !self.usable(source.m_state, "copy from an image", "image") ||
             !self.usable(destination.m_state, "copy into an image", "image")) {
             return;
@@ -733,10 +871,13 @@ namespace rei::gpu::vk {
                       std::format("{}: an image can't be copied onto itself", call));
             return;
         }
-        if (origin_format.block_size != target_format.block_size ||
-            origin_format.block.width != target_format.block.width ||
-            origin_format.block.height != target_format.block.height ||
-            origin_format.aspects != target_format.aspects || origin_format.planar || target_format.planar) {
+        const auto planar = !origin_format.planes.empty() || !target_format.planes.empty();
+        const auto compatible = planar ? origin.format == target.format
+                                       : origin_format.block_size == target_format.block_size &&
+                                             origin_format.block.width == target_format.block.width &&
+                                             origin_format.block.height == target_format.block.height &&
+                                             origin_format.aspects == target_format.aspects;
+        if (!compatible) {
             self.fail(vk::error_code::invalid_argument,
                       std::format("{}: {} and {} aren't size-compatible", call, origin_format.name,
                                   target_format.name));
@@ -755,22 +896,33 @@ namespace rei::gpu::vk {
         self.begin(workflow);
         self.enter(workflow, origin, origin.range(), vk::access::transfer_src, false);
         self.enter(workflow, target, target.range(), vk::access::transfer_dst, true);
-        self.flush(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
 
+        const auto planes = static_cast<std::uint32_t>(std::max(origin_format.planes.size(), 1uz));
         auto regions = std::vector<VkImageCopy>{};
         for (auto mip = 0U; mip < origin.mip_levels; mip++) {
-            const auto extent = origin.extent_of(mip);
-            const auto layers = VkImageSubresourceLayers{
-                .aspectMask = origin_format.aspects,
-                .mipLevel = mip,
-                .baseArrayLayer = 0,
-                .layerCount = origin.array_layers,
-            };
-            regions.push_back({
-                .srcSubresource = layers,
-                .dstSubresource = layers,
-                .extent = {.width = extent.width, .height = extent.height, .depth = extent.depth},
-            });
+            for (auto plane = 0U; plane < planes; plane++) {
+                const auto copied = texels_of(origin.format, origin.extent_of(mip), plane);
+                const auto layers = VkImageSubresourceLayers{
+                    .aspectMask = copied.aspect,
+                    .mipLevel = mip,
+                    .baseArrayLayer = 0,
+                    .layerCount = origin.array_layers,
+                };
+                regions.push_back({
+                    .srcSubresource = layers,
+                    .dstSubresource = layers,
+                    .extent =
+                        {
+                            .width = copied.extent.width,
+                            .height = copied.extent.height,
+                            .depth = copied.extent.depth,
+                        },
+                });
+            }
         }
         self.device->table.vkCmdCopyImage(
             self.pool.buffer, origin.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.handle,
@@ -841,7 +993,7 @@ namespace rei::gpu::vk {
                 return;
             }
 
-            self.touch(*image);
+            self.touch("barrier", *image);
             self.add("barrier", {
                                     .target = image->label(view.range),
                                     .image = image->handle,
@@ -850,6 +1002,131 @@ namespace rei::gpu::vk {
                                     .to = detail::use_of(transition.to),
                                 });
         }
+    }
+
+    auto commands::release(const vk::image& image, const vk::queue& receiver) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("release") || !self.usable(image.m_state, "release of an image", "image")) {
+            return;
+        }
+
+        const auto& target = *image.m_state;
+        const auto call = std::format("release of {}", detail::quoted(target.name, "image"));
+
+        if (!receiver.m_state) {
+            self.fail(vk::error_code::invalid_argument, std::format("{}: the queue was moved from", call));
+            return;
+        }
+        if (receiver.m_state->device.handle != self.device->handle) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: the queue belongs to another device", call));
+            return;
+        }
+
+        const auto& source = *self.device->queues[self.queue];
+        const auto& destination = *receiver.m_state;
+
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
+        }
+        if (!target.resting(destination.index)) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: its usage gives it no place on the {}", call, destination.name));
+            return;
+        }
+
+        handed->get().released_to = destination.index;
+
+        const auto workflow = std::format("release {}", detail::label(target.name, "image"));
+        self.begin(workflow);
+        if (!self.flush(workflow)) {
+            self.end();
+            return;
+        }
+
+        const auto barrier = target.release_barrier(source.index, destination.index);
+        const auto dependency = VkDependencyInfo{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .imageMemoryBarrierCount = 1,
+            .pImageMemoryBarriers = &barrier,
+        };
+        self.device->table.vkCmdPipelineBarrier2(self.pool.buffer, &dependency);
+        self.trace(workflow, "{} → {}, {} → {}", source.name, destination.name,
+                   detail::use_of(target.resting(source.index).value_or(target.home)).name,
+                   detail::use_of(target.resting(destination.index).value_or(target.home)).name);
+        self.end();
+    }
+
+    auto commands::acquire(const vk::image& image) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("acquire") || !self.usable(image.m_state, "acquire of an image", "image")) {
+            return;
+        }
+
+        const auto call = std::format("acquire of {}", detail::quoted(image.m_state->name, "image"));
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
+        }
+        if (handed->get().claims) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands claim it, which drops its contents", call));
+            return;
+        }
+
+        handed->get().acquires = true;
+    }
+
+    auto commands::take(const vk::image& image) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("take") || !self.usable(image.m_state, "take of an image", "image")) {
+            return;
+        }
+
+        const auto call = std::format("take of {}", detail::quoted(image.m_state->name, "image"));
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
+        }
+        if (handed->get().claims) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands claim it, which drops its contents", call));
+            return;
+        }
+
+        handed->get().takes = true;
+    }
+
+    auto commands::claim(const vk::image& image) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("claim") || !self.usable(image.m_state, "claim of an image", "image")) {
+            return;
+        }
+
+        const auto call = std::format("claim of {}", detail::quoted(image.m_state->name, "image"));
+        if (std::ranges::contains(self.touched, image.m_state->handle, &state::image_use::handle)) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands use it before, and a claim drops its contents", call));
+            return;
+        }
+
+        const auto handed = self.handing(call, image.m_state);
+        if (!handed) {
+            return;
+        }
+        if (handed->get().acquires || handed->get().takes) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("{}: these commands {} it, which keeps its contents", call,
+                                  handed->get().takes ? "take" : "acquire"));
+            return;
+        }
+
+        handed->get().claims = true;
     }
 
     auto commands::handle() -> VkCommandBuffer {

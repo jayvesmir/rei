@@ -172,6 +172,15 @@ http_archive(
     dev_dependency = True,
 )
 
+# Clips for media's video tests, made by rei/media/tests/clips/fixtures.sh.
+http_archive(
+    name = "video_clips",
+    url = "https://github.com/jayvesmir/rei/releases/download/video-clips-1/video-clips-1.tar.gz",
+    sha256 = "2fc81aaed635b2be101f69fe1ad5efd45a03734245528916387462588bab84a9",
+    build_file = "//third_party:video_clips.bzl",
+    dev_dependency = True,
+)
+
 # Conformance cases for formats::json.
 http_archive(
     name = "json_test",

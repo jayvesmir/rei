@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -60,7 +61,7 @@ namespace rei::gpu::vk {
             .swapchain = handle,
             .semaphores = std::move(semaphores),
             .surface = surface,
-            .ticket = presented,
+            .ticket = {.queue = 0, .value = presented},
         });
     }
 
@@ -200,7 +201,7 @@ namespace rei::gpu::vk {
 
             context.name(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<std::uint64_t>(image->handle), image->name);
 
-            auto view = image::_view(image, image->range(), image->name, true);
+            auto view = image::_view(image, image->range(), std::nullopt, std::nullopt, image->name, true);
             if (!view) {
                 return std::unexpected(view.error());
             }
@@ -258,7 +259,8 @@ namespace rei::gpu::vk {
 
         auto presentable = VkBool32{VK_FALSE};
         if (const auto result = instance.vkGetPhysicalDeviceSurfaceSupportKHR(
-                context.physical.handle, context.queue.family, options.surface.handle(), &presentable);
+                context.physical.handle, context.queues.front()->family, options.surface.handle(),
+                &presentable);
             result != VK_SUCCESS) {
             return std::unexpected(
                 detail::vulkan_error(result, "vkGetPhysicalDeviceSurfaceSupportKHR", what));
@@ -445,14 +447,14 @@ namespace rei::gpu::vk {
         if (!drawn) {
             const auto queue = vk::device{self.device}.queue();
             auto commands = queue.record(std::format("present {}", detail::label(self.name, "swapchain")));
-            commands.m_state->touch(*slot.image.m_state);
+            commands.m_state->touch("present", *slot.image.m_state);
 
             if (const auto submitted = queue.submit(std::move(commands)); !submitted) {
                 return std::unexpected(submitted.error());
             }
         }
 
-        const auto locks = std::scoped_lock{context.queue.mutex, generation.mutex};
+        const auto locks = std::scoped_lock{context.queues.front()->mutex, generation.mutex};
         const auto info = VkPresentInfoKHR{
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = slot.signaled,
@@ -461,12 +463,12 @@ namespace rei::gpu::vk {
             .pSwapchains = &generation.handle,
             .pImageIndices = &frame.m_state->index,
         };
-        const auto result = context.table.vkQueuePresentKHR(context.queue.handle, &info);
+        const auto result = context.table.vkQueuePresentKHR(context.queues.front()->handle, &info);
 
         frame.m_state->presented = true;
         slot.held = false;
         generation.held--;
-        generation.presented = context.queue.submitted + 1;
+        generation.presented = context.queues.front()->submitted + 1;
 
         if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
             generation.stale = true;

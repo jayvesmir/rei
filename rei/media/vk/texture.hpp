@@ -34,12 +34,19 @@ namespace rei::media::vk {
     };
 
     namespace detail {
+        struct texture_format {
+            gpu::vk::format format;
+            media::pixel_format storage;
+        };
+
         struct staging {
             gpu::vk::image texture;
             gpu::vk::buffer buffer;
             media::pixels target;
         };
 
+        [[nodiscard]] auto format_for(const media::image_info& source, std::optional<gpu::vk::format> chosen)
+            -> std::expected<detail::texture_format, rei::error>;
         [[nodiscard]] auto stage(const gpu::vk::device& device, const media::image_info& source,
                                  const vk::texture_options& options)
             -> std::expected<detail::staging, rei::error>;
