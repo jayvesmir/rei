@@ -3713,4 +3713,151 @@ namespace rei::media::tests {
             expect_same(stream_at(in_flight, h264), h264_four, in_flight);
         }
     }
+    TEST_F(media_encode,
+           both_records_ride_in_every_key_packet_and_the_record_and_leave_every_picture_as_it_was) {
+        if (!encodes() || !codes_h265(device()) ||
+            !device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
+            GTEST_SKIP() << "the device doesn't encode and decode AV1 and H.265";
+        }
+
+        const auto extent = VkExtent2D{.width = deep_stream.width, .height = deep_stream.height};
+        constexpr auto frames = 24U;
+        auto source = gpu::vk::image::make(
+            device(), {
+                          .format = gpu::vk::format::r16g16b16a16_unorm,
+                          .extent = {.width = extent.width, .height = extent.height},
+                          .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
+                          .name = "deep moving",
+                      });
+        ASSERT_TRUE(source) << source.error();
+        const auto draw_deep = [&](std::uint32_t time) -> void {
+            auto drawing = device().queue().record("draw");
+            drawing.upload(*source, deep_pixels(extent, time));
+            EXPECT_TRUE(device().queue().submit(std::move(drawing)));
+        };
+        auto with = deep_stream;
+        with.mastering = p3_display;
+        with.light_level = thousand_nits;
+
+        const auto with_units = [&](std::string_view codec, std::span<const std::byte> plain,
+                                    std::span<const std::byte> record) -> std::vector<std::byte> {
+            auto bytes = plain | std::ranges::to<std::vector>();
+            if (codec == "av1") {
+                const auto header = static_cast<std::ptrdiff_t>(record.size() - 4);
+                bytes.insert_range(bytes.begin() + header, joined({light_level_obu, mastering_obu}).data);
+                return bytes;
+            }
+
+            auto offset = 0uz;
+            while ((std::to_integer<std::uint32_t>(bytes[offset + 4]) >> 1U) >= 32) {
+                offset += 4 + media::detail::big_endian<std::uint32_t>(bytes, offset);
+            }
+            bytes.insert_range(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                               joined({bytes_from({0, 0, 0, 36}), records_sei}).data);
+            return bytes;
+        };
+        const auto with_record = [&](std::string_view codec,
+                                     std::vector<std::byte> plain) -> std::vector<std::byte> {
+            if (codec == "av1") {
+                return joined({plain, light_level_obu, mastering_obu}).data;
+            }
+
+            plain[22] = static_cast<std::byte>(std::to_integer<std::uint32_t>(plain[22]) + 1);
+            return joined({plain, bytes_from({0x27, 0x00, 0x01, 0x00, 0x24}), records_sei}).data;
+        };
+
+        const auto compare = [&]<typename CodecType>() -> void {
+            SCOPED_TRACE(CodecType::name());
+            auto plain =
+                media::vk::basic_video_encoder<CodecType>::make(device(), deep_stream, {.key_interval = 8});
+            auto recorded =
+                media::vk::basic_video_encoder<CodecType>::make(device(), with, {.key_interval = 8});
+            ASSERT_TRUE(plain && recorded);
+            auto plain_packets = std::vector<media::packet>{};
+            auto recorded_packets = std::vector<media::packet>{};
+            for (auto time = 0U; time < frames; time++) {
+                draw_deep(time);
+                auto made = plain->encode(*source);
+                auto also = recorded->encode(*source);
+                ASSERT_TRUE(made && also);
+                plain_packets.append_range(*std::move(made));
+                recorded_packets.append_range(*std::move(also));
+            }
+            auto rest = plain->flush();
+            auto also_rest = recorded->flush();
+            ASSERT_TRUE(rest && also_rest);
+            plain_packets.append_range(*std::move(rest));
+            recorded_packets.append_range(*std::move(also_rest));
+
+            const auto& stream = recorded->stream();
+            EXPECT_EQ(stream.mastering, p3_display);
+            EXPECT_EQ(stream.light_level, thousand_nits);
+            EXPECT_FALSE(plain->stream().mastering || plain->stream().light_level);
+            EXPECT_EQ(stream.config, with_record(CodecType::name(), plain->stream().config));
+            ASSERT_EQ(recorded_packets.size(), frames);
+            ASSERT_EQ(plain_packets.size(), frames);
+            auto keys = 0U;
+            for (auto i = 0uz; i < frames; i++) {
+                const auto& given = recorded_packets[i];
+                const auto& bare = plain_packets[i];
+                EXPECT_EQ(std::tuple(given.time, given.decode_time, given.duration, given.key),
+                          std::tuple(bare.time, bare.decode_time, bare.duration, bare.key))
+                    << "packet " << i;
+                EXPECT_EQ(given.data, bare.key
+                                          ? with_units(CodecType::name(), bare.data, plain->stream().config)
+                                          : bare.data)
+                    << "packet " << i << ": the units in every key packet and nowhere else";
+                keys += bare.key ? 1 : 0;
+            }
+            EXPECT_EQ(keys, 3U);
+
+            const auto expected = decoded_frames(device(), plain->stream(), plain_packets);
+            const auto got = decoded_frames(device(), stream, recorded_packets);
+            ASSERT_EQ(got.size(), expected.size());
+            ASSERT_EQ(got.size(), frames);
+            for (auto i = 0uz; i < got.size(); i++) {
+                auto planes = media::vk::read(device(), got[i]);
+                auto wanted = media::vk::read(device(), expected[i]);
+                ASSERT_TRUE(planes && wanted);
+                EXPECT_TRUE(std::ranges::equal(planes->bytes(), wanted->bytes())) << "frame " << i;
+            }
+        };
+        compare.operator()<media::av1>();
+        compare.operator()<media::h265>();
+
+        using h265_mp4 = media::vk::basic_video_writer<media::basic_muxer<media::mp4>, h265_encoder>;
+        const auto file = scratch() / "records.mp4";
+        auto writer = h265_mp4::create(device(), file, with, {.key_interval = 8});
+        ASSERT_TRUE(writer) << writer.error();
+        for (auto time = 0U; time < frames; time++) {
+            draw_deep(time);
+            ASSERT_TRUE(writer->write(*source));
+        }
+        ASSERT_TRUE(writer->close());
+        const auto read = read_clip(file.string());
+        EXPECT_EQ(read.video.mastering, p3_display);
+        EXPECT_EQ(read.video.light_level, thousand_nits);
+        EXPECT_EQ(read.video.config, writer->stream().config);
+        EXPECT_EQ(read.packets.size(), frames);
+
+        auto hybrid = with;
+        hybrid.color.transfer = media::transfer::hlg;
+        EXPECT_TRUE(
+            has_error(media::vk::video_encoder::supports(device(), hybrid), media::error_code::not_supported,
+                      "rei writes a mastering display and a content light level for the PQ transfer (16) "
+                      "only, and the stream's transfer is 18"));
+        EXPECT_TRUE(has_error(h265_encoder::make(device(), hybrid), media::error_code::not_supported,
+                              "and the stream's transfer is 18"));
+        auto standard = media::vk::video_encoder_options{.width = 320, .height = 128};
+        standard.light_level = thousand_nits;
+        EXPECT_TRUE(has_error(media::vk::video_encoder::make(device(), standard),
+                              media::error_code::not_supported, "and the stream's transfer is 1"));
+        EXPECT_TRUE(has_error(media::vk::basic_video_encoder<media::h264>::make(device(), standard),
+                              media::error_code::not_supported,
+                              "rei writes no mastering display or content light level into h264"));
+        auto outside = with;
+        outside.mastering->white.x = 0.8;
+        EXPECT_TRUE(has_error(media::vk::video_encoder::supports(device(), outside),
+                              media::error_code::invalid_argument, "the mastering display's white x is 0.8"));
+    }
 } // namespace rei::media::tests

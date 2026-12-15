@@ -35,6 +35,7 @@
 #include "rei/media/image/yuv.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/detail.hpp"
 #include "rei/media/video/h264.hpp"
 #include "rei/media/video/h265.hpp"
 #include "rei/media/vk/frame_shaders.hpp"
@@ -1673,6 +1674,12 @@ namespace rei::media::vk {
         }
 
         template <typename CodecType>
+        concept takes_records = requires(const CodecType& settings, std::span<const std::byte> headers,
+                                         media::time_base tick, const vk::video_encoder_options& options) {
+            CodecType::encoder::make(settings, headers, tick, options.mastering, options.light_level);
+        };
+
+        template <typename CodecType>
         auto encode_shape_of(const vk::video_encoder_options& options, const CodecType& settings)
             -> std::expected<detail::encode_shape<CodecType>, rei::error> {
             if (options.rate.numerator == 0 || options.rate.denominator == 0) {
@@ -1749,6 +1756,21 @@ namespace rei::media::vk {
                                     std::ranges::to<std::string>(),
                                 name_of(options.siting)),
                 });
+            }
+
+            if constexpr (!takes_records<CodecType>) {
+                if (options.mastering || options.light_level) {
+                    return std::unexpected(rei::error{
+                        media::error_code::not_supported,
+                        std::format("rei writes no mastering display or content light level into {}",
+                                    CodecType::name()),
+                    });
+                }
+            }
+            if (auto checked = media::detail::check_records(options.color.transfer, options.mastering,
+                                                            options.light_level);
+                !checked) {
+                return std::unexpected(checked.error());
             }
 
             if (options.in_flight == 0 || options.in_flight > most_in_flight) {
@@ -2671,11 +2693,18 @@ namespace rei::media::vk {
         }
 
         const auto divisor = std::gcd(options.rate.numerator, options.rate.denominator);
-        auto front = CodecType::encoder::make(settings, *header,
-                                              {
-                                                  .numerator = options.rate.denominator / divisor,
-                                                  .denominator = options.rate.numerator / divisor,
-                                              });
+        const auto tick = media::time_base{
+            .numerator = options.rate.denominator / divisor,
+            .denominator = options.rate.numerator / divisor,
+        };
+        auto front = [&] -> std::expected<typename CodecType::encoder, rei::error> {
+            if constexpr (takes_records<CodecType>) {
+                return CodecType::encoder::make(settings, *header, tick, options.mastering,
+                                                options.light_level);
+            } else {
+                return CodecType::encoder::make(settings, *header, tick);
+            }
+        }();
         if (!front) {
             return std::unexpected(std::move(front).error());
         }

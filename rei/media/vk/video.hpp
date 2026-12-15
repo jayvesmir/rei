@@ -372,6 +372,8 @@ namespace rei::media::vk {
         media::color_space color{.primaries = media::primaries::bt709, .transfer = media::transfer::bt709};
         media::matrix matrix{media::matrix::bt709};
         media::chroma_siting siting{media::chroma_siting::left};
+        std::optional<media::mastering_display> mastering{};
+        std::optional<media::content_light_level> light_level{};
         std::uint32_t in_flight{4};
         std::string name{};
     };
