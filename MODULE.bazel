@@ -117,6 +117,15 @@ http_archive(
     dev_dependency = True,
 )
 
+# Clips for media's video tests, made by rei/media/tests/clips/fixtures.sh.
+http_archive(
+    name = "video_clips",
+    url = "https://github.com/jayvesmir/rei/releases/download/video-clips-1/video-clips-1.tar.gz",
+    sha256 = "2fc81aaed635b2be101f69fe1ad5efd45a03734245528916387462588bab84a9",
+    build_file = "//third_party:video_clips.bzl",
+    dev_dependency = True,
+)
+
 # Conformance cases for formats::json.
 http_archive(
     name = "json_test",
@@ -124,14 +133,5 @@ http_archive(
     sha256 = "32ab2fb37cc26679dbd9164dbb7053bcef10134643d53cb0cef45de7680dcdcc",
     strip_prefix = "JSONTestSuite-1ef36fa01286573e846ac449e8683f8833c5b26a/test_parsing",
     build_file = "//third_party:json_tests.bzl",
-    dev_dependency = True,
-)
-
-# Clips for media's video tests, made by rei/media/tests/clips/fixtures.sh.
-http_archive(
-    name = "video_clips",
-    url = "https://github.com/jayvesmir/rei/releases/download/video-clips-1/video-clips-1.tar.gz",
-    sha256 = "2fc81aaed635b2be101f69fe1ad5efd45a03734245528916387462588bab84a9",
-    build_file = "//third_party:video_clips.bzl",
     dev_dependency = True,
 )
