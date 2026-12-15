@@ -418,6 +418,14 @@ namespace rei::media::vk {
             -> std::expected<std::vector<media::packet>, rei::error>;
         auto repeat() -> std::expected<std::vector<media::packet>, rei::error>
             requires media::repeating_codec<CodecType>;
+        template <typename SameCodecType = CodecType>
+            requires(!media::repeating_codec<SameCodecType>)
+        auto repeat() -> void {
+            static_assert(
+                media::repeating_codec<SameCodecType>,
+                "repeat() shows the last frame again without encoding it, which of rei's codecs only "
+                "av1 can do: give encode() the picture again");
+        }
         auto flush() -> std::expected<std::vector<media::packet>, rei::error>;
     };
 
@@ -457,6 +465,11 @@ namespace rei::media::vk {
     template <typename EncoderType>
     concept repeating_encoder = vk::frame_encoder<EncoderType> && requires(EncoderType& encoder) {
         { encoder.repeat() } -> std::same_as<std::expected<std::vector<media::packet>, rei::error>>;
+    };
+
+    template <typename WriterType>
+    concept repeating_writer = requires(WriterType& writer) {
+        { writer.repeat() } -> std::same_as<std::expected<void, rei::error>>;
     };
 
     template <media::file_muxer MuxerType, vk::frame_encoder EncoderType> class basic_video_writer {
@@ -546,6 +559,15 @@ namespace rei::media::vk {
             requires vk::repeating_encoder<EncoderType>
         {
             return _write([&] -> encoded { return m_encoder.repeat(); });
+        }
+
+        template <typename SameEncoderType = EncoderType>
+            requires(!vk::repeating_encoder<SameEncoderType>)
+        auto repeat() -> void {
+            static_assert(
+                vk::repeating_encoder<SameEncoderType>,
+                "repeat() shows the last frame again without encoding it, which of rei's codecs only "
+                "av1 can do: give write() the picture again");
         }
 
         auto close() -> std::expected<void, rei::error> {

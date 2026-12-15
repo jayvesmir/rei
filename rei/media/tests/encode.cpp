@@ -55,15 +55,13 @@ namespace rei::media::tests {
         static_assert(std::same_as<media::vk::video_encoder::codec, media::av1>);
         static_assert(!media::vk::frame_encoder<media::vk::video_decoder>);
 
-        template <typename EncoderType>
-        concept repeats = requires(EncoderType& encoder) { encoder.repeat(); };
-
         static_assert(media::repeating_codec<media::av1>);
         static_assert(!media::repeating_codec<media::h264> && !media::repeating_codec<media::h265>);
-        static_assert(repeats<media::vk::video_encoder> && repeats<media::vk::video_writer>);
-        static_assert(!repeats<media::vk::basic_video_encoder<media::h264>>);
-        static_assert(!repeats<media::vk::basic_video_writer<media::basic_muxer<media::mp4>,
-                                                             media::vk::basic_video_encoder<media::h265>>>);
+        static_assert(media::vk::repeating_encoder<media::vk::video_encoder> &&
+                      media::vk::repeating_writer<media::vk::video_writer>);
+        static_assert(!media::vk::repeating_encoder<media::vk::basic_video_encoder<media::h264>>);
+        static_assert(!media::vk::repeating_writer<media::vk::basic_video_writer<
+                          media::basic_muxer<media::mp4>, media::vk::basic_video_encoder<media::h265>>>);
 
         template <typename CodecType>
         concept holds_b_pictures = requires(CodecType& settings) { settings.b_frames; };
