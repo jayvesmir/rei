@@ -281,7 +281,7 @@ namespace rei::media::tests {
             if (!found) {
                 return testing::AssertionFailure() << "there is no such box";
             }
-            if (!std::ranges::starts_with(*found, prefix)) {
+            if (!has_prefix(*found, prefix)) {
                 return testing::AssertionFailure() << "the box begins otherwise";
             }
 
@@ -2059,8 +2059,7 @@ namespace rei::media::tests {
         EXPECT_EQ(segment->second,
                   std::uint64_t{0x0100'0000'0000'0000} | (closed_bytes.size() - segment->first));
         ASSERT_LT(segment->first + pointed->second, closed_bytes.size());
-        EXPECT_TRUE(std::ranges::starts_with(
-            std::span{closed_bytes}.subspan(segment->first + pointed->second), cues));
+        EXPECT_TRUE(has_prefix(std::span{closed_bytes}.subspan(segment->first + pointed->second), cues));
 
         auto left = both::open(unclosed);
         auto finished = both::open(closed);
@@ -3662,7 +3661,7 @@ namespace rei::media::tests {
                                         std::span{now}.subspan(ftyp.size()) | std::ranges::to<std::vector>(),
                                     }));
         }
-        EXPECT_TRUE(std::ranges::starts_with(contents(path), unclosed));
+        EXPECT_TRUE(has_prefix(contents(path), unclosed));
 
         ASSERT_TRUE(fragmented->close());
         ASSERT_TRUE(writer->close());
@@ -3801,7 +3800,7 @@ namespace rei::media::tests {
                       states, [](const std::vector<std::byte>& state) -> bool { return !state.empty(); }),
                   4);
         for (const auto& state : states) {
-            EXPECT_TRUE(std::ranges::starts_with(before_moov, state));
+            EXPECT_TRUE(has_prefix(before_moov, state));
         }
 
         const auto whole = read(contents(fragmented_path));
@@ -3890,9 +3889,9 @@ namespace rei::media::tests {
                               media::error_code::invalid_argument, "the hybrid MP4 writer is closed"));
         const auto left = contents(path);
         EXPECT_TRUE(inside(left, {"moov", "mvex"}).has_value());
-        EXPECT_TRUE(std::ranges::starts_with(
-            left, mkv::joined({box("ftyp", {text("iso5"), words({0x200}), text("iso5iso6mp41")}),
-                               box("free", {}), box("free", {})})));
+        EXPECT_TRUE(
+            has_prefix(left, mkv::joined({box("ftyp", {text("iso5"), words({0x200}), text("iso5iso6mp41")}),
+                                          box("free", {}), box("free", {})})));
         auto fragments = demuxer::open(path);
         ASSERT_TRUE(fragments) << fragments.error();
         EXPECT_EQ(timings(drained(*fragments)), (std::vector<timing>{

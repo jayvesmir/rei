@@ -181,6 +181,14 @@ namespace rei::media::tests {
         };
     }
 
+    inline auto has_prefix(std::span<const std::byte> bytes, std::span<const std::byte> prefix) -> bool {
+        return bytes.size() >= prefix.size() && std::ranges::equal(bytes.first(prefix.size()), prefix);
+    }
+
+    inline auto has_suffix(std::span<const std::byte> bytes, std::span<const std::byte> suffix) -> bool {
+        return bytes.size() >= suffix.size() && std::ranges::equal(bytes.last(suffix.size()), suffix);
+    }
+
     inline auto fixture(std::string_view name) -> std::filesystem::path {
         const auto* const anchor = std::getenv("REI_MEDIA_VIDEO_FIXTURES");
         EXPECT_NE(anchor, nullptr) << "REI_MEDIA_VIDEO_FIXTURES should name one of the fixtures";

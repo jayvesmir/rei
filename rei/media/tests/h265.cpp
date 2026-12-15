@@ -1988,9 +1988,8 @@ namespace rei::media::tests {
 
         const auto lit = media::h265::encoder::make({}, sets, tick, std::nullopt, thousand_nits);
         ASSERT_TRUE(lit) << lit.error();
-        EXPECT_TRUE(std::ranges::ends_with(lit->stream().config,
-                                           bytes_from({0x27, 0x00, 0x01, 0x00, 0x09, 0x4e, 0x01, 0x90, 0x04,
-                                                       0x03, 0xe8, 0x01, 0x90, 0x80})));
+        EXPECT_TRUE(has_suffix(lit->stream().config, bytes_from({0x27, 0x00, 0x01, 0x00, 0x09, 0x4e, 0x01,
+                                                                 0x90, 0x04, 0x03, 0xe8, 0x01, 0x90, 0x80})));
         const auto unknown = media::h265::encoder::make({}, sets, tick, media::mastering_display{},
                                                         media::content_light_level{});
         ASSERT_TRUE(unknown) << unknown.error();
@@ -2000,7 +1999,7 @@ namespace rei::media::tests {
             escaped.append_range(bytes_from({0x03, 0x00, 0x00}));
         }
         escaped.push_back(std::byte{0x80});
-        EXPECT_TRUE(std::ranges::ends_with(unknown->stream().config, escaped))
+        EXPECT_TRUE(has_suffix(unknown->stream().config, escaped))
             << "zeros taken, with an emulation prevention byte after every two";
 
         EXPECT_TRUE(
