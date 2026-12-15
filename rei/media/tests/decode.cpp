@@ -504,7 +504,7 @@ namespace rei::media::tests {
                     from_centred,
                     deviation(converted->bytes(), sited_rgba(*planes, media::chroma_siting::center), wide));
             }
-            if (siting != media::chroma_siting::center && siting != media::chroma_siting::unspecified) {
+            if (siting != media::chroma_siting::center) {
                 EXPECT_GT(from_centred, 1) << "the picture tells this siting from centred";
             }
         }

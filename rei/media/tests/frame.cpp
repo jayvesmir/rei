@@ -139,6 +139,7 @@ namespace rei::media::tests {
                         .y = {.data = luma, .stride = width * sample},
                         .u = {.data = blue, .stride = chroma_width * sample},
                         .v = {.data = red, .stride = chroma_width * sample},
+                        .across = yuv::siting::on_first,
                     },
                     expected->pixels());
 
@@ -150,8 +151,7 @@ namespace rei::media::tests {
         }
     }
 
-    TEST(media_frame,
-         converts_its_chroma_from_where_its_siting_says_it_sits_and_an_unspecified_one_as_centred) {
+    TEST(media_frame, converts_its_chroma_from_where_its_siting_says_it_sits_and_an_unspecified_one_as_left) {
         for (const auto [width, height] :
              std::to_array<std::pair<std::uint32_t, std::uint32_t>>({{16, 8}, {7, 5}})) {
             for (const auto deep : {false, true}) {
@@ -187,8 +187,7 @@ namespace rei::media::tests {
                         frame->to_image(deep ? media::pixel_format::rgba16 : media::pixel_format::rgba8);
                     ASSERT_TRUE(converted) << converted.error();
                     EXPECT_LE(deviation(converted->bytes(), sited_rgba(*frame, siting), deep), 1);
-                    if (siting != media::chroma_siting::center &&
-                        siting != media::chroma_siting::unspecified) {
+                    if (siting != media::chroma_siting::center) {
                         EXPECT_GT(deviation(converted->bytes(),
                                             sited_rgba(*frame, media::chroma_siting::center), deep),
                                   1)

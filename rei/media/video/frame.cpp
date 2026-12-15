@@ -136,7 +136,7 @@ namespace rei::media {
         const auto siting = info.siting;
         auto across = yuv::siting::between;
         if (siting == media::chroma_siting::left || siting == media::chroma_siting::top_left ||
-            siting == media::chroma_siting::bottom_left) {
+            siting == media::chroma_siting::bottom_left || siting == media::chroma_siting::unspecified) {
             across = yuv::siting::on_first;
         }
         auto down = yuv::siting::between;

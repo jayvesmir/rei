@@ -303,11 +303,11 @@ namespace rei::media::tests {
             }
             return {.near = own, .far = own, .near_weight = 1.0, .far_weight = 0.0};
         };
-        const auto across = siting == media::chroma_siting::left ||
-                                    siting == media::chroma_siting::top_left ||
-                                    siting == media::chroma_siting::bottom_left
-                                ? 1U
-                                : 0U;
+        const auto across =
+            siting == media::chroma_siting::left || siting == media::chroma_siting::top_left ||
+                    siting == media::chroma_siting::bottom_left || siting == media::chroma_siting::unspecified
+                ? 1U
+                : 0U;
         auto down = 0U;
         if (siting == media::chroma_siting::top_left || siting == media::chroma_siting::top) {
             down = 1U;
