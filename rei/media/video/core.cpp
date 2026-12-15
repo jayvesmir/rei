@@ -13,6 +13,14 @@
 #include <system_error>
 #include <utility>
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #include "rei/core/error.hpp"
 #include "rei/media/video/core.hpp"
 
@@ -137,7 +145,24 @@ namespace rei::media {
         return static_cast<std::size_t>(m_file.gcount());
     }
 
-    file_sink::file_sink(std::ofstream file) noexcept : m_file(std::move(file)) {}
+    file_sink::file_sink(std::intptr_t file) noexcept : m_file(file) {}
+
+    file_sink::file_sink(file_sink&& other) noexcept : m_file(std::exchange(other.m_file, std::nullopt)) {}
+
+    auto file_sink::operator=(file_sink&& other) noexcept -> file_sink& {
+        std::swap(m_file, other.m_file);
+        return *this;
+    }
+
+    file_sink::~file_sink() {
+        if (m_file) {
+#if defined(_WIN32)
+            CloseHandle(reinterpret_cast<HANDLE>(*m_file));
+#else
+            ::close(static_cast<std::int32_t>(*m_file));
+#endif
+        }
+    }
 
     auto file_sink::create(const std::filesystem::path& file) -> std::expected<media::file_sink, rei::error> {
         if (auto status = std::error_code{}; std::filesystem::is_directory(file, status)) {
@@ -147,31 +172,94 @@ namespace rei::media {
             });
         }
 
-        errno = 0;
-        auto stream = std::ofstream{file, std::ios::binary | std::ios::trunc};
-        if (!stream.is_open()) {
+#if defined(_WIN32)
+        auto* const handle = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                         nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
             return std::unexpected(rei::error{
-                {errno != 0 ? errno : EIO, std::generic_category()},
+                {static_cast<std::int32_t>(GetLastError()), std::system_category()},
                 "failed to create " + file.string(),
             });
         }
 
-        return media::file_sink{std::move(stream)};
+        return media::file_sink{reinterpret_cast<std::intptr_t>(handle)};
+#else
+        const auto descriptor = ::open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+                                       S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+        if (descriptor == -1) {
+            return std::unexpected(rei::error{
+                {errno, std::generic_category()},
+                "failed to create " + file.string(),
+            });
+        }
+
+        return media::file_sink{descriptor};
+#endif
     }
 
     auto file_sink::write(std::uint64_t offset, std::span<const std::byte> bytes)
         -> std::expected<void, rei::error> {
-        errno = 0;
-        m_file.clear();
-        m_file.seekp(static_cast<std::streamoff>(offset));
-        m_file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        m_file.flush();
-        if (!m_file) {
+        for (auto rest = bytes; !rest.empty();) {
+            const auto position = offset + (bytes.size() - rest.size());
+#if defined(_WIN32)
+            auto overlapped = OVERLAPPED{};
+            overlapped.Offset = static_cast<DWORD>(position);
+            overlapped.OffsetHigh = static_cast<DWORD>(position >> 32);
+            auto written = DWORD{};
+            if (WriteFile(
+                    reinterpret_cast<HANDLE>(*m_file), rest.data(),
+                    static_cast<DWORD>(std::min<std::size_t>(rest.size(), std::numeric_limits<DWORD>::max())),
+                    &written, &overlapped) == 0) {
+                return std::unexpected(rei::error{
+                    {static_cast<std::int32_t>(GetLastError()), std::system_category()},
+                    std::format("failed to write {} bytes at offset {}", bytes.size(), offset),
+                });
+            }
+#else
+            errno = 0;
+            const auto written = ::pwrite(static_cast<std::int32_t>(*m_file), rest.data(), rest.size(),
+                                          static_cast<off_t>(position));
+            if (written < 1 && errno == EINTR) {
+                continue;
+            }
+            if (written < 1) {
+                return std::unexpected(rei::error{
+                    {errno != 0 ? errno : EIO, std::generic_category()},
+                    std::format("failed to write {} bytes at offset {}", bytes.size(), offset),
+                });
+            }
+#endif
+
+            rest = rest.subspan(static_cast<std::size_t>(written));
+        }
+
+        return {};
+    }
+
+    auto file_sink::sync() -> std::expected<void, rei::error> {
+#if defined(_WIN32)
+        if (FlushFileBuffers(reinterpret_cast<HANDLE>(*m_file)) == 0) {
             return std::unexpected(rei::error{
-                {errno != 0 ? errno : EIO, std::generic_category()},
-                std::format("failed to write {} bytes at offset {}", bytes.size(), offset),
+                {static_cast<std::int32_t>(GetLastError()), std::system_category()},
+                "failed to sync the file to its storage",
             });
         }
+#else
+        auto result = std::int32_t{};
+        do {
+#if defined(__APPLE__)
+            result = ::fcntl(static_cast<std::int32_t>(*m_file), F_FULLFSYNC);
+#else
+            result = ::fdatasync(static_cast<std::int32_t>(*m_file));
+#endif
+        } while (result == -1 && errno == EINTR);
+        if (result == -1) {
+            return std::unexpected(rei::error{
+                {errno, std::generic_category()},
+                "failed to sync the file to its storage",
+            });
+        }
+#endif
 
         return {};
     }

@@ -101,18 +101,26 @@ namespace rei::media {
     concept byte_sink = std::movable<SinkType> &&
                         requires(SinkType& sink, std::uint64_t offset, std::span<const std::byte> bytes) {
                             { sink.write(offset, bytes) } -> std::same_as<std::expected<void, rei::error>>;
+                            { sink.sync() } -> std::same_as<std::expected<void, rei::error>>;
                         };
 
     class file_sink {
       private:
-        std::ofstream m_file;
+        std::optional<std::intptr_t> m_file;
 
-        explicit file_sink(std::ofstream file) noexcept;
+        explicit file_sink(std::intptr_t file) noexcept;
 
       public:
         static auto create(const std::filesystem::path& file) -> std::expected<media::file_sink, rei::error>;
 
+        file_sink(const file_sink& other) = delete;
+        file_sink(file_sink&& other) noexcept;
+        auto operator=(const file_sink& other) -> file_sink& = delete;
+        auto operator=(file_sink&& other) noexcept -> file_sink&;
+        ~file_sink();
+
         auto write(std::uint64_t offset, std::span<const std::byte> bytes) -> std::expected<void, rei::error>;
+        auto sync() -> std::expected<void, rei::error>;
     };
 
     template <typename ReaderType>
