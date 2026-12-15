@@ -1203,6 +1203,8 @@ namespace rei::media::vk::detail {
         template <typename CodecType> struct encode_plan {
             typename encode_codec<CodecType>::capabilities codec;
             VkExtensionProperties header;
+            VkExtent2D coded;
+            typename encode_codec<CodecType>::level level;
             VkFormat input;
             VkFormat reference;
             VkDeviceSize size_alignment;
@@ -1272,10 +1274,34 @@ namespace rei::media::vk::detail {
                 });
             }
 
+            const auto alignment = codec_type::alignment(offered);
+            const auto step = VkExtent2D{
+                .width = std::max({alignment.width, encode.encodeInputPictureGranularity.width, 1U}),
+                .height = std::max({alignment.height, encode.encodeInputPictureGranularity.height, 1U}),
+            };
+            if (codec_type::crops && (width % 2 != 0 || height % 2 != 0)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("rei codes {} pictures of even width and height, and {}x{} was asked", codec,
+                                width, height),
+                });
+            }
+            if (!codec_type::crops && (width % step.width != 0 || height % step.height != 0)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("'{}' codes {} pictures in steps of {}x{}, and {}x{} is no multiple of them",
+                                name, codec, step.width, step.height, width, height),
+                });
+            }
+
+            const auto coded = VkExtent2D{
+                .width = aligned(width, step.width),
+                .height = aligned(height, step.height),
+            };
             const auto& smallest = capabilities.minCodedExtent;
             const auto& largest = capabilities.maxCodedExtent;
-            if (width > largest.width || height > largest.height || width < smallest.width ||
-                height < smallest.height) {
+            if (coded.width > largest.width || coded.height > largest.height ||
+                coded.width < smallest.width || coded.height < smallest.height) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format("'{}' encodes {} from {}x{} up to {}x{}, and {}x{} was asked", name, codec,
@@ -1284,26 +1310,13 @@ namespace rei::media::vk::detail {
                 });
             }
             if constexpr (requires { codec_type::least_rows; }) {
-                if (height < codec_type::least_rows) {
+                if (coded.height < codec_type::least_rows) {
                     return std::unexpected(rei::error{
                         media::error_code::not_supported,
                         std::format("rei encodes {} pictures of {} rows and more, and {}x{} was asked", codec,
                                     codec_type::least_rows, width, height),
                     });
                 }
-            }
-
-            const auto coded = codec_type::alignment(offered);
-            const auto step = VkExtent2D{
-                .width = std::max({coded.width, encode.encodeInputPictureGranularity.width, 1U}),
-                .height = std::max({coded.height, encode.encodeInputPictureGranularity.height, 1U}),
-            };
-            if (width % step.width != 0 || height % step.height != 0) {
-                return std::unexpected(rei::error{
-                    media::error_code::not_supported,
-                    std::format("'{}' codes {} pictures in steps of {}x{}, and {}x{} is no multiple of them",
-                                name, codec, step.width, step.height, width, height),
-                });
             }
 
             if (capabilities.maxDpbSlots < encode_slots || capabilities.maxActiveReferencePictures < 1 ||
@@ -1363,20 +1376,20 @@ namespace rei::media::vk::detail {
                 });
             }
 
+            const auto level = shape.level(coded);
             const auto most = codec_type::max_level(offered);
-            if (!shape.level) {
+            if (!level) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format("no level of {} holds {}x{} at the rate and bitrate asked", codec, width,
                                 height),
                 });
             }
-            if (std::to_underlying(*shape.level) > std::to_underlying(most)) {
+            if (std::to_underlying(*level) > std::to_underlying(most)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format("'{}' encodes {} up to level {}, and {}x{} needs level {}", name, codec,
-                                codec_type::level_name(most), width, height,
-                                codec_type::level_name(*shape.level)),
+                                codec_type::level_name(most), width, height, codec_type::level_name(*level)),
                 });
             }
 
@@ -1432,6 +1445,8 @@ namespace rei::media::vk::detail {
             return encode_plan<CodecType>{
                 .codec = offered,
                 .header = header,
+                .coded = coded,
+                .level = *level,
                 .input = input->format,
                 .reference = reference->format,
                 .size_alignment = std::max<VkDeviceSize>(capabilities.minBitstreamBufferSizeAlignment, 1),
@@ -1447,7 +1462,6 @@ namespace rei::media::vk::detail {
         gpu::vk::queue queue;
         profile<encode_codec<CodecType>> wanted;
         encode_plan<CodecType> chosen;
-        VkExtent2D extent;
         std::string name;
         VkVideoSessionKHR session{};
         std::vector<VkDeviceMemory> memory;
@@ -1462,7 +1476,7 @@ namespace rei::media::vk::detail {
         state(gpu::vk::device device, gpu::vk::queue queue, const detail::encode_shape<CodecType>& shape,
               const encode_plan<CodecType>& chosen, std::string_view name)
             : device(std::move(device)), queue(std::move(queue)), wanted(shape.codec, shape.format),
-              chosen(chosen), extent(shape.extent), name(name) {}
+              chosen(chosen), name(name) {}
 
         state(const state& other) = delete;
         auto operator=(const state& other) -> state& = delete;
@@ -1530,7 +1544,7 @@ namespace rei::media::vk::detail {
             .queueFamilyIndex = self.queue.family(),
             .pVideoProfile = &self.wanted.info,
             .pictureFormat = planned->input,
-            .maxCodedExtent = shape.extent,
+            .maxCodedExtent = planned->coded,
             .referencePictureFormat = planned->reference,
             .maxDpbSlots = planned->slots,
             .maxActiveReferencePictures = planned->references,
@@ -1566,8 +1580,8 @@ namespace rei::media::vk::detail {
                                              .format = static_cast<gpu::vk::format>(planned->reference),
                                              .extent =
                                                  {
-                                                     .width = shape.extent.width,
-                                                     .height = shape.extent.height,
+                                                     .width = planned->coded.width,
+                                                     .height = planned->coded.height,
                                                  },
                                              .usage = gpu::vk::image_usage::video_encode_dpb,
                                              .array_layers = planned->slots,
@@ -1580,10 +1594,11 @@ namespace rei::media::vk::detail {
         self.references = std::move(*references);
 
         const auto sample_bytes = shape.format == media::frame_format::nv12 ? 1U : 2U;
-        const auto raw_size = std::uint64_t{shape.extent.width} * shape.extent.height * 3 / 2 * sample_bytes;
+        const auto raw_size =
+            std::uint64_t{planned->coded.width} * planned->coded.height * 3 / 2 * sample_bytes;
         const auto alignment = planned->size_alignment;
         for (auto i = 0U; i < shape.in_flight; i++) {
-            auto input = detail::input_picture::make(device, self.wanted.list, shape.format, shape.extent,
+            auto input = detail::input_picture::make(device, self.wanted.list, shape.format, planned->coded,
                                                      std::format("{} input {}", name, i));
             if (!input) {
                 return std::unexpected(std::move(input).error());
@@ -1616,6 +1631,15 @@ namespace rei::media::vk::detail {
     template <typename CodecType>
     auto encode_session<CodecType>::most_bitrate() const noexcept -> std::uint64_t {
         return m_state->chosen.most_bitrate;
+    }
+
+    template <typename CodecType> auto encode_session<CodecType>::coded() const noexcept -> VkExtent2D {
+        return m_state->chosen.coded;
+    }
+
+    template <typename CodecType>
+    auto encode_session<CodecType>::level() const noexcept -> typename encode_codec<CodecType>::level {
+        return m_state->chosen.level;
     }
 
     template <typename CodecType> auto encode_session<CodecType>::outputs() const noexcept -> std::size_t {
@@ -1740,9 +1764,9 @@ namespace rei::media::vk::detail {
         const VkImageView dpb = self.references->view().handle();
         auto resources = std::vector<VkVideoPictureResourceInfoKHR>{};
         for (const auto& reference : step.references) {
-            resources.push_back(resource(dpb, reference.slot, self.extent));
+            resources.push_back(resource(dpb, reference.slot, self.chosen.coded));
         }
-        resources.push_back(resource(dpb, step.slot, self.extent));
+        resources.push_back(resource(dpb, step.slot, self.chosen.coded));
 
         auto slots = std::vector<VkVideoReferenceSlotInfoKHR>{};
         for (auto i = 0uz; i < step.references.size(); i++) {
@@ -1792,7 +1816,7 @@ namespace rei::media::vk::detail {
             .dstBuffer = bitstream.handle(),
             .dstBufferOffset = 0,
             .dstBufferRange = bitstream.size(),
-            .srcPictureResource = resource(input.image.view().handle(), 0, self.extent),
+            .srcPictureResource = resource(input.image.view().handle(), 0, self.chosen.coded),
             .pSetupReferenceSlot = &setup,
             .referenceSlotCount = static_cast<std::uint32_t>(step.references.size()),
             .pReferenceSlots = step.references.empty() ? nullptr : slots.data(),

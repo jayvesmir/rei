@@ -339,6 +339,7 @@ namespace rei::media::vk::detail {
         using level = StdVideoAV1Level;
 
         static constexpr auto operation = VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR;
+        static constexpr auto crops = false;
         static constexpr auto capabilities_type = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_CAPABILITIES_KHR;
         static constexpr auto extension = std::string_view{VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME};
         static constexpr auto header = VkExtensionProperties{
@@ -370,6 +371,7 @@ namespace rei::media::vk::detail {
         using level = StdVideoH264LevelIdc;
 
         static constexpr auto operation = VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR;
+        static constexpr auto crops = true;
         static constexpr auto capabilities_type = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_CAPABILITIES_KHR;
         static constexpr auto extension = std::string_view{VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME};
         static constexpr auto header = VkExtensionProperties{
@@ -417,6 +419,7 @@ namespace rei::media::vk::detail {
         using level = StdVideoH265LevelIdc;
 
         static constexpr auto operation = VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR;
+        static constexpr auto crops = true;
         static constexpr auto capabilities_type = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_CAPABILITIES_KHR;
         static constexpr auto extension = std::string_view{VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME};
         static constexpr auto header = VkExtensionProperties{
@@ -449,7 +452,7 @@ namespace rei::media::vk::detail {
         typename encode_codec<CodecType>::profile codec;
         media::frame_format format;
         VkExtent2D extent;
-        std::optional<typename encode_codec<CodecType>::level> level;
+        std::function<auto(VkExtent2D coded)->std::optional<typename encode_codec<CodecType>::level>> level;
         std::optional<std::uint32_t> bitrate;
         std::uint32_t b_frames;
         std::uint32_t in_flight;
@@ -489,6 +492,8 @@ namespace rei::media::vk::detail {
         [[nodiscard]] auto capabilities() const noexcept -> const
             typename encode_codec<CodecType>::capabilities&;
         [[nodiscard]] auto most_bitrate() const noexcept -> std::uint64_t;
+        [[nodiscard]] auto coded() const noexcept -> VkExtent2D;
+        [[nodiscard]] auto level() const noexcept -> typename encode_codec<CodecType>::level;
         [[nodiscard]] auto outputs() const noexcept -> std::size_t;
         [[nodiscard]] auto input(std::size_t output) const noexcept -> const detail::input_picture&;
 

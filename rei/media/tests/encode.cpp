@@ -1980,11 +1980,11 @@ namespace rei::media::tests {
         using encoder = media::vk::basic_video_encoder<media::h264>;
         const auto refused = std::to_array<std::pair<media::vk::video_encoder_options, std::string_view>>({
             {
-                {.width = 100, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
-                "codes h264 pictures in steps of 16x16, and 100x128 is no multiple of them",
+                {.width = 321, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
+                "rei codes h264 pictures of even width and height, and 321x128 was asked",
             },
-            {{.width = 1920, .height = 1080, .rate = {.numerator = 30, .denominator = 1}},
-             "and 1920x1080 is no multiple of them"},
+            {{.width = 320, .height = 129, .rate = {.numerator = 30, .denominator = 1}},
+             "and 320x129 was asked"},
             {{.width = 80, .height = 32, .rate = {.numerator = 30, .denominator = 1}}, "and 80x32 was asked"},
             {
                 {.width = 320, .height = 64, .rate = {.numerator = 30, .denominator = 1}},
@@ -1993,6 +1993,10 @@ namespace rei::media::tests {
             {
                 {.width = 96, .height = 112, .rate = {.numerator = 30, .denominator = 1}},
                 "rei encodes h264 pictures of 128 rows and more, and 96x112 was asked",
+            },
+            {
+                {.width = 320, .height = 110, .rate = {.numerator = 30, .denominator = 1}},
+                "rei encodes h264 pictures of 128 rows and more, and 320x110 was asked",
             },
             {{.width = 4096, .height = 4096, .rate = {.numerator = 30, .denominator = 1}},
              "encodes h264 up to level 5.2, and 4096x4096 needs level 6.0"},
@@ -2028,6 +2032,9 @@ namespace rei::media::tests {
             .rate = {.numerator = 30, .denominator = 1},
         };
         EXPECT_TRUE(encoder::supports(device(), options));
+        auto padded = options;
+        padded.height = 114;
+        EXPECT_TRUE(encoder::supports(device(), padded)) << "114 rows are coded as 128";
         EXPECT_TRUE(has_error(encoder::make(device(), options, {.quality = 101}),
                               media::error_code::invalid_argument,
                               "h264's quality goes from 0 to 100, and 101 was asked"));
@@ -2476,10 +2483,10 @@ namespace rei::media::tests {
         const auto refused = std::to_array<
             std::tuple<media::vk::video_encoder_options, media::h265, media::error_code, std::string_view>>({
             {
-                {.width = 1920, .height = 1080, .rate = {.numerator = 30, .denominator = 1}},
+                {.width = 384, .height = 129, .rate = {.numerator = 30, .denominator = 1}},
                 {},
                 media::error_code::not_supported,
-                "codes h265 pictures in steps of 64x16, and 1920x1080 is no multiple of them",
+                "rei codes h265 pictures of even width and height, and 384x129 was asked",
             },
             {
                 {.width = 320, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
