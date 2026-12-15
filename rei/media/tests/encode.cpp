@@ -1830,6 +1830,8 @@ namespace rei::media::tests {
              std::to_array<std::array<std::uint32_t, 5>>({
                  {320, 128, 270, 300, 12},
                  {1280, 720, 12, 5, 31},
+                 {330, 130, 12, 5, 12},
+                 {1920, 1080, 2, 5, 40},
              })) {
             SCOPED_TRACE(std::format("{}x{}", width, height));
             const auto extent = VkExtent2D{.width = width, .height = height};
@@ -1855,7 +1857,8 @@ namespace rei::media::tests {
             EXPECT_FALSE(stream.duration);
             ASSERT_GE(stream.config.size(), 4U);
             EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[3]), level)
-                << "the smallest level that holds the size at 30 frames a second";
+                << "the smallest level that holds the size, padded to whole macroblocks, at 30 frames a "
+                   "second";
 
             const auto described = media::h264::decoder::make(stream);
             ASSERT_TRUE(described && described->sequence()) << "rei's reader takes the record";
@@ -1926,7 +1929,7 @@ namespace rei::media::tests {
             GTEST_SKIP() << "the device doesn't encode and decode H.264";
         }
 
-        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto extent = VkExtent2D{.width = 330, .height = 130};
         constexpr auto frames = 24U;
         const auto forced = std::to_array({13U});
         const auto into_matroska = scratch() / "h264.mkv";
@@ -2301,6 +2304,8 @@ namespace rei::media::tests {
                  {384, 128, 150, 60},
                  {4096, 128, 4, 120},
                  {1280, 720, 12, 93},
+                 {390, 130, 12, 60},
+                 {1930, 1150, 2, 150},
              })) {
             SCOPED_TRACE(std::format("{}x{}", width, height));
             auto encoder = h265_encoder::make(
@@ -2325,7 +2330,7 @@ namespace rei::media::tests {
             EXPECT_FALSE(stream.duration);
             ASSERT_GE(stream.config.size(), 23U);
             EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[12]), level)
-                << "the smallest level that holds the size at 30 frames a second";
+                << "the smallest level that holds the size as it is coded, padded, at 30 frames a second";
 
             const auto forced = std::to_array({5U});
             const auto packets =
@@ -2380,7 +2385,7 @@ namespace rei::media::tests {
             GTEST_SKIP() << "the device doesn't encode and decode H.265";
         }
 
-        constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
+        constexpr auto extent = VkExtent2D{.width = 390, .height = 130};
         constexpr auto frames = 24U;
         const auto forced = std::to_array({13U});
         const auto options = media::vk::video_encoder_options{
