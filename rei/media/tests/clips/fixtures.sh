@@ -200,6 +200,14 @@ trace_nal() {
         ' > "${1%.*}.headers"
 }
 
+if [ "${1:-}" = "pack" ]; then
+    ls | grep -E '\.(config|framemd5|headers|mkv|mp4|packets|webm)$' | LC_ALL=C sort > "$scratch/names"
+    tar --owner=0 --group=0 --numeric-owner --mode=644 --mtime='2026-01-01 00:00:00Z' -cf - -T "$scratch/names" |
+        gzip -n -9 > "${2:-video-clips.tar.gz}"
+    sha256sum "${2:-video-clips.tar.gz}"
+    exit 0
+fi
+
 if [ $# -eq 0 ]; then
     set -- av1_8bit.mp4 av1_10bit.mp4 av1_odd.mp4 av1_tools.mp4 av1_hidden_key.mp4 av1_lost_key.mp4 \
         h264_bframes.mp4 h264_tools.mp4 h264_open.mp4 h264_cropped.mp4 h265_10bit.mp4 h265_tools.mp4 av1_cues_last.mkv av1_cues_first.webm av1_live.webm av1_groups.mkv \
