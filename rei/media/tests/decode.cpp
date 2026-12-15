@@ -326,7 +326,7 @@ namespace rei::media::tests {
             const auto settled =
                 settle(empty, {step(0, kept, {}), step(1, dropped, {0}), step(2, kept, {0})});
             ASSERT_TRUE(settled) << settled.error();
-            EXPECT_EQ(std::ranges::count_if(*settled, &std::optional<VkExtent2D>::has_value), 2);
+            EXPECT_EQ(std::ranges::count_if(*settled, has_value), 2);
             EXPECT_FALSE((*settled)[1]) << "a picture decoded without reference setup leaves its slot empty";
 
             EXPECT_TRUE(has_error(settle(*settled, {step(3, kept, {1})}), media::error_code::invalid_data,

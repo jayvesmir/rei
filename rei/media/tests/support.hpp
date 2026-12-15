@@ -181,6 +181,8 @@ namespace rei::media::tests {
         };
     }
 
+    inline constexpr auto has_value = [](const auto& held) -> bool { return held.has_value(); };
+
     inline auto has_prefix(std::span<const std::byte> bytes, std::span<const std::byte> prefix) -> bool {
         return bytes.size() >= prefix.size() && std::ranges::equal(bytes.first(prefix.size()), prefix);
     }

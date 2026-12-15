@@ -754,8 +754,7 @@ namespace rei::media::tests {
                 const auto made = decoder->decode(read.packets[i]);
                 ASSERT_TRUE(made) << made.error();
 
-                const auto decode = std::ranges::find_if(
-                    *made, &std::optional<media::h264::decode>::has_value, &media::h264::picture::decode);
+                const auto decode = std::ranges::find_if(*made, has_value, &media::h264::picture::decode);
                 ASSERT_NE(decode, made->end()) << "every packet holds one picture";
                 const auto& sequence = *decoder->sequence();
                 auto slices = 0uz;

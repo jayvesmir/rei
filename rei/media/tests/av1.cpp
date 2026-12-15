@@ -1319,8 +1319,7 @@ namespace rei::media::tests {
                     EXPECT_EQ(picture.shown, value_of(coded_unit, "show_frame").value_or(1) == 1);
 
                     if (type == 0 || type == 2) {
-                        EXPECT_TRUE(std::ranges::none_of(decode.reference_slots,
-                                                         &std::optional<std::uint8_t>::has_value));
+                        EXPECT_TRUE(std::ranges::none_of(decode.reference_slots, has_value));
                         EXPECT_TRUE(decode.references.empty());
                     }
                     for (auto ref = 0uz; ref < decode.reference_slots.size() && type != 0 && type != 2;

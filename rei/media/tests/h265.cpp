@@ -1098,8 +1098,7 @@ namespace rei::media::tests {
                 const auto made = decoder->decode(read.packets[i]);
                 ASSERT_TRUE(made) << made.error();
 
-                const auto decode = std::ranges::find_if(
-                    *made, &std::optional<media::h265::decode>::has_value, &media::h265::picture::decode);
+                const auto decode = std::ranges::find_if(*made, has_value, &media::h265::picture::decode);
                 ASSERT_NE(decode, made->end()) << "every packet holds one picture";
                 const auto& info = decode->decode->info;
                 const auto& sequence = *decoder->sequence();
@@ -1441,8 +1440,7 @@ namespace rei::media::tests {
                     value_of(*std::ranges::find(units, "slice", &unit::type), "nal_unit_type").value();
                 later_irap = later_irap || (i > 0 && type >= 16 && type <= 23);
                 const auto decode =
-                    std::ranges::find_if(results[i], &std::optional<media::h265::decode>::has_value,
-                                         &media::h265::picture::decode);
+                    std::ranges::find_if(results[i], has_value, &media::h265::picture::decode);
                 if ((type == 8 || type == 9) && !later_irap) {
                     EXPECT_EQ(decode, results[i].end())
                         << "a RASL picture of the first CRA is dropped, packet " << from + i;
@@ -1517,8 +1515,7 @@ namespace rei::media::tests {
         auto set_up = std::map<std::uint8_t, bool>{};
         auto lower_slot = std::optional<std::uint8_t>{};
         for (auto i = 0uz; i < packets.size(); i++) {
-            const auto made = std::ranges::find_if(results[i], &std::optional<media::h265::decode>::has_value,
-                                                   &media::h265::picture::decode);
+            const auto made = std::ranges::find_if(results[i], has_value, &media::h265::picture::decode);
             ASSERT_NE(made, results[i].end()) << "packet " << i;
             const auto& decode = *made->decode;
             for (const auto& reference : decode.references) {
