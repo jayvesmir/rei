@@ -1872,18 +1872,24 @@ namespace rei::media {
             }
         }
 
+        const auto cues_position = current.end - current.segment;
         if (!current.cues.empty()) {
             const auto index = framed(element_id::cues, {current.cues});
             if (auto written = current.sink.write(current.end, index); !written) {
                 return written;
             }
-            if (auto pointed = current.sink.write(
-                    current.cues_room, seek_entry(element_id::cues, current.end - current.segment));
+
+            current.end += index.size();
+        }
+        if (auto synced = current.sink.sync(); !synced) {
+            return synced;
+        }
+        if (!current.cues.empty()) {
+            if (auto pointed =
+                    current.sink.write(current.cues_room, seek_entry(element_id::cues, cues_position));
                 !pointed) {
                 return pointed;
             }
-
-            current.end += index.size();
         }
 
         const auto length = current.last.transform([&](media::ticks end) -> media::ticks {

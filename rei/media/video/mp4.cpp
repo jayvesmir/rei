@@ -2629,6 +2629,9 @@ namespace rei::media {
         if (auto written = fragments.sink.write(fragments.end, *moov); !written) {
             return written;
         }
+        if (auto synced = fragments.sink.sync(); !synced) {
+            return synced;
+        }
 
         const auto data = current.front + front_length;
         return fragments.sink.write(current.front, detail::mdat_front(fragments.end - data));

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -24,6 +25,11 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "gtest/gtest.h"
 
@@ -731,6 +737,22 @@ namespace rei::media::tests {
                 });
             }
         } // namespace mkv
+
+#if defined(__linux__)
+        struct watched_syncs {
+            std::vector<std::vector<std::byte>> files;
+            std::vector<std::int32_t> failing_with;
+        };
+
+        auto syncs = std::optional<watched_syncs>{};
+
+        class media_sync : public testing::Test {
+          protected:
+            auto SetUp() -> void override { syncs.emplace(); }
+
+            auto TearDown() -> void override { syncs.reset(); }
+        };
+#endif
     } // namespace
 
     TEST(media_time_base, rounds_durations_up_and_ticks_down_so_a_tick_survives_the_round_trip) {
@@ -1977,6 +1999,9 @@ namespace rei::media::tests {
         EXPECT_EQ(unsized->second, std::uint64_t{0x01ff'ffff'ffff'ffff});
         EXPECT_FALSE(after(left_bytes, cues_entry).has_value());
         EXPECT_FALSE(std::ranges::contains_subrange(left_bytes, cues));
+        const auto empty = scratch() / "empty.mkv";
+        ASSERT_TRUE(muxer::create(empty, source->video())->close());
+        EXPECT_FALSE(std::ranges::contains_subrange(contents(empty), cues_entry));
 
         const auto closed_bytes = contents(closed);
         const auto segment = after(closed_bytes, field(mkv::segment, 4));
@@ -3763,6 +3788,84 @@ namespace rei::media::tests {
                                                 }));
     }
 
+#if defined(__linux__)
+    TEST_F(media_sync,
+           syncs_what_a_writer_appended_before_it_rewrites_the_front_and_leaves_the_front_if_that_fails) {
+        const auto stream = media::video_stream{
+            .codec = "av1",
+            .config = words({0x81000c00}),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 1000},
+        };
+        const auto packets = std::vector<media::packet>{
+            {.data = field(0x010203, 3), .time = 0, .duration = 40, .key = true},
+            {.data = field(0x0405, 2), .time = 40, .duration = 40, .key = false},
+            {.data = field(0x06070809, 4), .time = 80, .duration = 50, .key = true},
+        };
+        const auto hybrid_path = scratch() / "hybrid.mp4";
+        const auto matroska_path = scratch() / "copy.mkv";
+        const auto open_files = [] -> std::ptrdiff_t {
+            return std::ranges::distance(std::filesystem::directory_iterator{"/proc/self/fd"});
+        };
+        const auto read_back = [](const std::filesystem::path& path) -> std::vector<media::packet> {
+            auto opened = both::open(path);
+            EXPECT_TRUE(opened) << opened.error();
+            return opened ? drained(*opened) : std::vector<media::packet>{};
+        };
+        const auto files_before = open_files();
+
+        syncs->failing_with = {EINTR};
+        ASSERT_TRUE(muxed<hybrid_muxer>(hybrid_path, stream, packets).close());
+        ASSERT_TRUE(muxed<mp4_muxer>(scratch() / "plain.mp4", stream, packets).close());
+        ASSERT_TRUE(muxed<fragmented_muxer>(scratch() / "fragmented.mp4", stream, packets).close());
+        EXPECT_EQ(open_files(), files_before);
+        const auto hybrid = contents(hybrid_path);
+        auto hybrid_front = hybrid;
+        std::ranges::copy(mkv::joined({box("free", {}), box("free", {})}),
+                          hybrid_front.begin() + media::detail::big_endian<std::uint32_t>(hybrid, 0));
+        EXPECT_EQ(syncs->files, (std::vector{hybrid_front, hybrid_front}));
+
+        auto matroska = muxer::create(matroska_path, stream);
+        ASSERT_TRUE(matroska) << matroska.error();
+        const auto header = contents(matroska_path).size();
+        for (const auto& packet : packets) {
+            ASSERT_TRUE(matroska->write(packet));
+        }
+        const auto unclosed = contents(matroska_path);
+        ASSERT_TRUE(matroska->close());
+        auto matroska_front = contents(matroska_path);
+        std::ranges::copy(std::span{unclosed}.first(header), matroska_front.begin());
+        EXPECT_NE(matroska_front, contents(matroska_path));
+        EXPECT_EQ(syncs->files, (std::vector{hybrid_front, hybrid_front, matroska_front}));
+
+        syncs->files.clear();
+        syncs->failing_with = {ENOSPC, ENOSPC};
+        auto failing_hybrid = muxed<hybrid_muxer>(hybrid_path, stream, packets);
+        auto failing_matroska = muxed(matroska_path, stream, packets);
+        EXPECT_TRUE(has_error(failing_hybrid.close(), std::errc::no_space_on_device,
+                              "failed to sync the file to its storage"));
+        EXPECT_TRUE(has_error(failing_matroska.close(), std::errc::no_space_on_device,
+                              "failed to sync the file to its storage"));
+        EXPECT_TRUE(has_error(failing_hybrid.close(), media::error_code::invalid_argument,
+                              "the hybrid MP4 writer is closed"));
+        EXPECT_TRUE(has_error(failing_matroska.close(), media::error_code::invalid_argument,
+                              "the Matroska writer is closed"));
+        EXPECT_EQ(syncs->files, (std::vector{hybrid_front, matroska_front}));
+        EXPECT_EQ(contents(hybrid_path), hybrid_front);
+        EXPECT_EQ(contents(matroska_path), matroska_front);
+
+        const auto from_hybrid = read_back(hybrid_path);
+        const auto from_matroska = read_back(matroska_path);
+        EXPECT_EQ(timings(from_hybrid),
+                  (std::vector<timing>{{0, 0, 40, true}, {40, 40, 40, false}, {80, 80, 50, true}}));
+        EXPECT_EQ(timings(from_matroska), timings(read_back(written("unclosed.mkv", unclosed))));
+        for (const auto& copy : {from_hybrid, from_matroska}) {
+            EXPECT_TRUE(std::ranges::equal(copy | std::views::transform(&media::packet::data),
+                                           packets | std::views::transform(&media::packet::data)));
+        }
+    }
+#endif
+
     TEST(media_mp4, puts_mdat_sizes_and_chunk_offsets_in_32_bits_and_in_64_bits_past_them) {
         const auto narrow = [](std::uint64_t size) -> std::vector<std::byte> {
             return mkv::joined({box("free", {}), field(size, 4), text("mdat")});
@@ -4137,3 +4240,20 @@ namespace rei::media::tests {
         EXPECT_FALSE(older->video().mastering || older->video().light_level) << "SmDm and CoLL aren't read";
     }
 } // namespace rei::media::tests
+
+#if defined(__linux__)
+extern "C" auto fdatasync(std::int32_t descriptor) -> std::int32_t {
+    auto& watched = rei::media::tests::syncs;
+    if (watched) {
+        watched->files.push_back(
+            rei::media::tests::contents(std::filesystem::path{"/proc/self/fd"} / std::to_string(descriptor)));
+        if (!watched->failing_with.empty()) {
+            errno = watched->failing_with.front();
+            watched->failing_with.erase(watched->failing_with.begin());
+            return -1;
+        }
+    }
+
+    return static_cast<std::int32_t>(syscall(SYS_fdatasync, descriptor));
+}
+#endif
