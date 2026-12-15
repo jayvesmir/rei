@@ -5,7 +5,13 @@ struct conversion {
     uint on_row;
 };
 
+struct frame_size {
+    uint width;
+    uint height;
+};
+
 [[vk::push_constant]] ConstantBuffer<conversion> constants;
+[[vk::push_constant]] ConstantBuffer<frame_size> copied;
 
 Texture2D<float4> source;
 [[vk::image_format("r16ui")]]
@@ -78,13 +84,14 @@ void copy(uint3 thread : SV_DispatchThreadID) {
         return;
     }
 
+    const int2 last = int2(copied.width, copied.height) - 1;
     const int2 corner = int2(thread.xy) * 2;
     for (int down = 0; down < 2; down++) {
         for (int across = 0; across < 2; across++) {
             const int2 place = corner + int2(across, down);
-            luma[place] = frame_luma.Load(int3(place, 0));
+            luma[place] = frame_luma.Load(int3(min(place, last), 0));
         }
     }
 
-    chroma[thread.xy] = frame_chroma.Load(int3(int2(thread.xy), 0));
+    chroma[thread.xy] = frame_chroma.Load(int3(min(int2(thread.xy), last / 2), 0));
 }

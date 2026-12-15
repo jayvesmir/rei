@@ -1017,6 +1017,7 @@ namespace rei::media::vk::detail {
                                                    {
                                                        .shader = *copier,
                                                        .sets = {*copy_layout},
+                                                       .push_constant_size = sizeof(wide_copying::constants),
                                                        .name = "frame to wide input picture",
                                                    })
                 .transform([&](gpu::vk::compute_pipeline copy) -> picture_pass {
@@ -1073,6 +1074,7 @@ namespace rei::media::vk::detail {
                                                {
                                                    .shader = *copier,
                                                    .sets = {*copy_layout},
+                                                   .push_constant_size = sizeof(copying::constants),
                                                    .name = "frame to input picture",
                                                })
             .transform([&](gpu::vk::compute_pipeline copy) -> picture_pass {
@@ -1156,7 +1158,7 @@ namespace rei::media::vk::detail {
         return {};
     }
 
-    auto picture_pass::copy(gpu::vk::commands& commands, const gpu::vk::image& frame,
+    auto picture_pass::copy(gpu::vk::commands& commands, const gpu::vk::image& frame, VkExtent2D extent,
                             const detail::input_picture& picture) const -> std::expected<void, rei::error> {
         const auto wide = m_format != media::frame_format::nv12;
         const auto luma = gpu::vk::image_view::make(
@@ -1170,7 +1172,7 @@ namespace rei::media::vk::detail {
             return std::unexpected(chroma.error());
         }
 
-        const auto extent = picture.image.extent();
+        const auto coded = picture.image.extent();
         commands.claim(picture.image);
         auto pass = commands.compute({.name = "frame into input picture"});
         pass.bind(m_copy);
@@ -1181,6 +1183,8 @@ namespace rei::media::vk::detail {
                 .luma = picture.luma,
                 .chroma = picture.chroma,
             });
+            pass.push_constants(
+                detail::wide_copy_shaders::constants{.width = extent.width, .height = extent.height});
         } else {
             pass.push_descriptors(detail::copy_shaders::set_0{
                 .frame_luma = *luma,
@@ -1188,8 +1192,10 @@ namespace rei::media::vk::detail {
                 .luma = picture.luma,
                 .chroma = picture.chroma,
             });
+            pass.push_constants(
+                detail::copy_shaders::constants{.width = extent.width, .height = extent.height});
         }
-        pass.dispatch((extent.width + 15) / 16, (extent.height + 15) / 16);
+        pass.dispatch((coded.width + 15) / 16, (coded.height + 15) / 16);
         return {};
     }
 

@@ -324,7 +324,7 @@ namespace rei::media::vk::detail {
 
         auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
                     const detail::input_picture& picture) const -> std::expected<void, rei::error>;
-        auto copy(gpu::vk::commands& commands, const gpu::vk::image& frame,
+        auto copy(gpu::vk::commands& commands, const gpu::vk::image& frame, VkExtent2D extent,
                   const detail::input_picture& picture) const -> std::expected<void, rei::error>;
     };
 

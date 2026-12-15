@@ -2648,7 +2648,7 @@ namespace rei::media::vk {
             const auto graphics = device.queue();
             auto commands = graphics.record(std::format("frame {}", name));
             commands.take(image);
-            if (auto copied = pass.copy(commands, image, input); !copied) {
+            if (auto copied = pass.copy(commands, image, extent, input); !copied) {
                 return std::unexpected(std::move(copied).error());
             }
             commands.release(input.image, *device.video_encode_queue());
