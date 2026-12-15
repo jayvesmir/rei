@@ -36,21 +36,24 @@ namespace rei::media {
         }
     } // namespace
 
-    frame::frame(const media::frame_info& info, media::ticks time, std::vector<std::byte> data) noexcept
-        : m_info(info), m_time(time), m_data(std::move(data)) {}
+    frame::frame(const media::frame_info& info, media::ticks time, media::orientation orientation,
+                 std::vector<std::byte> data) noexcept
+        : m_info(info), m_time(time), m_orientation(orientation), m_data(std::move(data)) {}
 
     frame::frame(frame&& other) noexcept
         : m_info(std::exchange(other.m_info, {})), m_time(std::exchange(other.m_time, {})),
+          m_orientation(std::exchange(other.m_orientation, media::orientation::upright)),
           m_data(std::move(other.m_data)) {}
 
     auto frame::operator=(frame&& other) noexcept -> frame& {
         m_info = std::exchange(other.m_info, {});
         m_time = std::exchange(other.m_time, {});
+        m_orientation = std::exchange(other.m_orientation, media::orientation::upright);
         m_data = std::move(other.m_data);
         return *this;
     }
 
-    auto frame::make(const media::frame_info& info, media::ticks time)
+    auto frame::make(const media::frame_info& info, media::ticks time, media::orientation orientation)
         -> std::expected<media::frame, rei::error> {
         if (info.format != media::frame_format::nv12 && info.format != media::frame_format::p010 &&
             info.format != media::frame_format::p012) {
@@ -75,7 +78,8 @@ namespace rei::media {
             });
         }
 
-        return media::frame{info, time, std::vector<std::byte>(planes.luma_size + planes.chroma_size)};
+        return media::frame{info, time, orientation,
+                            std::vector<std::byte>(planes.luma_size + planes.chroma_size)};
     }
 
     auto frame::info() const noexcept -> const media::frame_info& {
@@ -84,6 +88,10 @@ namespace rei::media {
 
     auto frame::time() const noexcept -> media::ticks {
         return m_time;
+    }
+
+    auto frame::orientation() const noexcept -> media::orientation {
+        return m_orientation;
     }
 
     auto frame::luma() const noexcept -> media::frame_plane {

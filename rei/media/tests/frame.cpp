@@ -32,9 +32,11 @@ namespace rei::media::tests {
     } // namespace
 
     TEST(media_frame, lays_out_luma_and_interleaved_chroma_and_refuses_frames_that_hold_nothing) {
-        auto odd = media::frame::make({.width = 5, .height = 3, .format = media::frame_format::nv12}, 7);
+        auto odd = media::frame::make({.width = 5, .height = 3, .format = media::frame_format::nv12}, 7,
+                                      media::orientation::rotated_90);
         ASSERT_TRUE(odd) << odd.error();
         EXPECT_EQ(odd->time(), 7);
+        EXPECT_EQ(odd->orientation(), media::orientation::rotated_90);
         EXPECT_EQ(odd->luma().stride, 5U);
         EXPECT_EQ(odd->luma().data.size(), 15U);
         EXPECT_EQ(odd->chroma().stride, 6U);
@@ -46,12 +48,14 @@ namespace rei::media::tests {
         EXPECT_EQ(deep->luma().stride, 10U);
         EXPECT_EQ(deep->chroma().stride, 12U);
         EXPECT_EQ(deep->bytes().size(), 54U);
+        EXPECT_EQ(deep->orientation(), media::orientation::upright);
 
         EXPECT_TRUE(has_error(media::frame::make({.width = 0, .height = 3}),
                               media::error_code::invalid_argument, "a frame of 0x3 pixels holds nothing"));
 
         auto image = odd->to_image(media::pixel_format::rgba8);
         ASSERT_TRUE(image) << image.error();
+        EXPECT_EQ(image->width(), 5U) << "a turned frame converts as it is stored";
         auto narrow = media::image::make({.width = 4, .height = 3});
         ASSERT_TRUE(narrow) << narrow.error();
         EXPECT_TRUE(has_error(media::convert(*odd, narrow->pixels()), media::error_code::invalid_argument,
@@ -59,6 +63,16 @@ namespace rei::media::tests {
 
         const auto taken = std::move(*odd);
         EXPECT_EQ(taken.luma().data.size(), 15U);
+        EXPECT_EQ(taken.orientation(), media::orientation::rotated_90);
+        EXPECT_EQ(odd->orientation(), media::orientation::upright);
+        const auto copied = taken;
+        EXPECT_EQ(copied.orientation(), media::orientation::rotated_90);
+        auto turned = media::frame::make({.width = 2, .height = 2}, 0, media::orientation::rotated_270);
+        auto assigned = media::frame::make({.width = 2, .height = 2});
+        ASSERT_TRUE(turned && assigned);
+        *assigned = std::move(*turned);
+        EXPECT_EQ(assigned->orientation(), media::orientation::rotated_270);
+        EXPECT_EQ(turned->orientation(), media::orientation::upright);
         EXPECT_TRUE(odd->luma().data.empty() && odd->chroma().data.empty());
         EXPECT_TRUE(has_error(media::convert(*odd, image->pixels()), media::error_code::invalid_argument,
                               "the frame holds nothing"));

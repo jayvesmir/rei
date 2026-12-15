@@ -179,12 +179,15 @@ namespace rei::media {
       private:
         media::frame_info m_info;
         media::ticks m_time{};
+        media::orientation m_orientation{media::orientation::upright};
         std::vector<std::byte> m_data;
 
-        frame(const media::frame_info& info, media::ticks time, std::vector<std::byte> data) noexcept;
+        frame(const media::frame_info& info, media::ticks time, media::orientation orientation,
+              std::vector<std::byte> data) noexcept;
 
       public:
-        static auto make(const media::frame_info& info, media::ticks time = {})
+        static auto make(const media::frame_info& info, media::ticks time = {},
+                         media::orientation orientation = media::orientation::upright)
             -> std::expected<media::frame, rei::error>;
 
         frame(const frame& other) = default;
@@ -195,6 +198,7 @@ namespace rei::media {
 
         [[nodiscard]] auto info() const noexcept -> const media::frame_info&;
         [[nodiscard]] auto time() const noexcept -> media::ticks;
+        [[nodiscard]] auto orientation() const noexcept -> media::orientation;
         [[nodiscard]] auto luma() const noexcept -> media::frame_plane;
         [[nodiscard]] auto chroma() const noexcept -> media::frame_plane;
         [[nodiscard]] auto bytes() noexcept -> std::span<std::byte>;
