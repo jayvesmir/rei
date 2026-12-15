@@ -360,8 +360,8 @@ namespace rei::media::vk {
     using video = vk::basic_video<media::basic_demuxer<media::mp4, media::matroska>, vk::video_decoder>;
 
     struct frame_rate {
-        std::uint32_t numerator{30};
-        std::uint32_t denominator{1};
+        std::uint32_t numerator{};
+        std::uint32_t denominator{};
     };
 
     struct video_encoder_options {
@@ -370,7 +370,7 @@ namespace rei::media::vk {
         vk::frame_rate rate{};
         media::frame_format format{media::frame_format::nv12};
         media::color_space color{.primaries = media::primaries::bt709, .transfer = media::transfer::bt709};
-        media::matrix matrix{media::matrix::bt709};
+        std::optional<media::matrix> matrix{};
         media::chroma_siting siting{media::chroma_siting::left};
         std::optional<media::mastering_display> mastering{};
         std::optional<media::content_light_level> light_level{};
@@ -383,8 +383,8 @@ namespace rei::media::vk {
     };
 
     namespace detail {
-        [[nodiscard]] auto stated_rate(vk::frame_rate asked, std::uint32_t repeated, bool key)
-            -> std::expected<vk::frame_rate, rei::error>;
+        [[nodiscard]] auto stated_rate(vk::frame_rate asked, std::uint64_t repeated, bool key) noexcept
+            -> vk::frame_rate;
     } // namespace detail
 
     template <media::video_codec CodecType> class basic_video_encoder {

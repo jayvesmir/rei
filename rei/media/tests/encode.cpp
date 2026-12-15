@@ -549,52 +549,63 @@ namespace rei::media::tests {
     }
 
     TEST(media_vk_encode,
-         a_coded_frame_states_the_rate_of_the_ticks_it_stands_after_and_a_key_frame_the_rate_asked) {
+         a_coded_frame_states_the_rate_of_the_ticks_it_stands_after_up_to_a_second_and_a_key_frame_the_rate) {
         struct row {
             media::vk::frame_rate asked;
-            std::uint32_t repeated;
+            std::uint64_t repeated;
             bool key;
             media::vk::frame_rate stated;
         };
+        const auto thirty = media::vk::frame_rate{.numerator = 30, .denominator = 1};
         const auto ntsc = media::vk::frame_rate{.numerator = 30000, .denominator = 1001};
+        const auto half = media::vk::frame_rate{.numerator = 1, .denominator = 2};
         const auto rows = std::to_array<row>({
-            {.asked = {}, .repeated = 0, .key = false, .stated = {.numerator = 30, .denominator = 1}},
-            {.asked = {}, .repeated = 1, .key = false, .stated = {.numerator = 30, .denominator = 2}},
-            {.asked = {}, .repeated = 3, .key = false, .stated = {.numerator = 30, .denominator = 4}},
-            {.asked = {}, .repeated = 1, .key = true, .stated = {.numerator = 30, .denominator = 1}},
+            {.asked = thirty, .repeated = 0, .key = false, .stated = thirty},
+            {.asked = thirty, .repeated = 1, .key = false, .stated = {.numerator = 30, .denominator = 2}},
+            {.asked = thirty, .repeated = 3, .key = false, .stated = {.numerator = 30, .denominator = 4}},
+            {.asked = thirty, .repeated = 1, .key = true, .stated = thirty},
+            {.asked = thirty, .repeated = 29, .key = false, .stated = {.numerator = 30, .denominator = 30}},
+            {.asked = thirty, .repeated = 30, .key = false, .stated = {.numerator = 30, .denominator = 30}},
+            {.asked = thirty, .repeated = 299, .key = false, .stated = {.numerator = 30, .denominator = 30}},
+            {
+                .asked = thirty,
+                .repeated = 4'294'967'296,
+                .key = false,
+                .stated = {.numerator = 30, .denominator = 30},
+            },
             {.asked = ntsc, .repeated = 0, .key = false, .stated = ntsc},
             {.asked = ntsc, .repeated = 2, .key = false, .stated = {.numerator = 30000, .denominator = 3003}},
+            {.asked = ntsc,
+             .repeated = 28,
+             .key = false,
+             .stated = {.numerator = 30000, .denominator = 29029}},
+            {.asked = ntsc,
+             .repeated = 29,
+             .key = false,
+             .stated = {.numerator = 30000, .denominator = 29029}},
             {
                 .asked = ntsc,
-                .repeated = 4'290'675,
+                .repeated = 4'290'676,
                 .key = false,
-                .stated = {.numerator = 30000, .denominator = 4'294'966'676},
+                .stated = {.numerator = 30000, .denominator = 29029},
             },
             {.asked = ntsc, .repeated = 4'290'676, .key = true, .stated = ntsc},
             {
                 .asked = {.numerator = 1, .denominator = 1},
                 .repeated = 4'294'967'294,
                 .key = false,
-                .stated = {.numerator = 1, .denominator = 4'294'967'295},
+                .stated = {.numerator = 1, .denominator = 1},
             },
+            {.asked = half, .repeated = 0, .key = false, .stated = half},
+            {.asked = half, .repeated = 5, .key = false, .stated = half},
         });
         for (const auto& [asked, repeated, key, stated] : rows) {
             SCOPED_TRACE(
                 std::format("{}/{}, {} repeated, key {}", asked.numerator, asked.denominator, repeated, key));
             const auto made = media::vk::detail::stated_rate(asked, repeated, key);
-            ASSERT_TRUE(made) << made.error();
-            EXPECT_EQ(made->numerator, stated.numerator);
-            EXPECT_EQ(made->denominator, stated.denominator);
+            EXPECT_EQ(made.numerator, stated.numerator);
+            EXPECT_EQ(made.denominator, stated.denominator);
         }
-
-        EXPECT_TRUE(has_error(
-            media::vk::detail::stated_rate(ntsc, 4'290'676, false), media::error_code::invalid_argument,
-            "with a bitrate, a coded frame stands for at most 4290676 ticks at 30000/1001 frames a "
-            "second, since the driver is told its rate as a fraction of 32-bit numbers, and "
-            "4290677 were asked: give the picture again"));
-        EXPECT_TRUE(has_error(
-            media::vk::detail::stated_rate({.numerator = 1, .denominator = 1}, 4'294'967'295, false),
-            media::error_code::invalid_argument, "at most 4294967295 ticks at 1/1 frames"));
     }
 
     TEST(media_vk_encode, feedback_that_says_failure_or_lies_outside_the_buffer_is_an_error_by_name) {
@@ -1017,7 +1028,11 @@ namespace rei::media::tests {
 
     TEST_F(media_encode, what_an_encoder_refuses_it_refuses_by_name_and_a_refused_picture_leaves_no_gap) {
         constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
-        const auto options = media::vk::video_encoder_options{.width = extent.width, .height = extent.height};
+        const auto options = media::vk::video_encoder_options{
+            .width = extent.width,
+            .height = extent.height,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
         const auto plain = gpu::vk::device::make(instance(), {.name = "plain"});
         ASSERT_TRUE(plain) << plain.error();
         EXPECT_TRUE(has_error(media::vk::video_encoder::supports(*plain, options),
@@ -1033,23 +1048,33 @@ namespace rei::media::tests {
         const auto refused = std::to_array<
             std::tuple<media::vk::video_encoder_options, media::av1, media::error_code, std::string_view>>({
             {
-                {.width = 9000, .height = 4000},
+                {.width = 9000, .height = 4000, .rate = {.numerator = 30, .denominator = 1}},
                 {},
                 media::error_code::not_supported,
                 "and 9000x4000 was asked",
             },
-            {{.width = 160, .height = 128}, {}, media::error_code::not_supported, "and 160x128 was asked"},
+            {{.width = 160, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
+             {},
+             media::error_code::not_supported,
+             "and 160x128 was asked"},
             {
-                {.width = 1366, .height = 768},
+                {.width = 1366, .height = 768, .rate = {.numerator = 30, .denominator = 1}},
                 {},
                 media::error_code::not_supported,
                 "codes av1 pictures in steps of 8x2, and 1366x768 is no multiple of them",
             },
             {
+                {.width = 320, .height = 128},
+                {},
+                media::error_code::invalid_argument,
+                "an encoder's rate is the frames a second it codes, such as 30/1 or 30000/1001, and 0/0 was "
+                "given: give the rate of the frames it is given",
+            },
+            {
                 {.width = 320, .height = 128, .rate = {.numerator = 0, .denominator = 1}},
                 {},
                 media::error_code::invalid_argument,
-                "a frame rate of 0/1 frames a second",
+                "and 0/1 was given",
             },
             {
                 options,
@@ -1058,25 +1083,31 @@ namespace rei::media::tests {
                 "and 4000000000 was asked",
             },
             {
-                {.width = 320, .height = 128, .in_flight = 0},
+                {.width = 320, .height = 128, .rate = {.numerator = 30, .denominator = 1}, .in_flight = 0},
                 {},
                 media::error_code::invalid_argument,
                 "an encoder's in_flight goes from 1 to 16 pictures, and 0 was asked",
             },
             {
-                {.width = 320, .height = 128, .in_flight = 17},
+                {.width = 320, .height = 128, .rate = {.numerator = 30, .denominator = 1}, .in_flight = 17},
                 {},
                 media::error_code::invalid_argument,
                 "an encoder's in_flight goes from 1 to 16 pictures, and 17 was asked",
             },
             {
-                {.width = 320, .height = 128, .siting = media::chroma_siting::center},
+                {.width = 320,
+                 .height = 128,
+                 .rate = {.numerator = 30, .denominator = 1},
+                 .siting = media::chroma_siting::center},
                 {},
                 media::error_code::not_supported,
                 "rei writes av1 with its chroma sited left or top_left, and center was asked",
             },
             {
-                {.width = 320, .height = 128, .siting = media::chroma_siting::unspecified},
+                {.width = 320,
+                 .height = 128,
+                 .rate = {.numerator = 30, .denominator = 1},
+                 .siting = media::chroma_siting::unspecified},
                 {},
                 media::error_code::not_supported,
                 "and unspecified was asked",
@@ -1316,8 +1347,8 @@ namespace rei::media::tests {
     TEST_F(media_encode, a_writer_makes_its_encoder_before_its_file_so_a_refused_size_leaves_no_file_behind) {
         const auto missing = scratch() / "refused.mkv";
         std::filesystem::remove(missing);
-        const auto refused =
-            media::vk::video_writer::create(device(), missing, {.width = 1366, .height = 768});
+        const auto refused = media::vk::video_writer::create(
+            device(), missing, {.width = 1366, .height = 768, .rate = {.numerator = 30, .denominator = 1}});
         ASSERT_FALSE(refused);
         if (encodes()) {
             EXPECT_TRUE(has_error(refused, media::error_code::not_supported,
@@ -1330,7 +1361,8 @@ namespace rei::media::tests {
             auto old = std::ofstream{kept};
             old << "an older file";
         }
-        EXPECT_FALSE(media::vk::video_writer::create(device(), kept, {.width = 1366, .height = 768}));
+        EXPECT_FALSE(media::vk::video_writer::create(
+            device(), kept, {.width = 1366, .height = 768, .rate = {.numerator = 30, .denominator = 1}}));
         auto left = std::ifstream{kept};
         auto text = std::string{};
         std::getline(left, text);
@@ -1467,7 +1499,8 @@ namespace rei::media::tests {
             {first_of(device(), top, packets), "the frame's chroma is sited top"},
         });
 
-        auto encoder = media::vk::video_encoder::make(device(), {.width = 320, .height = 180});
+        auto encoder = media::vk::video_encoder::make(
+            device(), {.width = 320, .height = 180, .rate = {.numerator = 30, .denominator = 1}});
         ASSERT_TRUE(encoder) << encoder.error();
         auto written = std::vector<media::packet>{};
         const auto take = [&](const media::vk::frame& frame) -> void {
@@ -1918,30 +1951,38 @@ namespace rei::media::tests {
         using encoder = media::vk::basic_video_encoder<media::h264>;
         const auto refused = std::to_array<std::pair<media::vk::video_encoder_options, std::string_view>>({
             {
-                {.width = 100, .height = 128},
+                {.width = 100, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
                 "codes h264 pictures in steps of 16x16, and 100x128 is no multiple of them",
             },
-            {{.width = 1920, .height = 1080}, "and 1920x1080 is no multiple of them"},
-            {{.width = 80, .height = 32}, "and 80x32 was asked"},
+            {{.width = 1920, .height = 1080, .rate = {.numerator = 30, .denominator = 1}},
+             "and 1920x1080 is no multiple of them"},
+            {{.width = 80, .height = 32, .rate = {.numerator = 30, .denominator = 1}}, "and 80x32 was asked"},
             {
-                {.width = 320, .height = 64},
+                {.width = 320, .height = 64, .rate = {.numerator = 30, .denominator = 1}},
                 "rei encodes h264 pictures of 128 rows and more, and 320x64 was asked",
             },
             {
-                {.width = 96, .height = 112},
+                {.width = 96, .height = 112, .rate = {.numerator = 30, .denominator = 1}},
                 "rei encodes h264 pictures of 128 rows and more, and 96x112 was asked",
             },
-            {{.width = 4096, .height = 4096}, "encodes h264 up to level 5.2, and 4096x4096 needs level 6.0"},
+            {{.width = 4096, .height = 4096, .rate = {.numerator = 30, .denominator = 1}},
+             "encodes h264 up to level 5.2, and 4096x4096 needs level 6.0"},
             {
                 {.width = 320, .height = 128, .rate = {.numerator = 200'000, .denominator = 1}},
                 "no level of h264 holds 320x128 at the rate and bitrate asked",
             },
             {
-                {.width = 320, .height = 128, .siting = media::chroma_siting::top},
+                {.width = 320,
+                 .height = 128,
+                 .rate = {.numerator = 30, .denominator = 1},
+                 .siting = media::chroma_siting::top},
                 "rei writes h264 with its chroma sited left or center or top_left, and top was asked",
             },
             {
-                {.width = 320, .height = 128, .siting = media::chroma_siting::bottom_left},
+                {.width = 320,
+                 .height = 128,
+                 .rate = {.numerator = 30, .denominator = 1},
+                 .siting = media::chroma_siting::bottom_left},
                 "and bottom_left was asked",
             },
         });
@@ -1952,7 +1993,11 @@ namespace rei::media::tests {
                 has_error(encoder::make(device(), asked), media::error_code::not_supported, mentioned));
         }
 
-        const auto options = media::vk::video_encoder_options{.width = 320, .height = 128};
+        const auto options = media::vk::video_encoder_options{
+            .width = 320,
+            .height = 128,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
         EXPECT_TRUE(encoder::supports(device(), options));
         EXPECT_TRUE(has_error(encoder::make(device(), options, {.quality = 101}),
                               media::error_code::invalid_argument,
@@ -1963,18 +2008,21 @@ namespace rei::media::tests {
         EXPECT_TRUE(encoder::supports(device(), options, {.b_frames = 3}));
         auto single = options;
         single.in_flight = 1;
-        auto deeper = options;
-        deeper.in_flight = 6;
-        EXPECT_TRUE(encoder::supports(device(), deeper, {.b_frames = 5})) << "b_frames follows in_flight";
+        auto shallow = options;
+        shallow.in_flight = 3;
+        auto deepest = options;
+        deepest.in_flight = 16;
+        EXPECT_TRUE(encoder::supports(device(), deepest, {.b_frames = 3}));
         const auto refused_by_count = std::to_array<
             std::tuple<media::vk::video_encoder_options, std::uint32_t, std::string_view>>({
+            {options, 4, "h264's b_frames goes from 0 to 3, and 4 was asked"},
+            {deepest, 15, "h264's b_frames goes from 0 to 3, and 15 was asked"},
             {
-                options,
-                4,
-                "h264's b_frames goes from 0 to 3, one fewer than the encoder's in_flight of 4, and 4 was "
+                shallow,
+                3,
+                "h264's b_frames goes from 0 to 2, one fewer than the encoder's in_flight of 3, and 3 was "
                 "asked",
             },
-            {deeper, 6, "h264's b_frames goes from 0 to 5, one fewer than the encoder's in_flight of 6"},
             {single, 1, "h264's b_frames goes from 0 to 0, one fewer than the encoder's in_flight of 1"},
         });
         for (const auto& [asked, b_frames, mentioned] : refused_by_count) {
@@ -2399,13 +2447,13 @@ namespace rei::media::tests {
         const auto refused = std::to_array<
             std::tuple<media::vk::video_encoder_options, media::h265, media::error_code, std::string_view>>({
             {
-                {.width = 1920, .height = 1080},
+                {.width = 1920, .height = 1080, .rate = {.numerator = 30, .denominator = 1}},
                 {},
                 media::error_code::not_supported,
                 "codes h265 pictures in steps of 64x16, and 1920x1080 is no multiple of them",
             },
             {
-                {.width = 320, .height = 128},
+                {.width = 320, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
                 {},
                 media::error_code::not_supported,
                 "encodes h265 from 384x128 up to 8192x4352, and 320x128 was asked",
@@ -2417,13 +2465,16 @@ namespace rei::media::tests {
                 "encodes h265 up to level 6.1, and 8192x4352 needs level 6.2",
             },
             {
-                {.width = 1280, .height = 720},
+                {.width = 1280, .height = 720, .rate = {.numerator = 30, .denominator = 1}},
                 {.bitrate = 500'000'000},
                 media::error_code::not_supported,
                 "no level of h265 holds 1280x720 at the rate and bitrate asked",
             },
             {
-                {.width = 384, .height = 128, .siting = media::chroma_siting::bottom},
+                {.width = 384,
+                 .height = 128,
+                 .rate = {.numerator = 30, .denominator = 1},
+                 .siting = media::chroma_siting::bottom},
                 {},
                 media::error_code::not_supported,
                 "rei writes h265 with its chroma sited left or center or top_left, and bottom was asked",
@@ -2435,7 +2486,11 @@ namespace rei::media::tests {
             EXPECT_TRUE(has_error(h265_encoder::make(device(), asked, settings), code, mentioned));
         }
 
-        const auto options = media::vk::video_encoder_options{.width = 384, .height = 128};
+        const auto options = media::vk::video_encoder_options{
+            .width = 384,
+            .height = 128,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
         EXPECT_TRUE(h265_encoder::supports(device(), options));
         EXPECT_TRUE(has_error(h265_encoder::make(device(), options, {.quality = 101}),
                               media::error_code::invalid_argument, "h265's quality goes from 0 to 100"));
@@ -2700,7 +2755,8 @@ namespace rei::media::tests {
             },
         });
 
-        auto encoder = media::vk::video_encoder::make(device(), {.width = width, .height = height});
+        auto encoder = media::vk::video_encoder::make(
+            device(), {.width = width, .height = height, .rate = {.numerator = 30, .denominator = 1}});
         ASSERT_TRUE(encoder) << encoder.error();
         auto written = std::vector<media::packet>{};
         const auto take = [&](const auto& picture) -> void {
@@ -2724,6 +2780,24 @@ namespace rei::media::tests {
             ASSERT_TRUE(frame) << frame.error();
             EXPECT_TRUE(has_error(encoder->encode(*frame), media::error_code::invalid_argument, mentioned));
         }
+        const auto turned = media::frame::make({.width = width, .height = height, .color = bt709}, 0,
+                                               media::orientation::rotated_90);
+        ASSERT_TRUE(turned) << turned.error();
+        constexpr auto turned_words =
+            "the frame is shown turned, orientation 6, and the encoder's stream is upright: turn the frame "
+            "first";
+        EXPECT_TRUE(has_error(encoder->encode(*turned), media::error_code::invalid_argument, turned_words));
+        {
+            auto writer = media::vk::video_writer::create(device(), scratch() / "turned.mkv",
+                                                          {
+                                                              .width = width,
+                                                              .height = height,
+                                                              .rate = {.numerator = 30, .denominator = 1},
+                                                          });
+            ASSERT_TRUE(writer) << writer.error();
+            EXPECT_TRUE(has_error(writer->write(*turned), media::error_code::invalid_argument, turned_words));
+            EXPECT_TRUE(writer->close());
+        }
         take(media::frame::make({.width = width, .height = height, .color = bt709}));
         take(media::frame::make(
             {.width = width, .height = height, .color = bt709, .siting = media::chroma_siting::left}));
@@ -2738,6 +2812,35 @@ namespace rei::media::tests {
         EXPECT_EQ(written[2].time, 2) << "a refused picture takes no time of the stream";
         EXPECT_EQ(written[3].time, 3);
         EXPECT_FALSE(written[2].key);
+
+        auto sited = media::vk::video_encoder::make(device(), {
+                                                                  .width = width,
+                                                                  .height = height,
+                                                                  .rate = {.numerator = 30, .denominator = 1},
+                                                                  .siting = media::chroma_siting::top_left,
+                                                              });
+        ASSERT_TRUE(sited) << sited.error();
+        const auto unsited = media::frame::make({.width = width, .height = height, .color = bt709});
+        ASSERT_TRUE(unsited) << unsited.error();
+        EXPECT_TRUE(has_error(sited->encode(*unsited), media::error_code::invalid_argument,
+                              "the frame doesn't say where its chroma sits, which rei takes as left, and the "
+                              "encoder's stream sites it top_left: say the siting the frame has, or resample "
+                              "the frame's chroma first"));
+        const auto left = media::frame::make(
+            {.width = width, .height = height, .color = bt709, .siting = media::chroma_siting::left});
+        ASSERT_TRUE(left) << left.error();
+        EXPECT_TRUE(
+            has_error(sited->encode(*left), media::error_code::invalid_argument,
+                      "the frame's chroma is sited left, and the encoder's stream sites it top_left: it "
+                      "takes a frame sited so, unconverted, so resample the frame's chroma first"));
+        const auto top_left = media::frame::make(
+            {.width = width, .height = height, .color = bt709, .siting = media::chroma_siting::top_left});
+        ASSERT_TRUE(top_left) << top_left.error();
+        const auto taken = sited->encode(*top_left);
+        ASSERT_TRUE(taken) << taken.error();
+        const auto flushed = sited->flush();
+        ASSERT_TRUE(flushed) << flushed.error();
+        EXPECT_EQ(taken->size() + flushed->size(), 1U) << "only the frame sited as the stream is taken";
     }
     TEST_F(media_encode,
            frames_shown_again_come_back_from_matroska_and_mp4_through_rei_s_decoder_as_the_one_before) {
@@ -2907,6 +3010,11 @@ namespace rei::media::tests {
         EXPECT_EQ(coded(once, 3), coded(never, 3))
             << "a key frame states the rate asked and the frames after it stand for one tick again, so a "
                "repeat right before a key frame changes nothing the driver is told";
+
+        constexpr auto second = std::to_array<std::uint32_t>({0, 0, 29, 0, 0, 0, 0, 0});
+        constexpr auto longer = std::to_array<std::uint32_t>({0, 0, 45, 0, 0, 0, 0, 0});
+        EXPECT_EQ(coded(longer, std::nullopt), coded(second, std::nullopt))
+            << "a hold longer than a second is told the driver as a second, the length of its buffer";
 
         ASSERT_EQ(without.size(), repeats_after.size());
         ASSERT_EQ(with.size(), repeats_after.size() + 4);
@@ -3137,7 +3245,7 @@ namespace rei::media::tests {
                    ((magnitude << (mantissa_bits - top)) & ((1U << mantissa_bits) - 1));
         };
 
-        for (const auto [matrix, weighting, siting] :
+        for (const auto& [matrix, weighting, siting] :
              std::to_array<std::tuple<media::matrix, weights, media::chroma_siting>>({
                  {media::matrix::bt709, bt709_weights, media::chroma_siting::center},
                  {media::matrix::bt709, bt709_weights, media::chroma_siting::left},
@@ -3407,6 +3515,7 @@ namespace rei::media::tests {
         const auto& av1_options = deep_stream;
         auto h265_options = deep_stream;
         h265_options.color.transfer = media::transfer::hlg;
+        h265_options.matrix.reset();
         h265_options.siting = media::chroma_siting::top_left;
         const auto files = std::to_array({
             scratch() / "av1_10_bit.mkv",
@@ -3537,6 +3646,7 @@ namespace rei::media::tests {
         constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
         auto options = deep_stream;
         options.width = extent.width;
+        options.matrix.reset();
         auto twelve = options;
         twelve.format = media::frame_format::p012;
         auto display = options;
@@ -3557,9 +3667,9 @@ namespace rei::media::tests {
             {bt601, "rei writes the matrix BT.709 (1) or BT.2020 non-constant (9), and 6 in H.273's"},
             {
                 narrow,
-                "rei writes 8-bit nv12 frames as BT.709 (1) in primaries, transfer and matrix, and primaries "
-                "9, "
-                "transfer 16 and matrix 9 were asked: BT.2020, PQ and HLG take 10-bit p010 frames",
+                "rei writes 8-bit nv12 frames as BT.709 (1) in primaries, transfer and matrix, and the "
+                "options "
+                "give primaries 9, transfer 16 and matrix 9: BT.2020, PQ and HLG take 10-bit p010 frames",
             },
         });
         for (const auto& [asked, mentioned] : refused) {
@@ -3577,6 +3687,14 @@ namespace rei::media::tests {
 
         auto encoder = media::vk::video_encoder::make(device(), options);
         ASSERT_TRUE(encoder) << encoder.error();
+        EXPECT_EQ(encoder->stream().frames.matrix, media::matrix::bt2020)
+            << "a matrix not given follows BT.2020's primaries";
+        auto mixed = options;
+        mixed.matrix = media::matrix::bt709;
+        const auto given = media::vk::video_encoder::make(device(), mixed);
+        ASSERT_TRUE(given) << given.error();
+        EXPECT_EQ(given->stream().frames.matrix, media::matrix::bt709)
+            << "a matrix given is written, a mix too";
         const auto narrow_image = gpu::vk::image::make(
             device(), {
                           .format = gpu::vk::format::r8g8b8a8_unorm,
@@ -3610,7 +3728,7 @@ namespace rei::media::tests {
             written.append_range(*std::move(made));
         };
         take(frame_of(
-            {.format = media::frame_format::p010, .color = options.color, .matrix = options.matrix}));
+            {.format = media::frame_format::p010, .color = options.color, .matrix = media::matrix::bt2020}));
         EXPECT_TRUE(
             has_error(encoder->encode(*narrow_image), media::error_code::invalid_argument,
                       "the picture is in VkFormat 37, and an encoder of 10-bit frames takes a2b10g10r10 or "
@@ -3626,9 +3744,10 @@ namespace rei::media::tests {
                               media::error_code::invalid_argument,
                               "the image's colour is primaries 1 and transfer 13 in H.273's numbers, and the "
                               "encoder takes images of primaries 9 and transfer 16"));
-        EXPECT_TRUE(has_error(encoder->encode(frame_of({.color = options.color, .matrix = options.matrix})),
-                              media::error_code::invalid_argument,
-                              "the frame has 8 bits a sample, and the encoder takes 10-bit p010 frames"));
+        EXPECT_TRUE(
+            has_error(encoder->encode(frame_of({.color = options.color, .matrix = media::matrix::bt2020})),
+                      media::error_code::invalid_argument,
+                      "the frame has 8 bits a sample, and the encoder takes 10-bit p010 frames"));
         EXPECT_TRUE(
             has_error(encoder->encode(frame_of({
                           .format = media::frame_format::p010,
@@ -3642,13 +3761,13 @@ namespace rei::media::tests {
             has_error(encoder->encode(frame_of({
                           .format = media::frame_format::p010,
                           .color = {.primaries = media::primaries::bt2020, .transfer = media::transfer::hlg},
-                          .matrix = options.matrix,
+                          .matrix = media::matrix::bt2020,
                       })),
                       media::error_code::invalid_argument, "primaries 9 and transfer 18"));
         EXPECT_TRUE(has_error(encoder->encode(frame_of({
                                   .format = media::frame_format::p010,
                                   .color = options.color,
-                                  .matrix = options.matrix,
+                                  .matrix = media::matrix::bt2020,
                                   .range = media::range::full,
                               })),
                               media::error_code::invalid_argument, "and full range"));
@@ -3848,7 +3967,11 @@ namespace rei::media::tests {
                       "only, and the stream's transfer is 18"));
         EXPECT_TRUE(has_error(h265_encoder::make(device(), hybrid), media::error_code::not_supported,
                               "and the stream's transfer is 18"));
-        auto standard = media::vk::video_encoder_options{.width = 320, .height = 128};
+        auto standard = media::vk::video_encoder_options{
+            .width = 320,
+            .height = 128,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
         standard.light_level = thousand_nits;
         EXPECT_TRUE(has_error(media::vk::video_encoder::make(device(), standard),
                               media::error_code::not_supported, "and the stream's transfer is 1"));

@@ -539,6 +539,7 @@ namespace rei::media::tests {
 
             const auto planes = media::vk::read(device(), frame);
             ASSERT_TRUE(planes) << planes.error();
+            EXPECT_EQ(planes->orientation(), turn.orientation) << "read hands the frame's orientation on";
             const auto upright = planes->to_image(media::pixel_format::rgba8);
             ASSERT_TRUE(upright) << upright.error();
             const auto width = frame.info().width;

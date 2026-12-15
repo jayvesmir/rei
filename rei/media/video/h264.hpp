@@ -18,6 +18,8 @@
 
 namespace rei::media {
     struct h264 {
+        static constexpr auto most_b_frames = std::uint32_t{3};
+
         std::uint8_t quality{75};
         std::optional<std::uint32_t> bitrate{};
         std::optional<std::uint32_t> key_interval{};

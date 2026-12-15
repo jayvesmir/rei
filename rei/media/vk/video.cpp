@@ -47,9 +47,16 @@ namespace rei::media::vk {
     namespace {
         constexpr auto most_running = 4uz;
         constexpr auto most_in_flight = 16U;
+        constexpr auto buffer_milliseconds = 1000U;
         enum class wait_for : std::uint8_t { nothing, an_output, everything };
         constexpr auto h264_frames = 16U;
         constexpr auto h265_pictures = 16U;
+
+        auto matrix_of(const vk::video_encoder_options& options) noexcept -> media::matrix {
+            return options.matrix.value_or(options.color.primaries == media::primaries::bt2020
+                                               ? media::matrix::bt2020
+                                               : media::matrix::bt709);
+        }
 
         template <typename CodecType>
         concept reordering =
@@ -791,8 +798,8 @@ namespace rei::media::vk {
                               std::to_underlying(options.color.primaries)),
                           .transfer_characteristics = static_cast<StdVideoAV1TransferCharacteristics>(
                               std::to_underlying(options.color.transfer)),
-                          .matrix_coefficients =
-                              static_cast<StdVideoAV1MatrixCoefficients>(std::to_underlying(options.matrix)),
+                          .matrix_coefficients = static_cast<StdVideoAV1MatrixCoefficients>(
+                              std::to_underlying(matrix_of(options))),
                           .chroma_sample_position = options.siting == media::chroma_siting::top_left
                                                         ? STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_COLOCATED
                                                         : STD_VIDEO_AV1_CHROMA_SAMPLE_POSITION_VERTICAL,
@@ -919,7 +926,7 @@ namespace rei::media::vk {
                         info.rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR;
                         info.layerCount = 1;
                         info.pLayers = &layer;
-                        info.virtualBufferSizeInMs = 1000;
+                        info.virtualBufferSizeInMs = buffer_milliseconds;
                         info.initialVirtualBufferSizeInMs = 750;
                     }
                 }
@@ -1113,7 +1120,7 @@ namespace rei::media::vk {
                           .video_format = 5,
                           .colour_primaries = std::to_underlying(options.color.primaries),
                           .transfer_characteristics = std::to_underlying(options.color.transfer),
-                          .matrix_coefficients = std::to_underlying(options.matrix),
+                          .matrix_coefficients = std::to_underlying(matrix_of(options)),
                           .chroma_sample_loc_type_top_field = std::to_underlying(options.siting),
                           .chroma_sample_loc_type_bottom_field = std::to_underlying(options.siting),
                       },
@@ -1266,7 +1273,7 @@ namespace rei::media::vk {
                         info.rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR;
                         info.layerCount = 1;
                         info.pLayers = &layer;
-                        info.virtualBufferSizeInMs = 1000;
+                        info.virtualBufferSizeInMs = buffer_milliseconds;
                         info.initialVirtualBufferSizeInMs = 750;
                     }
                 }
@@ -1447,7 +1454,7 @@ namespace rei::media::vk {
                           .video_format = 5,
                           .colour_primaries = std::to_underlying(options.color.primaries),
                           .transfer_characteristics = std::to_underlying(options.color.transfer),
-                          .matrix_coeffs = std::to_underlying(options.matrix),
+                          .matrix_coeffs = std::to_underlying(matrix_of(options)),
                           .chroma_sample_loc_type_top_field = std::to_underlying(options.siting),
                           .chroma_sample_loc_type_bottom_field = std::to_underlying(options.siting),
                           .vui_num_units_in_tick = options.rate.denominator,
@@ -1586,7 +1593,7 @@ namespace rei::media::vk {
                         info.rateControlMode = VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR;
                         info.layerCount = 1;
                         info.pLayers = &layer;
-                        info.virtualBufferSizeInMs = 1000;
+                        info.virtualBufferSizeInMs = buffer_milliseconds;
                         info.initialVirtualBufferSizeInMs = 750;
                     }
                 }
@@ -1685,7 +1692,8 @@ namespace rei::media::vk {
             if (options.rate.numerator == 0 || options.rate.denominator == 0) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
-                    std::format("an encoder takes a frame rate of {}/{} frames a second, which is none",
+                    std::format("an encoder's rate is the frames a second it codes, such as 30/1 or "
+                                "30000/1001, and {}/{} was given: give the rate of the frames it is given",
                                 options.rate.numerator, options.rate.denominator),
                 });
             }
@@ -1706,6 +1714,7 @@ namespace rei::media::vk {
 
             const auto primaries = options.color.primaries;
             const auto transfer = options.color.transfer;
+            const auto matrix = matrix_of(options);
             if (primaries != media::primaries::bt709 && primaries != media::primaries::bt2020) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
@@ -1724,25 +1733,25 @@ namespace rei::media::vk {
                                 std::to_underlying(transfer)),
                 });
             }
-            if (options.matrix != media::matrix::bt709 && options.matrix != media::matrix::bt2020) {
+            if (matrix != media::matrix::bt709 && matrix != media::matrix::bt2020) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format("rei writes the matrix BT.709 (1) or BT.2020 non-constant (9), and {} in "
                                 "H.273's numbers was asked",
-                                std::to_underlying(options.matrix)),
+                                std::to_underlying(matrix)),
                 });
             }
             if (options.format == media::frame_format::nv12 &&
                 (primaries != media::primaries::bt709 || transfer != media::transfer::bt709 ||
-                 options.matrix != media::matrix::bt709)) {
+                 matrix != media::matrix::bt709)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format(
                         "rei writes 8-bit nv12 frames as BT.709 (1) in primaries, transfer and matrix, "
-                        "and primaries {}, transfer {} and matrix {} were asked: BT.2020, PQ and HLG "
+                        "and the options give primaries {}, transfer {} and matrix {}: BT.2020, PQ and HLG "
                         "take 10-bit p010 frames",
                         std::to_underlying(primaries), std::to_underlying(transfer),
-                        std::to_underlying(options.matrix)),
+                        std::to_underlying(matrix)),
                 });
             }
 
@@ -1784,6 +1793,13 @@ namespace rei::media::vk {
             auto b_frames = 0U;
             if constexpr (requires { settings.b_frames; }) {
                 b_frames = settings.b_frames;
+                if (b_frames > CodecType::most_b_frames) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("{}'s b_frames goes from 0 to {}, and {} was asked", CodecType::name(),
+                                    CodecType::most_b_frames, b_frames),
+                    });
+                }
             }
             if (b_frames >= options.in_flight) {
                 return std::unexpected(rei::error{
@@ -2329,7 +2345,7 @@ namespace rei::media::vk {
             return std::unexpected(std::move(waited).error());
         }
 
-        auto made = media::frame::make(info, frame.time());
+        auto made = media::frame::make(info, frame.time(), frame.orientation());
         if (!made) {
             return made;
         }
@@ -2364,29 +2380,20 @@ namespace rei::media::vk {
         return made;
     }
 
-    auto detail::stated_rate(vk::frame_rate asked, std::uint32_t repeated, bool key)
-        -> std::expected<vk::frame_rate, rei::error> {
+    auto detail::stated_rate(vk::frame_rate asked, std::uint64_t repeated, bool key) noexcept
+        -> vk::frame_rate {
+        static_assert(buffer_milliseconds <= 1000);
+
         if (key) {
             return asked;
         }
 
-        const auto ticks = std::uint64_t{repeated} + 1;
-        const auto denominator = std::uint64_t{asked.denominator} * ticks;
-        if (denominator > std::numeric_limits<std::uint32_t>::max()) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format(
-                    "with a bitrate, a coded frame stands for at most {} ticks at {}/{} frames a second, "
-                    "since the driver is told its rate as a fraction of 32-bit numbers, and {} were asked: "
-                    "give the picture again",
-                    std::numeric_limits<std::uint32_t>::max() / asked.denominator, asked.numerator,
-                    asked.denominator, ticks),
-            });
-        }
-
+        const auto buffered = (std::uint64_t{asked.numerator} * buffer_milliseconds) /
+                              (std::uint64_t{asked.denominator} * 1000);
+        const auto ticks = std::min(repeated + 1, std::max(buffered, std::uint64_t{1}));
         return vk::frame_rate{
             .numerator = asked.numerator,
-            .denominator = static_cast<std::uint32_t>(denominator),
+            .denominator = static_cast<std::uint32_t>(asked.denominator * ticks),
         };
     }
 
@@ -2418,7 +2425,7 @@ namespace rei::media::vk {
         std::vector<media::packet> ready{};
         std::vector<gpu::vk::image> pixels{};
         std::optional<gpu::vk::image> planes{};
-        std::uint32_t repeated{};
+        std::uint64_t repeated{};
 
         [[nodiscard]] auto free() const -> std::optional<std::size_t> {
             return detail::free_output(
@@ -2426,7 +2433,8 @@ namespace rei::media::vk {
                 running | std::views::transform(&job::output) | std::ranges::to<std::vector>(), held);
         }
 
-        [[nodiscard]] auto fits(const media::frame_info& info) const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto fits(const media::frame_info& info, media::orientation orientation) const
+            -> std::expected<void, rei::error> {
             const auto& frames = front.stream().frames;
             if (info.format != frames.format) {
                 return std::unexpected(rei::error{
@@ -2463,13 +2471,31 @@ namespace rei::media::vk {
                         std::to_underlying(frames.color.transfer)),
                 });
             }
+            const auto left = frames.siting == media::chroma_siting::left;
+            if (info.siting == media::chroma_siting::unspecified && !left) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the frame doesn't say where its chroma sits, which rei takes as left, and the "
+                        "encoder's stream sites it {}: say the siting the frame has, or resample the "
+                        "frame's chroma first",
+                        name_of(frames.siting)),
+                });
+            }
             if (info.siting != frames.siting && info.siting != media::chroma_siting::unspecified) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
                     std::format("the frame's chroma is sited {}, and the encoder's stream sites it {}: it "
-                                "takes a frame sited so or unspecified, unconverted, so resample the frame's "
-                                "chroma first",
-                                name_of(info.siting), name_of(frames.siting)),
+                                "takes a frame sited so{}, unconverted, so resample the frame's chroma first",
+                                name_of(info.siting), name_of(frames.siting), left ? " or unspecified" : ""),
+                });
+            }
+            if (orientation != media::orientation::upright) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the frame is shown turned, orientation {}, and the encoder's stream is "
+                                "upright: turn the frame first",
+                                std::to_underlying(orientation)),
                 });
             }
 
@@ -2525,26 +2551,19 @@ namespace rei::media::vk {
                 };
                 auto layer = rate->layer;
                 auto restated = rate->info;
-                auto restating = std::expected<bool, rei::error>{false};
+                auto changed = false;
                 if constexpr (media::repeating_codec<CodecType>) {
                     if (rate->info.layerCount > 0) {
-                        restating = detail::stated_rate(tick_rate, repeated, plan.key)
-                                        .transform([&](vk::frame_rate wanted) -> bool {
-                                            const auto changed =
-                                                wanted.numerator != layer.frameRateNumerator ||
-                                                wanted.denominator != layer.frameRateDenominator;
-                                            layer.frameRateNumerator = wanted.numerator;
-                                            layer.frameRateDenominator = wanted.denominator;
-                                            restated.pLayers = &layer;
-                                            return changed;
-                                        });
+                        const auto wanted = detail::stated_rate(tick_rate, repeated, plan.key);
+                        changed = wanted.numerator != layer.frameRateNumerator ||
+                                  wanted.denominator != layer.frameRateDenominator;
+                        layer.frameRateNumerator = wanted.numerator;
+                        layer.frameRateDenominator = wanted.denominator;
+                        restated.pLayers = &layer;
                     }
                 }
-                const auto ticket =
-                    restating.and_then([&](bool changed) -> std::expected<gpu::vk::ticket, rei::error> {
-                        return session.encode(step, rate->info,
-                                              changed ? std::optional{std::cref(restated)} : std::nullopt);
-                    });
+                const auto ticket = session.encode(
+                    step, rate->info, changed ? std::optional{std::cref(restated)} : std::nullopt);
                 if (!ticket) {
                     const auto lost = plans.size() - i - 1;
                     held.clear();
@@ -2710,6 +2729,7 @@ namespace rei::media::vk {
         }
 
         const auto& frames = front->stream().frames;
+        const auto matrix = matrix_of(options);
         if (frames.width != options.width || frames.height != options.height) {
             return std::unexpected(rei::error{
                 media::error_code::not_supported,
@@ -2717,8 +2737,8 @@ namespace rei::media::vk {
                             CodecType::name(), frames.width, frames.height, options.width, options.height),
             });
         }
-        if (frames.format != options.format || frames.color != options.color ||
-            frames.matrix != options.matrix || frames.range != media::range::limited) {
+        if (frames.format != options.format || frames.color != options.color || frames.matrix != matrix ||
+            frames.range != media::range::limited) {
             return std::unexpected(rei::error{
                 media::error_code::not_supported,
                 std::format(
@@ -2730,7 +2750,7 @@ namespace rei::media::vk {
                     std::to_underlying(frames.matrix),
                     frames.range == media::range::full ? "full" : "limited", kind_of(options.format).name,
                     std::to_underlying(options.color.primaries), std::to_underlying(options.color.transfer),
-                    std::to_underlying(options.matrix)),
+                    std::to_underlying(matrix)),
             });
         }
         if (frames.siting != options.siting) {
@@ -2742,7 +2762,7 @@ namespace rei::media::vk {
             });
         }
 
-        auto pass = detail::picture_pass::make(device, options.format, options.matrix, options.siting);
+        auto pass = detail::picture_pass::make(device, options.format, matrix, options.siting);
         if (!pass) {
             return std::unexpected(std::move(pass).error());
         }
@@ -2818,19 +2838,11 @@ namespace rei::media::vk {
                 "the frame was decoded on another device than the encoder's",
             });
         }
-        if (auto fits = self.fits(picture.info()); !fits) {
+        if (auto fits = self.fits(picture.info(), picture.orientation()); !fits) {
             return std::unexpected(std::move(fits).error());
         }
         if (auto fits = fits_picture(picture); !fits) {
             return std::unexpected(std::move(fits).error());
-        }
-        if (picture.orientation() != media::orientation::upright) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format("the frame is shown turned, orientation {}, and the encoder's stream is upright: "
-                            "turn the frame first",
-                            std::to_underlying(picture.orientation())),
-            });
         }
 
         return self.copy(picture.image(), picture.ticket(), options.key);
@@ -2908,7 +2920,7 @@ namespace rei::media::vk {
                                                 const vk::encode_options& options)
         -> std::expected<std::vector<media::packet>, rei::error> {
         auto& self = *m_state;
-        if (auto fits = self.fits(picture.info()); !fits) {
+        if (auto fits = self.fits(picture.info(), picture.orientation()); !fits) {
             return std::unexpected(std::move(fits).error());
         }
 
@@ -2947,11 +2959,6 @@ namespace rei::media::vk {
         auto& self = *m_state;
         if (auto collected = self.collect(wait_for::nothing); !collected) {
             return std::unexpected(std::move(collected).error());
-        }
-        if (self.rate->info.layerCount > 0) {
-            if (auto slower = detail::stated_rate(self.tick_rate, self.repeated + 1, false); !slower) {
-                return std::unexpected(std::move(slower).error());
-            }
         }
 
         auto again = self.front.repeat();
