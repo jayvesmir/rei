@@ -37,6 +37,9 @@ namespace rei::media {
         constexpr auto nal_sequence = std::uint32_t{33};
         constexpr auto nal_picture_set = std::uint32_t{34};
         constexpr auto nal_end_of_sequence = std::uint32_t{36};
+        constexpr auto nal_prefix_sei = std::uint32_t{39};
+        constexpr auto sei_mastering = std::uint32_t{137};
+        constexpr auto sei_light_level = std::uint32_t{144};
 
         constexpr auto slice_b = std::uint32_t{0};
         constexpr auto slice_p = std::uint32_t{1};
@@ -1927,6 +1930,7 @@ namespace rei::media {
         std::uint8_t sequence_set;
         std::uint8_t picture_set;
         bool sample_adaptive_offset;
+        std::optional<std::vector<std::byte>> sei;
         media::ticks next{};
         std::optional<std::uint32_t> since_key{};
     };
@@ -1937,7 +1941,9 @@ namespace rei::media {
     h265::encoder::~encoder() = default;
 
     auto h265::encoder::make(const h265& settings, std::span<const std::byte> parameter_sets,
-                             media::time_base tick) -> std::expected<encoder, rei::error> {
+                             media::time_base tick, const std::optional<media::mastering_display>& mastering,
+                             std::optional<media::content_light_level> light_level)
+        -> std::expected<encoder, rei::error> {
         constexpr auto most_interval = std::uint32_t{std::numeric_limits<std::int32_t>::max()};
 
         if (settings.quality > 100) {
@@ -2039,6 +2045,47 @@ namespace rei::media {
             return std::unexpected(within(picture.error()));
         }
 
+        if (auto checked = detail::check_records(sequence->frames.color.transfer, mastering, light_level);
+            !checked) {
+            return std::unexpected(checked.error());
+        }
+
+        auto sei = std::optional<std::vector<std::byte>>{};
+        if (mastering || light_level) {
+            auto messages = std::vector<std::byte>{};
+            if (light_level) {
+                detail::append_big_endian(messages, sei_light_level, 1);
+                detail::append_big_endian(messages, 4, 1);
+                detail::append_big_endian(messages, light_level->max_content, 2);
+                detail::append_big_endian(messages, light_level->max_frame_average, 2);
+            }
+            if (mastering) {
+                const auto payload = detail::mastering_payload(*mastering);
+                if (!payload) {
+                    return std::unexpected(payload.error());
+                }
+
+                detail::append_big_endian(messages, sei_mastering, 1);
+                detail::append_big_endian(messages, payload->size(), 1);
+                messages.append_range(*payload);
+            }
+            detail::append_big_endian(messages, 0x80, 1);
+
+            auto unit = std::vector<std::byte>{};
+            detail::append_big_endian(unit, (nal_prefix_sei << 9) | 1U, 2);
+            auto zeros = 0uz;
+            for (const auto byte : messages) {
+                if (zeros >= 2 && std::to_integer<std::uint32_t>(byte) <= 3) {
+                    unit.push_back(std::byte{3});
+                    zeros = 0;
+                }
+
+                unit.push_back(byte);
+                zeros = byte == std::byte{} ? zeros + 1 : 0;
+            }
+            sei = std::move(unit);
+        }
+
         const auto& header = sequence->header;
         if (picture->header.pps_seq_parameter_set_id != header.sps_seq_parameter_set_id ||
             header.sps_video_parameter_set_id != video->header.vps_video_parameter_set_id) {
@@ -2064,7 +2111,7 @@ namespace rei::media {
             std::max(video->header.vps_max_sub_layers_minus1, header.sps_max_sub_layers_minus1) + 1U;
         config.push_back(
             static_cast<std::byte>((layers << 3) | (header.flags.sps_temporal_id_nesting_flag << 2) | 3U));
-        config.push_back(static_cast<std::byte>(sets.size()));
+        config.push_back(static_cast<std::byte>(sets.size() + (sei ? 1 : 0)));
         for (auto i = 0uz; i < sets.size(); i++) {
             const auto bytes = sets[i]->bytes;
             if (bytes.size() > 0xffff) {
@@ -2080,6 +2127,12 @@ namespace rei::media {
             detail::append_big_endian(config, 1, 2);
             detail::append_big_endian(config, bytes.size(), 2);
             config.append_range(bytes);
+        }
+        if (sei) {
+            config.push_back(static_cast<std::byte>(nal_prefix_sei));
+            detail::append_big_endian(config, 1, 2);
+            detail::append_big_endian(config, sei->size(), 2);
+            config.append_range(*sei);
         }
 
         const auto two_seconds =
@@ -2097,12 +2150,15 @@ namespace rei::media {
                     .orientation = media::orientation::upright,
                     .time_base = tick,
                     .duration = std::nullopt,
+                    .mastering = mastering,
+                    .light_level = light_level,
                 },
             .interval = interval,
             .video_set = video->header.vps_video_parameter_set_id,
             .sequence_set = header.sps_seq_parameter_set_id,
             .picture_set = picture->header.pps_pic_parameter_set_id,
             .sample_adaptive_offset = header.flags.sample_adaptive_offset_enabled_flag != 0,
+            .sei = std::move(sei),
         })};
     }
 
@@ -2196,12 +2252,19 @@ namespace rei::media {
             return std::unexpected(within(units.error()));
         }
 
+        const auto& sei = m_state->sei;
         auto data = std::vector<std::byte>{};
         auto slices = 0uz;
+        auto placed = !planned.key || !sei;
         for (const auto& unit : *units) {
             const auto type = nal_type_of(unit);
             if (!type) {
                 return std::unexpected(within(type.error()));
+            }
+            if (!placed && *type < nal_video_set) {
+                detail::append_big_endian(data, sei->size(), 4);
+                data.append_range(*sei);
+                placed = true;
             }
             if (*type >= nal_video_set && *type <= nal_picture_set) {
                 return std::unexpected(rei::error{

@@ -1945,4 +1945,110 @@ namespace rei::media::tests {
             EXPECT_TRUE(has_error(media::h265::encoder::make({}, given, tick), code, mentioned));
         }
     }
+    TEST(media_h265,
+         an_encoder_puts_both_records_in_one_prefix_sei_before_the_first_slice_of_key_packets_and_in_hvcc) {
+        const auto read = read_clip("h265_10bit.mp4");
+        const auto sets = annex_b(hevc_sets(read.video.config));
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        auto encoder = media::h265::encoder::make({.key_interval = 2}, sets, tick, p3_display, thousand_nits);
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto plain = media::h265::encoder::make({.key_interval = 2}, sets, tick);
+        ASSERT_TRUE(plain) << plain.error();
+
+        const auto& stream = encoder->stream();
+        EXPECT_EQ(stream.mastering, p3_display);
+        EXPECT_EQ(stream.light_level, thousand_nits);
+        auto record = plain->stream().config;
+        ASSERT_EQ(record[22], std::byte{3});
+        record[22] = std::byte{4};
+        record.append_range(bytes_from({0x27, 0x00, 0x01, 0x00, 0x24}));
+        record.append_range(records_sei);
+        EXPECT_EQ(stream.config, record) << "a fourth array, of the prefix SEI unit, array_completeness 0";
+
+        const auto sized = [](std::span<const std::byte> unit) -> std::vector<std::byte> {
+            auto bytes = bytes_from({0, 0, 0, static_cast<std::uint8_t>(unit.size())});
+            bytes.append_range(unit);
+            return bytes;
+        };
+        const auto delimiter = bytes_from({0x46, 0x01, 0x10});
+        const auto& picture = read.packets.front().data;
+        ASSERT_EQ(std::to_integer<std::uint32_t>(picture[4]) >> 1U, 20U) << "the IDR slice alone";
+        const auto coded = joined({bytes_from({0, 0, 1}), delimiter, annex_b(picture)}).data;
+        for (auto index = 0U; index < 3; index++) {
+            const auto planned = encoder->plan(false);
+            EXPECT_EQ(planned.key, index % 2 == 0);
+            const auto packet = encoder->packet(coded, planned);
+            ASSERT_TRUE(packet) << packet.error();
+            EXPECT_EQ(packet->data, planned.key ? joined({sized(delimiter), sized(records_sei), picture}).data
+                                                : joined({sized(delimiter), picture}).data)
+                << "packet " << index << ": the unit goes before the first slice, after the delimiter";
+        }
+
+        const auto lit = media::h265::encoder::make({}, sets, tick, std::nullopt, thousand_nits);
+        ASSERT_TRUE(lit) << lit.error();
+        EXPECT_TRUE(std::ranges::ends_with(lit->stream().config,
+                                           bytes_from({0x27, 0x00, 0x01, 0x00, 0x09, 0x4e, 0x01, 0x90, 0x04,
+                                                       0x03, 0xe8, 0x01, 0x90, 0x80})));
+        const auto unknown = media::h265::encoder::make({}, sets, tick, media::mastering_display{},
+                                                        media::content_light_level{});
+        ASSERT_TRUE(unknown) << unknown.error();
+        auto escaped =
+            bytes_from({0x4e, 0x01, 0x90, 0x04, 0x00, 0x00, 0x03, 0x00, 0x00, 0x89, 0x18, 0x00, 0x00});
+        for (auto pairs = 0U; pairs < 11; pairs++) {
+            escaped.append_range(bytes_from({0x03, 0x00, 0x00}));
+        }
+        escaped.push_back(std::byte{0x80});
+        EXPECT_TRUE(std::ranges::ends_with(unknown->stream().config, escaped))
+            << "zeros taken, with an emulation prevention byte after every two";
+
+        EXPECT_TRUE(
+            has_error(media::h265::encoder::make(
+                          {}, annex_b(hevc_sets(read_clip("h265_tools.mp4").video.config)), tick, p3_display),
+                      media::error_code::not_supported,
+                      "for the PQ transfer (16) only, and the stream's transfer is 2"));
+        auto outside = p3_display;
+        outside.green.y = 0.85;
+        EXPECT_TRUE(has_error(media::h265::encoder::make({}, sets, tick, outside),
+                              media::error_code::invalid_argument,
+                              "the mastering display's green y is 0.85, neither 0"));
+
+        auto plain_reader = media::h265::decoder::make(read.video);
+        auto stepped = media::h265::decoder::make({
+            .codec = "h265",
+            .config = stream.config,
+            .frames = read.video.frames,
+        });
+        ASSERT_TRUE(plain_reader && stepped);
+        ASSERT_TRUE(stepped->sequence()) << "the record read back with its SEI array";
+        EXPECT_EQ(stepped->sequence()->frames.color, media::rec2020_pq);
+        auto spliced = read.packets.front();
+        spliced.data = joined({sized(records_sei), picture}).data;
+        const auto added = static_cast<std::uint32_t>(records_sei.size() + 4);
+        const auto expected = plain_reader->decode(read.packets.front());
+        const auto got = stepped->decode(spliced);
+        ASSERT_TRUE(expected && got);
+        ASSERT_EQ(got->size(), expected->size());
+        for (auto i = 0uz; i < got->size(); i++) {
+            const auto& made = (*got)[i];
+            const auto& wanted = (*expected)[i];
+            EXPECT_EQ(made.slot, wanted.slot);
+            EXPECT_EQ(made.frame.width, wanted.frame.width);
+            ASSERT_EQ(made.decode.has_value(), wanted.decode.has_value());
+            if (!made.decode) {
+                continue;
+            }
+
+            EXPECT_EQ(made.decode->info.PicOrderCntVal, wanted.decode->info.PicOrderCntVal);
+            EXPECT_EQ(made.decode->type, wanted.decode->type);
+            ASSERT_EQ(made.decode->slices.size(), wanted.decode->slices.size());
+            for (auto j = 0uz; j < made.decode->slices.size(); j++) {
+                const auto& slice = made.decode->slices[j];
+                EXPECT_EQ(slice.offset, wanted.decode->slices[j].offset + added);
+                EXPECT_EQ(slice.size, wanted.decode->slices[j].size);
+                EXPECT_TRUE(std::ranges::equal(std::span{spliced.data}.subspan(slice.offset, slice.size),
+                                               std::span{picture}.subspan(slice.offset - added, slice.size)))
+                    << "slice " << j << " is the bytes it was";
+            }
+        }
+    }
 } // namespace rei::media::tests

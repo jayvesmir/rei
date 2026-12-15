@@ -2116,4 +2116,187 @@ namespace rei::media::tests {
                               "shows reference entry 0, whose frame isn't showable"))
             << "a shown key frame can't be shown again, so the encoder never writes this";
     }
+    TEST(media_av1, an_encoder_puts_both_records_after_the_sequence_header_of_every_key_packet_and_in_av1c) {
+        const auto header = bytes_from({
+            0x0a,
+            0x8e,
+            0x00,
+            0x00,
+            0x00,
+            0x00,
+            0x0c,
+            0xc4,
+            0xff,
+            0x6f,
+            0x00,
+            0x87,
+            0x14,
+            0x24,
+            0x40,
+            0x24,
+            0x90,
+        });
+        const auto front = bytes_from({0x81, 0x01, 0x4d, 0x00});
+        const auto tick = media::time_base{.numerator = 1, .denominator = 30};
+        const auto frame = bytes_from({0x32, 0x02, 0x12, 0x34});
+
+        auto encoder =
+            media::av1::encoder::make({.key_interval = 2}, header, tick, p3_display, thousand_nits);
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto& stream = encoder->stream();
+        EXPECT_EQ(stream.mastering, p3_display);
+        EXPECT_EQ(stream.light_level, thousand_nits);
+        EXPECT_EQ(stream.config, joined({front, header, light_level_obu, mastering_obu}).data);
+        for (auto index = 0U; index < 5; index++) {
+            const auto planned = encoder->plan(false);
+            EXPECT_EQ(planned.key, index % 2 == 0);
+            const auto packet = encoder->packet(frame, planned);
+            ASSERT_TRUE(packet) << packet.error();
+            EXPECT_EQ(packet->data,
+                      planned.key ? joined({header, light_level_obu, mastering_obu, frame}).data : frame)
+                << "packet " << index;
+        }
+
+        const auto lit = media::av1::encoder::make({}, header, tick, std::nullopt, thousand_nits);
+        ASSERT_TRUE(lit) << lit.error();
+        EXPECT_EQ(lit->stream().config, joined({front, header, light_level_obu}).data);
+        EXPECT_FALSE(lit->stream().mastering);
+        const auto shown = media::av1::encoder::make({}, header, tick, p3_display);
+        ASSERT_TRUE(shown) << shown.error();
+        EXPECT_EQ(shown->stream().config, joined({front, header, mastering_obu}).data);
+        EXPECT_FALSE(shown->stream().light_level);
+
+        const auto unknown = media::av1::encoder::make({}, header, tick, media::mastering_display{},
+                                                       media::content_light_level{});
+        ASSERT_TRUE(unknown) << unknown.error();
+        auto zeros = bytes_from({0x2a, 0x1a, 0x02});
+        zeros.resize(zeros.size() + 24);
+        zeros.push_back(std::byte{0x80});
+        EXPECT_EQ(unknown->stream().config,
+                  joined({front, header, bytes_from({0x2a, 0x06, 0x01, 0, 0, 0, 0, 0x80}), zeros}).data)
+            << "0, which CTA-861 reads as unknown, is taken in every field";
+
+        const auto changed = [](auto change) -> media::mastering_display {
+            auto display = p3_display;
+            change(display);
+            return display;
+        };
+        const auto refused = std::to_array<std::pair<media::mastering_display, std::string_view>>({
+            {
+                changed([](media::mastering_display& display) -> void { display.red.x = 0.75; }),
+                "the mastering display's red x is 0.75, neither 0, which says it is unknown, nor in the "
+                "0.0001 to 0.74",
+            },
+            {
+                changed([](media::mastering_display& display) -> void { display.blue.y = 0.00005; }),
+                "the mastering display's blue y is 5e-05",
+            },
+            {
+                changed([](media::mastering_display& display) -> void { display.white.y = std::nan(""); }),
+                "the mastering display's white y is nan",
+            },
+            {
+                changed([](media::mastering_display& display) -> void { display.max_luminance = 10001.0; }),
+                "max_luminance is 10001, neither 0, which says it is unknown, nor in the 5 to 10000 cd/m2",
+            },
+            {
+                changed([](media::mastering_display& display) -> void { display.min_luminance = -0.5; }),
+                "min_luminance is -0.5",
+            },
+            {
+                changed([](media::mastering_display& display) -> void {
+                    display.max_luminance = 5.0;
+                    display.min_luminance = 5.0;
+                }),
+                "min_luminance of 5 cd/m2 isn't below its max_luminance of 5 cd/m2",
+            },
+            {
+                changed([](media::mastering_display& display) -> void {
+                    display.max_luminance = 5.0;
+                    display.min_luminance = 4.99999;
+                }),
+                "min_luminance of 4.99999 cd/m2 isn't below its max_luminance of 5 cd/m2 in H.265's steps",
+            },
+        });
+        for (const auto& [display, mentioned] : refused) {
+            EXPECT_TRUE(has_error(media::av1::encoder::make({}, header, tick, display),
+                                  media::error_code::invalid_argument, mentioned));
+        }
+        const auto bt709 = read_clip("av1_10bit.mp4");
+        ASSERT_EQ(bt709.video.frames.color.transfer, media::transfer::bt709);
+        EXPECT_TRUE(has_error(
+            media::av1::encoder::make({}, std::span{bt709.video.config}.subspan(4), tick, p3_display),
+            media::error_code::not_supported, "and the stream's transfer is 1"));
+        const auto edges = std::to_array<std::pair<std::string_view, double media::chromaticity::*>>({
+            {"x", &media::chromaticity::x},
+            {"y", &media::chromaticity::y},
+        });
+        for (const auto point : {
+                 &media::mastering_display::red,
+                 &media::mastering_display::green,
+                 &media::mastering_display::blue,
+                 &media::mastering_display::white,
+             }) {
+            for (const auto& [axis, member] : edges) {
+                const auto most = axis == "x" ? 0.74 : 0.84;
+                auto display = p3_display;
+                (display.*point).*member = most;
+                EXPECT_TRUE(media::av1::encoder::make({}, header, tick, display)) << axis << " at " << most;
+                (display.*point).*member = most + 0.001;
+                EXPECT_TRUE(has_error(media::av1::encoder::make({}, header, tick, display),
+                                      media::error_code::invalid_argument, "neither 0"))
+                    << axis << " past " << most;
+            }
+        }
+        const auto sdr = read_clip("av1_8bit.mp4");
+        EXPECT_TRUE(
+            has_error(media::av1::encoder::make({}, std::span{sdr.video.config}.subspan(4), tick,
+                                                std::nullopt, thousand_nits),
+                      media::error_code::not_supported,
+                      "rei writes a mastering display and a content light level for the PQ transfer (16) "
+                      "only, and the stream's transfer is 2"));
+
+        auto read = media::av1::decoder::make(stream);
+        ASSERT_TRUE(read && read->sequence()) << "av1C read back with its metadata OBUs";
+        EXPECT_EQ(read->sequence()->frames.color, media::rec2020_pq);
+
+        const auto clip = read_clip("av1_8bit.mp4");
+        const auto& key = clip.packets.front();
+        ASSERT_TRUE(key.key);
+        ASSERT_EQ(std::to_integer<std::uint32_t>(key.data[0]), 0x0aU) << "a sized sequence header first";
+        const auto ending = 2uz + std::to_integer<std::size_t>(key.data[1]);
+        auto spliced = key;
+        spliced.data.insert(spliced.data.begin() + static_cast<std::ptrdiff_t>(ending),
+                            light_level_obu.begin(), light_level_obu.end());
+        spliced.data.insert(spliced.data.begin() +
+                                static_cast<std::ptrdiff_t>(ending + light_level_obu.size()),
+                            mastering_obu.begin(), mastering_obu.end());
+        const auto added = static_cast<std::uint32_t>(light_level_obu.size() + mastering_obu.size());
+        auto config = clip.video;
+        config.config.append_range(light_level_obu);
+        config.config.append_range(mastering_obu);
+
+        auto plain = media::av1::decoder::make(clip.video);
+        auto stepped = media::av1::decoder::make(config);
+        ASSERT_TRUE(plain && stepped);
+        const auto expected = plain->decode(key);
+        auto got = stepped->decode(spliced);
+        ASSERT_TRUE(expected && got);
+        ASSERT_EQ(got->size(), expected->size());
+        ASSERT_FALSE(got->empty());
+        for (auto i = 0uz; i < got->size(); i++) {
+            auto& picture = (*got)[i];
+            ASSERT_TRUE(picture.decode);
+            auto& coded = *picture.decode;
+            EXPECT_GE(coded.header_offset, ending + added);
+            coded.header_offset -= added;
+            for (auto& tile : coded.tiles) {
+                tile.offset -= added;
+            }
+            EXPECT_TRUE(same(picture, (*expected)[i]))
+                << "the same frame and tiles, each the bytes it was, " << added << " bytes later";
+        }
+        EXPECT_TRUE(std::ranges::equal(std::span{spliced.data}.subspan(ending + added),
+                                       std::span{key.data}.subspan(ending)));
+    }
 } // namespace rei::media::tests

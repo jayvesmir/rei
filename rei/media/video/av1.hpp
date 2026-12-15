@@ -113,7 +113,10 @@ namespace rei::media {
             ~encoder();
 
             static auto make(const av1& settings, std::span<const std::byte> sequence_header,
-                             media::time_base tick) -> std::expected<encoder, rei::error>;
+                             media::time_base tick,
+                             const std::optional<media::mastering_display>& mastering = std::nullopt,
+                             std::optional<media::content_light_level> light_level = std::nullopt)
+                -> std::expected<encoder, rei::error>;
 
             [[nodiscard]] auto stream() const noexcept -> const media::video_stream&;
             [[nodiscard]] auto interval() const noexcept -> std::uint32_t;

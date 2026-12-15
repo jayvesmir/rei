@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -30,6 +31,7 @@ namespace rei::media {
         constexpr auto obu_temporal_delimiter = std::uint32_t{2};
         constexpr auto obu_frame_header = std::uint32_t{3};
         constexpr auto obu_tile_group = std::uint32_t{4};
+        constexpr auto obu_metadata = std::uint32_t{5};
         constexpr auto obu_frame = std::uint32_t{6};
         constexpr auto obu_redundant_frame_header = std::uint32_t{7};
         constexpr auto obu_tile_list = std::uint32_t{8};
@@ -38,6 +40,11 @@ namespace rei::media {
         constexpr auto widest_frame = std::uint32_t{16384};
         constexpr auto tallest_frame = std::uint32_t{8704};
         constexpr auto most_frames = 64uz;
+        constexpr auto metadata_light_level = std::uint32_t{1};
+        constexpr auto metadata_mastering = std::uint32_t{2};
+        constexpr auto chromaticity_unit = 65536.0;
+        constexpr auto max_luminance_unit = 256.0;
+        constexpr auto min_luminance_unit = 16384.0;
 
         constexpr auto reference_names = std::to_array<std::string_view>({
             "LAST_FRAME",
@@ -2231,7 +2238,7 @@ namespace rei::media {
     struct av1::encoder::state {
         av1 settings;
         media::video_stream stream;
-        std::vector<std::byte> header;
+        std::vector<std::byte> key_start;
         std::uint32_t interval;
         std::uint32_t hints;
         bool presentation_times;
@@ -2247,7 +2254,9 @@ namespace rei::media {
     av1::encoder::~encoder() = default;
 
     auto av1::encoder::make(const av1& settings, std::span<const std::byte> sequence_header,
-                            media::time_base tick) -> std::expected<encoder, rei::error> {
+                            media::time_base tick, const std::optional<media::mastering_display>& mastering,
+                            std::optional<media::content_light_level> light_level)
+        -> std::expected<encoder, rei::error> {
         if (settings.quality > 100) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_argument,
@@ -2323,13 +2332,47 @@ namespace rei::media {
             });
         }
 
-        auto framed_header = std::vector<std::byte>{};
-        if (auto kept = framed(sequence_header, framed_header); !kept) {
+        auto key_start = std::vector<std::byte>{};
+        if (auto kept = framed(sequence_header, key_start); !kept) {
             return std::unexpected(rei::error{
                 kept.error().code(),
                 "in the encoder's sequence header, " + kept.error().detail(),
                 kept.error().location(),
             });
+        }
+        if (auto checked = detail::check_records(sequence.frames.color.transfer, mastering, light_level);
+            !checked) {
+            return std::unexpected(checked.error());
+        }
+
+        const auto metadata_unit = [&](std::uint32_t type, std::span<const std::byte> fields) -> void {
+            detail::append_big_endian(key_start, (obu_metadata << 3) | 0x02, 1);
+            detail::append_big_endian(key_start, fields.size() + 2, 1);
+            detail::append_big_endian(key_start, type, 1);
+            key_start.append_range(fields);
+            detail::append_big_endian(key_start, 0x80, 1);
+        };
+        if (light_level) {
+            auto fields = std::vector<std::byte>{};
+            detail::append_big_endian(fields, light_level->max_content, 2);
+            detail::append_big_endian(fields, light_level->max_frame_average, 2);
+            metadata_unit(metadata_light_level, fields);
+        }
+        if (mastering) {
+            auto fields = std::vector<std::byte>{};
+            for (const auto& point : {mastering->red, mastering->green, mastering->blue, mastering->white}) {
+                detail::append_big_endian(
+                    fields, static_cast<std::uint64_t>(std::round(point.x * chromaticity_unit)), 2);
+                detail::append_big_endian(
+                    fields, static_cast<std::uint64_t>(std::round(point.y * chromaticity_unit)), 2);
+            }
+            detail::append_big_endian(
+                fields, static_cast<std::uint64_t>(std::round(mastering->max_luminance * max_luminance_unit)),
+                4);
+            detail::append_big_endian(
+                fields, static_cast<std::uint64_t>(std::round(mastering->min_luminance * min_luminance_unit)),
+                4);
+            metadata_unit(metadata_mastering, fields);
         }
 
         const auto& color = sequence.color;
@@ -2347,7 +2390,7 @@ namespace rei::media {
                                    color.chroma_sample_position),
             std::byte{},
         };
-        config.append_range(framed_header);
+        config.append_range(key_start);
 
         const auto two_seconds =
             ((2 * std::uint64_t{tick.denominator}) + (tick.numerator / 2)) / tick.numerator;
@@ -2364,8 +2407,10 @@ namespace rei::media {
                     .orientation = media::orientation::upright,
                     .time_base = tick,
                     .duration = std::nullopt,
+                    .mastering = mastering,
+                    .light_level = light_level,
                 },
-            .header = std::move(framed_header),
+            .key_start = std::move(key_start),
             .interval = interval,
             .hints = header.order_hint_bits_minus_1 + 1U,
             .presentation_times =
@@ -2442,7 +2487,7 @@ namespace rei::media {
 
     auto av1::encoder::packet(std::span<const std::byte> coded, const av1::plan& planned) const
         -> std::expected<media::packet, rei::error> {
-        auto data = planned.key ? m_state->header : std::vector<std::byte>{};
+        auto data = planned.key ? m_state->key_start : std::vector<std::byte>{};
         const auto frames = framed(coded, data);
         if (!frames) {
             return std::unexpected(rei::error{
