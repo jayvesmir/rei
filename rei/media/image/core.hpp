@@ -63,6 +63,31 @@ namespace rei::media {
     inline constexpr auto rec2020_pq =
         media::color_space{.primaries = media::primaries::bt2020, .transfer = media::transfer::pq};
 
+    struct chromaticity {
+        double x{};
+        double y{};
+
+        auto operator==(const chromaticity& other) const noexcept -> bool = default;
+    };
+
+    struct mastering_display {
+        media::chromaticity red;
+        media::chromaticity green;
+        media::chromaticity blue;
+        media::chromaticity white;
+        double max_luminance{};
+        double min_luminance{};
+
+        auto operator==(const mastering_display& other) const noexcept -> bool = default;
+    };
+
+    struct content_light_level {
+        std::uint16_t max_content{};
+        std::uint16_t max_frame_average{};
+
+        auto operator==(const content_light_level& other) const noexcept -> bool = default;
+    };
+
     enum class alpha_mode : std::uint8_t { straight, premultiplied };
     enum class chroma : std::uint8_t { yuv444, yuv422, yuv420 };
 

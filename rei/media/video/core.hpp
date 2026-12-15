@@ -62,6 +62,8 @@ namespace rei::media {
         media::orientation orientation{media::orientation::upright};
         media::time_base time_base{};
         std::optional<media::ticks> duration{};
+        std::optional<media::mastering_display> mastering{};
+        std::optional<media::content_light_level> light_level{};
     };
 
     struct packet {

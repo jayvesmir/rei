@@ -3,6 +3,7 @@
 #include <bit>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -610,6 +611,11 @@ namespace rei::media::tests {
             constexpr auto range = std::uint32_t{0x55B9};
             constexpr auto transfer_characteristics = std::uint32_t{0x55BA};
             constexpr auto primaries = std::uint32_t{0x55BB};
+            constexpr auto max_cll = std::uint32_t{0x55BC};
+            constexpr auto max_fall = std::uint32_t{0x55BD};
+            constexpr auto mastering_metadata = std::uint32_t{0x55D0};
+            constexpr auto luminance_max = std::uint32_t{0x55D9};
+            constexpr auto luminance_min = std::uint32_t{0x55DA};
             constexpr auto projection = std::uint32_t{0x7670};
             constexpr auto projection_type = std::uint32_t{0x7671};
             constexpr auto projection_pose_yaw = std::uint32_t{0x7673};
@@ -3814,4 +3820,320 @@ namespace rei::media::tests {
                       media::error_code::invalid_data, "the NAL unit at offset 3 is empty"));
     }
 
+    TEST(media_muxer, writes_both_records_into_matroska_and_every_mp4_layout_and_reads_them_back_exact) {
+        const auto display = media::mastering_display{
+            .red = {.x = 0.68, .y = 0.32},
+            .green = {.x = 0.265, .y = 0.69},
+            .blue = {.x = 0.15, .y = 0.06},
+            .white = {.x = 0.3127, .y = 0.329},
+            .max_luminance = 1000.0,
+            .min_luminance = 0.005,
+        };
+        const auto light = media::content_light_level{.max_content = 1000, .max_frame_average = 400};
+        const auto stream = media::video_stream{
+            .codec = "av1",
+            .config = words({0x81000c00}),
+            .frames =
+                {
+                    .width = 64,
+                    .height = 48,
+                    .color = media::rec2020_pq,
+                    .matrix = media::matrix::bt2020,
+                },
+            .time_base = {.numerator = 1, .denominator = 1000},
+            .mastering = display,
+            .light_level = light,
+        };
+        const auto packets = std::to_array<media::packet>({
+            {.data = field(0x0102, 2), .time = 0, .duration = 10, .key = true},
+            {.data = field(0x0304, 2), .time = 10, .duration = 10, .key = false},
+        });
+
+        const auto boxes = mkv::joined({
+            box("colr", {text("nclx"), field(9, 2), field(16, 2), field(9, 2), field(0, 1)}),
+            box("clli", {field(1000, 2), field(400, 2)}),
+            box("mdcv",
+                {
+                    field(13250, 2),
+                    field(34500, 2),
+                    field(7500, 2),
+                    field(3000, 2),
+                    field(34000, 2),
+                    field(16000, 2),
+                    field(15635, 2),
+                    field(16450, 2),
+                    field(10'000'000, 4),
+                    field(50, 4),
+                }),
+        });
+        auto elements = mkv::joined({
+            field(mkv::max_cll, 2),
+            field(0x82, 1),
+            field(1000, 2),
+            field(mkv::max_fall, 2),
+            field(0x82, 1),
+            field(400, 2),
+            field(mkv::mastering_metadata, 2),
+            field(0xee, 1),
+        });
+        const auto children = std::to_array<std::pair<std::uint32_t, double>>({
+            {0x55D1, 0.68},
+            {0x55D2, 0.32},
+            {0x55D3, 0.265},
+            {0x55D4, 0.69},
+            {0x55D5, 0.15},
+            {0x55D6, 0.06},
+            {0x55D7, 0.3127},
+            {0x55D8, 0.329},
+            {mkv::luminance_max, 1000.0},
+            {mkv::luminance_min, 0.005},
+        });
+        for (const auto& [identity, value] : children) {
+            elements.append_range(mkv::joined(
+                {field(identity, 2), field(0x88, 1), field(std::bit_cast<std::uint64_t>(value), 8)}));
+        }
+
+        const auto read_back = [&](const std::filesystem::path& path, const media::video_stream& given,
+                                   std::span<const std::byte> expected) -> void {
+            SCOPED_TRACE(path.filename().string());
+            const auto bytes = contents(path);
+            EXPECT_FALSE(std::ranges::search(bytes, expected).empty())
+                << "the records' bytes as laid out by hand";
+            auto opened = both::open(path);
+            ASSERT_TRUE(opened) << opened.error();
+            EXPECT_EQ(opened->video().mastering, given.mastering);
+            EXPECT_EQ(opened->video().light_level, given.light_level);
+            EXPECT_EQ(opened->video().frames.color, given.frames.color);
+            EXPECT_EQ(opened->video().frames.matrix, given.frames.matrix);
+            EXPECT_EQ(drained(*opened).size(), packets.size());
+        };
+        ASSERT_TRUE(muxed(scratch() / "records.mkv", stream, packets).close());
+        read_back(scratch() / "records.mkv", stream, elements);
+        ASSERT_TRUE(muxed<mp4_muxer>(scratch() / "records.mp4", stream, packets).close());
+        read_back(scratch() / "records.mp4", stream, boxes);
+        ASSERT_TRUE(muxed<fragmented_muxer>(scratch() / "records_fragments.mp4", stream, packets).close());
+        read_back(scratch() / "records_fragments.mp4", stream, boxes);
+        ASSERT_TRUE(muxed<hybrid_muxer>(scratch() / "records_hybrid.mp4", stream, packets).close());
+        read_back(scratch() / "records_hybrid.mp4", stream, boxes);
+
+        auto lit = stream;
+        lit.mastering.reset();
+        lit.frames.color = {
+            .primaries = media::primaries::unspecified,
+            .transfer = media::transfer::unspecified,
+        };
+        lit.frames.matrix = media::matrix::unspecified;
+        ASSERT_TRUE(muxed(scratch() / "lit.mkv", lit, packets).close());
+        read_back(scratch() / "lit.mkv", lit,
+                  mkv::joined({
+                      field(mkv::colour, 2),
+                      field(0x8a, 1),
+                      std::span{elements}.first(10) | std::ranges::to<std::vector>(),
+                  }));
+        ASSERT_TRUE(muxed<mp4_muxer>(scratch() / "lit.mp4", lit, packets).close());
+        read_back(scratch() / "lit.mp4", lit, box("clli", {field(1000, 2), field(400, 2)}));
+        const auto lit_bytes = contents(scratch() / "lit.mp4");
+        EXPECT_TRUE(std::ranges::search(lit_bytes, text("mdcv")).empty());
+
+        auto unknown = stream;
+        unknown.mastering = media::mastering_display{};
+        unknown.light_level = media::content_light_level{};
+        ASSERT_TRUE(muxed(scratch() / "unknown.mkv", unknown, packets).close());
+        read_back(scratch() / "unknown.mkv", unknown, field(mkv::max_cll, 2));
+        ASSERT_TRUE(muxed<mp4_muxer>(scratch() / "unknown.mp4", unknown, packets).close());
+        read_back(scratch() / "unknown.mp4", unknown, box("clli", {field(0, 4)}));
+
+        const auto changed = [&](auto change) -> media::video_stream {
+            auto altered = stream;
+            change(*altered.mastering);
+            return altered;
+        };
+        const auto refused =
+            std::to_array<std::tuple<media::video_stream, std::string_view, std::string_view>>({
+                {
+                    changed([](media::mastering_display& given) -> void { given.red.x = 1.2; }),
+                    "the stream's mastering display gives Matroska's PrimaryRChromaticityX the value 1.2, "
+                    "which it "
+                    "holds from 0 to 1",
+                    "",
+                },
+                {
+                    changed([](media::mastering_display& given) -> void { given.red.x = 1.4; }),
+                    "PrimaryRChromaticityX the value 1.4",
+                    "the mastering display's red x of 1.4 doesn't fit the 16 bits in steps of 1/50000 that "
+                    "an mdcv "
+                    "box and an SEI message give it",
+                },
+                {
+                    changed([](media::mastering_display& given) -> void { given.max_luminance = -1.0; }),
+                    "LuminanceMax the value -1, which it holds from 0 up",
+                    "max_luminance of -1 doesn't fit the 32 bits in steps of 1/10000",
+                },
+                {
+                    changed([](media::mastering_display& given) -> void {
+                        given.min_luminance = std::numeric_limits<double>::infinity();
+                    }),
+                    "LuminanceMin the value inf",
+                    "min_luminance of inf doesn't fit",
+                },
+                {
+                    changed([](media::mastering_display& given) -> void { given.green.y = std::nan(""); }),
+                    "PrimaryGChromaticityY the value nan",
+                    "green y of nan doesn't fit",
+                },
+            });
+        for (const auto& [given, in_matroska, in_mp4] : refused) {
+            EXPECT_TRUE(has_error(muxer::create(scratch() / "refused.mkv", given),
+                                  media::error_code::invalid_argument, in_matroska));
+            if (!in_mp4.empty()) {
+                EXPECT_TRUE(has_error(mp4_muxer::create(scratch() / "refused.mp4", given),
+                                      media::error_code::invalid_argument, in_mp4));
+                EXPECT_TRUE(has_error(fragmented_muxer::create(scratch() / "refused.mp4", given),
+                                      media::error_code::invalid_argument, in_mp4));
+                EXPECT_TRUE(has_error(hybrid_muxer::create(scratch() / "refused.mp4", given),
+                                      media::error_code::invalid_argument, in_mp4));
+            }
+        }
+        EXPECT_TRUE(
+            mp4_muxer::create(scratch() / "wide.mp4",
+                              changed([](media::mastering_display& given) -> void { given.red.x = 1.2; })))
+            << "an mdcv box holds chromaticities up to 1.3107";
+    }
+
+    TEST(media_matroska, reads_a_record_only_whole_and_mp4_reads_the_first_box_of_each) {
+        const auto real = [](std::uint32_t identity, float value) -> std::vector<std::byte> {
+            return mkv::element(identity, {field(std::bit_cast<std::uint32_t>(value), 4)});
+        };
+        const auto floats =
+            std::to_array({0.68f, 0.32f, 0.265f, 0.69f, 0.15f, 0.06f, 0.3127f, 0.329f, 1000.0f, 0.005f});
+        const auto metadata = [&](const std::array<float, 10>& given, std::size_t first,
+                                  std::size_t end) -> std::vector<std::byte> {
+            auto children = std::vector<std::byte>{};
+            for (auto i = first; i < end; i++) {
+                children.append_range(real(static_cast<std::uint32_t>(0x55D1 + i), given[i]));
+            }
+            return mkv::element(mkv::mastering_metadata, {children});
+        };
+        const auto opened = [](std::string_view name,
+                               const std::vector<std::byte>& colour) -> media::video_stream {
+            const auto path = written(
+                name, mkv::file({.tracks = mkv::track({.video = mkv::element(mkv::colour, {colour})})}));
+            auto reader = both::open(path);
+            EXPECT_TRUE(reader) << reader.error();
+            return reader ? reader->video() : media::video_stream{};
+        };
+
+        const auto whole = opened("whole.mkv", mkv::joined({
+                                                   mkv::number(mkv::max_cll, 1000),
+                                                   mkv::number(mkv::max_fall, 400),
+                                                   metadata(floats, 0, 10),
+                                               }));
+        ASSERT_TRUE(whole.mastering && whole.light_level);
+        EXPECT_EQ(*whole.light_level,
+                  (media::content_light_level{.max_content = 1000, .max_frame_average = 400}));
+        EXPECT_EQ(whole.mastering->red, (media::chromaticity{.x = double{0.68f}, .y = double{0.32f}}));
+        EXPECT_EQ(whole.mastering->white, (media::chromaticity{.x = double{0.3127f}, .y = double{0.329f}}));
+        EXPECT_EQ(whole.mastering->min_luminance, double{0.005f})
+            << "a 4-byte float read as the value it holds";
+
+        ASSERT_TRUE(muxed(scratch() / "whole_copy.mkv", whole, {}).close());
+        const auto copied = contents(scratch() / "whole_copy.mkv");
+        EXPECT_FALSE(
+            std::ranges::search(copied, mkv::joined({field(0x55D1, 2), field(0x88, 1),
+                                                     field(std::bit_cast<std::uint64_t>(double{0.68f}), 8)}))
+                .empty())
+            << "written back as the 8-byte double of the same value";
+        auto again = both::open(scratch() / "whole_copy.mkv");
+        ASSERT_TRUE(again) << again.error();
+        EXPECT_EQ(again->video().mastering, whole.mastering);
+        EXPECT_EQ(again->video().light_level, whole.light_level);
+
+        const auto partial = std::to_array<std::pair<std::string_view, std::vector<std::byte>>>({
+            {"luminance only", metadata(floats, 8, 10)},
+            {"nine of ten", metadata(floats, 0, 9)},
+            {"chromaticities only", metadata(floats, 0, 8)},
+        });
+        for (const auto& [what, colour] : partial) {
+            SCOPED_TRACE(what);
+            EXPECT_FALSE(opened("partial.mkv", colour).mastering);
+        }
+        auto with_nan = floats;
+        with_nan[9] = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_FALSE(opened("nan.mkv", metadata(with_nan, 0, 10)).mastering);
+        EXPECT_FALSE(opened("half.mkv", mkv::number(mkv::max_cll, 1000)).light_level)
+            << "MaxCLL without MaxFALL";
+        EXPECT_FALSE(opened("wide.mkv",
+                            mkv::joined({mkv::number(mkv::max_cll, 70000), mkv::number(mkv::max_fall, 400)}))
+                         .light_level)
+            << "a MaxCLL past the 16 bits every other carriage has";
+        EXPECT_TRUE(has_error(
+            both::open(written(
+                "short.mkv",
+                mkv::file({.tracks = mkv::track(
+                               {.video = mkv::element(
+                                    mkv::colour, {mkv::element(mkv::mastering_metadata,
+                                                               {mkv::element(0x55D1, {field(0, 3)})})})})}))),
+            media::error_code::invalid_data,
+            "the PrimaryRChromaticityX element is 3 bytes, not a 4- or 8-byte float"));
+
+        const auto clli = box("clli", {field(1000, 2), field(400, 2)});
+        const auto mdcv = box("mdcv", {
+                                          field(13250, 2),
+                                          field(34500, 2),
+                                          field(7500, 2),
+                                          field(3000, 2),
+                                          field(34000, 2),
+                                          field(16000, 2),
+                                          field(15635, 2),
+                                          field(16450, 2),
+                                          field(10'000'000, 4),
+                                          field(50, 4),
+                                      });
+        const auto entry = [](std::initializer_list<std::vector<std::byte>> extra) -> movie {
+            auto made = movie{};
+            auto children = std::vector<std::vector<std::byte>>{box("av1C", {words({0x81000c00})})};
+            children.append_range(extra);
+            auto fields = std::vector<std::byte>(24);
+            fields.append_range(field(64, 2));
+            fields.append_range(field(48, 2));
+            fields.resize(78);
+            for (const auto& child : children) {
+                fields.append_range(child);
+            }
+            made.entry = box("av01", {fields});
+            return made;
+        };
+        auto boxed = both::open(written("records.mp4", file(entry({
+                                                           clli,
+                                                           mdcv,
+                                                           box("clli", {field(1, 4)}),
+                                                           box("mdcv", {std::vector<std::byte>(24)}),
+                                                       }))));
+        ASSERT_TRUE(boxed) << boxed.error();
+        ASSERT_TRUE(boxed->video().mastering && boxed->video().light_level);
+        EXPECT_EQ(*boxed->video().light_level,
+                  (media::content_light_level{.max_content = 1000, .max_frame_average = 400}))
+            << "the first clli";
+        EXPECT_EQ(*boxed->video().mastering, (media::mastering_display{
+                                                 .red = {.x = 0.68, .y = 0.32},
+                                                 .green = {.x = 0.265, .y = 0.69},
+                                                 .blue = {.x = 0.15, .y = 0.06},
+                                                 .white = {.x = 0.3127, .y = 0.329},
+                                                 .max_luminance = 1000.0,
+                                                 .min_luminance = 0.005,
+                                             }))
+            << "the first mdcv, green, blue and red in that order";
+        EXPECT_TRUE(has_error(
+            both::open(written("short.mp4", file(entry({box("mdcv", {std::vector<std::byte>(20)})})))),
+            media::error_code::invalid_data, "the mdcv box has 20 bytes, too few for its fields"));
+        EXPECT_TRUE(has_error(both::open(written("short.mp4", file(entry({box("clli", {field(0, 2)})})))),
+                              media::error_code::invalid_data,
+                              "the clli box has 2 bytes, too few for its fields"));
+        auto older = both::open(written("older.mp4", file(entry({
+                                                         box("SmDm", {std::vector<std::byte>(28)}),
+                                                         box("CoLL", {field(0, 8)}),
+                                                     }))));
+        ASSERT_TRUE(older) << older.error();
+        EXPECT_FALSE(older->video().mastering || older->video().light_level) << "SmDm and CoLL aren't read";
+    }
 } // namespace rei::media::tests

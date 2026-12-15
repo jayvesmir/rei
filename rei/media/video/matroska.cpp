@@ -83,6 +83,19 @@ namespace rei::media {
             range = 0x55B9,
             transfer_characteristics = 0x55BA,
             primaries = 0x55BB,
+            max_cll = 0x55BC,
+            max_fall = 0x55BD,
+            mastering_metadata = 0x55D0,
+            primary_r_x = 0x55D1,
+            primary_r_y = 0x55D2,
+            primary_g_x = 0x55D3,
+            primary_g_y = 0x55D4,
+            primary_b_x = 0x55D5,
+            primary_b_y = 0x55D6,
+            white_point_x = 0x55D7,
+            white_point_y = 0x55D8,
+            luminance_max = 0x55D9,
+            luminance_min = 0x55DA,
             projection = 0x7670,
             projection_type = 0x7671,
             projection_pose_yaw = 0x7673,
@@ -148,6 +161,20 @@ namespace rei::media {
             {.id = "V_MPEG4/ISO/AVC", .codec = "h264"},
             {.id = "V_MPEGH/ISO/HEVC", .codec = "h265"},
         });
+
+        constexpr auto mastering_elements = std::to_array<std::pair<element_id, std::string_view>>({
+            {element_id::primary_r_x, "PrimaryRChromaticityX"},
+            {element_id::primary_r_y, "PrimaryRChromaticityY"},
+            {element_id::primary_g_x, "PrimaryGChromaticityX"},
+            {element_id::primary_g_y, "PrimaryGChromaticityY"},
+            {element_id::primary_b_x, "PrimaryBChromaticityX"},
+            {element_id::primary_b_y, "PrimaryBChromaticityY"},
+            {element_id::white_point_x, "WhitePointChromaticityX"},
+            {element_id::white_point_y, "WhitePointChromaticityY"},
+            {element_id::luminance_max, "LuminanceMax"},
+            {element_id::luminance_min, "LuminanceMin"},
+        });
+        constexpr auto chromaticity_elements = 8uz;
 
         constexpr auto poses = std::to_array<std::tuple<double, double, media::orientation>>({
             {0.0, 0.0, media::orientation::upright},
@@ -544,7 +571,7 @@ namespace rei::media {
         }
 
         auto describe_video(std::span<const std::byte> video, media::frame_format format)
-            -> std::expected<std::pair<media::frame_info, media::orientation>, rei::error> {
+            -> std::expected<media::video_stream, rei::error> {
             auto width = std::uint64_t{};
             auto height = std::uint64_t{};
             auto colour = std::optional<std::span<const std::byte>>{};
@@ -590,9 +617,14 @@ namespace rei::media {
                 .matrix = media::matrix::unspecified,
                 .range = media::range::limited,
             };
+            auto mastering = std::optional<media::mastering_display>{};
+            auto light_level = std::optional<media::content_light_level>{};
             if (colour) {
                 auto points = std::array<std::uint64_t, 3>{2, 2, 2};
                 auto range = std::uint64_t{};
+                auto most_content = std::optional<std::uint64_t>{};
+                auto most_average = std::optional<std::uint64_t>{};
+                auto metadata = std::optional<std::span<const std::byte>>{};
                 const auto read =
                     each_child(*colour, "Colour", [&](const child& item) -> std::expected<void, rei::error> {
                         switch (item.id) {
@@ -604,6 +636,13 @@ namespace rei::media {
                             return read_into(points[2], item.data, "MatrixCoefficients");
                         case element_id::range:
                             return read_into(range, item.data, "Range");
+                        case element_id::max_cll:
+                            return read_into(most_content, item.data, "MaxCLL");
+                        case element_id::max_fall:
+                            return read_into(most_average, item.data, "MaxFALL");
+                        case element_id::mastering_metadata:
+                            metadata = item.data;
+                            return {};
                         default:
                             return {};
                         }
@@ -613,6 +652,46 @@ namespace rei::media {
                 }
 
                 frames = detail::with_colour(frames, points, range == 2).value_or(frames);
+
+                constexpr auto widest_level = std::uint64_t{std::numeric_limits<std::uint16_t>::max()};
+                if (most_content && most_average && *most_content <= widest_level &&
+                    *most_average <= widest_level) {
+                    light_level = media::content_light_level{
+                        .max_content = static_cast<std::uint16_t>(*most_content),
+                        .max_frame_average = static_cast<std::uint16_t>(*most_average),
+                    };
+                }
+
+                auto values = std::array<std::optional<double>, mastering_elements.size()>{};
+                if (metadata) {
+                    const auto measured = each_child(
+                        *metadata, "MasteringMetadata",
+                        [&](const child& item) -> std::expected<void, rei::error> {
+                            const auto known = std::ranges::find(
+                                mastering_elements, item.id, &std::pair<element_id, std::string_view>::first);
+                            if (known == mastering_elements.end()) {
+                                return {};
+                            }
+
+                            const auto index = static_cast<std::size_t>(known - mastering_elements.begin());
+                            return read_into(values[index], item.data, known->second);
+                        });
+                    if (!measured) {
+                        return std::unexpected(measured.error());
+                    }
+                }
+                if (std::ranges::all_of(values, [](std::optional<double> value) -> bool {
+                        return value && std::isfinite(*value);
+                    })) {
+                    mastering = media::mastering_display{
+                        .red = {.x = *values[0], .y = *values[1]},
+                        .green = {.x = *values[2], .y = *values[3]},
+                        .blue = {.x = *values[4], .y = *values[5]},
+                        .white = {.x = *values[6], .y = *values[7]},
+                        .max_luminance = *values[8],
+                        .min_luminance = *values[9],
+                    };
+                }
             }
 
             auto orientation = media::orientation::upright;
@@ -648,7 +727,12 @@ namespace rei::media {
                 }
             }
 
-            return std::pair{frames, orientation};
+            return media::video_stream{
+                .frames = frames,
+                .orientation = orientation,
+                .mastering = mastering,
+                .light_level = light_level,
+            };
         }
 
         auto choose_track(std::span<const std::byte> tracks, std::uint64_t scale)
@@ -760,7 +844,7 @@ namespace rei::media {
                         return std::unexpected(format.error());
                     }
 
-                    const auto described = describe_video(*video, *format);
+                    auto described = describe_video(*video, *format);
                     if (!described) {
                         return std::unexpected(described.error());
                     }
@@ -780,15 +864,12 @@ namespace rei::media {
                         frame_ticks = *converted;
                     }
 
+                    auto stream = *std::move(described);
+                    stream.codec = kind->codec;
+                    stream.config = *codec_private | std::ranges::to<std::vector>();
                     chosen = video_track{
                         .number = number,
-                        .video =
-                            {
-                                .codec = std::string{kind->codec},
-                                .config = *codec_private | std::ranges::to<std::vector>(),
-                                .frames = described->first,
-                                .orientation = described->second,
-                            },
+                        .video = std::move(stream),
                         .default_duration = frame_ticks,
                         .delay = *delay_ticks,
                     };
@@ -1883,6 +1964,44 @@ namespace rei::media {
         }
         if (!colour.empty() || frames.range == media::range::full) {
             colour.append_range(number(element_id::range, frames.range == media::range::full ? 2 : 1));
+        }
+        if (stream.light_level) {
+            colour.append_range(number(element_id::max_cll, stream.light_level->max_content));
+            colour.append_range(number(element_id::max_fall, stream.light_level->max_frame_average));
+        }
+        if (stream.mastering) {
+            const auto& given = *stream.mastering;
+            const auto values = std::to_array({
+                given.red.x,
+                given.red.y,
+                given.green.x,
+                given.green.y,
+                given.blue.x,
+                given.blue.y,
+                given.white.x,
+                given.white.y,
+                given.max_luminance,
+                given.min_luminance,
+            });
+
+            auto metadata = std::vector<std::byte>{};
+            for (auto i = 0uz; i < values.size(); i++) {
+                const auto chromaticity = i < chromaticity_elements;
+                const auto& [identity, name] = mastering_elements[i];
+                if (!std::isfinite(values[i]) || values[i] < 0.0 || (chromaticity && values[i] > 1.0)) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format(
+                            "the stream's mastering display gives Matroska's {} the value {}, which it "
+                            "holds {}",
+                            name, values[i], chromaticity ? "from 0 to 1" : "from 0 up"),
+                    });
+                }
+
+                metadata.append_range(
+                    number(identity, std::bit_cast<std::uint64_t>(values[i]), long_size_length));
+            }
+            colour.append_range(framed(element_id::mastering_metadata, {metadata}));
         }
 
         const auto projection =

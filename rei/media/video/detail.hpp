@@ -16,6 +16,9 @@
 #include "rei/media/video/core.hpp"
 
 namespace rei::media::detail {
+    inline constexpr auto chromaticity_steps = 50000.0;
+    inline constexpr auto luminance_steps = 10000.0;
+
     template <typename ValueType>
     [[nodiscard]] auto big_endian(std::span<const std::byte> bytes, std::size_t offset) noexcept
         -> ValueType {
@@ -184,6 +187,12 @@ namespace rei::media::detail {
         -> std::expected<std::vector<detail::nal_unit>, rei::error>;
     [[nodiscard]] auto unescaped(std::span<const std::byte> bytes, std::size_t limit)
         -> std::vector<std::byte>;
+    [[nodiscard]] auto check_records(media::transfer transfer,
+                                     const std::optional<media::mastering_display>& mastering,
+                                     const std::optional<media::content_light_level>& light_level)
+        -> std::expected<void, rei::error>;
+    [[nodiscard]] auto mastering_payload(const media::mastering_display& mastering)
+        -> std::expected<std::vector<std::byte>, rei::error>;
     [[nodiscard]] auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte>;
     [[nodiscard]] auto mdat_header(std::uint64_t payload) -> std::vector<std::byte>;
     [[nodiscard]] auto chunk_offsets(std::span<const std::uint64_t> offsets) -> std::vector<std::byte>;

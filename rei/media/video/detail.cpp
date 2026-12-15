@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -11,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -25,6 +27,9 @@ namespace rei::media::detail {
         constexpr auto widest_box = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
         constexpr auto short_header = std::uint64_t{8};
         constexpr auto long_header = std::uint64_t{16};
+        constexpr auto least_chromaticity = 0.0001;
+        constexpr auto most_x = 0.74;
+        constexpr auto most_y = 0.84;
     } // namespace
 
     auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
@@ -400,6 +405,101 @@ namespace rei::media::detail {
         }
 
         return plain;
+    }
+
+    auto check_records(media::transfer transfer, const std::optional<media::mastering_display>& mastering,
+                       const std::optional<media::content_light_level>& light_level)
+        -> std::expected<void, rei::error> {
+        if (!mastering && !light_level) {
+            return {};
+        }
+        if (transfer != media::transfer::pq) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format(
+                    "rei writes a mastering display and a content light level for the PQ transfer (16) "
+                    "only, and the stream's transfer is {} in H.273's numbers",
+                    std::to_underlying(transfer)),
+            });
+        }
+        if (!mastering) {
+            return {};
+        }
+
+        constexpr auto x_range = std::string_view{"0.0001 to 0.74"};
+        constexpr auto y_range = std::string_view{"0.0001 to 0.84"};
+        const auto bounded =
+            std::to_array<std::tuple<std::string_view, double, double, double, std::string_view>>({
+                {"red x", mastering->red.x, least_chromaticity, most_x, x_range},
+                {"red y", mastering->red.y, least_chromaticity, most_y, y_range},
+                {"green x", mastering->green.x, least_chromaticity, most_x, x_range},
+                {"green y", mastering->green.y, least_chromaticity, most_y, y_range},
+                {"blue x", mastering->blue.x, least_chromaticity, most_x, x_range},
+                {"blue y", mastering->blue.y, least_chromaticity, most_y, y_range},
+                {"white x", mastering->white.x, least_chromaticity, most_x, x_range},
+                {"white y", mastering->white.y, least_chromaticity, most_y, y_range},
+                {"max_luminance", mastering->max_luminance, 5.0, 10000.0, "5 to 10000 cd/m2"},
+                {"min_luminance", mastering->min_luminance, 0.0001, 5.0, "0.0001 to 5 cd/m2"},
+            });
+        for (const auto& [name, value, low, high, range] : bounded) {
+            if (value != 0.0 && (!std::isfinite(value) || value < low || value > high)) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the mastering display's {} is {}, neither 0, which says it is unknown, nor in "
+                        "the {} H.265 gives it a meaning in",
+                        name, value, range),
+                });
+            }
+        }
+        if (mastering->min_luminance != 0.0 && mastering->max_luminance != 0.0 &&
+            std::round(mastering->min_luminance * luminance_steps) >=
+                std::round(mastering->max_luminance * luminance_steps)) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the mastering display's min_luminance of {} cd/m2 isn't below its max_luminance of "
+                    "{} cd/m2 in H.265's steps of 0.0001",
+                    mastering->min_luminance, mastering->max_luminance),
+            });
+        }
+
+        return {};
+    }
+
+    auto mastering_payload(const media::mastering_display& mastering)
+        -> std::expected<std::vector<std::byte>, rei::error> {
+        const auto fields = std::to_array<std::tuple<std::string_view, double, double, std::size_t>>({
+            {"green x", mastering.green.x, chromaticity_steps, 2},
+            {"green y", mastering.green.y, chromaticity_steps, 2},
+            {"blue x", mastering.blue.x, chromaticity_steps, 2},
+            {"blue y", mastering.blue.y, chromaticity_steps, 2},
+            {"red x", mastering.red.x, chromaticity_steps, 2},
+            {"red y", mastering.red.y, chromaticity_steps, 2},
+            {"white x", mastering.white.x, chromaticity_steps, 2},
+            {"white y", mastering.white.y, chromaticity_steps, 2},
+            {"max_luminance", mastering.max_luminance, luminance_steps, 4},
+            {"min_luminance", mastering.min_luminance, luminance_steps, 4},
+        });
+
+        auto payload = std::vector<std::byte>{};
+        for (const auto& [name, value, steps, width] : fields) {
+            const auto code = std::round(value * steps);
+            const auto most = static_cast<double>((std::uint64_t{1} << (width * 8)) - 1);
+            if (!std::isfinite(code) || code < 0.0 || code > most) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the mastering display's {} of {} doesn't fit the {} bits in steps of 1/{} that "
+                        "an mdcv box and an SEI message give it",
+                        name, value, width * 8, steps),
+                });
+            }
+
+            detail::append_big_endian(payload, static_cast<std::uint64_t>(code), width);
+        }
+
+        return payload;
     }
 
     auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte> {

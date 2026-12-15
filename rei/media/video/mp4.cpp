@@ -442,10 +442,50 @@ namespace rei::media {
                 }
             }
 
+            auto mastering = std::optional<media::mastering_display>{};
+            auto light_level = std::optional<media::content_light_level>{};
+            for (const auto& item : *boxes) {
+                if (item.type == "clli" && !light_level) {
+                    if (auto checked = fields(item, 4); !checked) {
+                        return std::unexpected(checked.error());
+                    }
+
+                    light_level = media::content_light_level{
+                        .max_content = detail::big_endian<std::uint16_t>(item.data, 0),
+                        .max_frame_average = detail::big_endian<std::uint16_t>(item.data, 2),
+                    };
+                } else if (item.type == "mdcv" && !mastering) {
+                    if (auto checked = fields(item, 24); !checked) {
+                        return std::unexpected(checked.error());
+                    }
+
+                    const auto point = [&](std::size_t offset) -> media::chromaticity {
+                        return {
+                            .x = detail::big_endian<std::uint16_t>(item.data, offset) /
+                                 detail::chromaticity_steps,
+                            .y = detail::big_endian<std::uint16_t>(item.data, offset + 2) /
+                                 detail::chromaticity_steps,
+                        };
+                    };
+                    mastering = media::mastering_display{
+                        .red = point(8),
+                        .green = point(0),
+                        .blue = point(4),
+                        .white = point(12),
+                        .max_luminance =
+                            detail::big_endian<std::uint32_t>(item.data, 16) / detail::luminance_steps,
+                        .min_luminance =
+                            detail::big_endian<std::uint32_t>(item.data, 20) / detail::luminance_steps,
+                    };
+                }
+            }
+
             return media::video_stream{
                 .codec = std::string{kind.codec},
                 .config = config->data | std::ranges::to<std::vector>(),
                 .frames = frames,
+                .mastering = mastering,
+                .light_level = light_level,
             };
         }
 
@@ -1471,6 +1511,24 @@ namespace rei::media {
                 detail::append_big_endian(colour, frames.range == media::range::full ? 0x80 : 0, 1);
             }
 
+            auto light = std::vector<std::byte>{};
+            if (stream.light_level) {
+                auto levels = std::vector<std::byte>{};
+                detail::append_big_endian(levels, stream.light_level->max_content, 2);
+                detail::append_big_endian(levels, stream.light_level->max_frame_average, 2);
+                light = boxed("clli", {levels});
+            }
+
+            auto mastering = std::vector<std::byte>{};
+            if (stream.mastering) {
+                const auto payload = detail::mastering_payload(*stream.mastering);
+                if (!payload) {
+                    return std::unexpected(payload.error());
+                }
+
+                mastering = boxed("mdcv", {*payload});
+            }
+
             return written_track{
                 .kind = *kind,
                 .base = base,
@@ -1484,6 +1542,8 @@ namespace rei::media {
                                    visual,
                                    boxed(kind->record, {stream.config}),
                                    colour.empty() ? std::vector<std::byte>{} : boxed("colr", {colour}),
+                                   light,
+                                   mastering,
                                }),
             };
         }
