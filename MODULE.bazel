@@ -162,6 +162,36 @@ http_archive(
     patch_strip = 1,
 )
 
+# Slang's compiler for the shaders the libraries ship, in the version of slang_headers. Only a build of such a
+# shader fetches an archive, and only the one for the machine that runs it.
+http_archive(
+    name = "slang_linux_x86_64",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-linux-x86_64-glibc-2.28.tar.gz",
+    sha256 = "de2afa5f6be58f8532fee20d4994e643ce0c2fffc3d798856e1408d302af23fd",
+    build_file = "//third_party:slang.bzl",
+)
+
+http_archive(
+    name = "slang_linux_aarch64",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-linux-aarch64-glibc-2.28.tar.gz",
+    sha256 = "1872028c1c7f7b6f47667b0d32ebbf96b4ad8e7fa1fb17bf8ca47b5b8911f682",
+    build_file = "//third_party:slang.bzl",
+)
+
+http_archive(
+    name = "slang_macos_aarch64",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-macos-aarch64.tar.gz",
+    sha256 = "13949e0fc81f5c0bcde9a195190706740f1cc77af9c558f9f1b598e9bea3c606",
+    build_file = "//third_party:slang.bzl",
+)
+
+http_archive(
+    name = "slang_windows_x86_64",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-windows-x86_64.tar.gz",
+    sha256 = "0548c6ea2863bd9e7ae44771501c65301f8b3f45ca4d5c68e869d3579fee5f8a",
+    build_file = "//third_party:slang.bzl",
+)
+
 # Conformance cases for formats::toml.
 http_archive(
     name = "toml_test",

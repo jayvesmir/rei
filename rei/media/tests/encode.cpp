@@ -438,6 +438,30 @@ namespace rei::media::tests {
             return measured;
         }
 
+        auto edge_repeated(std::span<const std::byte> frame, VkExtent2D extent, VkExtent2D coded,
+                           std::size_t sample_bytes) -> std::vector<std::byte> {
+            const auto row = std::size_t{extent.width} * sample_bytes;
+            const auto chroma = frame.subspan(row * extent.height);
+            auto planes = std::vector<std::byte>{};
+            for (auto down = 0U; down < coded.height; down++) {
+                for (auto across = 0U; across < coded.width; across++) {
+                    const auto place = (std::min(down, extent.height - 1) * row) +
+                                       (std::min(across, extent.width - 1) * sample_bytes);
+                    planes.append_range(frame.subspan(place, sample_bytes));
+                }
+            }
+            for (auto down = 0U; down < coded.height / 2; down++) {
+                for (auto across = 0U; across < coded.width; across++) {
+                    const auto column = (std::min(across / 2, (extent.width / 2) - 1) * 2) + (across % 2);
+                    const auto place =
+                        (std::min(down, (extent.height / 2) - 1) * row) + (column * sample_bytes);
+                    planes.append_range(chroma.subspan(place, sample_bytes));
+                }
+            }
+
+            return planes;
+        }
+
         auto decoded_frames(const gpu::vk::device& device, const media::video_stream& stream,
                             std::span<const media::packet> packets) -> std::vector<media::vk::frame> {
             auto frames = std::vector<media::vk::frame>{};
@@ -655,6 +679,7 @@ namespace rei::media::tests {
 
         constexpr auto width = 64U;
         constexpr auto height = 32U;
+        constexpr auto coded = VkExtent2D{.width = 80, .height = 48};
         const auto rgb_of = [](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
             return {
                 static_cast<std::uint8_t>(std::min((across * 9) + (down * 3), 255U)),
@@ -663,9 +688,8 @@ namespace rei::media::tests {
             };
         };
         const auto profiles = av1_profiles{};
-        const auto picture =
-            media::vk::detail::input_picture::make(device(), profiles.list, media::frame_format::nv12,
-                                                   {.width = width, .height = height}, "converted");
+        const auto picture = media::vk::detail::input_picture::make(
+            device(), profiles.list, media::frame_format::nv12, coded, "converted");
         ASSERT_TRUE(picture) << picture.error();
 
         for (const auto siting : {
@@ -676,7 +700,10 @@ namespace rei::media::tests {
             const auto pass = media::vk::detail::picture_pass::make(device(), media::frame_format::nv12,
                                                                     media::matrix::bt709, siting);
             ASSERT_TRUE(pass) << pass.error();
-            const auto expected = reference({.width = width, .height = height}, siting, rgb_of);
+            const auto expected = reference(
+                coded, siting, [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint8_t, 3> {
+                    return rgb_of(std::min(across, width - 1), std::min(down, height - 1));
+                });
 
             for (const auto format : {
                      gpu::vk::format::r8g8b8a8_unorm,
@@ -708,9 +735,10 @@ namespace rei::media::tests {
                                   .usage = gpu::vk::image_usage::sampled | gpu::vk::image_usage::transfer_dst,
                                   .name = "rendered",
                               });
+                const auto luma_size = coded.width * coded.height;
                 const auto readback =
                     gpu::vk::buffer::make(device(), {
-                                                        .size = width * height * 3 / 2,
+                                                        .size = luma_size * 3 / 2,
                                                         .usage = gpu::vk::buffer_usage::transfer_dst,
                                                         .host = gpu::vk::host_access::read_write,
                                                         .name = "readback",
@@ -723,12 +751,12 @@ namespace rei::media::tests {
                 commands.upload(*source, pixels);
                 ASSERT_TRUE(pass->record(commands, *source, *picture));
                 commands.copy(picture->image, *readback, {.plane = 0});
-                commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = width * height});
+                commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = luma_size});
                 const auto ticket = queue.submit(std::move(commands));
                 ASSERT_TRUE(ticket) << ticket.error();
                 ASSERT_TRUE(device().wait(*ticket, patience));
 
-                auto planes = std::vector<std::byte>(width * height * 3 / 2);
+                auto planes = std::vector<std::byte>(luma_size * 3 / 2);
                 ASSERT_TRUE(readback->read(planes));
                 const auto furthest = [&](std::span<const std::byte> written,
                                           std::span<const std::int32_t> wanted) -> std::int32_t {
@@ -739,14 +767,12 @@ namespace rei::media::tests {
                     }
                     return most;
                 };
-                EXPECT_LE(furthest(std::span{planes}.first(width * height),
-                                   std::span{expected}.first(width * height)),
+                EXPECT_LE(furthest(std::span{planes}.first(luma_size), std::span{expected}.first(luma_size)),
                           1)
-                    << "luma";
-                EXPECT_LE(furthest(std::span{planes}.subspan(width * height),
-                                   std::span{expected}.subspan(width * height)),
-                          1)
-                    << "chroma";
+                    << "luma, the picture's edge repeated past it";
+                EXPECT_LE(
+                    furthest(std::span{planes}.subspan(luma_size), std::span{expected}.subspan(luma_size)), 1)
+                    << "chroma, the picture's edge repeated past it";
             }
         }
 
@@ -1369,7 +1395,8 @@ namespace rei::media::tests {
         EXPECT_EQ(text, "an older file") << "a refused writer leaves a file of that name as it was";
     }
 
-    TEST_F(media_encode, the_frame_pass_copies_the_visible_part_of_both_planes_code_value_for_code_value) {
+    TEST_F(media_encode,
+           the_frame_pass_copies_the_visible_part_of_both_planes_code_for_code_and_repeats_its_edge_past_it) {
         if (!converts()) {
             GTEST_SKIP() << "the device doesn't encode AV1 and decode AV1 and H.264";
         }
@@ -1378,18 +1405,19 @@ namespace rei::media::tests {
         const auto frames = decoded_frames(device(), stream, packets);
         ASSERT_EQ(frames.size(), packets.size());
 
-        constexpr auto width = 320U;
-        constexpr auto height = 180U;
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 180};
+        constexpr auto coded = VkExtent2D{.width = 336, .height = 208};
+        constexpr auto luma_size = coded.width * coded.height;
         const auto profiles = av1_profiles{};
         const auto pass = media::vk::detail::picture_pass::make(
             device(), media::frame_format::nv12, media::matrix::bt709, media::chroma_siting::left);
         ASSERT_TRUE(pass) << pass.error();
         const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::nv12, {.width = width, .height = height}, "copied");
+            device(), profiles.list, media::frame_format::nv12, coded, "copied");
         ASSERT_TRUE(picture) << picture.error();
         const auto readback =
             gpu::vk::buffer::make(device(), {
-                                                .size = width * height * 3 / 2,
+                                                .size = luma_size * 3 / 2,
                                                 .usage = gpu::vk::buffer_usage::transfer_dst,
                                                 .host = gpu::vk::host_access::read_write,
                                                 .name = "readback",
@@ -1399,32 +1427,33 @@ namespace rei::media::tests {
         for (auto i = 0uz; i < frames.size(); i++) {
             SCOPED_TRACE(std::format("frame {}", i));
             const auto& frame = frames[i];
-            ASSERT_EQ(frame.info().width, width);
-            ASSERT_EQ(frame.info().height, height);
-            ASSERT_GT(frame.image().extent().height, height)
-                << "the frame's picture is larger than the frame";
+            ASSERT_EQ(frame.info().width, extent.width);
+            ASSERT_EQ(frame.info().height, extent.height);
+            const auto held = frame.image().extent();
+            ASSERT_GT(held.height, extent.height) << "the frame's picture is larger than the frame";
+            ASSERT_LT(held.height, coded.height) << "and smaller than the input picture";
             auto expected = media::vk::read(device(), frame);
             ASSERT_TRUE(expected) << expected.error();
 
             const auto queue = device().queue();
             auto commands = queue.record("copy");
             commands.take(frame.image());
-            ASSERT_TRUE(pass->copy(commands, frame.image(), *picture));
+            ASSERT_TRUE(pass->copy(commands, frame.image(), extent, *picture));
             commands.copy(picture->image, *readback, {.plane = 0});
-            commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = width * height});
+            commands.copy(picture->image, *readback, {.plane = 1, .buffer_offset = luma_size});
             const auto ticket = queue.submit(std::move(commands), {frame.ticket()});
             ASSERT_TRUE(ticket) << ticket.error();
             ASSERT_TRUE(device().wait(*ticket, patience));
 
-            auto planes = std::vector<std::byte>(width * height * 3 / 2);
+            auto planes = std::vector<std::byte>(luma_size * 3 / 2);
             ASSERT_TRUE(readback->read(planes));
-            const auto bytes = expected->bytes();
-            ASSERT_EQ(bytes.size(), planes.size());
+            const auto wanted = edge_repeated(expected->bytes(), extent, coded, 1);
+            ASSERT_EQ(wanted.size(), planes.size());
             EXPECT_TRUE(
-                std::ranges::equal(std::span{planes}.first(width * height), bytes.first(width * height)))
+                std::ranges::equal(std::span{planes}.first(luma_size), std::span{wanted}.first(luma_size)))
                 << "luma";
-            EXPECT_TRUE(
-                std::ranges::equal(std::span{planes}.subspan(width * height), bytes.subspan(width * height)))
+            EXPECT_TRUE(std::ranges::equal(std::span{planes}.subspan(luma_size),
+                                           std::span{wanted}.subspan(luma_size)))
                 << "chroma";
         }
     }
@@ -1801,6 +1830,8 @@ namespace rei::media::tests {
              std::to_array<std::array<std::uint32_t, 5>>({
                  {320, 128, 270, 300, 12},
                  {1280, 720, 12, 5, 31},
+                 {330, 130, 12, 5, 12},
+                 {1920, 1080, 2, 5, 40},
              })) {
             SCOPED_TRACE(std::format("{}x{}", width, height));
             const auto extent = VkExtent2D{.width = width, .height = height};
@@ -1826,7 +1857,8 @@ namespace rei::media::tests {
             EXPECT_FALSE(stream.duration);
             ASSERT_GE(stream.config.size(), 4U);
             EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[3]), level)
-                << "the smallest level that holds the size at 30 frames a second";
+                << "the smallest level that holds the size, padded to whole macroblocks, at 30 frames a "
+                   "second";
 
             const auto described = media::h264::decoder::make(stream);
             ASSERT_TRUE(described && described->sequence()) << "rei's reader takes the record";
@@ -1897,7 +1929,7 @@ namespace rei::media::tests {
             GTEST_SKIP() << "the device doesn't encode and decode H.264";
         }
 
-        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        constexpr auto extent = VkExtent2D{.width = 330, .height = 130};
         constexpr auto frames = 24U;
         const auto forced = std::to_array({13U});
         const auto into_matroska = scratch() / "h264.mkv";
@@ -1951,11 +1983,11 @@ namespace rei::media::tests {
         using encoder = media::vk::basic_video_encoder<media::h264>;
         const auto refused = std::to_array<std::pair<media::vk::video_encoder_options, std::string_view>>({
             {
-                {.width = 100, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
-                "codes h264 pictures in steps of 16x16, and 100x128 is no multiple of them",
+                {.width = 321, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
+                "rei codes h264 pictures of even width and height, and 321x128 was asked",
             },
-            {{.width = 1920, .height = 1080, .rate = {.numerator = 30, .denominator = 1}},
-             "and 1920x1080 is no multiple of them"},
+            {{.width = 320, .height = 129, .rate = {.numerator = 30, .denominator = 1}},
+             "and 320x129 was asked"},
             {{.width = 80, .height = 32, .rate = {.numerator = 30, .denominator = 1}}, "and 80x32 was asked"},
             {
                 {.width = 320, .height = 64, .rate = {.numerator = 30, .denominator = 1}},
@@ -1964,6 +1996,10 @@ namespace rei::media::tests {
             {
                 {.width = 96, .height = 112, .rate = {.numerator = 30, .denominator = 1}},
                 "rei encodes h264 pictures of 128 rows and more, and 96x112 was asked",
+            },
+            {
+                {.width = 320, .height = 110, .rate = {.numerator = 30, .denominator = 1}},
+                "rei encodes h264 pictures of 128 rows and more, and 320x110 was asked",
             },
             {{.width = 4096, .height = 4096, .rate = {.numerator = 30, .denominator = 1}},
              "encodes h264 up to level 5.2, and 4096x4096 needs level 6.0"},
@@ -1999,6 +2035,9 @@ namespace rei::media::tests {
             .rate = {.numerator = 30, .denominator = 1},
         };
         EXPECT_TRUE(encoder::supports(device(), options));
+        auto padded = options;
+        padded.height = 114;
+        EXPECT_TRUE(encoder::supports(device(), padded)) << "114 rows are coded as 128";
         EXPECT_TRUE(has_error(encoder::make(device(), options, {.quality = 101}),
                               media::error_code::invalid_argument,
                               "h264's quality goes from 0 to 100, and 101 was asked"));
@@ -2265,6 +2304,8 @@ namespace rei::media::tests {
                  {384, 128, 150, 60},
                  {4096, 128, 4, 120},
                  {1280, 720, 12, 93},
+                 {390, 130, 12, 60},
+                 {1930, 1150, 2, 150},
              })) {
             SCOPED_TRACE(std::format("{}x{}", width, height));
             auto encoder = h265_encoder::make(
@@ -2289,7 +2330,7 @@ namespace rei::media::tests {
             EXPECT_FALSE(stream.duration);
             ASSERT_GE(stream.config.size(), 23U);
             EXPECT_EQ(std::to_integer<std::uint32_t>(stream.config[12]), level)
-                << "the smallest level that holds the size at 30 frames a second";
+                << "the smallest level that holds the size as it is coded, padded, at 30 frames a second";
 
             const auto forced = std::to_array({5U});
             const auto packets =
@@ -2344,7 +2385,7 @@ namespace rei::media::tests {
             GTEST_SKIP() << "the device doesn't encode and decode H.265";
         }
 
-        constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
+        constexpr auto extent = VkExtent2D{.width = 390, .height = 130};
         constexpr auto frames = 24U;
         const auto forced = std::to_array({13U});
         const auto options = media::vk::video_encoder_options{
@@ -2447,10 +2488,10 @@ namespace rei::media::tests {
         const auto refused = std::to_array<
             std::tuple<media::vk::video_encoder_options, media::h265, media::error_code, std::string_view>>({
             {
-                {.width = 1920, .height = 1080, .rate = {.numerator = 30, .denominator = 1}},
+                {.width = 384, .height = 129, .rate = {.numerator = 30, .denominator = 1}},
                 {},
                 media::error_code::not_supported,
-                "codes h265 pictures in steps of 64x16, and 1920x1080 is no multiple of them",
+                "rei codes h265 pictures of even width and height, and 384x129 was asked",
             },
             {
                 {.width = 320, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
@@ -3169,15 +3210,18 @@ namespace rei::media::tests {
         }
 
         constexpr auto extent = VkExtent2D{.width = 64, .height = 32};
+        constexpr auto coded = VkExtent2D{.width = 80, .height = 48};
         const auto profiles = av1_profiles{VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR};
-        const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::p010, extent, "wide");
+        const auto picture = media::vk::detail::input_picture::make(device(), profiles.list,
+                                                                    media::frame_format::p010, coded, "wide");
         ASSERT_TRUE(picture) << picture.error();
-        const auto rgb_of = [](std::uint32_t across, std::uint32_t down) -> std::array<std::uint32_t, 3> {
+        const auto rgb_of = [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint32_t, 3> {
+            const auto column = std::min(across, extent.width - 1);
+            const auto row = std::min(down, extent.height - 1);
             return {
-                std::min((across * 33) + (down * 9), 1023U),
-                ((across * 151) + (down * 67)) & 1023U,
-                1023 - std::min(((across ^ down) & 7U) * 146, 1023U),
+                std::min((column * 33) + (row * 9), 1023U),
+                ((column * 151) + (row * 67)) & 1023U,
+                1023 - std::min(((column ^ row) & 7U) * 146, 1023U),
             };
         };
         const auto read_planes = [&](const gpu::vk::image& image, VkExtent2D size,
@@ -3217,7 +3261,7 @@ namespace rei::media::tests {
             ASSERT_TRUE(device().queue().submit(std::move(commands)));
 
             auto words = std::vector<std::uint16_t>{};
-            read_planes(picture->image, extent, words);
+            read_planes(picture->image, coded, words);
             ASSERT_EQ(words.size(), expected.size());
             auto off_by_one = 0uz;
             auto furthest = std::int32_t{};
@@ -3290,7 +3334,7 @@ namespace rei::media::tests {
                 }
 
                 const auto expected =
-                    wide_reference(extent, weighting, siting,
+                    wide_reference(coded, weighting, siting,
                                    [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
                                        const auto [red, green, blue] = rgb_of(across, down);
                                        if (sixteen) {
@@ -3377,7 +3421,7 @@ namespace rei::media::tests {
                     }
 
                     const auto expected = wide_reference(
-                        extent, weighting, siting,
+                        coded, weighting, siting,
                         [&](std::uint32_t across, std::uint32_t down) -> std::array<double, 3> {
                             const auto codes = rgb_of(across, down);
                             return {
@@ -3397,8 +3441,9 @@ namespace rei::media::tests {
         const auto frames = decoded_frames(device(), clip.video, clip.packets);
         ASSERT_EQ(frames.size(), clip.packets.size());
         const auto size = VkExtent2D{.width = clip.video.frames.width, .height = clip.video.frames.height};
-        const auto copied = media::vk::detail::input_picture::make(device(), profiles.list,
-                                                                   media::frame_format::p010, size, "copied");
+        const auto padded = VkExtent2D{.width = size.width + 16, .height = size.height + 16};
+        const auto copied = media::vk::detail::input_picture::make(
+            device(), profiles.list, media::frame_format::p010, padded, "copied");
         ASSERT_TRUE(copied) << copied.error();
         const auto pass = media::vk::detail::picture_pass::make(
             device(), media::frame_format::p010, media::matrix::bt2020, media::chroma_siting::left);
@@ -3412,13 +3457,14 @@ namespace rei::media::tests {
 
             auto commands = device().queue().record("copy");
             commands.take(frame.image());
-            ASSERT_TRUE(pass->copy(commands, frame.image(), *copied));
+            ASSERT_TRUE(pass->copy(commands, frame.image(), size, *copied));
             ASSERT_TRUE(device().queue().submit(std::move(commands), {frame.ticket()}));
 
             auto words = std::vector<std::uint16_t>{};
-            read_planes(copied->image, size, words);
-            EXPECT_TRUE(std::ranges::equal(std::as_bytes(std::span{words}), expected->bytes()))
-                << "both planes word for word, the low bits included";
+            read_planes(copied->image, padded, words);
+            EXPECT_TRUE(std::ranges::equal(std::as_bytes(std::span{words}),
+                                           edge_repeated(expected->bytes(), size, padded, 2)))
+                << "both planes word for word, the low bits included, and the frame's edge past them";
         }
     }
 

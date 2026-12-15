@@ -1,5 +1,44 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
+def _slang_spirv_impl(ctx):
+    arguments = ctx.actions.args()
+    arguments.add(ctx.file.src)
+    arguments.add("-target", "spirv")
+    arguments.add("-fvk-use-entrypoint-name")
+    arguments.add("-matrix-layout-column-major")
+    arguments.add("-o", ctx.outputs.out)
+
+    ctx.actions.run(
+        executable = ctx.executable._slangc,
+        arguments = [arguments],
+        inputs = [ctx.file.src],
+        tools = ctx.files._libraries,
+        outputs = [ctx.outputs.out],
+        mnemonic = "SlangSpirv",
+        progress_message = "Compiling %{input} to SPIR-V",
+    )
+
+    return [DefaultInfo(files = depset([ctx.outputs.out]))]
+
+slang_spirv = rule(
+    implementation = _slang_spirv_impl,
+    doc = """Compiles a Slang module to SPIR-V, for vk_shaders to take as one of its srcs.
+
+    Every entry point keeps its own name, and matrices are column-major. The compiler is Slang's release
+    for the machine that runs the build, fetched when the first such target is built.""",
+    attrs = {
+        "src": attr.label(allow_single_file = [".slang"], mandatory = True),
+        "out": attr.output(mandatory = True),
+        "_slangc": attr.label(
+            default = "//rei/gpu:slangc",
+            allow_single_file = True,
+            executable = True,
+            cfg = "exec",
+        ),
+        "_libraries": attr.label(default = "//rei/gpu:slang_libraries", allow_files = True, cfg = "exec"),
+    },
+)
+
 def _vk_interface_impl(ctx):
     arguments = ctx.actions.args()
     arguments.add("--namespace", ctx.attr.namespace)

@@ -111,6 +111,43 @@ cc_library(
     visibility = ["//visibility:public"]
 )
 
+SLANG_PLATFORMS = {
+    "linux_aarch64": ["@platforms//os:linux", "@platforms//cpu:aarch64"],
+    "linux_x86_64": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    "macos_aarch64": ["@platforms//os:macos", "@platforms//cpu:aarch64"],
+    "windows_x86_64": ["@platforms//os:windows", "@platforms//cpu:x86_64"],
+}
+
+[
+    config_setting(
+        name = "slang_for_" + platform,
+
+        constraint_values = constraints,
+    )
+    for platform, constraints in SLANG_PLATFORMS.items()
+]
+
+[
+    alias(
+        name = name,
+
+        actual = select(
+            {
+                ":slang_for_" + platform: "@slang_" + platform + "//:" + target
+                for platform in SLANG_PLATFORMS
+            },
+            no_match_error = "rei has Slang's compiler for Linux and Windows on x86_64 and for Linux and " +
+                             "macOS on arm64",
+        ),
+
+        visibility = ["//visibility:public"],
+    )
+    for name, target in {
+        "slangc": "slangc",
+        "slang_libraries": "libraries",
+    }.items()
+]
+
 cc_binary(
     name = "vk_interface",
 

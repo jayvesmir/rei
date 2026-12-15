@@ -1,17 +1,6 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
-load("//rei/gpu:vk/shaders.bzl", "vk_shaders")
-
-exports_files([
-    "vk/copy.slang",
-    "vk/copy.spv",
-    "vk/frame.slang",
-    "vk/frame.spv",
-    "vk/picture.slang",
-    "vk/picture.spv",
-    "vk/wide.slang",
-    "vk/wide.spv",
-])
+load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
 
 cc_library(
     name = "error",
@@ -322,10 +311,19 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+slang_spirv(
+    name = "frame_spirv",
+
+    src = "vk/frame.slang",
+    out = "vk/frame.spv",
+
+    visibility = ["//visibility:private"],
+)
+
 vk_shaders(
     name = "frame_shaders",
 
-    srcs = ["vk/frame.spv"],
+    srcs = [":frame_spirv"],
 
     namespace = "rei::media::vk::detail::frame_shaders",
     out = "vk/frame_shaders.hpp",
@@ -333,10 +331,19 @@ vk_shaders(
     visibility = ["//visibility:private"],
 )
 
+slang_spirv(
+    name = "copy_spirv",
+
+    src = "vk/copy.slang",
+    out = "vk/copy.spv",
+
+    visibility = ["//visibility:private"],
+)
+
 vk_shaders(
     name = "copy_shaders",
 
-    srcs = ["vk/copy.spv"],
+    srcs = [":copy_spirv"],
 
     namespace = "rei::media::vk::detail::copy_shaders",
     out = "vk/copy_shaders.hpp",
@@ -344,10 +351,19 @@ vk_shaders(
     visibility = ["//visibility:private"],
 )
 
+slang_spirv(
+    name = "picture_spirv",
+
+    src = "vk/picture.slang",
+    out = "vk/picture.spv",
+
+    visibility = ["//visibility:private"],
+)
+
 vk_shaders(
     name = "picture_shaders",
 
-    srcs = ["vk/picture.spv"],
+    srcs = [":picture_spirv"],
 
     namespace = "rei::media::vk::detail::picture_shaders",
     out = "vk/picture_shaders.hpp",
@@ -355,10 +371,19 @@ vk_shaders(
     visibility = ["//visibility:private"],
 )
 
+slang_spirv(
+    name = "wide_spirv",
+
+    src = "vk/wide.slang",
+    out = "vk/wide.spv",
+
+    visibility = ["//visibility:private"],
+)
+
 vk_shaders(
     name = "wide_picture_shaders",
 
-    srcs = ["vk/wide.spv"],
+    srcs = [":wide_spirv"],
     entry_points = ["picture"],
 
     namespace = "rei::media::vk::detail::wide_picture_shaders",
@@ -370,7 +395,7 @@ vk_shaders(
 vk_shaders(
     name = "wide_copy_shaders",
 
-    srcs = ["vk/wide.spv"],
+    srcs = [":wide_spirv"],
     entry_points = ["copy"],
 
     namespace = "rei::media::vk::detail::wide_copy_shaders",

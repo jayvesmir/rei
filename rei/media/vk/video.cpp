@@ -785,7 +785,7 @@ namespace rei::media::vk {
                 StdVideoEncodeAV1OperatingPointInfo point;
                 VkVideoEncodeAV1SessionParametersCreateInfoKHR info;
 
-                parameter_chain(VkExtent2D extent, StdVideoAV1Level level,
+                parameter_chain(VkExtent2D extent, [[maybe_unused]] VkExtent2D coded, StdVideoAV1Level level,
                                 const vk::video_encoder_options& options,
                                 [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : color{
@@ -1108,7 +1108,7 @@ namespace rei::media::vk {
                 VkVideoEncodeH264SessionParametersAddInfoKHR sets;
                 VkVideoEncodeH264SessionParametersCreateInfoKHR info;
 
-                parameter_chain(VkExtent2D extent, StdVideoH264LevelIdc level,
+                parameter_chain(VkExtent2D extent, VkExtent2D coded, StdVideoH264LevelIdc level,
                                 const vk::video_encoder_options& options, std::uint32_t b_frames) noexcept
                     : vui{
                           .flags =
@@ -1137,8 +1137,10 @@ namespace rei::media::vk {
                           .log2_max_frame_num_minus4 = 4,
                           .pic_order_cnt_type = STD_VIDEO_H264_POC_TYPE_2,
                           .max_num_ref_frames = 1,
-                          .pic_width_in_mbs_minus1 = (extent.width / 16) - 1,
-                          .pic_height_in_map_units_minus1 = (extent.height / 16) - 1,
+                          .pic_width_in_mbs_minus1 = (coded.width / 16) - 1,
+                          .pic_height_in_map_units_minus1 = (coded.height / 16) - 1,
+                          .frame_crop_right_offset = (coded.width - extent.width) / 2,
+                          .frame_crop_bottom_offset = (coded.height - extent.height) / 2,
                           .pSequenceParameterSetVui = &vui,
                       },
                       picture{
@@ -1166,6 +1168,9 @@ namespace rei::media::vk {
                         vui.flags.fixed_frame_rate_flag = 1;
                         vui.num_units_in_tick = rate.denominator / divisor;
                         vui.time_scale = static_cast<std::uint32_t>(scale);
+                    }
+                    if (sequence.frame_crop_right_offset != 0 || sequence.frame_crop_bottom_offset != 0) {
+                        sequence.flags.frame_cropping_flag = 1;
                     }
                     if (b_frames > 0) {
                         sequence.pic_order_cnt_type = STD_VIDEO_H264_POC_TYPE_0;
@@ -1420,7 +1425,7 @@ namespace rei::media::vk {
                 VkVideoEncodeH265SessionParametersAddInfoKHR sets;
                 VkVideoEncodeH265SessionParametersCreateInfoKHR info;
 
-                parameter_chain(VkExtent2D extent, StdVideoH265LevelIdc level,
+                parameter_chain(VkExtent2D extent, VkExtent2D coded, StdVideoH265LevelIdc level,
                                 const vk::video_encoder_options& options,
                                 [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : profile_tier_level{
@@ -1470,8 +1475,8 @@ namespace rei::media::vk {
                                   .vui_parameters_present_flag = 1,
                               },
                           .chroma_format_idc = STD_VIDEO_H265_CHROMA_FORMAT_IDC_420,
-                          .pic_width_in_luma_samples = extent.width,
-                          .pic_height_in_luma_samples = extent.height,
+                          .pic_width_in_luma_samples = coded.width,
+                          .pic_height_in_luma_samples = coded.height,
                           .bit_depth_luma_minus8 =
                               static_cast<std::uint8_t>(options.format == media::frame_format::p010 ? 2 : 0),
                           .bit_depth_chroma_minus8 =
@@ -1481,6 +1486,8 @@ namespace rei::media::vk {
                           .log2_diff_max_min_luma_transform_block_size = 3,
                           .max_transform_hierarchy_depth_inter = 4,
                           .max_transform_hierarchy_depth_intra = 4,
+                          .conf_win_right_offset = (coded.width - extent.width) / 2,
+                          .conf_win_bottom_offset = (coded.height - extent.height) / 2,
                           .pProfileTierLevel = &profile_tier_level,
                           .pDecPicBufMgr = &buffering,
                           .pSequenceParameterSetVui = &vui,
@@ -1501,7 +1508,11 @@ namespace rei::media::vk {
                           .maxStdSPSCount = 1,
                           .maxStdPPSCount = 1,
                           .pParametersAddInfo = &sets,
-                      } {}
+                      } {
+                    if (sequence.conf_win_right_offset != 0 || sequence.conf_win_bottom_offset != 0) {
+                        sequence.flags.conformance_window_flag = 1;
+                    }
+                }
 
                 parameter_chain(const parameter_chain& other) = delete;
                 auto operator=(const parameter_chain& other) -> parameter_chain& = delete;
@@ -1816,7 +1827,10 @@ namespace rei::media::vk {
                 .codec = encode_chains<CodecType>::profile(options.format),
                 .format = options.format,
                 .extent = extent,
-                .level = encode_chains<CodecType>::level(extent, options.rate, settings.bitrate),
+                .level = [rate = options.rate, bitrate = settings.bitrate](VkExtent2D coded)
+                    -> std::optional<typename detail::encode_codec<CodecType>::level> {
+                    return encode_chains<CodecType>::level(coded, rate, bitrate);
+                },
                 .bitrate = settings.bitrate,
                 .b_frames = b_frames,
                 .in_flight = options.in_flight,
@@ -2648,7 +2662,7 @@ namespace rei::media::vk {
             const auto graphics = device.queue();
             auto commands = graphics.record(std::format("frame {}", name));
             commands.take(image);
-            if (auto copied = pass.copy(commands, image, input); !copied) {
+            if (auto copied = pass.copy(commands, image, extent, input); !copied) {
                 return std::unexpected(std::move(copied).error());
             }
             commands.release(input.image, *device.video_encode_queue());
@@ -2704,8 +2718,8 @@ namespace rei::media::vk {
             return std::unexpected(std::move(session).error());
         }
 
-        const auto requested =
-            typename chains::parameter_chain{extent, *shape->level, options, shape->b_frames};
+        const auto requested = typename chains::parameter_chain{extent, session->coded(), session->level(),
+                                                                options, shape->b_frames};
         const auto header = session->parameters(requested.info);
         if (!header) {
             return std::unexpected(header.error());
