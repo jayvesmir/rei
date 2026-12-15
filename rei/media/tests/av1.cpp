@@ -31,6 +31,7 @@
 #include "rei/media/tests/support.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
+#include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
 
 namespace rei::media::tests {
@@ -1796,7 +1797,33 @@ namespace rei::media::tests {
             ASSERT_TRUE(read) << read.error();
             ASSERT_TRUE(read->sequence());
             EXPECT_EQ(read->sequence()->frames.siting, siting) << "the record read back";
+
+            const auto path = scratch() / "sited.mkv";
+            auto writer = media::basic_muxer<media::matroska>::create(path, stream);
+            ASSERT_TRUE(writer) << writer.error();
+            ASSERT_TRUE(writer->close());
+            const auto copy = media::basic_demuxer<media::mp4, media::matroska>::open(path);
+            ASSERT_TRUE(copy) << copy.error();
+            EXPECT_EQ(copy->video().frames.siting, siting) << "Matroska says what the encoder's stream says";
         }
+
+        auto unknown = read_clip("av1_8bit.mp4");
+        unknown.video.frames.siting = media::chroma_siting::top_left;
+        const auto path = scratch() / "unknown_under_top_left.mkv";
+        auto writer = media::basic_muxer<media::matroska>::create(path, unknown.video);
+        ASSERT_TRUE(writer) << writer.error();
+        ASSERT_TRUE(writer->write(unknown.packets.front()));
+        ASSERT_TRUE(writer->close());
+        auto contained = media::basic_demuxer<media::mp4, media::matroska>::open(path);
+        ASSERT_TRUE(contained) << contained.error();
+        auto decoder = media::av1::decoder::make(contained->video());
+        ASSERT_TRUE(decoder) << decoder.error();
+        const auto first = contained->read();
+        ASSERT_TRUE(first && *first);
+        ASSERT_TRUE(decoder->decode(**first));
+        ASSERT_TRUE(decoder->sequence());
+        EXPECT_EQ(decoder->sequence()->frames.siting, media::chroma_siting::top_left)
+            << "a stream that says unknown, sited by its Matroska container";
 
         for (const std::string_view file :
              {"av1_8bit.mp4", "av1_10bit.mp4", "av1_odd.mp4", "av1_tools.mp4"}) {

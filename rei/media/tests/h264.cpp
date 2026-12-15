@@ -1445,6 +1445,8 @@ namespace rei::media::tests {
             EXPECT_EQ(decoder->sequence()->frames.siting, media::chroma_siting::left)
                 << "a VUI without chroma_loc_info";
         }
+        EXPECT_EQ(read_clip("h264_interleaved.mkv").video.frames.siting, media::chroma_siting::left)
+            << "ffmpeg's ChromaSitingHorz 1 and ChromaSitingVert 2";
     }
 
     TEST(media_h264, an_encoder_frames_each_packet_as_a_reader_gives_it_with_four_byte_lengths_and_its_time) {

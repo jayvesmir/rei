@@ -80,6 +80,8 @@ namespace rei::media {
             pixel_height = 0xBA,
             colour = 0x55B0,
             matrix_coefficients = 0x55B1,
+            chroma_siting_horz = 0x55B7,
+            chroma_siting_vert = 0x55B8,
             range = 0x55B9,
             transfer_characteristics = 0x55BA,
             primaries = 0x55BB,
@@ -160,6 +162,19 @@ namespace rei::media {
             {.id = "V_AV1", .codec = "av1"},
             {.id = "V_MPEG4/ISO/AVC", .codec = "h264"},
             {.id = "V_MPEGH/ISO/HEVC", .codec = "h265"},
+        });
+
+        struct siting_entry {
+            media::chroma_siting siting;
+            std::uint64_t horizontal;
+            std::uint64_t vertical;
+        };
+
+        constexpr auto sitings = std::to_array<siting_entry>({
+            {.siting = media::chroma_siting::left, .horizontal = 1, .vertical = 2},
+            {.siting = media::chroma_siting::center, .horizontal = 2, .vertical = 2},
+            {.siting = media::chroma_siting::top_left, .horizontal = 1, .vertical = 1},
+            {.siting = media::chroma_siting::top, .horizontal = 2, .vertical = 1},
         });
 
         constexpr auto mastering_elements = std::to_array<std::pair<element_id, std::string_view>>({
@@ -622,6 +637,8 @@ namespace rei::media {
             if (colour) {
                 auto points = std::array<std::uint64_t, 3>{2, 2, 2};
                 auto range = std::uint64_t{};
+                auto horizontal = std::uint64_t{};
+                auto vertical = std::uint64_t{};
                 auto most_content = std::optional<std::uint64_t>{};
                 auto most_average = std::optional<std::uint64_t>{};
                 auto metadata = std::optional<std::span<const std::byte>>{};
@@ -636,6 +653,10 @@ namespace rei::media {
                             return read_into(points[2], item.data, "MatrixCoefficients");
                         case element_id::range:
                             return read_into(range, item.data, "Range");
+                        case element_id::chroma_siting_horz:
+                            return read_into(horizontal, item.data, "ChromaSitingHorz");
+                        case element_id::chroma_siting_vert:
+                            return read_into(vertical, item.data, "ChromaSitingVert");
                         case element_id::max_cll:
                             return read_into(most_content, item.data, "MaxCLL");
                         case element_id::max_fall:
@@ -652,6 +673,14 @@ namespace rei::media {
                 }
 
                 frames = detail::with_colour(frames, points, range == 2).value_or(frames);
+                if (const auto sited = std::ranges::find_if(sitings,
+                                                            [&](const siting_entry& entry) -> bool {
+                                                                return entry.horizontal == horizontal &&
+                                                                       entry.vertical == vertical;
+                                                            });
+                    sited != sitings.end()) {
+                    frames.siting = sited->siting;
+                }
 
                 constexpr auto widest_level = std::uint64_t{std::numeric_limits<std::uint16_t>::max()};
                 if (most_content && most_average && *most_content <= widest_level &&
@@ -1970,6 +1999,11 @@ namespace rei::media {
         }
         if (!colour.empty() || frames.range == media::range::full) {
             colour.append_range(number(element_id::range, frames.range == media::range::full ? 2 : 1));
+        }
+        if (const auto sited = std::ranges::find(sitings, frames.siting, &siting_entry::siting);
+            sited != sitings.end()) {
+            colour.append_range(number(element_id::chroma_siting_horz, sited->horizontal));
+            colour.append_range(number(element_id::chroma_siting_vert, sited->vertical));
         }
         if (stream.light_level) {
             colour.append_range(number(element_id::max_cll, stream.light_level->max_content));

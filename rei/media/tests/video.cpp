@@ -614,6 +614,8 @@ namespace rei::media::tests {
             constexpr auto pixel_height = std::uint32_t{0xBA};
             constexpr auto colour = std::uint32_t{0x55B0};
             constexpr auto matrix_coefficients = std::uint32_t{0x55B1};
+            constexpr auto chroma_siting_horz = std::uint32_t{0x55B7};
+            constexpr auto chroma_siting_vert = std::uint32_t{0x55B8};
             constexpr auto range = std::uint32_t{0x55B9};
             constexpr auto transfer_characteristics = std::uint32_t{0x55BA};
             constexpr auto primaries = std::uint32_t{0x55BB};
@@ -1685,6 +1687,52 @@ namespace rei::media::tests {
         EXPECT_EQ(colour(1, 1, 1, 3).range, media::range::limited);
         EXPECT_EQ(colour(300, 1, 1, 2).color, unspecified);
         EXPECT_EQ(colour(300, 1, 1, 2).range, media::range::limited);
+        EXPECT_EQ(hdr.siting, media::chroma_siting::unspecified);
+
+        for (const auto& [horizontal, vertical, siting, what] :
+             std::to_array<std::tuple<std::optional<std::uint64_t>, std::optional<std::uint64_t>,
+                                      media::chroma_siting, std::string_view>>({
+                 {1, 2, media::chroma_siting::left, "left collocated, half"},
+                 {2, 2, media::chroma_siting::center, "half, half"},
+                 {1, 1, media::chroma_siting::top_left, "left collocated, top collocated"},
+                 {2, 1, media::chroma_siting::top, "half, top collocated"},
+                 {1, std::nullopt, media::chroma_siting::unspecified, "the horizontal element alone"},
+                 {std::nullopt, 2, media::chroma_siting::unspecified, "the vertical element alone"},
+                 {0, 2, media::chroma_siting::unspecified, "horizontal unspecified"},
+                 {1, 0, media::chroma_siting::unspecified, "vertical unspecified"},
+                 {3, 2, media::chroma_siting::unspecified, "a horizontal value RFC 9559 doesn't define"},
+                 {1, 3, media::chroma_siting::unspecified, "a vertical value RFC 9559 doesn't define"},
+                 {0x101, 1, media::chroma_siting::unspecified, "a horizontal value whose low byte is 1"},
+             })) {
+            SCOPED_TRACE(what);
+            auto children = std::vector<std::byte>{};
+            if (vertical) {
+                children.append_range(mkv::number(mkv::chroma_siting_vert, *vertical));
+            }
+            if (horizontal) {
+                children.append_range(mkv::number(mkv::chroma_siting_horz, *horizontal));
+            }
+
+            const auto described =
+                opened({.tracks = mkv::track({.video = mkv::element(mkv::colour, {children})})});
+            ASSERT_TRUE(described) << described.error();
+            EXPECT_EQ(described->video().frames.siting, siting);
+        }
+
+        const auto beside = opened({
+            .tracks = mkv::track({
+                .video = mkv::element(mkv::colour,
+                                      {
+                                          mkv::number(mkv::primaries, 300),
+                                          mkv::number(mkv::chroma_siting_horz, 1),
+                                          mkv::number(mkv::chroma_siting_vert, 1),
+                                      }),
+            }),
+        });
+        ASSERT_TRUE(beside) << beside.error();
+        EXPECT_EQ(beside->video().frames.color, unspecified);
+        EXPECT_EQ(beside->video().frames.siting, media::chroma_siting::top_left)
+            << "the siting stands without the colour codes rei can't hold";
 
         const auto turned = [&](std::uint64_t type, double yaw, double pitch,
                                 double roll) -> media::orientation {
@@ -2242,6 +2290,71 @@ namespace rei::media::tests {
         auto opened = both::open(path);
         ASSERT_TRUE(opened) << opened.error();
         EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{{40, std::nullopt, std::nullopt, true}}));
+    }
+
+    TEST(media_matroska, writes_the_chroma_siting_it_can_say_and_nothing_for_the_rest_and_reads_it_back) {
+        const auto stream = media::video_stream{
+            .codec = "av1",
+            .config = words({0x81000c00}),
+            .frames =
+                {
+                    .width = 64,
+                    .height = 48,
+                    .color = unspecified,
+                    .matrix = media::matrix::unspecified,
+                },
+            .time_base = {.numerator = 1, .denominator = 1000},
+        };
+        const auto packets = std::to_array<media::packet>(
+            {{.data = field(0x0102, 2), .time = 0, .duration = 10, .key = true}});
+        const auto written_with = [&](media::chroma_siting siting,
+                                      const std::filesystem::path& path) -> std::vector<std::byte> {
+            auto sited = stream;
+            sited.frames.siting = siting;
+            EXPECT_TRUE(muxed(path, sited, packets).close());
+            return contents(path);
+        };
+
+        const auto bare = written_with(media::chroma_siting::unspecified, scratch() / "unsited.mkv");
+        EXPECT_FALSE(std::ranges::contains_subrange(bare, field(mkv::colour, 2)));
+        EXPECT_EQ(written_with(media::chroma_siting::bottom_left, scratch() / "bottom_left.mkv"), bare);
+        EXPECT_EQ(written_with(media::chroma_siting::bottom, scratch() / "bottom.mkv"), bare);
+
+        for (const auto& [siting, horizontal, vertical] :
+             std::to_array<std::tuple<media::chroma_siting, std::uint64_t, std::uint64_t>>({
+                 {media::chroma_siting::left, 1, 2},
+                 {media::chroma_siting::center, 2, 2},
+                 {media::chroma_siting::top_left, 1, 1},
+                 {media::chroma_siting::top, 2, 1},
+             })) {
+            SCOPED_TRACE(std::format("ChromaSitingHorz {}, ChromaSitingVert {}", horizontal, vertical));
+            const auto path = scratch() / "sited.mkv";
+            const auto bytes = written_with(siting, path);
+            EXPECT_TRUE(std::ranges::contains_subrange(bytes, mkv::joined({
+                                                                  field(mkv::colour, 2),
+                                                                  field(0x88, 1),
+                                                                  field(mkv::chroma_siting_horz, 2),
+                                                                  field(0x81, 1),
+                                                                  field(horizontal, 1),
+                                                                  field(mkv::chroma_siting_vert, 2),
+                                                                  field(0x81, 1),
+                                                                  field(vertical, 1),
+                                                              })))
+                << "a Colour element that holds the two and nothing else";
+
+            auto opened = both::open(path);
+            ASSERT_TRUE(opened) << opened.error();
+            EXPECT_EQ(opened->video().frames.siting, siting);
+            ASSERT_TRUE(muxed(scratch() / "copy.mkv", opened->video(), drained(*opened)).close());
+            EXPECT_EQ(contents(scratch() / "copy.mkv"), bytes) << "a copy through rei keeps it";
+        }
+
+        auto left = stream;
+        left.frames.siting = media::chroma_siting::left;
+        ASSERT_TRUE(muxed<mp4_muxer>(scratch() / "unsited.mp4", stream, packets).close());
+        ASSERT_TRUE(muxed<mp4_muxer>(scratch() / "sited.mp4", left, packets).close());
+        EXPECT_EQ(contents(scratch() / "sited.mp4"), contents(scratch() / "unsited.mp4"))
+            << "MP4 has no place for it";
     }
 
     TEST(media_muxer, writes_its_file_at_positions_as_it_goes_and_names_the_file_in_its_errors) {

@@ -1798,6 +1798,8 @@ namespace rei::media::tests {
             EXPECT_EQ(stated->sequence()->frames.siting, media::chroma_siting::top_left)
                 << "a siting the container states stands, as its colour does";
         }
+        EXPECT_EQ(read_clip("h265_pq.mkv").video.frames.siting, media::chroma_siting::left)
+            << "ffmpeg's ChromaSitingHorz 1 and ChromaSitingVert 2";
     }
 
     TEST(media_h265, an_encoder_frames_the_driver_s_annex_b_picture_as_a_reader_gives_it_and_nothing_else) {
