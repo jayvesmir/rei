@@ -2,6 +2,10 @@
 
 mod convert;
 mod session;
+#[path = "../surfaceless.rs"]
+mod surfaceless;
+#[path = "../targets.rs"]
+mod targets;
 
 use std::{cell::Cell, fmt::Display, io, rc::Rc, time::Duration};
 
@@ -13,6 +17,9 @@ use ratatui_core::{
     terminal::Terminal,
 };
 use ratatui_crossterm::CrosstermBackend;
+
+pub use surfaceless::{surface, surface_name, take_surface};
+pub use targets::{target, target_kind};
 
 pub enum refusal {
     #[allow(dead_code)]

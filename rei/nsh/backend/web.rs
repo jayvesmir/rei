@@ -1,11 +1,17 @@
 #![allow(non_camel_case_types, non_upper_case_globals)]
 
+mod surfaceless;
+mod targets;
+
 use std::{slice, sync::OnceLock};
 
 use nsh_base::parts::Part;
 use nsh_core::desktop::MainWindowOptions;
 use nsh_core::element::Root;
 use nsh_core::time::Instant;
+
+pub use surfaceless::{surface, surface_name, take_surface};
+pub use targets::{target, target_kind};
 
 pub enum refusal {
     no_backend(String),

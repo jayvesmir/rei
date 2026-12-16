@@ -1,6 +1,12 @@
 #![allow(non_camel_case_types)]
 
+mod surfaceless;
+mod targets;
+
 use nsh_core::element::Root;
+
+pub use surfaceless::{surface, surface_name, take_surface};
+pub use targets::{target, target_kind};
 
 pub enum refusal {
     no_backend(String),
