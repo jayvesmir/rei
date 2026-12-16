@@ -1,9 +1,18 @@
-#![allow(non_camel_case_types)]
+#![allow(non_camel_case_types, non_upper_case_globals)]
+
+mod appkit_surface;
+mod surfaces;
+mod targets;
 
 use std::process::ExitCode;
 
 use nsh_core::element::Root;
-use nsh_platform_macos::{AppOptions, AppSource, run_app};
+use nsh_platform_macos::{AppOptions, AppSource, run_app, set_components};
+
+use appkit_surface::native;
+
+pub use surfaces::{surface, surface_name, take_surface};
+pub use targets::{target, target_kind};
 
 pub enum refusal {
     no_backend(String),
@@ -35,6 +44,7 @@ pub fn run(root: Root, given: launch) -> Result<(), refusal> {
         options.size = size;
     }
 
+    set_components(appkit_surface::register);
     if run_app(AppSource::Rust(root), options) != ExitCode::SUCCESS {
         return Err(refusal::platform("AppKit's run failed".to_owned()));
     }

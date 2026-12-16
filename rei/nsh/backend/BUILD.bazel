@@ -88,7 +88,12 @@ rust_library(
     name = "appkit",
     crate_name = "rei_nsh_backend",
 
-    srcs = ["appkit.rs"],
+    srcs = [
+        "appkit.rs",
+        "appkit_surface.rs",
+        "surfaces.rs",
+        "targets.rs",
+    ],
     edition = "2024",
 
     deps = [
