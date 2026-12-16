@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -15,6 +15,7 @@ pub const event_name: &str = "surface";
 
 pub struct surface {
     m_open: AtomicBool,
+    m_offer: OnceLock<u64>,
     m_native: native,
 }
 
@@ -22,6 +23,7 @@ impl surface {
     pub fn new(made: native) -> Self {
         Self {
             m_open: AtomicBool::new(true),
+            m_offer: OnceLock::new(),
             m_native: made,
         }
     }
@@ -47,6 +49,10 @@ impl surface {
     }
 
     pub fn close(&self) {
+        if let Some(id) = self.m_offer.get() {
+            drop(take_surface(*id));
+        }
+
         self.m_open.store(false, Ordering::Release);
     }
 }
@@ -55,16 +61,26 @@ static offered: Mutex<BTreeMap<u64, Arc<surface>>> = Mutex::new(BTreeMap::new())
 
 static last_offer: AtomicU64 = AtomicU64::new(0);
 
-pub fn offer(made: &Arc<surface>) -> (u64, JsonValue) {
+pub fn offer(made: &Arc<surface>) -> Option<JsonValue> {
+    if made.m_offer.get().is_some() {
+        return None;
+    }
+
+    let (width, height) = made.extent();
+    if width == 0 || height == 0 {
+        return None;
+    }
+
     let id = last_offer.fetch_add(1, Ordering::Relaxed) + 1;
+    made.m_offer.set(id).ok()?;
     offered
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(id, made.clone());
-    (
-        id,
-        JsonValue::from_iter([("id".to_owned(), JsonValue::from(id))]),
-    )
+    Some(JsonValue::from_iter([(
+        "id".to_owned(),
+        JsonValue::from(id),
+    )]))
 }
 
 pub fn failure(text: &str) -> JsonValue {
