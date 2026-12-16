@@ -14,6 +14,7 @@ mod journal;
 mod list;
 mod menu;
 mod navigation;
+mod pixels;
 mod reactive;
 mod style;
 mod task;
