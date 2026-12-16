@@ -1077,6 +1077,10 @@ auto rei_nsh_headless_drag(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_
                            rei_nsh_point offset) -> std::int32_t;
 auto rei_nsh_headless_fail_images(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str url)
     -> std::int32_t;
+auto rei_nsh_headless_load_image(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                                 rei_nsh_pixel_size size) -> std::int32_t;
+auto rei_nsh_headless_set_pixel_ratio(rei_nsh_sink failure, rei_nsh_headless* app, float ratio)
+    -> std::int32_t;
 auto rei_nsh_headless_wheel(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                             rei_nsh_point delta) -> std::int32_t;
 auto rei_nsh_headless_right_click(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector)

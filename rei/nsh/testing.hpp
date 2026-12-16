@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -8,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -343,6 +345,21 @@ namespace rei::nsh::testing {
         [[nodiscard]] auto fail_images(std::string_view url) -> std::expected<void, rei::error> {
             return _step(detail::call(rei_nsh_headless_fail_images, m_app.get(),
                                       rei_nsh_str{.data = url.data(), .size = url.size()}));
+        }
+
+        [[nodiscard]] auto load_image(std::string_view selector, nsh::pixel_size size)
+            -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_load_image, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}, size));
+        }
+
+        [[nodiscard]] auto set_pixel_ratio(float ratio) -> std::expected<void, rei::error> {
+            if (!std::isfinite(ratio) || ratio <= 0.0F) {
+                return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
+                                                  "a pixel ratio is finite and above 0"});
+            }
+
+            return _step(detail::call(rei_nsh_headless_set_pixel_ratio, m_app.get(), ratio));
         }
 
         [[nodiscard]] auto wheel(std::string_view selector, nsh::point delta)
