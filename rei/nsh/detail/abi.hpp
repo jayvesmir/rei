@@ -389,6 +389,25 @@ struct rei_nsh_window_state_option {
     rei_nsh_window_state state;
 };
 
+struct rei_nsh_pixels;
+
+struct rei_nsh_pixel_bytes {
+    const std::byte* data;
+    std::size_t size;
+    void* owner;
+    auto (*drop)(void* owner) -> void;
+};
+
+struct rei_nsh_pixels_sink {
+    void* data;
+    auto (*take)(void* data, const rei_nsh_pixels* pixels) -> void;
+};
+
+struct rei_nsh_pixel_size {
+    std::int32_t width;
+    std::int32_t height;
+};
+
 enum class rei_nsh_menu_role : std::int32_t {
     about,
     hide,
@@ -784,6 +803,12 @@ auto rei_nsh_element_free(rei_nsh_element* element) -> void;
 
 auto rei_nsh_image(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_prop source) -> std::int32_t;
 auto rei_nsh_image_on_error(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
+    -> std::int32_t;
+auto rei_nsh_pixels_make(rei_nsh_sink failure, rei_nsh_pixels** out, std::uint32_t width,
+                         std::uint32_t height, rei_nsh_pixel_bytes bytes) -> std::int32_t;
+auto rei_nsh_pixels_free(rei_nsh_pixels* pixels) -> void;
+auto rei_nsh_image_pixels(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_prop source) -> std::int32_t;
+auto rei_nsh_image_on_load(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn listener)
     -> std::int32_t;
 auto rei_nsh_scroll(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_scroll_horizontal(rei_nsh_sink failure, rei_nsh_element* element) -> std::int32_t;
