@@ -111,6 +111,10 @@ impl watch {
         }
 
         self.m_shown.set(Some(at));
+        if let Some(event) = surfaces::offer(&self.m_shared) {
+            self.m_context.emit(surfaces::event_name, event);
+        }
+
         holder.queue_draw();
     }
 
@@ -185,7 +189,6 @@ fn placement_of(widget: &gtk4::Widget) -> Option<(placement, gdk::Surface, gtk4:
 
 struct hosted {
     m_widget: gtk4::Widget,
-    m_offer: Option<u64>,
     m_watch: Option<Rc<watch>>,
     m_handlers: Vec<glib::SignalHandlerId>,
 }
@@ -200,9 +203,6 @@ impl NativeComponent for hosted {
 
 impl Drop for hosted {
     fn drop(&mut self) {
-        if let Some(id) = self.m_offer {
-            drop(surfaces::take_surface(id));
-        }
         for id in self.m_handlers.drain(..) {
             self.m_widget.disconnect(id);
         }
@@ -237,19 +237,14 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
             context.emit(surfaces::event_name, surfaces::failure(&text));
             return Box::new(hosted {
                 m_widget: widget,
-                m_offer: None,
                 m_watch: None,
                 m_handlers: Vec::new(),
             });
         }
     };
 
-    let shared = Arc::new(surface::new(made));
-    let (offer, event) = surfaces::offer(&shared);
-    context.emit(surfaces::event_name, event);
-
     let kept = Rc::new(watch {
-        m_shared: shared,
+        m_shared: Arc::new(surface::new(made)),
         m_context: context,
         m_shown: Cell::new(None),
         m_failed: Cell::new(false),
@@ -275,7 +270,6 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
 
     Box::new(hosted {
         m_widget: widget,
-        m_offer: Some(offer),
         m_watch: Some(kept),
         m_handlers: vec![mapped, unmapped],
     })
