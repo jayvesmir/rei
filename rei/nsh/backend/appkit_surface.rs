@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::ptr::null_mut;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,7 @@ type extent_cell = Arc<Mutex<(u32, u32)>>;
 pub struct held {
     m_layer: Retained<AnyObject>,
     m_extent: extent_cell,
+    m_told: OnceCell<(Arc<surface>, ComponentContext)>,
 }
 
 define_class!(
@@ -91,6 +93,12 @@ impl surface_view {
         } else {
             (0, 0)
         };
+
+        if let Some((shared, context)) = self.ivars().m_told.get()
+            && let Some(event) = surfaces::offer(shared)
+        {
+            context.emit(surfaces::event_name, event);
+        }
     }
 }
 
@@ -110,6 +118,7 @@ impl native {
             held {
                 m_layer: layer.clone(),
                 m_extent: extent.clone(),
+                m_told: OnceCell::new(),
             },
         );
 
@@ -146,7 +155,6 @@ impl Drop for native {
 struct hosted {
     m_view: Retained<NSView>,
     m_shared: Option<Arc<surface>>,
-    m_offer: Option<u64>,
 }
 
 impl NativeComponent for hosted {
@@ -159,9 +167,6 @@ impl NativeComponent for hosted {
 
 impl Drop for hosted {
     fn drop(&mut self) {
-        if let Some(id) = self.m_offer {
-            drop(surfaces::take_surface(id));
-        }
         if let Some(shared) = &self.m_shared {
             shared.close();
         }
@@ -177,7 +182,6 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
         return Box::new(hosted {
             m_view: unsafe { msg_send![NSView::class(), new] },
             m_shared: None,
-            m_offer: None,
         });
     };
 
@@ -188,18 +192,15 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
             return Box::new(hosted {
                 m_view: NSView::new(marker),
                 m_shared: None,
-                m_offer: None,
             });
         }
     };
 
     let shared = Arc::new(surface::new(made));
-    let (offer, event) = surfaces::offer(&shared);
-    context.emit(surfaces::event_name, event);
+    let _ = view.ivars().m_told.set((shared.clone(), context));
     Box::new(hosted {
         m_view: Retained::into_super(view),
         m_shared: Some(shared),
-        m_offer: Some(offer),
     })
 }
 
