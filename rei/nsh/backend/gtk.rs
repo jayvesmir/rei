@@ -1,7 +1,18 @@
-#![allow(non_camel_case_types)]
+#![allow(non_camel_case_types, non_upper_case_globals)]
+
+mod gtk_surface;
+mod surfaces;
+mod targets;
+mod wayland;
+mod x11;
 
 use nsh_core::element::Root;
-use nsh_platform_linux::{AppOptions, AppSource, gtk4, run_app};
+use nsh_platform_linux::{AppOptions, AppSource, gtk4, run_app, set_components};
+
+use gtk_surface::native;
+
+pub use surfaces::{surface, surface_name, take_surface};
+pub use targets::{target, target_kind};
 
 pub enum refusal {
     no_backend(String),
@@ -40,6 +51,7 @@ pub fn run(root: Root, given: launch) -> Result<(), refusal> {
     }
 
     gtk4::init().map_err(|_| refusal::platform("GTK cannot open a display".to_owned()))?;
+    set_components(gtk_surface::register);
     let ended = run_app(AppSource::Rust(root), options);
     if ended != gtk4::glib::ExitCode::SUCCESS {
         return Err(refusal::platform(format!(

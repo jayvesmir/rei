@@ -56,13 +56,25 @@ rust_library(
     name = "gtk",
     crate_name = "rei_nsh_backend",
 
-    srcs = ["gtk.rs"],
+    srcs = [
+        "gtk.rs",
+        "gtk_surface.rs",
+        "surfaces.rs",
+        "targets.rs",
+        "wayland.rs",
+        "x11.rs",
+    ],
     edition = "2024",
 
     deps = [
+        "@rei_nsh_crates//:gdk4-wayland",
+        "@rei_nsh_crates//:gdk4-x11",
         "@rei_nsh_crates//:libc",
         "@rei_nsh_crates//:nsh-core",
         "@rei_nsh_crates//:nsh-platform-linux",
+        "@rei_nsh_crates//:wayland-client",
+        "@rei_nsh_crates//:wayland-protocols",
+        "@rei_nsh_crates//:x11rb",
     ],
 
     target_compatible_with = select({

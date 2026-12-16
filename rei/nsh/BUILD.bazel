@@ -233,6 +233,8 @@ cc_library(
             "-lgio-2.0",
             "-lgobject-2.0",
             "-lglib-2.0",
+            "-lwayland-client",
+            "-lxcb",
         ],
         ":auto_macos": APPKIT_FRAMEWORKS,
         ":appkit": APPKIT_FRAMEWORKS,
