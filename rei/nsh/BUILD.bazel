@@ -173,6 +173,7 @@ cc_library(
         "nsh.hpp",
         "pixels.hpp",
         "signal.hpp",
+        "steady_image.hpp",
         "styled.hpp",
         "task.hpp",
         "window.hpp",
