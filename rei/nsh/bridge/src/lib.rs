@@ -17,6 +17,7 @@ mod navigation;
 mod pixels;
 mod reactive;
 mod style;
+mod surface;
 mod task;
 #[cfg(not(target_arch = "wasm32"))]
 mod testing;
