@@ -279,11 +279,12 @@ namespace rei::gpu::vk {
     struct surface::state {
         vk::instance instance;
         VkSurfaceKHR handle{};
+        std::shared_ptr<const void> owner;
         std::mutex mutex;
         VkDevice presenter{};
         VkSwapchainKHR live{};
 
-        state(vk::instance instance, VkSurfaceKHR handle) noexcept;
+        state(vk::instance instance, VkSurfaceKHR handle, std::shared_ptr<const void> owner) noexcept;
         state(const state& other) = delete;
         auto operator=(const state& other) -> state& = delete;
         ~state();

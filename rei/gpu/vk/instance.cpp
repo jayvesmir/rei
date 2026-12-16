@@ -309,8 +309,9 @@ namespace rei::gpu::vk {
         return m_state->table;
     }
 
-    surface::state::state(vk::instance instance, VkSurfaceKHR handle) noexcept
-        : instance(std::move(instance)), handle(handle) {}
+    surface::state::state(vk::instance instance, VkSurfaceKHR handle,
+                          std::shared_ptr<const void> owner) noexcept
+        : instance(std::move(instance)), handle(handle), owner(std::move(owner)) {}
 
     surface::state::~state() {
         instance.raw().vkDestroySurfaceKHR(instance.handle(), handle, nullptr);
@@ -318,8 +319,9 @@ namespace rei::gpu::vk {
 
     surface::surface(std::shared_ptr<surface::state> state) noexcept : m_state(std::move(state)) {}
 
-    auto surface::adopt(const vk::instance& instance, VkSurfaceKHR handle) -> vk::surface {
-        return vk::surface{std::make_shared<surface::state>(instance, handle)};
+    auto surface::adopt(const vk::instance& instance, VkSurfaceKHR handle, std::shared_ptr<const void> owner)
+        -> vk::surface {
+        return vk::surface{std::make_shared<surface::state>(instance, handle, std::move(owner))};
     }
 
     auto surface::headless(const vk::instance& instance) -> std::expected<vk::surface, rei::error> {
