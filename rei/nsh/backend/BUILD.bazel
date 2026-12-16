@@ -109,7 +109,12 @@ rust_library(
     name = "win32",
     crate_name = "rei_nsh_backend",
 
-    srcs = ["win32.rs"],
+    srcs = [
+        "surfaces.rs",
+        "targets.rs",
+        "win32.rs",
+        "win32_surface.rs",
+    ],
     edition = "2024",
 
     deps = [
