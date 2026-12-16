@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cmath>
 #include <concepts>
 #include <expected>
 #include <filesystem>
@@ -88,13 +87,12 @@ namespace rei::nsh {
             };
 
             if (given.size) {
-                const auto& [width, height] = *given.size;
-                if (!std::isfinite(width) || !std::isfinite(height) || width < 1.0F || height < 1.0F) {
-                    return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
-                                                      "a window size is finite and at least 1 by 1 point"});
+                auto checked = detail::window_size(*given.size);
+                if (!checked) {
+                    return std::unexpected(std::move(checked.error()));
                 }
 
-                crossing.size = {.kind = rei_nsh_option_kind::given, .size = *given.size};
+                crossing.size = {.kind = rei_nsh_option_kind::given, .size = *checked};
             }
 
             if (given.log_file) {

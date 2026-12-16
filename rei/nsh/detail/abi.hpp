@@ -368,6 +368,27 @@ struct rei_nsh_open_change {
     rei_nsh_close_cause reason;
 };
 
+enum class rei_nsh_window_mode : std::int32_t {
+    normal,
+    maximized,
+    full_screen,
+};
+
+struct rei_nsh_window_state {
+    rei_nsh_window_mode mode;
+    bool minimized;
+    bool visible;
+    bool focused;
+    rei_nsh_bounds bounds;
+    rei_nsh_bounds content_bounds;
+    float scale_factor;
+};
+
+struct rei_nsh_window_state_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_window_state state;
+};
+
 enum class rei_nsh_menu_role : std::int32_t {
     about,
     hide,
@@ -929,6 +950,7 @@ auto rei_nsh_window_title(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_
 auto rei_nsh_window_open(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_prop open) -> std::int32_t;
 auto rei_nsh_window_parent(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_str name) -> std::int32_t;
 auto rei_nsh_window_modal(rei_nsh_sink failure, rei_nsh_window* window, bool modal) -> std::int32_t;
+auto rei_nsh_window_close_on_press(rei_nsh_sink failure, rei_nsh_window* window, bool close) -> std::int32_t;
 auto rei_nsh_window_default_size(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_size size)
     -> std::int32_t;
 auto rei_nsh_window_on_open_change(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn listener)
@@ -941,6 +963,20 @@ auto rei_nsh_window_element(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh
 auto rei_nsh_window_free(rei_nsh_window* window) -> void;
 auto rei_nsh_windows(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_element* const* windows,
                      std::size_t count) -> std::int32_t;
+
+auto rei_nsh_current_window(rei_nsh_sink failure, rei_nsh_node* out) -> std::int32_t;
+auto rei_nsh_window_ref_state(rei_nsh_sink failure, rei_nsh_node window, rei_nsh_window_state_option* out)
+    -> std::int32_t;
+auto rei_nsh_window_ref_resize(rei_nsh_sink failure, rei_nsh_node window, rei_nsh_size size) -> std::int32_t;
+auto rei_nsh_window_ref_minimize(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_window_ref_restore(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_window_ref_set_mode(rei_nsh_sink failure, rei_nsh_node window, rei_nsh_window_mode mode)
+    -> std::int32_t;
+auto rei_nsh_window_ref_show(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_window_ref_hide(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_window_ref_focus(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_window_ref_close(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_pixel_ratio(rei_nsh_sink failure, float* out) -> std::int32_t;
 
 auto rei_nsh_menu_item_new(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_str label) -> std::int32_t;
 auto rei_nsh_menu_separator(rei_nsh_sink failure, rei_nsh_menu_item** out) -> std::int32_t;
