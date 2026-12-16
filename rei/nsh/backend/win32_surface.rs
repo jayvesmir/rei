@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Once};
 
@@ -12,8 +12,8 @@ use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect,
     GetWindowLongPtrW, GetWindowThreadProcessId, HTTRANSPARENT, IsIconic, IsWindowVisible,
     PostMessageW, RegisterClassExW, SW_HIDE, SetParent, SetWindowLongPtrW, ShowWindow,
-    WINDOW_EX_STYLE, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_POPUP,
+    WINDOW_EX_STYLE, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
+    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
 };
 use nsh_platform_windows::windows::core::{PCWSTR, w};
 use nsh_platform_windows::{ComponentContext, Components, NativeComponent};
@@ -29,10 +29,26 @@ static registered: Once = Once::new();
 
 static live: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
 
+static hosts: Mutex<BTreeMap<usize, (Arc<surface>, ComponentContext)>> =
+    Mutex::new(BTreeMap::new());
+
 fn is_live(window: usize) -> bool {
     live.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .contains(&window)
+}
+
+fn offer(window: HWND) {
+    let host = hosts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&(window.0 as usize))
+        .cloned();
+    if let Some((shared, context)) = host
+        && let Some(event) = surfaces::offer(&shared)
+    {
+        context.emit(surfaces::event_name, event);
+    }
 }
 
 unsafe extern "system" fn procedure(
@@ -48,6 +64,10 @@ unsafe extern "system" fn procedure(
             live.lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .remove(&(window.0 as usize));
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        WM_WINDOWPOSCHANGED | WM_PAINT => {
+            offer(window);
             unsafe { DefWindowProcW(window, message, wparam, lparam) }
         }
         _ if message == destroy_message => {
@@ -171,7 +191,6 @@ impl Drop for native {
 
 struct hosted {
     m_shared: Option<Arc<surface>>,
-    m_offer: Option<u64>,
 }
 
 impl NativeComponent for hosted {
@@ -186,10 +205,11 @@ impl NativeComponent for hosted {
 
 impl Drop for hosted {
     fn drop(&mut self) {
-        if let Some(id) = self.m_offer {
-            drop(surfaces::take_surface(id));
-        }
         if let Some(shared) = &self.m_shared {
+            hosts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&(shared.native()._window().0 as usize));
             shared.native()._release();
             shared.close();
         }
@@ -201,19 +221,20 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
         Ok(made) => made,
         Err(text) => {
             context.emit(surfaces::event_name, surfaces::failure(&text));
-            return Box::new(hosted {
-                m_shared: None,
-                m_offer: None,
-            });
+            return Box::new(hosted { m_shared: None });
         }
     };
 
     let shared = Arc::new(surface::new(made));
-    let (offer, event) = surfaces::offer(&shared);
-    context.emit(surfaces::event_name, event);
+    hosts
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            shared.native()._window().0 as usize,
+            (shared.clone(), context),
+        );
     Box::new(hosted {
         m_shared: Some(shared),
-        m_offer: Some(offer),
     })
 }
 
