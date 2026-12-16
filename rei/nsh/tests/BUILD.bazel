@@ -62,6 +62,7 @@ cc_test(
         "global.cpp",
         "headless.cpp",
         "lists.cpp",
+        "pixels.cpp",
         "signal.cpp",
         "style.cpp",
         "styled.cpp",
