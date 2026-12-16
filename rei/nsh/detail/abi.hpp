@@ -871,6 +871,34 @@ auto rei_nsh_virtual_list_on_load_more(rei_nsh_sink failure, rei_nsh_element* el
 auto rei_nsh_virtual_list_on_viewable_items_change(rei_nsh_sink failure, rei_nsh_element* element,
                                                    rei_nsh_fn listener) -> std::int32_t;
 
+enum class rei_nsh_target_kind : std::int32_t {
+    wayland,
+    x11,
+    win32,
+    metal,
+};
+
+struct rei_nsh_target {
+    rei_nsh_target_kind kind;
+    void* display;
+    void* surface;
+    std::uint32_t window;
+};
+
+struct rei_nsh_extent {
+    std::uint32_t width;
+    std::uint32_t height;
+};
+
+struct rei_nsh_surface;
+
+auto rei_nsh_surface_view(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_surface_clone(const rei_nsh_surface* surface) -> rei_nsh_surface*;
+auto rei_nsh_surface_free(rei_nsh_surface* surface) -> void;
+auto rei_nsh_surface_extent(const rei_nsh_surface* surface) -> rei_nsh_extent;
+auto rei_nsh_surface_open(const rei_nsh_surface* surface) -> bool;
+auto rei_nsh_surface_target(const rei_nsh_surface* surface) -> rei_nsh_target;
+
 auto rei_nsh_button(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_switch(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;
 auto rei_nsh_checkbox(rei_nsh_sink failure, rei_nsh_element** out) -> std::int32_t;

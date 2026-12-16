@@ -175,6 +175,7 @@ cc_library(
         "signal.hpp",
         "steady_image.hpp",
         "styled.hpp",
+        "surface.hpp",
         "task.hpp",
         "window.hpp",
     ],
