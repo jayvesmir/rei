@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -6,6 +7,7 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -34,6 +36,22 @@ namespace rei::nsh::tests {
             auto operator=(const held_page&) -> held_page& = default;
             auto operator=(held_page&&) noexcept -> held_page& = default;
         };
+
+        auto described(const std::optional<nsh::window_state>& seen) -> std::string {
+            if (!seen) {
+                return "no state";
+            }
+
+            constexpr auto modes = std::array<std::string_view, 3>{"normal", "maximized", "full screen"};
+            return std::format("{}x{} {}{}{} @{}", seen->content_bounds.width, seen->content_bounds.height,
+                               modes.at(static_cast<std::size_t>(std::to_underlying(seen->mode))),
+                               seen->minimized ? " minimized" : "", seen->visible ? "" : " hidden",
+                               seen->scale_factor);
+        }
+
+        template <typename Action> auto pressable(std::string_view name, Action action) -> nsh::view {
+            return nsh::view().on_press(std::move(action)).child(nsh::text(name));
+        }
 
         auto declared(nsh::signal<bool> inspecting, std::vector<nsh::open_change>& changes) -> nsh::windows {
             return nsh::windows()
@@ -306,5 +324,154 @@ namespace rei::nsh::tests {
 
         app.reset();
         EXPECT_EQ(held_page::alive, baseline);
+    }
+
+    TEST(nsh_windows, a_window_is_controlled_from_code_and_its_state_and_the_ratio_are_tracked) {
+        auto outside = std::optional<std::expected<nsh::window_ref, rei::error>>{};
+        auto in_listener = std::optional<std::expected<std::string, rei::error>>{};
+        auto after_close = std::optional<std::expected<std::optional<nsh::window_state>, rei::error>>{};
+        auto held = std::optional<nsh::window_ref>{};
+        auto seen = std::vector<std::string>{};
+        auto close_presses = 0;
+
+        auto app = std::optional<nsh::testing::headless>{};
+        auto started = nsh::testing::headless::start(
+            [&] -> nsh::windows {
+                outside = nsh::current_window();
+                auto controlled = [&] -> std::expected<nsh::view, rei::error> {
+                    auto window = nsh::current_window();
+                    if (!window) {
+                        return std::unexpected(std::move(window.error()));
+                    }
+
+                    held = *window;
+                    auto watched = nsh::effect([window = *window, &seen] -> std::expected<void, rei::error> {
+                        return window.state().transform(
+                            [&](const std::optional<nsh::window_state>& state) -> void {
+                                auto now = tests::described(state);
+                                if (seen.empty() || seen.back() != now) {
+                                    seen.push_back(std::move(now));
+                                }
+                            });
+                    });
+                    if (!watched) {
+                        return std::unexpected(std::move(watched.error()));
+                    }
+
+                    return tests::pressable("run", [window = *window] -> std::expected<void, rei::error> {
+                        return nsh::spawn([window] -> nsh::task {
+                                   auto tick = std::chrono::milliseconds{10};
+                                   co_await window.resize({.width = 640.0F, .height = 480.0F});
+                                   co_await nsh::timer(tick);
+                                   co_await window.minimize();
+                                   co_await nsh::timer(tick);
+                                   co_await window.restore();
+                                   co_await nsh::timer(tick);
+                                   co_await window.set_mode(nsh::window_mode::maximized);
+                                   co_await nsh::timer(tick);
+                                   co_await window.set_mode(nsh::window_mode::normal);
+                                   co_await nsh::timer(tick);
+                                   co_await window.hide();
+                                   co_await nsh::timer(tick);
+                                   co_await window.show();
+                                   co_await nsh::timer(tick);
+                                   co_await window.focus();
+                                   co_await window.close();
+                               })
+                            .transform([](nsh::spawned made) -> void { made.detach(); });
+                    });
+                };
+
+                return nsh::windows()
+                    .window(nsh::window()
+                                .id("main")
+                                .default_size({.width = 400.0F, .height = 300.0F})
+                                .close_on_press(false)
+                                .on_close_press([&close_presses] -> void { close_presses++; })
+                                .content(controlled))
+                    .window(nsh::window()
+                                .id("probe")
+                                .default_size({.width = 300.0F, .height = 200.0F})
+                                .content([&] -> nsh::view {
+                                    return nsh::view()
+                                        .child(nsh::text([] -> std::expected<std::string, rei::error> {
+                                            return nsh::pixel_ratio().transform(
+                                                [](float ratio) -> std::string {
+                                                    return std::format("ratio {}", ratio);
+                                                });
+                                        }))
+                                        .child(tests::pressable("probe", [&] -> void {
+                                            in_listener =
+                                                nsh::current_window()
+                                                    .and_then(
+                                                        [](const nsh::window_ref& window)
+                                                            -> std::expected<std::optional<nsh::window_state>,
+                                                                             rei::error> {
+                                                            return window.state();
+                                                        })
+                                                    .transform(tests::described);
+                                            after_close = held->state();
+                                        }));
+                                }));
+            },
+            nsh::testing::clock::manual);
+        ASSERT_TRUE(started) << started.error();
+        app.emplace(*std::move(started));
+
+        auto step = app->first_render();
+        ASSERT_TRUE(step) << step.error();
+        ASSERT_TRUE(outside);
+        ASSERT_FALSE(*outside);
+        EXPECT_EQ(outside->error().code(), nsh::error_code::failed);
+        ASSERT_TRUE(held);
+
+        auto refused = held->resize({.width = 0.0F, .height = 480.0F});
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), std::errc::invalid_argument);
+        refused = held->minimize();
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), nsh::error_code::off_engine_thread);
+
+        step = app->shows("ratio 1");
+        EXPECT_TRUE(step) << step.error();
+        step = app->set_pixel_ratio(2.0F);
+        ASSERT_TRUE(step) << step.error();
+        step = app->shows("ratio 2");
+        EXPECT_TRUE(step) << step.error();
+
+        step = app->press_window_close("main");
+        ASSERT_TRUE(step) << step.error();
+        EXPECT_EQ(close_presses, 1);
+        auto ids = app->window_ids();
+        ASSERT_TRUE(ids) << ids.error();
+        EXPECT_EQ(*ids, (std::vector<std::string>{"main", "probe"}));
+
+        step = app->press("run");
+        ASSERT_TRUE(step) << step.error();
+        step = app->run_for(std::chrono::milliseconds{200});
+        ASSERT_TRUE(step) << step.error();
+        EXPECT_EQ(seen, (std::vector<std::string>{
+                            "no state",
+                            "400x300 normal @1",
+                            "640x480 normal @1",
+                            "640x480 normal minimized hidden @1",
+                            "640x480 normal @1",
+                            "1920x1080 maximized @1",
+                            "640x480 normal @1",
+                            "640x480 normal hidden @1",
+                            "640x480 normal @1",
+                        }));
+        ids = app->window_ids();
+        ASSERT_TRUE(ids) << ids.error();
+        EXPECT_EQ(*ids, std::vector<std::string>{"probe"});
+
+        step = app->press("probe");
+        ASSERT_TRUE(step) << step.error();
+        ASSERT_TRUE(in_listener);
+        ASSERT_TRUE(*in_listener) << in_listener->error();
+        EXPECT_EQ(**in_listener, "300x200 normal @1");
+        ASSERT_TRUE(after_close);
+        ASSERT_FALSE(*after_close);
+        EXPECT_EQ(after_close->error().code(), nsh::error_code::disposed);
     }
 } // namespace rei::nsh::tests
