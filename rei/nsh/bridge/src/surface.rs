@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::{NativeEvent, ParentElement, Styled, native, view};
-use rei_nsh_backend::{surface, take_surface, target};
+use rei_nsh_backend::{layer, surface, take_surface, target};
 
 use crate::abi::{closure, guard, sink, status};
 use crate::app::uncaught;
@@ -39,9 +39,11 @@ pub unsafe extern "C" fn rei_nsh_surface_view(
     failure: sink,
     out: *mut *mut el_box,
     listener: closure,
+    placed: layer,
 ) -> i32 {
     guard(failure, || {
-        let name = rei_nsh_backend::surface_name().map_err(|text| (status::no_backend, text))?;
+        let name =
+            rei_nsh_backend::surface_name(placed).map_err(|text| (status::no_backend, text))?;
         let hosted = native(name)
             .absolute()
             .size_full()
