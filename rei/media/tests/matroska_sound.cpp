@@ -1181,6 +1181,74 @@ namespace rei::media::tests {
         EXPECT_EQ(reader->read()->value().time, 100'488);
     }
 
+    TEST(media_matroska_sound, copies_sound_that_starts_without_its_warm_up_or_says_no_lengths) {
+        auto trimmed = opus_stream(312);
+        trimmed.priming = 0;
+        const auto path = scratch() / "trimmed.mka";
+        auto opus = muxer::create(path, trimmed);
+        ASSERT_TRUE(opus) << opus.error();
+        for (const auto& packet : opus_packets(0, 4)) {
+            ASSERT_TRUE(opus->write(packet));
+        }
+        ASSERT_TRUE(opus->close());
+
+        const auto copy = demuxer::open(path);
+        ASSERT_TRUE(copy) << copy.error();
+        const auto read = everything(*copy, 0);
+        ASSERT_EQ(read.size(), 4uz);
+        for (auto i = 0uz; i < read.size(); i++) {
+            EXPECT_NEAR(static_cast<double>(read[i].time), static_cast<double>(i * 960), 24.0);
+        }
+
+        const auto vorbis = mkv::file(
+            {mkv::track(1, 2, "A_VORBIS",
+                        {mkv::element(mkv::codec_private, {mkv::field(1, 1)}), mkv::sound(48'000, 2)})},
+            {mkv::element(mkv::cluster,
+                          {
+                              mkv::number(mkv::timestamp, 0),
+                              mkv::frame(mkv::simple_block, 1, 0, 0x80, {mkv::field(1, 4)}),
+                              mkv::element(mkv::block_group,
+                                           {
+                                               mkv::frame(mkv::block, 1, 10, 0, {mkv::field(2, 4)}),
+                                               mkv::number(mkv::discard_padding, 1'000'000),
+                                           }),
+                          })});
+        const auto source = demuxer::open(media::file_source{vorbis});
+        ASSERT_TRUE(source) << source.error();
+        const auto unknown = std::vector<timing>{{0, std::nullopt}, {480, std::nullopt}};
+        EXPECT_EQ(timings(everything(*source, 0)), unknown);
+
+        auto writer = muxer::create(path, source->tracks());
+        ASSERT_TRUE(writer) << writer.error();
+        for (const auto& packet : everything(*source, 0)) {
+            const auto put = writer->write(packet);
+            ASSERT_TRUE(put) << put.error();
+        }
+        ASSERT_TRUE(writer->close());
+        const auto again = demuxer::open(path);
+        ASSERT_TRUE(again) << again.error();
+        EXPECT_EQ(timings(everything(*again, 0)), unknown);
+    }
+
+    TEST(media_matroska_sound, opens_a_file_that_was_cut_off_before_the_cues_it_points_at) {
+        const auto whole = contents(sound_fixture("matroska_ffmpeg.mkv"));
+        const auto full = demuxer::open(media::file_source{whole});
+        ASSERT_TRUE(full) << full.error();
+        const auto cut = demuxer::open(media::file_source{
+            std::vector(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(whole.size() / 2))});
+        ASSERT_TRUE(cut) << cut.error();
+        ASSERT_EQ(cut->tracks().size(), full->tracks().size());
+
+        auto track = cut->audio();
+        ASSERT_TRUE(track) << track.error();
+        auto packet = track->read();
+        EXPECT_TRUE(packet && *packet);
+        while (packet && *packet) {
+            packet = track->read();
+        }
+        EXPECT_TRUE(has_error(packet, media::error_code::truncated, "the file ends"));
+    }
+
     TEST(media_matroska_sound, keeps_the_speakers_of_samples_matroska_has_no_usual_order_for) {
         const auto samples = [](std::string codec, media::channel_layout channels) -> media::audio_stream {
             return {
@@ -1243,9 +1311,9 @@ namespace rei::media::tests {
             media::error_code::invalid_argument,
             "the pcm_s16le stream's time base is 1/1000, rei writes sound timed in its samples, 1/48000");
         auto skipped = opus_stream(312);
-        skipped.priming = 0;
+        skipped.priming = 313;
         refused(skipped, media::error_code::invalid_argument,
-                "the opus stream's warm-up is 0 samples, but its OpusHead's pre-skip is 312");
+                "the opus stream's warm-up is 313 samples, but its OpusHead's pre-skip is 312");
         EXPECT_TRUE(has_error(muxer::create(scratch() / "refused.mka", std::span<const media::track_info>{}),
                               media::error_code::invalid_argument, "at least one track"));
 
@@ -1257,11 +1325,6 @@ namespace rei::media::tests {
                               "the opus packet's duration is 961 samples, longer than its frame of 960"));
         EXPECT_TRUE(has_error(opus->write(opus_packets(-313, 1).front()), media::error_code::invalid_argument,
                               "the opus packet's time is -313 samples, before its warm-up of 312 begins"));
-        auto vorbis = muxer::create(scratch() / "unwritten.mka", source->tracks()[9].stream);
-        ASSERT_TRUE(vorbis) << vorbis.error();
-        EXPECT_TRUE(has_error(vorbis->write({.data = mkv::field(0, 1), .key = true}),
-                              media::error_code::invalid_argument,
-                              "the vorbis packet has no duration, and rei can't tell how long its frame is"));
 
         const auto& flac = std::get<media::audio_stream>(source->tracks()[3].stream);
         auto unknown = flac;

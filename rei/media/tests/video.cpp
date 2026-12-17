@@ -1284,7 +1284,7 @@ namespace rei::media::tests {
             {
                 offset_of("mdat", 1) + 100,
                 8,
-                std::format("in the moof box at offset {}, sample 2 of the trun box is 46 bytes", second),
+                std::format("in the moof box at offset {}, sample 1 of the trun box", second),
             },
             {offset_of("moof", 2), 16, ""},
             {index + 3, 24, std::format("the file ends 3 bytes into the box at offset {}", index)},
@@ -2763,6 +2763,23 @@ namespace rei::media::tests {
                                                   {0, -1001, 1001, true},
                                                   {2002, 0, 1001, false},
                                                   {1001, 1001, 1001, false},
+                                              }));
+
+        const auto late = pictures | std::views::transform([](media::packet packet) -> media::packet {
+                              packet.time += 10;
+                              packet.decode_time = *packet.decode_time + 10;
+                              return packet;
+                          }) |
+                          std::ranges::to<std::vector>();
+        ASSERT_TRUE(muxed<mp4_muxer>(path, reordered, late).close());
+        EXPECT_EQ(inside(contents(path), {"moov", "trak", "edts", "elst"}),
+                  words({0, 2, 10'010, 0xffffffff, 0x10000, 3003, 1001, 0x10000}));
+        auto delayed = video_of<demuxer>(path);
+        ASSERT_TRUE(delayed) << delayed.error();
+        EXPECT_EQ(timings(drained(*delayed)), (std::vector<timing>{
+                                                  {10'010, 9009, 1001, true},
+                                                  {12'012, 10'010, 1001, false},
+                                                  {11'011, 11'011, 1001, false},
                                               }));
 
         auto halves = stream;

@@ -12,6 +12,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/media/audio/core.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/audio/opus.hpp"
 #include "rei/media/error_code.hpp"
@@ -255,6 +256,37 @@ namespace rei::media::tests {
         const auto broken = std::array{std::byte{0x03}, std::byte{0x00}};
         EXPECT_TRUE(has_error(decoder->decode(broken, one), media::error_code::invalid_data));
         EXPECT_EQ(decoded(*decoder, packets), plain);
+    }
+
+    TEST(media_opus, starts_afresh_at_a_packet_that_begins_before_the_last_one_ended) {
+        auto encoder = media::opus::encoder::make({.rate = 48'000, .channels = media::stereo}, {});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto packets = encoded(*encoder, tones(2, 9'600));
+        const auto priming = encoder->stream().priming;
+
+        auto decoder = media::basic_audio_decoder<media::opus>::make(encoder->stream());
+        ASSERT_TRUE(decoder) << decoder.error();
+        const auto played_from = [&](media::ticks start) -> std::vector<float> {
+            auto samples = std::vector<float>{};
+            for (auto i = 0uz; i < packets.size(); i++) {
+                const auto heard = decoder->decode({
+                    .data = packets[i],
+                    .time = start + static_cast<media::ticks>(i * block),
+                    .duration = static_cast<media::ticks>(block),
+                });
+                EXPECT_TRUE(heard) << heard.error();
+                if (i > 0) {
+                    samples.append_range(heard->samples().data);
+                }
+            }
+
+            return samples;
+        };
+
+        const auto first = played_from(-priming);
+        const auto end = static_cast<media::ticks>(packets.size() * block) - priming;
+        EXPECT_EQ(played_from(end - priming), first);
+        EXPECT_NE(played_from((2 * end) - priming + static_cast<media::ticks>(block)), first);
     }
 
     TEST(media_opus, decodes_the_ambisonics_of_families_2_and_3) {
