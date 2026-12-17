@@ -1,0 +1,97 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/media/tracks.hpp"
+
+namespace rei::media::detail {
+    struct pcm_kind {
+        std::string_view codec;
+        std::uint8_t bytes;
+        bool floating;
+        bool big;
+        bool sign;
+    };
+
+    struct aac_config {
+        std::uint8_t object_type{2};
+        std::uint32_t rate{};
+        std::uint8_t channels{};
+        std::uint32_t length{1024};
+        std::optional<std::uint32_t> extended_rate{};
+        std::size_t position{};
+    };
+
+    struct opus_head {
+        std::uint8_t channels{2};
+        std::uint16_t pre_skip{};
+        std::uint32_t input_rate{48'000};
+        std::int16_t gain{};
+        std::uint8_t family{};
+        std::uint8_t streams{1};
+        std::uint8_t coupled{1};
+        std::array<std::uint8_t, 255> mapping{0, 1};
+    };
+
+    struct flac_info {
+        std::uint16_t smallest_block{};
+        std::uint16_t largest_block{};
+        std::uint32_t smallest_frame{};
+        std::uint32_t largest_frame{};
+        std::uint32_t rate{};
+        std::uint8_t channels{};
+        std::uint8_t depth{};
+        std::uint64_t samples{};
+        std::array<std::byte, 16> md5{};
+    };
+
+    struct mp3_header {
+        std::uint8_t version{1};
+        std::uint8_t layer{3};
+        bool checksum{};
+        std::uint32_t bitrate{};
+        std::uint32_t rate{};
+        bool padding{};
+        std::uint8_t mode{};
+        std::uint8_t mode_extension{};
+        std::uint8_t channels{};
+        std::uint32_t samples{};
+        std::uint32_t size{};
+    };
+
+    [[nodiscard]] auto pcm_kind_of(std::string_view codec) noexcept -> std::optional<detail::pcm_kind>;
+    [[nodiscard]] auto pcm_codec(std::uint32_t bits, bool floating, bool big, bool sign) noexcept
+        -> std::optional<std::string_view>;
+
+    [[nodiscard]] auto read_aac_config(std::span<const std::byte> config)
+        -> std::expected<detail::aac_config, rei::error>;
+    [[nodiscard]] auto write_aac_config(const media::sound_info& info)
+        -> std::expected<std::vector<std::byte>, rei::error>;
+
+    [[nodiscard]] auto read_opus_head(std::span<const std::byte> config)
+        -> std::expected<detail::opus_head, rei::error>;
+    [[nodiscard]] auto write_opus_head(const detail::opus_head& head) -> std::vector<std::byte>;
+
+    [[nodiscard]] auto read_flac_info(std::span<const std::byte> config)
+        -> std::expected<detail::flac_info, rei::error>;
+    [[nodiscard]] auto write_flac_info(const detail::flac_info& info) -> std::vector<std::byte>;
+
+    [[nodiscard]] auto read_mp3_header(std::span<const std::byte> bytes) noexcept
+        -> std::optional<detail::mp3_header>;
+
+    [[nodiscard]] auto named_layout(std::uint32_t channels) noexcept -> media::channel_layout;
+    [[nodiscard]] auto aac_layout(std::uint32_t configuration) noexcept
+        -> std::optional<media::channel_layout>;
+
+    [[nodiscard]] auto packet_length(const media::audio_stream& stream,
+                                     std::span<const std::byte> data) noexcept -> std::optional<media::ticks>;
+    [[nodiscard]] auto preroll_of(const media::audio_stream& stream) noexcept -> media::ticks;
+} // namespace rei::media::detail
