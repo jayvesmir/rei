@@ -214,6 +214,7 @@ namespace rei::media {
             media::ticks rounding{};
             first_packet needs{first_packet::none};
             std::optional<rei::error> failure;
+            std::optional<rei::error> damage;
         };
 
         struct track_clock {
@@ -226,6 +227,14 @@ namespace rei::media {
             std::vector<sample> samples;
             std::vector<pcm_chunk> chunks;
             media::ticks behind;
+        };
+
+        struct traf_place {
+            std::uint64_t moof;
+            std::uint64_t size;
+            std::optional<std::uint64_t> data_end;
+            std::uint32_t previous;
+            std::size_t room;
         };
 
         struct parsed_movie {
@@ -1243,7 +1252,7 @@ namespace rei::media {
                 delta = each;
                 timed += length;
             }
-            if (timed != count) {
+            if (count != 0 && timed != count) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_data,
                     std::format("the stts box times {} of the {} samples", timed, count),
@@ -2162,8 +2171,314 @@ namespace rei::media {
             return *position + bytes;
         }
 
+        auto read_traf(std::span<const box> inner, const box& tfhd,
+                       const std::optional<track_defaults>& defaults, std::span<const listed_track> listed,
+                       const traf_place& place, track_clock& clock, traf_part& part)
+            -> std::expected<std::optional<std::uint64_t>, rei::error> {
+            const auto flags = detail::big_endian<std::uint32_t>(tfhd.data, 0) & 0xffffff;
+            const auto track_id = detail::big_endian<std::uint32_t>(tfhd.data, 4);
+            const auto given = (flags & tfhd_base_offset) != 0 ? 8uz : 0uz;
+            const auto words =
+                std::popcount(flags & (tfhd_description | tfhd_duration | tfhd_size | tfhd_flags));
+            if (auto checked = fields(tfhd, 8 + given + (4 * static_cast<std::size_t>(words))); !checked) {
+                return std::unexpected(checked.error());
+            }
+
+            const auto ours = part.track < listed.size();
+            const auto frame_bytes = ours ? listed[part.track].frame_bytes : 0;
+            const auto ticks_per_frame =
+                ours ? std::max<std::uint64_t>(listed[part.track].ticks_per_frame, 1) : 1;
+            const auto pcm = frame_bytes != 0;
+
+            auto reading = 8uz;
+            const auto field = [&](std::uint32_t flag, std::size_t width) -> std::optional<std::uint64_t> {
+                if ((flags & flag) == 0) {
+                    return std::nullopt;
+                }
+
+                const auto value = width == 8 ? detail::big_endian<std::uint64_t>(tfhd.data, reading)
+                                              : detail::big_endian<std::uint32_t>(tfhd.data, reading);
+                reading += width;
+                return value;
+            };
+            const auto base_offset = field(tfhd_base_offset, 8);
+            const auto description = field(tfhd_description, 4);
+            const auto duration = field(tfhd_duration, 4).value_or(defaults ? defaults->duration : 0);
+            auto sample_size = field(tfhd_size, 4);
+            if (!sample_size && defaults) {
+                sample_size = defaults->size;
+            }
+
+            const auto sample_flags = field(tfhd_flags, 4).value_or(defaults ? defaults->flags : 0);
+            if (ours && (flags & tfhd_empty) != 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("the traf box of track {} says its fragment holds no samples, which rei "
+                                "doesn't read",
+                                track_id),
+                });
+            }
+            if (ours && description && *description != 1) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("samples use sample description {}, rei reads the first only", *description),
+                });
+            }
+            if (!base_offset && (flags & tfhd_base_is_moof) == 0 && !place.data_end) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("the traf box of track {} takes its data from where track {}'s data end, "
+                                "which rei can't tell",
+                                track_id, place.previous),
+                });
+            }
+
+            const auto origin = base_offset.value_or(
+                (flags & tfhd_base_is_moof) != 0 ? place.moof : place.data_end.value_or(0));
+            auto position = std::optional{origin};
+            if (const auto tfdt = std::ranges::find(inner, "tfdt", &box::type); ours && tfdt != inner.end()) {
+                const auto wide = !tfdt->data.empty() && tfdt->data[0] == std::byte{1};
+                if (auto checked = fields(*tfdt, wide ? 12 : 8); !checked) {
+                    return std::unexpected(checked.error());
+                }
+
+                const auto decoded = wide ? detail::big_endian<std::uint64_t>(tfdt->data, 4)
+                                          : detail::big_endian<std::uint32_t>(tfdt->data, 4);
+                if (decoded > static_cast<std::uint64_t>(farthest)) {
+                    return std::unexpected(rei::error{
+                        media::error_code::limit_exceeded,
+                        std::format("the tfdt box decodes at {} ticks, past the {} rei reads", decoded,
+                                    farthest),
+                    });
+                }
+                if (clock.last && std::cmp_less(decoded, *clock.last)) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the tfdt box decodes at {} ticks, before the sample before it at {}",
+                                    decoded, *clock.last),
+                    });
+                }
+                if (decoded % ticks_per_frame != 0) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the tfdt box decodes at {} ticks, between two of the PCM track's frames",
+                                    decoded),
+                    });
+                }
+
+                clock.next = static_cast<media::ticks>(decoded);
+            }
+
+            for (const auto& trun : inner) {
+                if (trun.type != "trun") {
+                    continue;
+                }
+                if (auto checked = fields(trun, 8); !checked) {
+                    return std::unexpected(checked.error());
+                }
+
+                const auto run_flags = detail::big_endian<std::uint32_t>(trun.data, 0) & 0xffffff;
+                const auto count = std::size_t{detail::big_endian<std::uint32_t>(trun.data, 4)};
+                const auto header = 8uz + ((run_flags & trun_data_offset) != 0 ? 4 : 0) +
+                                    ((run_flags & trun_first_flags) != 0 ? 4 : 0);
+                const auto width =
+                    4uz * static_cast<std::size_t>(std::popcount(
+                              run_flags & (trun_durations | trun_sizes | trun_flags | trun_offsets)));
+                if (auto checked = fields(trun, header); !checked) {
+                    return std::unexpected(checked.error());
+                }
+                if (width != 0 && count > (trun.data.size() - header) / width) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the trun box lists {} samples of {} bytes, more than its {} bytes hold",
+                                    count, width, trun.data.size()),
+                    });
+                }
+
+                const auto columns = run_flags & (trun_durations | trun_sizes);
+                const auto even = pcm && columns == 0 && duration % ticks_per_frame == 0 &&
+                                  sample_size == duration / ticks_per_frame * frame_bytes;
+                if (ours && !even && (!pcm || columns == 0) &&
+                    count > place.room - part.samples.size() - part.chunks.size()) {
+                    return std::unexpected(rei::error{
+                        media::error_code::limit_exceeded,
+                        std::format("the fragments hold more than the {} samples rei indexes",
+                                    sample_limit(place.size)),
+                    });
+                }
+
+                auto cursor = 8uz;
+                if ((run_flags & trun_data_offset) != 0) {
+                    const auto offset =
+                        static_cast<std::int32_t>(detail::big_endian<std::uint32_t>(trun.data, 8));
+                    const auto magnitude = static_cast<std::uint64_t>(std::abs(std::int64_t{offset}));
+                    if ((offset < 0 && magnitude > origin) ||
+                        (offset > 0 && origin > std::numeric_limits<std::uint64_t>::max() - magnitude)) {
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            std::format(
+                                "the trun box's data offset of {} from offset {} falls outside what a "
+                                "64-bit file offset holds",
+                                offset, origin),
+                        });
+                    }
+
+                    position = offset < 0 ? origin - magnitude : origin + magnitude;
+                    cursor += 4;
+                }
+
+                const auto first_flags =
+                    (run_flags & trun_first_flags) != 0
+                        ? std::optional{detail::big_endian<std::uint32_t>(trun.data, cursor)}
+                        : std::nullopt;
+                const auto sized = (run_flags & trun_sizes) != 0 || sample_size.has_value();
+                if (!sized && ours) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the traf box of track {} gives its samples no size", track_id),
+                    });
+                }
+                if (!ours && (!sized || !position)) {
+                    position.reset();
+                    continue;
+                }
+                if (!ours && (run_flags & trun_sizes) == 0) {
+                    position = advance(position, std::uint64_t{count} * *sample_size, place.size);
+                    continue;
+                }
+
+                if (even && count != 0) {
+                    const auto frames = static_cast<std::uint64_t>(duration) / ticks_per_frame;
+                    const auto reach = static_cast<std::uint64_t>(farthest - clock.next);
+                    const auto lasting = duration == 0 || count <= reach / duration
+                                             ? static_cast<media::ticks>(duration * count)
+                                             : farthest;
+                    const auto placed = *position;
+                    position = advance(position, std::uint64_t{count} * *sample_size, place.size);
+                    if (duration != 0 && count > reach / duration) {
+                        return std::unexpected(rei::error{
+                            media::error_code::limit_exceeded,
+                            std::format("the trun box decodes past the {} ticks rei reads", farthest),
+                        });
+                    }
+                    if (!position) {
+                        return std::unexpected(rei::error{
+                            media::error_code::truncated,
+                            std::format("the trun box's {} samples of {} bytes at offset {} run past the end "
+                                        "of the file at {}",
+                                        count, *sample_size, placed, place.size),
+                        });
+                    }
+                    if (frames != 0 && part.chunks.size() == place.room) {
+                        return std::unexpected(rei::error{
+                            media::error_code::limit_exceeded,
+                            std::format("the fragments hold more than the {} chunks rei indexes",
+                                        sample_limit(place.size)),
+                        });
+                    }
+                    if (frames != 0) {
+                        add_chunk(part.chunks,
+                                  {
+                                      .offset = placed,
+                                      .time = clock.next / static_cast<media::ticks>(ticks_per_frame),
+                                      .frames = frames * count,
+                                  },
+                                  frame_bytes);
+                    }
+
+                    clock.last = clock.next + lasting - static_cast<media::ticks>(duration);
+                    clock.next += lasting;
+                    continue;
+                }
+
+                cursor = header;
+                for (auto i = 0uz; i < count; i++) {
+                    const auto column = [&](std::uint32_t flag, std::uint64_t otherwise) -> std::uint64_t {
+                        if ((run_flags & flag) == 0) {
+                            return otherwise;
+                        }
+
+                        cursor += 4;
+                        return detail::big_endian<std::uint32_t>(trun.data, cursor - 4);
+                    };
+                    const auto lasting = static_cast<media::ticks>(column(trun_durations, duration));
+                    const auto bytes = column(trun_sizes, sample_size.value_or(0));
+                    const auto marks =
+                        column(trun_flags, i == 0 && first_flags ? *first_flags : sample_flags);
+                    const auto composed = static_cast<std::int32_t>(column(trun_offsets, 0));
+                    if (!ours) {
+                        position = advance(position, bytes, place.size);
+                        continue;
+                    }
+                    if (lasting > farthest - clock.next) {
+                        return std::unexpected(rei::error{
+                            media::error_code::limit_exceeded,
+                            std::format("sample {} of the trun box decodes past the {} ticks rei reads",
+                                        i + 1, farthest),
+                        });
+                    }
+
+                    const auto placed = *position;
+                    position = advance(position, bytes, place.size);
+                    if (!position) {
+                        return std::unexpected(rei::error{
+                            media::error_code::truncated,
+                            std::format("sample {} of the trun box is {} bytes at offset {}, past the end of "
+                                        "the file at {}",
+                                        i + 1, bytes, placed, place.size),
+                        });
+                    }
+
+                    if (pcm) {
+                        const auto frames = bytes / frame_bytes;
+                        const auto room = static_cast<std::uint64_t>(lasting) / ticks_per_frame;
+                        if (static_cast<std::uint64_t>(lasting) % ticks_per_frame != 0 ||
+                            bytes % frame_bytes != 0 || frames > room || (frames == 0 && room != 0)) {
+                            return std::unexpected(rei::error{
+                                media::error_code::invalid_data,
+                                std::format("sample {} of the trun box lasts {} ticks in {} bytes, not whole "
+                                            "frames of {} ticks and {} bytes",
+                                            i + 1, lasting, bytes, ticks_per_frame, frame_bytes),
+                            });
+                        }
+                        if (frames != 0 && part.chunks.size() == place.room) {
+                            return std::unexpected(rei::error{
+                                media::error_code::limit_exceeded,
+                                std::format("the fragments hold more than the {} chunks rei indexes",
+                                            sample_limit(place.size)),
+                            });
+                        }
+                        if (frames != 0) {
+                            add_chunk(part.chunks,
+                                      {
+                                          .offset = placed,
+                                          .time = clock.next / static_cast<media::ticks>(ticks_per_frame),
+                                          .frames = frames,
+                                      },
+                                      frame_bytes);
+                        }
+                    } else {
+                        part.samples.push_back({
+                            .offset = placed,
+                            .decode_time = clock.next,
+                            .time = clock.next + composed,
+                            .duration = lasting,
+                            .size = static_cast<std::uint32_t>(bytes),
+                            .key = (marks & sample_non_sync) == 0,
+                        });
+                        part.behind = std::max(part.behind, -media::ticks{composed});
+                    }
+
+                    clock.last = clock.next;
+                    clock.next += lasting;
+                }
+            }
+
+            return position;
+        }
+
         auto fragment(std::span<const std::byte> moof, std::uint64_t moof_offset, std::uint64_t size,
-                      std::span<const listed_track> listed, std::span<const trex_entry> extends,
+                      std::span<listed_track> listed, std::span<const trex_entry> extends,
                       std::vector<track_clock>& clocks, std::size_t room)
             -> std::expected<std::vector<traf_part>, rei::error> {
             const auto parts = children({.type = "moof", .data = moof}, 0);
@@ -2172,9 +2487,13 @@ namespace rei::media {
             }
 
             auto found = std::vector<traf_part>{};
-            auto data_end = std::optional{moof_offset};
-            auto previous = std::uint32_t{};
-            auto held = 0uz;
+            auto place = traf_place{
+                .moof = moof_offset,
+                .size = size,
+                .data_end = moof_offset,
+                .previous = 0,
+                .room = room,
+            };
             for (const auto& traf : *parts) {
                 if (traf.type != "traf") {
                     continue;
@@ -2193,335 +2512,36 @@ namespace rei::media {
                     return std::unexpected(checked.error());
                 }
 
-                const auto flags = detail::big_endian<std::uint32_t>(tfhd->data, 0) & 0xffffff;
                 const auto track_id = detail::big_endian<std::uint32_t>(tfhd->data, 4);
-                const auto given = (flags & tfhd_base_offset) != 0 ? 8uz : 0uz;
-                const auto words =
-                    std::popcount(flags & (tfhd_description | tfhd_duration | tfhd_size | tfhd_flags));
-                if (auto checked = fields(*tfhd, 8 + given + (4 * static_cast<std::size_t>(words)));
-                    !checked) {
-                    return std::unexpected(checked.error());
-                }
-
-                const auto number = static_cast<std::size_t>(
-                    std::ranges::find_if(listed,
-                                         [&](const listed_track& item) -> bool {
-                                             return item.track_id == track_id && !item.failure;
-                                         }) -
-                    listed.begin());
-                const auto ours = number < listed.size();
-                const auto frame_bytes = ours ? listed[number].frame_bytes : 0;
-                const auto ticks_per_frame =
-                    ours ? std::max<std::uint64_t>(listed[number].ticks_per_frame, 1) : 1;
-                const auto pcm = frame_bytes != 0;
+                const auto number =
+                    static_cast<std::size_t>(std::ranges::find_if(listed,
+                                                                  [&](const listed_track& item) -> bool {
+                                                                      return item.track_id == track_id &&
+                                                                             !item.failure && !item.damage;
+                                                                  }) -
+                                             listed.begin());
                 const auto trex = std::ranges::find(extends, track_id, &trex_entry::track_id);
                 const auto defaults = trex != extends.end() ? std::optional{trex->defaults} : std::nullopt;
+                const auto ours = number < listed.size();
 
-                auto reading = 8uz;
-                const auto field = [&](std::uint32_t flag,
-                                       std::size_t width) -> std::optional<std::uint64_t> {
-                    if ((flags & flag) == 0) {
-                        return std::nullopt;
-                    }
-
-                    const auto value = width == 8 ? detail::big_endian<std::uint64_t>(tfhd->data, reading)
-                                                  : detail::big_endian<std::uint32_t>(tfhd->data, reading);
-                    reading += width;
-                    return value;
-                };
-                const auto base_offset = field(tfhd_base_offset, 8);
-                const auto description = field(tfhd_description, 4);
-                const auto duration = field(tfhd_duration, 4).value_or(defaults ? defaults->duration : 0);
-                auto sample_size = field(tfhd_size, 4);
-                if (!sample_size && defaults) {
-                    sample_size = defaults->size;
-                }
-
-                const auto sample_flags = field(tfhd_flags, 4).value_or(defaults ? defaults->flags : 0);
-                if (ours && (flags & tfhd_empty) != 0) {
-                    return std::unexpected(rei::error{
-                        media::error_code::not_supported,
-                        std::format("the traf box of track {} says its fragment holds no samples, which rei "
-                                    "doesn't read",
-                                    track_id),
-                    });
-                }
-                if (ours && description && *description != 1) {
-                    return std::unexpected(rei::error{
-                        media::error_code::not_supported,
-                        std::format("samples use sample description {}, rei reads the first only",
-                                    *description),
-                    });
-                }
-                if (!base_offset && (flags & tfhd_base_is_moof) == 0 && !data_end) {
-                    return std::unexpected(rei::error{
-                        media::error_code::not_supported,
-                        std::format("the traf box of track {} takes its data from where track {}'s data end, "
-                                    "which rei can't tell",
-                                    track_id, previous),
-                    });
-                }
-
-                const auto origin = base_offset.value_or(
-                    (flags & tfhd_base_is_moof) != 0 ? moof_offset : data_end.value_or(0));
-                auto position = std::optional{origin};
                 auto part = traf_part{.track = number, .samples = {}, .chunks = {}, .behind = 0};
                 auto clock = ours ? clocks[number] : track_clock{.next = 0, .last = std::nullopt};
-                if (const auto tfdt = std::ranges::find(*inner, "tfdt", &box::type);
-                    ours && tfdt != inner->end()) {
-                    const auto wide = !tfdt->data.empty() && tfdt->data[0] == std::byte{1};
-                    if (auto checked = fields(*tfdt, wide ? 12 : 8); !checked) {
-                        return std::unexpected(checked.error());
-                    }
-
-                    const auto decoded = wide ? detail::big_endian<std::uint64_t>(tfdt->data, 4)
-                                              : detail::big_endian<std::uint32_t>(tfdt->data, 4);
-                    if (decoded > static_cast<std::uint64_t>(farthest)) {
-                        return std::unexpected(rei::error{
-                            media::error_code::limit_exceeded,
-                            std::format("the tfdt box decodes at {} ticks, past the {} rei reads", decoded,
-                                        farthest),
-                        });
-                    }
-                    if (clock.last && std::cmp_less(decoded, *clock.last)) {
-                        return std::unexpected(rei::error{
-                            media::error_code::invalid_data,
-                            std::format("the tfdt box decodes at {} ticks, before the sample before it at {}",
-                                        decoded, *clock.last),
-                        });
-                    }
-                    if (decoded % ticks_per_frame != 0) {
-                        return std::unexpected(rei::error{
-                            media::error_code::invalid_data,
-                            std::format(
-                                "the tfdt box decodes at {} ticks, between two of the PCM track's frames",
-                                decoded),
-                        });
-                    }
-
-                    clock.next = static_cast<media::ticks>(decoded);
+                const auto end = read_traf(*inner, *tfhd, defaults, listed, place, clock, part);
+                place.data_end = end.value_or(std::nullopt);
+                place.previous = track_id;
+                if (!ours) {
+                    continue;
+                }
+                if (!end) {
+                    listed[number].damage = rei::error{
+                        end.error().code(),
+                        std::format("in the moof box at offset {}, {}", moof_offset, end.error().detail()),
+                    };
                 }
 
-                for (const auto& trun : *inner) {
-                    if (trun.type != "trun") {
-                        continue;
-                    }
-                    if (auto checked = fields(trun, 8); !checked) {
-                        return std::unexpected(checked.error());
-                    }
-
-                    const auto run_flags = detail::big_endian<std::uint32_t>(trun.data, 0) & 0xffffff;
-                    const auto count = std::size_t{detail::big_endian<std::uint32_t>(trun.data, 4)};
-                    const auto header = 8uz + ((run_flags & trun_data_offset) != 0 ? 4 : 0) +
-                                        ((run_flags & trun_first_flags) != 0 ? 4 : 0);
-                    const auto width =
-                        4uz * static_cast<std::size_t>(std::popcount(
-                                  run_flags & (trun_durations | trun_sizes | trun_flags | trun_offsets)));
-                    if (auto checked = fields(trun, header); !checked) {
-                        return std::unexpected(checked.error());
-                    }
-                    if (width != 0 && count > (trun.data.size() - header) / width) {
-                        return std::unexpected(rei::error{
-                            media::error_code::invalid_data,
-                            std::format(
-                                "the trun box lists {} samples of {} bytes, more than its {} bytes hold",
-                                count, width, trun.data.size()),
-                        });
-                    }
-                    if (ours && !pcm && count > room - held - part.samples.size()) {
-                        return std::unexpected(rei::error{
-                            media::error_code::limit_exceeded,
-                            std::format("the fragments hold more than the {} samples rei indexes",
-                                        most_samples),
-                        });
-                    }
-
-                    auto cursor = 8uz;
-                    if ((run_flags & trun_data_offset) != 0) {
-                        const auto offset =
-                            static_cast<std::int32_t>(detail::big_endian<std::uint32_t>(trun.data, 8));
-                        const auto magnitude = static_cast<std::uint64_t>(std::abs(std::int64_t{offset}));
-                        if ((offset < 0 && magnitude > origin) ||
-                            (offset > 0 && origin > std::numeric_limits<std::uint64_t>::max() - magnitude)) {
-                            return std::unexpected(rei::error{
-                                media::error_code::invalid_data,
-                                std::format(
-                                    "the trun box's data offset of {} from offset {} falls outside what a "
-                                    "64-bit file offset holds",
-                                    offset, origin),
-                            });
-                        }
-
-                        position = offset < 0 ? origin - magnitude : origin + magnitude;
-                        cursor += 4;
-                    }
-
-                    const auto first_flags =
-                        (run_flags & trun_first_flags) != 0
-                            ? std::optional{detail::big_endian<std::uint32_t>(trun.data, cursor)}
-                            : std::nullopt;
-                    const auto sized = (run_flags & trun_sizes) != 0 || sample_size.has_value();
-                    if (!sized && ours) {
-                        return std::unexpected(rei::error{
-                            media::error_code::invalid_data,
-                            std::format("the traf box of track {} gives its samples no size", track_id),
-                        });
-                    }
-                    if (!ours && (!sized || !position)) {
-                        position.reset();
-                        continue;
-                    }
-                    if (!ours && (run_flags & trun_sizes) == 0) {
-                        position = advance(position, std::uint64_t{count} * *sample_size, size);
-                        continue;
-                    }
-
-                    if (ours && pcm && (run_flags & (trun_durations | trun_sizes)) == 0 && count != 0) {
-                        const auto frames = static_cast<std::uint64_t>(duration) / ticks_per_frame;
-                        const auto reach = static_cast<std::uint64_t>(farthest - clock.next);
-                        const auto lasting = duration == 0 || count <= reach / duration
-                                                 ? static_cast<media::ticks>(duration * count)
-                                                 : farthest;
-                        const auto placed = *position;
-                        position = advance(position, std::uint64_t{count} * *sample_size, size);
-                        if (duration % ticks_per_frame != 0 || *sample_size != frames * frame_bytes) {
-                            return std::unexpected(rei::error{
-                                media::error_code::invalid_data,
-                                std::format(
-                                    "the trun box's samples last {} ticks in {} bytes, not whole frames of "
-                                    "{} ticks and {} bytes",
-                                    duration, *sample_size, ticks_per_frame, frame_bytes),
-                            });
-                        }
-                        if (duration != 0 && count > reach / duration) {
-                            return std::unexpected(rei::error{
-                                media::error_code::limit_exceeded,
-                                std::format("the trun box decodes past the {} ticks rei reads", farthest),
-                            });
-                        }
-                        if (!position) {
-                            return std::unexpected(rei::error{
-                                media::error_code::truncated,
-                                std::format(
-                                    "the trun box's {} samples of {} bytes at offset {} run past the end "
-                                    "of the file at {}",
-                                    count, *sample_size, placed, size),
-                            });
-                        }
-                        if (frames != 0 && part.chunks.size() + held == room) {
-                            return std::unexpected(rei::error{
-                                media::error_code::limit_exceeded,
-                                std::format("the fragments hold more than the {} chunks rei indexes",
-                                            most_samples),
-                            });
-                        }
-                        if (frames != 0) {
-                            add_chunk(part.chunks,
-                                      {
-                                          .offset = placed,
-                                          .time = clock.next / static_cast<media::ticks>(ticks_per_frame),
-                                          .frames = frames * count,
-                                      },
-                                      frame_bytes);
-                        }
-
-                        clock.last = clock.next + lasting - static_cast<media::ticks>(duration);
-                        clock.next += lasting;
-                        continue;
-                    }
-
-                    cursor = header;
-                    for (auto i = 0uz; i < count; i++) {
-                        const auto column = [&](std::uint32_t flag,
-                                                std::uint64_t otherwise) -> std::uint64_t {
-                            if ((run_flags & flag) == 0) {
-                                return otherwise;
-                            }
-
-                            cursor += 4;
-                            return detail::big_endian<std::uint32_t>(trun.data, cursor - 4);
-                        };
-                        const auto lasting = static_cast<media::ticks>(column(trun_durations, duration));
-                        const auto bytes = column(trun_sizes, sample_size.value_or(0));
-                        const auto marks =
-                            column(trun_flags, i == 0 && first_flags ? *first_flags : sample_flags);
-                        const auto composed = static_cast<std::int32_t>(column(trun_offsets, 0));
-                        if (!ours) {
-                            position = advance(position, bytes, size);
-                            continue;
-                        }
-                        if (lasting > farthest - clock.next) {
-                            return std::unexpected(rei::error{
-                                media::error_code::limit_exceeded,
-                                std::format("sample {} of the trun box decodes past the {} ticks rei reads",
-                                            i + 1, farthest),
-                            });
-                        }
-
-                        const auto placed = *position;
-                        position = advance(position, bytes, size);
-                        if (!position) {
-                            return std::unexpected(rei::error{
-                                media::error_code::truncated,
-                                std::format(
-                                    "sample {} of the trun box is {} bytes at offset {}, past the end of "
-                                    "the file at {}",
-                                    i + 1, bytes, placed, size),
-                            });
-                        }
-
-                        if (pcm) {
-                            const auto frames = static_cast<std::uint64_t>(lasting) / ticks_per_frame;
-                            if (static_cast<std::uint64_t>(lasting) % ticks_per_frame != 0 ||
-                                bytes != frames * frame_bytes) {
-                                return std::unexpected(rei::error{
-                                    media::error_code::invalid_data,
-                                    std::format(
-                                        "sample {} of the trun box lasts {} ticks in {} bytes, not whole "
-                                        "frames of {} ticks and {} bytes",
-                                        i + 1, lasting, bytes, ticks_per_frame, frame_bytes),
-                                });
-                            }
-                            if (frames != 0 && part.chunks.size() + held == room) {
-                                return std::unexpected(rei::error{
-                                    media::error_code::limit_exceeded,
-                                    std::format("the fragments hold more than the {} chunks rei indexes",
-                                                most_samples),
-                                });
-                            }
-                            if (frames != 0) {
-                                add_chunk(part.chunks,
-                                          {
-                                              .offset = placed,
-                                              .time = clock.next / static_cast<media::ticks>(ticks_per_frame),
-                                              .frames = frames,
-                                          },
-                                          frame_bytes);
-                            }
-                        } else {
-                            part.samples.push_back({
-                                .offset = placed,
-                                .decode_time = clock.next,
-                                .time = clock.next + composed,
-                                .duration = lasting,
-                                .size = static_cast<std::uint32_t>(bytes),
-                                .key = (marks & sample_non_sync) == 0,
-                            });
-                            part.behind = std::max(part.behind, -media::ticks{composed});
-                        }
-
-                        clock.last = clock.next;
-                        clock.next += lasting;
-                    }
-                }
-
-                data_end = position;
-                previous = track_id;
-                if (ours) {
-                    clocks[number] = clock;
-                    held += part.samples.size() + part.chunks.size();
-                    found.push_back(std::move(part));
-                }
+                clocks[number] = clock;
+                place.room -= part.samples.size() + part.chunks.size();
+                found.push_back(std::move(part));
             }
 
             return found;
@@ -2601,8 +2621,7 @@ namespace rei::media {
                     };
                 }
 
-                auto moved = clocks;
-                const auto taken = fragment(moof, offset, size, listed, extends, moved, room);
+                const auto taken = fragment(moof, offset, size, listed, extends, clocks, room);
                 if (!taken) {
                     return rei::error{
                         taken.error().code(),
@@ -2610,7 +2629,6 @@ namespace rei::media {
                     };
                 }
 
-                clocks = std::move(moved);
                 for (const auto& part : *taken) {
                     auto& track = listed[part.track];
                     room -= part.samples.size() + part.chunks.size();
@@ -5023,9 +5041,10 @@ namespace rei::media {
             }
         }
         if (next >= pieces) {
-            if (next == pieces && file.damage) {
+            const auto& damage = track.damage ? track.damage : file.damage;
+            if (next == pieces && damage) {
                 next++;
-                return std::unexpected(*file.damage);
+                return std::unexpected(*damage);
             }
 
             return std::nullopt;
