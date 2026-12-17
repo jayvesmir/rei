@@ -508,6 +508,23 @@ namespace rei::media::tests {
 
             ASSERT_TRUE(reader->seek(std::numeric_limits<media::ticks>::min()));
         }
+
+        for (const auto kept : {2uz, 50uz}) {
+            auto short_bytes = std::vector<std::byte>{};
+            short_bytes.append_range(frames[0]);
+            short_bytes.append_range(frames[1]);
+            short_bytes.append_range(std::span{frames[2]}.first(kept));
+
+            const auto short_file = media::mp3::open(media::file_source{short_bytes});
+            ASSERT_TRUE(short_file) << short_file.error();
+            auto short_reader = short_file->track(0);
+            ASSERT_TRUE(short_reader) << short_reader.error();
+            const auto short_read = read_all(*short_reader);
+            ASSERT_EQ(short_read.packets.size(), 2uz);
+            EXPECT_EQ(short_read.packets[0].data, frames[0]);
+            EXPECT_EQ(short_read.packets[1].data, frames[1]);
+            EXPECT_EQ(short_read.errors.size(), 1uz);
+        }
     }
 
     TEST(media_mp3, seeks_to_the_packet_that_holds_the_time_asked_for) {

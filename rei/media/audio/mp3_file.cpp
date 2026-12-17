@@ -144,10 +144,13 @@ namespace rei::media {
             }
         };
 
-        auto follows(window& bytes, std::uint64_t offset, const stream_start& start, std::size_t wanted)
-            -> bool {
+        enum class file_end : std::uint8_t { after_a_frame, inside_a_frame };
+
+        auto follows(window& bytes, std::uint64_t offset, const stream_start& start, std::size_t wanted,
+                     file_end ending) -> bool {
             for (auto i = 0uz; i < wanted; i++) {
-                if (offset == bytes.end()) {
+                if (offset == bytes.end() ||
+                    (ending == file_end::inside_a_frame && offset + 4 > bytes.end())) {
                     return i > 0;
                 }
 
@@ -157,8 +160,11 @@ namespace rei::media {
                 }
 
                 const auto length = frame_length(*header, start.free_length);
-                if (length < layer3::data_offset(*header) || offset + length > bytes.end()) {
+                if (length < layer3::data_offset(*header)) {
                     return false;
+                }
+                if (offset + length > bytes.end()) {
+                    return ending == file_end::inside_a_frame && i > 0;
                 }
 
                 offset += length;
@@ -174,7 +180,8 @@ namespace rei::media {
             }
             if (header->size != 0) {
                 const auto start = stream_start{.header = *header};
-                return follows(bytes, offset, start, wanted) ? std::optional{start} : std::nullopt;
+                return follows(bytes, offset, start, wanted, file_end::inside_a_frame) ? std::optional{start}
+                                                                                       : std::nullopt;
             }
 
             const auto padding = frame_length(*header, 0);
@@ -189,7 +196,7 @@ namespace rei::media {
                     .header = *header,
                     .free_length = static_cast<std::uint32_t>(next - offset - padding),
                 };
-                if (follows(bytes, offset, start, wanted)) {
+                if (follows(bytes, offset, start, wanted, file_end::inside_a_frame)) {
                     return start;
                 }
             }
@@ -203,7 +210,8 @@ namespace rei::media {
                 if (head.empty()) {
                     return bytes.end();
                 }
-                if (head[0] == std::byte{0xff} && follows(bytes, offset, start, resync_frames)) {
+                if (head[0] == std::byte{0xff} &&
+                    follows(bytes, offset, start, resync_frames, file_end::after_a_frame)) {
                     return offset;
                 }
             }
