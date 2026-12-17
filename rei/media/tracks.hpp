@@ -269,16 +269,24 @@ namespace rei::media {
         class sound_clock {
           private:
             media::ticks m_rounding;
+            std::uint64_t m_placed{};
             std::optional<media::ticks> m_first{};
+            std::optional<media::ticks> m_step{};
             std::optional<media::ticks> m_next{};
+            bool m_uneven{};
 
           public:
+            static constexpr auto learning_packets = std::uint64_t{3};
+
             explicit sound_clock(media::ticks rounding) noexcept : m_rounding(rounding) {}
 
-            [[nodiscard]] auto needs_first() const noexcept -> bool { return m_rounding > 0 && !m_first; }
+            [[nodiscard]] auto rounding() const noexcept -> media::ticks { return m_rounding; }
+            [[nodiscard]] auto learned() const noexcept -> bool {
+                return m_rounding == 0 || m_placed >= learning_packets;
+            }
 
             auto place(const media::audio_stream& stream, media::packet& packet) -> void;
-            auto lose() noexcept -> void { m_next.reset(); }
+            auto lose() noexcept -> void;
         };
 
         class interleaver {
@@ -365,16 +373,20 @@ namespace rei::media {
             auto seek(media::ticks time) -> std::expected<void, rei::error> {
                 if constexpr (std::same_as<StreamType, media::audio_stream>) {
                     constexpr auto earliest = std::numeric_limits<media::ticks>::min();
-                    if (m_clock.needs_first()) {
+                    if (!m_clock.learned()) {
+                        m_clock = detail::sound_clock{m_clock.rounding()};
                         if (auto sought = _seek(earliest); !sought) {
                             return sought;
                         }
 
-                        static_cast<void>(read());
+                        for (auto i = std::uint64_t{0}; i < detail::sound_clock::learning_packets; i++) {
+                            static_cast<void>(read());
+                        }
                     }
 
                     m_clock.lose();
-                    return _seek(time < earliest + m_stream.preroll ? earliest : time - m_stream.preroll);
+                    const auto early = m_stream.preroll + m_clock.rounding();
+                    return _seek(time < earliest + early ? earliest : time - early);
                 } else {
                     return _seek(time);
                 }

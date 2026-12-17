@@ -362,10 +362,15 @@ namespace rei::media {
 
     auto detail::sound_clock::place(const media::audio_stream& stream, media::packet& packet) -> void {
         const auto length = detail::packet_length(stream, packet.data);
+        m_placed++;
         if (!length) {
             m_first = m_first.value_or(packet.time);
+            m_step.reset();
             m_next.reset();
             return;
+        }
+        if (m_uneven) {
+            m_step.reset();
         }
 
         const auto jitter =
@@ -373,22 +378,31 @@ namespace rei::media {
         const auto tolerance = std::max(jitter, m_rounding);
         if (m_next && packet.time >= *m_next - tolerance && packet.time <= *m_next + tolerance) {
             packet.time = *m_next;
-        } else if (m_first && *length > 0) {
-            const auto past = (packet.time - *m_first) % *length;
-            const auto behind = past < 0 ? past + *length : past;
+        } else if (m_first && m_step) {
+            const auto past = (packet.time - *m_first) % *m_step;
+            const auto behind = past < 0 ? past + *m_step : past;
             if (behind <= m_rounding) {
                 packet.time -= behind;
-            } else if (*length - behind <= m_rounding) {
-                packet.time += *length - behind;
+            } else if (*m_step - behind <= m_rounding) {
+                packet.time += *m_step - behind;
             }
+        }
+        if (!m_first) {
+            m_first = packet.time;
+            m_step = *length > 0 ? length : std::nullopt;
         }
 
         packet.duration = std::min(packet.duration.value_or(*length), *length);
-        m_first = m_first.value_or(packet.time);
+        m_uneven = length != m_step;
         m_next.reset();
         if (packet.duration == *length) {
             m_next = packet.time + *length;
         }
+    }
+
+    auto detail::sound_clock::lose() noexcept -> void {
+        m_next.reset();
+        m_uneven = false;
     }
 
     detail::interleaver::interleaver(std::span<const media::track_info> tracks) {
