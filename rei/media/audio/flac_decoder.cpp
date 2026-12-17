@@ -22,23 +22,6 @@
 
 namespace rei::media {
     namespace {
-        constexpr auto rates = std::to_array<std::uint32_t>({
-            0,
-            88'200,
-            176'400,
-            192'000,
-            8'000,
-            16'000,
-            22'050,
-            24'000,
-            32'000,
-            44'100,
-            48'000,
-            96'000,
-        });
-
-        constexpr auto depths = std::to_array<std::uint8_t>({0, 8, 12, 0, 16, 20, 24, 32});
-
         constexpr auto fixed_coefficients = std::to_array<std::array<std::int64_t, 4>>({
             {0, 0, 0, 0},
             {1, 0, 0, 0},
@@ -230,10 +213,6 @@ namespace rei::media {
 
             return {};
         }
-
-        auto invalid(std::string detail) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::invalid_data, std::move(detail)});
-        }
     } // namespace
 
     auto detail::flac_crc8(std::span<const std::byte> bytes) noexcept -> std::uint8_t {
@@ -316,7 +295,7 @@ namespace rei::media {
         header.assignment = static_cast<std::uint8_t>(channel_code);
         header.channels = channel_code < 8 ? channel_code + 1 : 2;
         if (depth_code != 0) {
-            header.depth = depths[depth_code];
+            header.depth = detail::flac_depths[depth_code];
         }
 
         const auto lead = byte(4);
@@ -379,7 +358,7 @@ namespace rei::media {
         } else if (rate_code == 14) {
             header.rate = take(2) * 10;
         } else if (rate_code != 0) {
-            header.rate = rates[rate_code];
+            header.rate = detail::flac_rates[rate_code];
         }
 
         if (detail::flac_crc8(bytes.first(offset)) != byte(offset)) {
@@ -395,7 +374,10 @@ namespace rei::media {
         -> std::expected<detail::flac_frame, rei::error> {
         const auto header = detail::read_flac_header(data);
         if (!header) {
-            return invalid(std::format("the FLAC frame {}", header.error()));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the FLAC frame {}", header.error()),
+            });
         }
         if (data.size() < header->length + 2) {
             return std::unexpected(rei::error{
@@ -404,7 +386,10 @@ namespace rei::media {
             });
         }
         if (detail::flac_crc16(data) != 0) {
-            return invalid(std::format("the CRC-16 of the FLAC frame of {} bytes doesn't hold", data.size()));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the CRC-16 of the FLAC frame of {} bytes doesn't hold", data.size()),
+            });
         }
 
         const auto frame = detail::flac_frame{
@@ -423,14 +408,20 @@ namespace rei::media {
                               (header->assignment == 10 && channel == 1);
             const auto into = std::span{samples}.subspan(std::size_t{channel} * frame.block, frame.block);
             if (auto read = read_subframe(bits, into, frame.depth + (side ? 1U : 0U)); !read) {
-                return invalid(std::format("subframe {} of the FLAC frame {}", channel, read.error()));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("subframe {} of the FLAC frame {}", channel, read.error()),
+                });
             }
         }
 
         bits.align();
         if (bits.position() != body.size() * 8) {
-            return invalid(std::format("the subframes of the FLAC frame end at byte {} of {}",
-                                       header->length + (bits.position() / 8), data.size() - 2));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the subframes of the FLAC frame end at byte {} of {}",
+                            header->length + (bits.position() / 8), data.size() - 2),
+            });
         }
 
         if (header->assignment >= 8) {
@@ -470,8 +461,10 @@ namespace rei::media {
             return std::unexpected(info.error());
         }
         if (info->depth < 4) {
-            return invalid(
-                std::format("the STREAMINFO record has {} bits per sample, FLAC has 4 to 32", info->depth));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the STREAMINFO record has {} bits per sample, FLAC has 4 to 32", info->depth),
+            });
         }
         if (info->channels != stream.sound.channels.count || info->rate != stream.sound.rate) {
             return std::unexpected(rei::error{

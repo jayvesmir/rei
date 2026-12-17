@@ -13,6 +13,23 @@
 #include "rei/media/audio/detail.hpp"
 
 namespace rei::media::detail {
+    inline constexpr auto flac_rates = std::to_array<std::uint32_t>({
+        0,
+        88'200,
+        176'400,
+        192'000,
+        8'000,
+        16'000,
+        22'050,
+        24'000,
+        32'000,
+        44'100,
+        48'000,
+        96'000,
+    });
+
+    inline constexpr auto flac_depths = std::to_array<std::uint8_t>({0, 8, 12, 0, 16, 20, 24, 32});
+
     struct flac_header {
         bool variable{};
         std::uint32_t block{};
