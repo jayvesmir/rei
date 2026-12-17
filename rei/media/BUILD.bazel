@@ -175,12 +175,35 @@ cc_library(
 )
 
 cc_library(
+    name = "resample",
+    include_prefix = "media",
+
+    srcs = ["audio/resample.cpp"],
+
+    hdrs = ["audio/resample.hpp"],
+
+    deps = [
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "audio_core",
     include_prefix = "media",
+
+    srcs = ["audio/core.cpp"],
 
     hdrs = ["audio/core.hpp"],
 
     deps = [
+        ":error",
+        ":image_core",
+        ":resample",
         ":tracks",
         "//rei/core:error",
     ],
