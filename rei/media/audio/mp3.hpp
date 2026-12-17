@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -35,9 +36,48 @@ namespace rei::media {
             auto reset() noexcept -> void;
         };
 
+        class file;
+
+        class reader {
+          private:
+            friend class mp3::file;
+
+            struct state;
+
+            std::unique_ptr<reader::state> m_state;
+
+            explicit reader(std::unique_ptr<reader::state> state) noexcept;
+
+          public:
+            reader(reader&& other) noexcept;
+            auto operator=(reader&& other) noexcept -> reader&;
+            ~reader();
+
+            [[nodiscard]] static auto rounding() noexcept -> media::ticks;
+            auto read() -> std::expected<std::optional<media::packet>, rei::error>;
+            auto seek(media::ticks time) -> std::expected<void, rei::error>;
+        };
+
+        class file {
+          private:
+            friend struct mp3;
+
+            struct state;
+
+            std::shared_ptr<const file::state> m_state;
+
+            explicit file(std::shared_ptr<const file::state> state) noexcept;
+
+          public:
+            [[nodiscard]] auto tracks() const noexcept -> std::span<const media::track_info>;
+            [[nodiscard]] auto track(std::size_t track) const -> std::expected<mp3::reader, rei::error>;
+        };
+
         [[nodiscard]] static auto name() noexcept -> std::string_view { return "mp3"; }
         [[nodiscard]] static auto matches(const media::audio_stream& stream) noexcept -> bool {
             return stream.codec == "mp3";
         }
+        [[nodiscard]] static auto matches(std::span<const std::byte> head) noexcept -> bool;
+        [[nodiscard]] static auto open(media::file_source source) -> std::expected<mp3::file, rei::error>;
     };
 } // namespace rei::media

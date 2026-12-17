@@ -284,6 +284,7 @@ cc_library(
     srcs = [
         "audio/mp3_decoder.cpp",
         "audio/mp3_detail.hpp",
+        "audio/mp3_file.cpp",
         "audio/mp3_tables.cpp",
     ],
 
