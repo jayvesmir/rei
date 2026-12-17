@@ -670,6 +670,34 @@ cc_library(
 )
 
 cc_library(
+    name = "audio",
+    include_prefix = "media",
+
+    srcs = ["audio/builtin.cpp"],
+
+    hdrs = ["audio.hpp"],
+
+    deps = [
+        ":aac",
+        ":audio_core",
+        ":flac",
+        ":image_core",
+        ":matroska",
+        ":mp3",
+        ":mp4",
+        ":ogg",
+        ":opus",
+        ":pcm",
+        ":tracks",
+        ":wav",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "vk_video",
     include_prefix = "media",
 
