@@ -88,6 +88,29 @@ cc_test(
 )
 
 cc_test(
+    name = "sound",
+    size = "small",
+
+    srcs = [
+        "support.hpp",
+        "tracks.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:audio_detail",
+        "//rei/media:error",
+        "//rei/media:image_core",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
     name = "vk",
     size = "small",
 
