@@ -60,13 +60,22 @@ namespace rei::media {
         constexpr auto rising_slope = 15.0;
         constexpr auto falling_slope = 27.0;
         constexpr auto echo_ratio = 4.0f;
+        constexpr auto premask_ratio = 0.01f;
+        constexpr auto tns_order = 12uz;
+        constexpr auto tns_steps = 8L;
+        constexpr auto tns_gain = 2.0;
+        constexpr auto tns_from = 1'400.0;
         constexpr auto full_scale_level = 96.0;
+        constexpr auto flat_above = 15'000.0;
         constexpr auto effects_cutoff = 250.0;
         constexpr auto noise_flatness = -2.5;
         constexpr auto flatness_span = 20.0;
         constexpr auto steady_fullness = 0.5;
         constexpr auto offset_swing = 12.0;
         constexpr auto level_smoothing = 0.15;
+        constexpr auto balance_step = 2.0;
+        constexpr auto width_exponent = 0.75;
+        constexpr auto keep_span = 4uz;
         constexpr auto short_fill = 7uz;
         constexpr auto escaped_fill_header = 15uz;
         constexpr auto escaped_fill = escaped_fill_header + (8 * 15);
@@ -104,6 +113,7 @@ namespace rei::media {
             std::size_t coded;
             std::vector<float> quiet;
             std::vector<float> spreading;
+            std::vector<float> weights;
         };
 
         struct window_info {
@@ -131,11 +141,20 @@ namespace rei::media {
             std::array<std::uint8_t, most_windows * most_bands> joints{};
         };
 
+        struct tns_filter {
+            std::uint32_t length{};
+            std::uint32_t order{};
+            std::array<std::int32_t, tns_order> indices{};
+        };
+
         struct coded_channel {
+            std::optional<tns_filter> tns;
             window_info window;
             std::array<float, frame_length> spectrum{};
+            std::array<float, short_length> lead{};
             std::array<float, frame_length> values{};
             std::array<float, frame_length> magnitudes{};
+            std::array<float, frame_length> roots{};
             std::array<std::int32_t, frame_length> quantities{};
             std::array<float, most_windows * most_bands> energies{};
             std::array<float, most_windows * most_bands> thresholds{};
@@ -148,6 +167,7 @@ namespace rei::media {
             std::array<float, most_scale + 1> steps;
             std::array<float, most_scale + 1> gains;
             std::vector<float> powers;
+            std::array<std::uint32_t, detail::aac_escape_book + 1> zero_lengths;
         };
 
         auto tables() -> const quantizer_tables& {
@@ -156,6 +176,7 @@ namespace rei::media {
                     .steps = {},
                     .gains = {},
                     .powers = std::vector<float>(detail::aac_largest_quantity + 1),
+                    .zero_lengths = {},
                 };
                 for (auto scale = 0uz; scale < built.steps.size(); scale++) {
                     const auto exponent = static_cast<double>(scale) - detail::aac_scalefactor_offset;
@@ -164,6 +185,15 @@ namespace rei::media {
                 }
                 for (auto i = 0uz; i < built.powers.size(); i++) {
                     built.powers[i] = static_cast<float>(std::pow(static_cast<double>(i), 4.0 / 3.0));
+                }
+                for (auto book = 1U; book <= detail::aac_escape_book; book++) {
+                    const auto& codebook = detail::aac_codebook_of(book);
+                    auto zero = 0;
+                    for (auto i = 0U; i < codebook.dimension && codebook.sign; i++) {
+                        zero = (zero * ((2 * codebook.largest) + 1)) + codebook.largest;
+                    }
+
+                    built.zero_lengths[book] = codebook.codes[static_cast<std::size_t>(zero)].length;
                 }
 
                 return built;
@@ -177,8 +207,13 @@ namespace rei::media {
                    (3.5 * std::atan(std::pow(frequency / 7'500.0, 2.0)));
         }
 
+        auto critical_width(double frequency) -> double {
+            const auto kilohertz = frequency / 1'000.0;
+            return 25.0 + (75.0 * std::pow(1.0 + (1.4 * kilohertz * kilohertz), 0.69));
+        }
+
         auto quiet_level(double frequency) -> double {
-            const auto kilohertz = std::max(frequency, 20.0) / 1'000.0;
+            const auto kilohertz = std::clamp(frequency, 20.0, flat_above) / 1'000.0;
             return (3.64 * std::pow(kilohertz, -0.8)) -
                    (6.5 * std::exp(-0.6 * std::pow(kilohertz - 3.3, 2.0))) +
                    (0.001 * std::pow(kilohertz, 4.0)) - full_scale_level;
@@ -195,6 +230,7 @@ namespace rei::media {
                 .coded = 0,
                 .quiet = std::vector<float>(bands),
                 .spreading = std::vector<float>(bands * bands),
+                .weights = std::vector<float>(bands),
             };
             auto centers = std::vector<double>(bands);
             for (auto band = 0uz; band < bands; band++) {
@@ -209,8 +245,10 @@ namespace rei::media {
                 }
 
                 model.quiet[band] = static_cast<float>(tone * std::pow(10.0, quietest / 10.0));
-                centers[band] =
-                    bark(0.5 * static_cast<double>(offsets[band] + offsets[band + 1]) * line_width);
+                const auto center = 0.5 * static_cast<double>(offsets[band] + offsets[band + 1]) * line_width;
+                centers[band] = bark(center);
+                model.weights[band] =
+                    static_cast<float>(std::pow(critical_width(center) / 100.0, width_exponent));
             }
             for (auto band = 0uz; band < bands; band++) {
                 for (auto masker = 0uz; masker < bands; masker++) {
@@ -496,6 +534,8 @@ namespace rei::media {
         std::vector<coded_channel> coded;
         std::vector<pair_coding> pairs;
         std::vector<std::byte> scratch;
+        std::size_t tns_first{};
+        std::size_t tns_last{};
         double mean_bits{};
         double reservoir{};
         double reservoir_limit{};
@@ -560,17 +600,21 @@ namespace rei::media {
             const auto short_rise = detail::aac_window(short_length, 0);
             const auto& history = memory.history;
             if (order == sequence::eight_short) {
-                auto piece = std::array<float, 2 * short_length>{};
-                for (auto slot = 0uz; slot < most_windows; slot++) {
-                    const auto start = short_start + (slot * short_length);
+                const auto short_piece = [&](std::size_t start, std::span<float> into) -> void {
+                    auto piece = std::array<float, 2 * short_length>{};
                     for (auto i = 0uz; i < short_length; i++) {
                         piece[i] = history[start + i] * short_rise[i];
                         piece[short_length + i] =
                             history[start + short_length + i] * short_rise[short_length - 1 - i];
                     }
 
-                    short_transform.forward(
-                        piece, std::span{channel.spectrum}.subspan(slot * short_length, short_length));
+                    short_transform.forward(piece, into);
+                };
+
+                short_piece(short_start - short_length, channel.lead);
+                for (auto slot = 0uz; slot < most_windows; slot++) {
+                    short_piece(short_start + (slot * short_length),
+                                std::span{channel.spectrum}.subspan(slot * short_length, short_length));
                     auto energy = 0.0f;
                     for (const auto value :
                          std::span{channel.spectrum}.subspan(slot * short_length, short_length)) {
@@ -600,6 +644,102 @@ namespace rei::media {
             }
 
             long_transform.forward(windowed, channel.spectrum);
+        }
+
+        static auto shape_noise(std::size_t first, std::size_t last, const band_model& model,
+                                coded_channel& channel) -> void {
+            const auto start = std::size_t{model.offsets[first]};
+            const auto end = std::size_t{model.offsets[last]};
+            auto correlation = std::array<double, tns_order + 1>{};
+            for (auto lag = 0uz; lag <= tns_order; lag++) {
+                for (auto line = start + lag; line < end; line++) {
+                    correlation[lag] += static_cast<double>(channel.values[line]) *
+                                        static_cast<double>(channel.values[line - lag]);
+                }
+            }
+            if (correlation[0] <= 0.0) {
+                return;
+            }
+
+            auto error = correlation[0];
+            auto predictor = std::array<double, tns_order + 1>{1.0};
+            auto reflections = std::array<double, tns_order>{};
+            for (auto degree = 1uz; degree <= tns_order; degree++) {
+                auto sum = correlation[degree];
+                for (auto i = 1uz; i < degree; i++) {
+                    sum += predictor[i] * correlation[degree - i];
+                }
+
+                reflections[degree - 1] = -sum / error;
+                predictor = step_up(predictor, reflections[degree - 1], degree);
+                error *= 1.0 - (reflections[degree - 1] * reflections[degree - 1]);
+                if (error <= 0.0) {
+                    return;
+                }
+            }
+            if (correlation[0] / error < tns_gain) {
+                return;
+            }
+
+            auto filter = tns_filter{
+                .length = static_cast<std::uint32_t>(model.offsets.size() - 1 - first),
+                .order = 0,
+                .indices = {},
+            };
+            for (auto i = 0uz; i < tns_order; i++) {
+                const auto index = std::lround(std::asin(reflections[i]) * tns_step(reflections[i]));
+                filter.indices[i] = static_cast<std::int32_t>(std::clamp(index, -tns_steps, tns_steps - 1));
+                if (filter.indices[i] != 0) {
+                    filter.order = static_cast<std::uint32_t>(i + 1);
+                }
+            }
+            if (filter.order == 0) {
+                return;
+            }
+
+            auto coefficients = std::array<double, tns_order + 1>{1.0};
+            for (auto degree = 1uz; degree <= filter.order; degree++) {
+                const auto index = static_cast<double>(filter.indices[degree - 1]);
+                coefficients = step_up(coefficients, std::sin(index / tns_step(index)), degree);
+            }
+
+            auto before = 0.0;
+            auto after = 0.0;
+            for (auto line = end; line > start; line--) {
+                const auto position = line - 1;
+                auto value = static_cast<double>(channel.values[position]);
+                before += value * value;
+                for (auto j = 1uz; j <= filter.order && position >= start + j; j++) {
+                    value += coefficients[j] * static_cast<double>(channel.values[position - j]);
+                }
+
+                after += value * value;
+                channel.values[position] = static_cast<float>(value);
+            }
+            if (after > 0.0) {
+                const auto gain = static_cast<float>(before / after);
+                for (auto band = first; band < last; band++) {
+                    channel.thresholds[band] /= gain;
+                }
+            }
+
+            channel.tns = filter;
+        }
+
+        static auto step_up(const std::array<double, tns_order + 1>& predictor, double reflection,
+                            std::size_t degree) -> std::array<double, tns_order + 1> {
+            auto next = predictor;
+            for (auto i = 1uz; i < degree; i++) {
+                next[i] = predictor[i] + (reflection * predictor[degree - i]);
+            }
+
+            next[degree] = reflection;
+            return next;
+        }
+
+        static auto tns_step(double value) -> double {
+            const auto half = static_cast<double>(tns_steps);
+            return (value >= 0.0 ? half - 0.5 : half + 0.5) / (std::numbers::pi / 2.0);
         }
 
         static auto group_windows(std::span<const float> energies, window_info& window) -> void {
@@ -659,20 +799,36 @@ namespace rei::media {
             channel.energies.fill(0.0f);
             channel.thresholds.fill(0.0f);
             if (window.short_windows()) {
+                const auto band_energies =
+                    [&](std::span<const float> spectrum) -> std::array<float, most_bands> {
+                    auto energies = std::array<float, most_bands>{};
+                    for (auto band = 0uz; band < model.coded; band++) {
+                        for (auto line = model.offsets[band]; line < model.offsets[band + 1]; line++) {
+                            energies[band] += spectrum[line] * spectrum[line];
+                        }
+                    }
+
+                    return energies;
+                };
+
+                auto earlier = std::array<float, most_bands>{};
+                const auto lead = band_energies(channel.lead);
+                for (auto band = 0uz; band < model.coded; band++) {
+                    earlier[band] = threshold_of(model, lead, band, noise_offset);
+                }
+
                 auto first = 0uz;
                 for (auto group = 0uz; group < window.groups; group++) {
                     for (auto member = 0uz; member < window.group_lengths[group]; member++) {
                         const auto slot = first + member;
-                        auto energies = std::array<float, most_bands>{};
-                        for (auto band = 0uz; band < model.coded; band++) {
-                            for (auto line = model.offsets[band]; line < model.offsets[band + 1]; line++) {
-                                const auto value = channel.spectrum[(slot * short_length) + line];
-                                energies[band] += value * value;
-                            }
-                        }
+                        const auto energies = band_energies(
+                            std::span{channel.spectrum}.subspan(slot * short_length, short_length));
                         for (auto band = 0uz; band < model.coded; band++) {
                             const auto index = (group * most_bands) + band;
-                            const auto threshold = threshold_of(model, energies, band, noise_offset);
+                            const auto own = threshold_of(model, energies, band, noise_offset);
+                            const auto limit = std::max(own * premask_ratio, echo_ratio * earlier[band]);
+                            const auto threshold = std::max(model.quiet[band], std::min(own, limit));
+                            earlier[band] = own;
                             channel.energies[index] += energies[band];
                             channel.thresholds[index] =
                                 member == 0 ? threshold : std::min(channel.thresholds[index], threshold);
@@ -762,11 +918,15 @@ namespace rei::media {
                 for (auto band = 0uz; band < model.coded; band++) {
                     const auto index = (group * most_bands) + band;
                     const auto [first, last] = band_lines(model, window, group, band);
+                    auto left_energy = 0.0f;
+                    auto right_energy = 0.0f;
                     auto middle_energy = 0.0f;
                     auto side_energy = 0.0f;
                     for (auto line = first; line < last; line++) {
                         const auto middle = 0.5f * (left.values[line] + right.values[line]);
                         const auto side = 0.5f * (left.values[line] - right.values[line]);
+                        left_energy += left.values[line] * left.values[line];
+                        right_energy += right.values[line] * right.values[line];
                         middle_energy += middle * middle;
                         side_energy += side * side;
                     }
@@ -775,8 +935,8 @@ namespace rei::media {
                     const auto cost = [](float energy, float threshold) -> double {
                         return energy > threshold ? std::log2(static_cast<double>(energy / threshold)) : 0.0;
                     };
-                    const auto separate = cost(left.energies[index], left.thresholds[index]) +
-                                          cost(right.energies[index], right.thresholds[index]);
+                    const auto separate = cost(left_energy, left.thresholds[index]) +
+                                          cost(right_energy, right.thresholds[index]);
                     const auto together = cost(middle_energy, shared) + cost(side_energy, shared);
                     if (together >= separate) {
                         continue;
@@ -842,14 +1002,68 @@ namespace rei::media {
                 std::clamp(std::floor(least) + 1.0, 0.0, static_cast<double>(most_scale)));
         }
 
+        static auto coarsest_scale(std::span<const float> values, std::span<const float> magnitudes,
+                                   std::span<const float> roots, float allowed) -> std::size_t {
+            const auto finest = finest_scale(magnitudes);
+            const auto fits = [&](std::size_t scale) -> bool {
+                return distortion(values, magnitudes, scale) <= allowed;
+            };
+
+            auto spread = 0.0;
+            for (const auto root : roots) {
+                spread += root;
+            }
+
+            const auto estimate = static_cast<double>(detail::aac_scalefactor_offset) +
+                                  ((8.0 / 3.0) * std::log2(27.0 * allowed / (4.0 * spread)));
+            const auto scale = static_cast<std::size_t>(std::clamp(
+                std::round(estimate), static_cast<double>(finest), static_cast<double>(most_scale)));
+            auto low = scale;
+            auto high = scale + 1;
+            auto step = 1uz;
+            if (fits(scale)) {
+                while (high <= most_scale && fits(high)) {
+                    low = high;
+                    step *= 2;
+                    high = std::min(low + step, most_scale + 1uz);
+                }
+            } else {
+                high = scale;
+                while (true) {
+                    if (high == finest) {
+                        return finest;
+                    }
+
+                    low = high - std::min(step, high - finest);
+                    if (fits(low)) {
+                        break;
+                    }
+
+                    high = low;
+                    step *= 2;
+                }
+            }
+            while (high - low > 1) {
+                const auto middle = (low + high) / 2;
+                if (fits(middle)) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+
+            return low;
+        }
+
         static auto quantize(const band_model& model, const window_info& window, coded_channel& channel,
                              float factor) -> void {
             channel.quantities.fill(0);
             channel.books.fill(detail::aac_zero_book);
+            auto kept = std::optional<std::size_t>{};
             for (auto group = 0uz; group < window.groups; group++) {
                 for (auto band = 0uz; band < model.coded; band++) {
                     const auto index = (group * most_bands) + band;
-                    const auto allowed = channel.thresholds[index] * factor;
+                    const auto allowed = channel.thresholds[index] * factor * model.weights[band];
                     if (channel.energies[index] <= allowed) {
                         continue;
                     }
@@ -857,23 +1071,17 @@ namespace rei::media {
                     const auto [first, last] = band_lines(model, window, group, band);
                     const auto values = std::span{channel.values}.subspan(first, last - first);
                     const auto magnitudes = std::span{channel.magnitudes}.subspan(first, last - first);
-                    auto low = finest_scale(magnitudes);
-                    auto high = static_cast<std::size_t>(most_scale);
-                    if (distortion(values, magnitudes, low) <= allowed) {
-                        while (low < high) {
-                            const auto middle = (low + high + 1) / 2;
-                            if (distortion(values, magnitudes, middle) <= allowed) {
-                                low = middle;
-                            } else {
-                                high = middle - 1;
-                            }
-                        }
+                    auto low = coarsest_scale(values, magnitudes,
+                                              std::span{channel.roots}.subspan(first, last - first), allowed);
+                    if (kept && *kept < low && *kept + keep_span >= low &&
+                        *kept >= finest_scale(magnitudes)) {
+                        low = *kept;
                     }
-
                     channel.scales[index] = static_cast<std::int32_t>(low);
                     if (quantize_band(values, magnitudes,
                                       std::span{channel.quantities}.subspan(first, last - first), low)) {
                         channel.books[index] = 1;
+                        kept = low;
                     }
                 }
             }
@@ -936,15 +1144,26 @@ namespace rei::media {
                     cost.fill(unusable);
                     if (empty) {
                         cost[0] = 0;
-                    }
-                    for (auto book = 1U; book <= detail::aac_escape_book; book++) {
-                        if (book != detail::aac_escape_book &&
-                            magnitude > detail::aac_codebook_of(book).largest) {
-                            continue;
+                        for (auto book = 1U; book <= detail::aac_escape_book; book++) {
+                            const auto tuples = static_cast<std::uint32_t>(quantities.size()) /
+                                                detail::aac_codebook_of(book).dimension;
+                            cost[book] = (tuples * tables().zero_lengths[book]) + 1;
                         }
 
-                        cost[book] = spectral_bits(quantities, book) + (empty ? 1U : 0U);
+                        continue;
                     }
+
+                    auto smallest = 1U;
+                    while (smallest < detail::aac_escape_book &&
+                           magnitude > detail::aac_codebook_of(smallest).largest) {
+                        smallest++;
+                    }
+                    for (auto book = smallest;
+                         book <= std::min<std::uint32_t>(smallest + 3, detail::aac_escape_book); book++) {
+                        cost[book] = spectral_bits(quantities, book);
+                    }
+
+                    cost[detail::aac_escape_book] = spectral_bits(quantities, detail::aac_escape_book);
                 }
 
                 auto totals =
@@ -1109,7 +1328,21 @@ namespace rei::media {
                 }
             }
 
-            bits.bits(0, 3);
+            bits.bits(0, 1);
+            bits.bits(channel.tns ? 1 : 0, 1);
+            if (channel.tns) {
+                bits.bits(1, 2);
+                bits.bits(1, 1);
+                bits.bits(channel.tns->length, 6);
+                bits.bits(channel.tns->order, 5);
+                bits.bits(0, 1);
+                bits.bits(0, 1);
+                for (const auto index : std::span{channel.tns->indices}.first(channel.tns->order)) {
+                    bits.bits(static_cast<std::uint32_t>(index) & 0xfU, 4);
+                }
+            }
+
+            bits.bits(0, 1);
             for (auto group = 0uz; group < window.groups; group++) {
                 for (auto band = 0uz; band < window.max_bands; band++) {
                     const auto book = channel.books[(group * most_bands) + band];
@@ -1205,6 +1438,27 @@ namespace rei::media {
             return into.size() * 8;
         }
 
+        auto balanced(double start) -> std::optional<double> {
+            auto known = start;
+            auto known_used = static_cast<double>(code_at(known, scratch));
+            auto step = known_used >= mean_bits ? balance_step : -balance_step;
+            auto tried = known;
+            auto tried_used = known_used;
+            while ((tried_used >= mean_bits) == (known_used >= mean_bits)) {
+                known = tried;
+                known_used = tried_used;
+                tried = std::clamp(known + step, lowest_offset, highest_offset);
+                if (tried == known) {
+                    return known_used >= mean_bits ? std::optional{highest_offset} : std::nullopt;
+                }
+
+                tried_used = static_cast<double>(code_at(tried, scratch));
+                step *= 2.0;
+            }
+
+            return known + ((tried - known) * (known_used - mean_bits) / (known_used - tried_used));
+        }
+
         static auto decide(const channel_memory& memory, bool next_attack) -> sequence {
             switch (memory.order) {
             case sequence::long_start:
@@ -1257,6 +1511,11 @@ namespace rei::media {
                     const auto& model = model_for(planned, channel.window);
                     analyse(memories[input], model, channel.window, channel);
                     order_lines(model, channel.window, channel);
+                    channel.tns.reset();
+                    if (planned.kind != element::effects && !channel.window.short_windows() &&
+                        tns_first + 1 < tns_last) {
+                        shape_noise(tns_first, tns_last, model, channel);
+                    }
                 }
                 if (pair.common) {
                     const auto& window = coded[inputs[0]].window;
@@ -1265,7 +1524,8 @@ namespace rei::media {
                 for (const auto input : inputs) {
                     auto& channel = coded[input];
                     for (auto line = 0uz; line < frame_length; line++) {
-                        channel.magnitudes[line] = std::pow(std::abs(channel.values[line]), 0.75f);
+                        channel.roots[line] = std::sqrt(std::abs(channel.values[line]));
+                        channel.magnitudes[line] = channel.roots[line] * std::sqrt(channel.roots[line]);
                     }
                 }
             }
@@ -1274,20 +1534,8 @@ namespace rei::media {
             const auto available = reservoir + mean_bits;
             const auto most = static_cast<std::size_t>(std::min(available, capacity)) / 8 * 8;
             const auto least = available - reservoir_limit;
-            if (static_cast<double>(code_at(lowest_offset, scratch)) >= mean_bits) {
-                auto low = lowest_offset;
-                auto high = highest_offset;
-                for (auto step = 0; step < search_steps; step++) {
-                    const auto middle = (low + high) / 2.0;
-                    if (static_cast<double>(code_at(middle, scratch)) >= mean_bits) {
-                        low = middle;
-                    } else {
-                        high = middle;
-                    }
-                }
-
-                const auto balanced = (low + high) / 2.0;
-                level = level ? *level + (level_smoothing * (balanced - *level)) : balanced;
+            if (const auto found = balanced(level.value_or(0.0)); found) {
+                level = level ? *level + (level_smoothing * (*found - *level)) : *found;
             }
 
             const auto error = reservoir_limit > 0.0 ? (reservoir / reservoir_limit) - steady_fullness : 0.0;
@@ -1382,10 +1630,19 @@ namespace rei::media {
             .coded = std::vector<coded_channel>(channels),
             .pairs = {},
             .scratch = {},
+            .tns_first = 0,
+            .tns_last = 0,
             .mean_bits = static_cast<double>(bitrate) * frame_length / info.rate,
         });
 
         auto& state = *made;
+        const auto line_width = static_cast<double>(info.rate) / (2.0 * frame_length);
+        state.tns_last = std::min<std::size_t>(bands.tns_long, state.long_model.coded);
+        while (state.tns_first < state.tns_last &&
+               static_cast<double>(bands.long_offsets[state.tns_first]) * line_width < tns_from) {
+            state.tns_first++;
+        }
+
         const auto elements = state.plan.elements.size();
         state.pairs.resize(elements);
         state.reservoir_limit = (channel_buffer * channels) - state.mean_bits;
