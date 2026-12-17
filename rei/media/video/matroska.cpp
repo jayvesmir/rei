@@ -37,6 +37,7 @@ namespace rei::media {
         constexpr auto largest_element = std::uint64_t{1} << 26;
         constexpr auto largest_frame = std::uint64_t{1} << 28;
         constexpr auto most_cues = std::size_t{1} << 22;
+        constexpr auto most_listed = 1'024uz;
         constexpr auto farthest = std::uint64_t{1} << 62;
         constexpr auto farthest_tick = static_cast<std::int64_t>(farthest);
         constexpr auto nanoseconds_per_second = std::uint64_t{1'000'000'000};
@@ -1339,6 +1340,13 @@ namespace rei::media {
                     auto read = read_entry(entry.data, fields);
                     if (fields.type != 1 && fields.type != 2) {
                         return {};
+                    }
+                    if (listed.tracks.size() == most_listed) {
+                        return std::unexpected(rei::error{
+                            media::error_code::limit_exceeded,
+                            std::format("the Tracks element has more than the {} tracks rei reads",
+                                        most_listed),
+                        });
                     }
 
                     auto [info, clock] = describe_track(fields, std::move(read), base, scale);
