@@ -21,6 +21,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/media/audio.hpp"
 #include "rei/media/audio/core.hpp"
 #include "rei/media/audio/pcm.hpp"
 #include "rei/media/error_code.hpp"
@@ -597,6 +598,34 @@ namespace rei::media::tests {
                     EXPECT_TRUE(std::ranges::equal(read, std::span{expected}.subspan(target * channels)))
                         << "at " << target;
                 }
+            }
+        }
+
+        TEST(media_audio, seeks_to_the_sample_in_a_file_that_times_its_packets_in_milliseconds) {
+            const auto info = media::sound_info{.rate = 44'100, .channels = media::mono};
+            auto values = std::vector<float>(50'001);
+            for (auto i = 0uz; i < values.size(); i++) {
+                values[i] = static_cast<float>(i) / 65'536.0f;
+            }
+
+            const auto path = scratch() / "ramp.mka";
+            const auto sound = media::sound::make(info, values);
+            ASSERT_TRUE(sound) << sound.error();
+            const auto saved = sound->save(path, media::flac{});
+            ASSERT_TRUE(saved) << saved.error();
+            auto source = media::audio::open(path);
+            ASSERT_TRUE(source) << source.error();
+            ASSERT_TRUE(source->seek(std::chrono::seconds{-1}));
+            EXPECT_EQ(source->position(), std::chrono::nanoseconds{});
+
+            for (auto target = 0uz; target < values.size(); target += 997) {
+                const auto time = media::time_base{.numerator = 1, .denominator = info.rate}.to_duration(
+                    static_cast<media::ticks>(target));
+                ASSERT_TRUE(source->seek(time));
+                auto heard = std::vector<float>(std::min(values.size() - target, 1'500uz));
+                EXPECT_EQ(source->read(heard), heard.size());
+                EXPECT_TRUE(std::ranges::equal(heard, std::span{values}.subspan(target, heard.size())))
+                    << "at " << target;
             }
         }
 

@@ -220,6 +220,32 @@ namespace rei::media::tests {
         EXPECT_EQ(placed_back, (std::vector<media::ticks>{0, 960, 2'880, 3'840, 5'760, 6'720}));
     }
 
+    TEST(media_tracks, takes_a_containers_rounding_off_by_the_spacing_of_the_first_packets_only) {
+        const auto stream = sound_of("pcm_s16le", 44'100);
+        const auto found_after_a_seek = [&](std::span<const media::ticks> lengths, media::ticks time,
+                                            media::ticks length) -> media::ticks {
+            auto clock = media::detail::sound_clock{45};
+            auto start = media::ticks{};
+            for (const auto each : lengths) {
+                auto packet = written_at({{start}}, each).front();
+                clock.place(stream, packet);
+                start += each;
+            }
+
+            clock.lose();
+            auto packet = written_at({{time}}, length).front();
+            clock.place(stream, packet);
+            return packet.time;
+        };
+
+        const auto even = std::to_array<media::ticks>({1'024, 1'024, 1'024});
+        EXPECT_EQ(found_after_a_seek(even, 9'173, 1'024), 9'216);
+        EXPECT_EQ(found_after_a_seek(even, 9'173, 300), 9'216);
+
+        const auto uneven = std::to_array<media::ticks>({1'000, 1'048, 1'000});
+        EXPECT_EQ(found_after_a_seek(uneven, 6'043, 1'000), 6'043);
+    }
+
     TEST(media_tracks, gives_packets_of_several_tracks_in_order_of_time_and_waits_for_the_slower_one) {
         auto video = media::video_stream{};
         video.time_base = {.numerator = 1, .denominator = 25};
@@ -265,6 +291,7 @@ namespace rei::media::tests {
     TEST(media_tracks, knows_how_long_a_packet_is_without_decoding_it) {
         const auto aac = bytes_of({0x11, 0x90});
         const auto high_efficiency = bytes_of({0x2b, 0x11, 0x88, 0x00});
+        const auto low_delay = bytes_of({0xb9, 0x90});
         const auto alac = bytes_of({0x00, 0x00, 0x10, 0x00});
         const auto short_frames = bytes_of({0x11, 0x94});
 
@@ -278,6 +305,7 @@ namespace rei::media::tests {
             {sound_of("aac", 48'000, aac), {}, 1'024},
             {sound_of("aac", 48'000, high_efficiency), {}, 2'048},
             {sound_of("aac", 48'000, short_frames), {}, 960},
+            {sound_of("aac", 48'000, low_delay), {}, std::nullopt},
             {sound_of("opus", 48'000), bytes_of({0xfc}), 960},
             {sound_of("opus", 48'000), bytes_of({0x78 | 1}), 1'920},
             {sound_of("opus", 48'000), bytes_of({0xe3, 0x06}), 720},

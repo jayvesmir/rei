@@ -1181,6 +1181,45 @@ namespace rei::media::tests {
         EXPECT_EQ(reader->read()->value().time, 100'488);
     }
 
+    TEST(media_matroska_sound, keeps_the_speakers_of_samples_matroska_has_no_usual_order_for) {
+        const auto samples = [](std::string codec, media::channel_layout channels) -> media::audio_stream {
+            return {
+                .codec = std::move(codec),
+                .sound = {.rate = 48'000, .channels = channels},
+                .depth = 20,
+                .time_base = {.numerator = 1, .denominator = 48'000},
+            };
+        };
+        for (const auto channels : std::to_array<media::channel_layout>({
+                 {.count = 6, .speakers = 0x60f},
+                 {.count = 4, .speakers = 0x107},
+                 {.count = 2, .speakers = 0},
+             })) {
+            const auto path = scratch() / "speakers.mka";
+            const auto stream = samples("pcm_s24le", channels);
+            auto writer = muxer::create(path, stream);
+            ASSERT_TRUE(writer) << writer.error();
+            const auto data = std::vector<std::byte>(std::size_t{3} * channels.count * 480, std::byte{7});
+            ASSERT_TRUE(writer->write({.data = data, .key = true}));
+            ASSERT_TRUE(writer->close());
+
+            const auto copy = demuxer::open(path);
+            ASSERT_TRUE(copy) << copy.error();
+            const auto& read = std::get<media::audio_stream>(copy->tracks()[0].stream);
+            EXPECT_EQ(read.codec, stream.codec);
+            EXPECT_EQ(read.sound, stream.sound);
+            EXPECT_EQ(read.depth, stream.depth);
+            const auto packets = everything(*copy, 0);
+            ASSERT_EQ(packets.size(), 1uz);
+            EXPECT_EQ(packets.front().data, data);
+        }
+
+        EXPECT_TRUE(has_error(
+            muxer::create(scratch() / "refused.mka", samples("pcm_s24be", {.count = 6, .speakers = 0x60f})),
+            media::error_code::not_supported,
+            "Matroska names the speakers of little-endian samples only, and pcm_s24be has 6 channels"));
+    }
+
     TEST(media_matroska_sound, refuses_what_matroska_cant_hold_and_writes_the_final_streaminfo_at_close) {
         const auto source = demuxer::open(sound_fixture("matroska_ffmpeg.mkv"));
         ASSERT_TRUE(source) << source.error();
