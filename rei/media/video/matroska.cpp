@@ -223,6 +223,26 @@ namespace rei::media {
             {.id = "A_PCM/FLOAT/IEEE", .floating = true, .big = false},
         });
 
+        struct old_aac_entry {
+            std::string_view id;
+            std::string_view profile;
+            bool sbr;
+        };
+
+        constexpr auto old_aac_ids = std::to_array<old_aac_entry>({
+            {.id = "A_AAC/MPEG2/MAIN", .profile = "Main", .sbr = false},
+            {.id = "A_AAC/MPEG2/LC", .profile = "LC", .sbr = false},
+            {.id = "A_AAC/MPEG2/LC/SBR", .profile = "LC", .sbr = true},
+            {.id = "A_AAC/MPEG2/SSR", .profile = "SSR", .sbr = false},
+            {.id = "A_AAC/MPEG4/MAIN", .profile = "Main", .sbr = false},
+            {.id = "A_AAC/MPEG4/LC", .profile = "LC", .sbr = false},
+            {.id = "A_AAC/MPEG4/LC/SBR", .profile = "LC", .sbr = true},
+            {.id = "A_AAC/MPEG4/SSR", .profile = "SSR", .sbr = false},
+            {.id = "A_AAC/MPEG4/LTP", .profile = "LTP", .sbr = false},
+        });
+
+        constexpr auto acm_id = std::string_view{"A_MS/ACM"};
+
         struct siting_entry {
             media::chroma_siting siting;
             std::uint64_t horizontal;
@@ -978,6 +998,12 @@ namespace rei::media {
             return kind != codecs.end() ? std::optional{kind->codec} : std::nullopt;
         }
 
+        auto old_aac_of(std::span<const std::byte> codec_id) -> std::optional<old_aac_entry> {
+            const auto kind = std::ranges::find_if(
+                old_aac_ids, [&](const old_aac_entry& known) -> bool { return is_text(codec_id, known.id); });
+            return kind != old_aac_ids.end() ? std::optional{*kind} : std::nullopt;
+        }
+
         auto sound_codec_of(std::span<const std::byte> codec_id) -> std::optional<std::string_view> {
             if (const auto kind = std::ranges::find_if(
                     sound_codecs,
@@ -989,16 +1015,143 @@ namespace rei::media {
                     pcm_ids, [&](const pcm_entry& known) -> bool { return is_text(codec_id, known.id); })) {
                 return "pcm";
             }
+            if (old_aac_of(codec_id)) {
+                return "aac";
+            }
+            if (is_text(codec_id, acm_id)) {
+                return "acm";
+            }
 
             return std::nullopt;
         }
 
+        auto aac_config_of(const sound_fields& sound, bool sbr, std::string_view track)
+            -> std::expected<std::vector<std::byte>, rei::error> {
+            const auto rate = whole_rate(sound.rate, track);
+            if (!rate) {
+                return std::unexpected(rate.error());
+            }
+            const auto channels = counted_channels(sound.channels, track);
+            if (!channels) {
+                return std::unexpected(channels.error());
+            }
+            const auto output = whole_rate(sound.output_rate.value_or(2.0 * *rate), track);
+            if (!output) {
+                return std::unexpected(output.error());
+            }
+
+            auto config = std::vector<std::byte>{};
+            auto bits = detail::bit_writer{config};
+            const auto put_rate = [&](std::uint32_t value) -> void {
+                const auto index = std::ranges::find(detail::aac_rates, value);
+                if (index != detail::aac_rates.end()) {
+                    bits.bits(static_cast<std::uint32_t>(index - detail::aac_rates.begin()), 4);
+                    return;
+                }
+
+                bits.bits(15, 4);
+                bits.bits(value, 24);
+            };
+            auto configuration = *channels <= 6 ? *channels : 0U;
+            if (*channels == 8) {
+                configuration = 7;
+            }
+
+            bits.bits(sbr ? 5 : 2, 5);
+            put_rate(*rate);
+            bits.bits(configuration, 4);
+            if (sbr) {
+                put_rate(*output);
+                bits.bits(2, 5);
+            }
+            bits.bits(0, 3);
+            bits.align();
+            return config;
+        }
+
+        struct acm_format {
+            std::string_view codec;
+            std::vector<std::byte> config;
+            std::optional<media::sound_info> sound;
+            std::optional<std::uint8_t> depth;
+        };
+
+        auto read_acm(std::span<const std::byte> record, std::string_view track)
+            -> std::expected<acm_format, rei::error> {
+            const auto format =
+                detail::read_wave_format(record, false, std::format("{} track's WAVEFORMATEX", track));
+            if (!format) {
+                return std::unexpected(format.error());
+            }
+
+            const auto [rate, layout] = format->sound;
+            if (layout.count > most_channels || rate > most_rate) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the {} track's WAVEFORMATEX says {} channels at {} Hz", track, layout.count,
+                                rate),
+                });
+            }
+
+            switch (format->tag) {
+            case 0x1:
+            case 0x3:
+                return acm_format{
+                    .codec = *format->codec,
+                    .config = {},
+                    .sound = format->sound,
+                    .depth = format->depth,
+                };
+            case 0x55:
+                return acm_format{.codec = "mp3", .config = {}, .sound = std::nullopt, .depth = std::nullopt};
+            case 0xff: {
+                auto config =
+                    detail::read_aac_config(format->extension)
+                        ? std::expected<std::vector<std::byte>, rei::error>{format->extension |
+                                                                            std::ranges::to<std::vector>()}
+                        : detail::write_aac_config(
+                              {.rate = rate, .channels = detail::named_layout(layout.count)});
+                if (!config) {
+                    return std::unexpected(config.error());
+                }
+
+                return acm_format{
+                    .codec = "aac",
+                    .config = *std::move(config),
+                    .sound = std::nullopt,
+                    .depth = std::nullopt,
+                };
+            }
+            case 0x2000:
+                return acm_format{.codec = "ac3", .config = {}, .sound = std::nullopt, .depth = std::nullopt};
+            default:
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("the {} track's WAVEFORMATEX has the format tag 0x{:04x}; rei reads PCM (1), "
+                                "float (3), MP3 (0x55), AAC (0xff) and AC-3 (0x2000) from it",
+                                track, format->tag),
+                });
+            }
+        }
+
         auto describe_sound(const entry_fields& fields, std::string_view codec, std::string_view track)
             -> std::expected<media::audio_stream, rei::error> {
-            const auto record = fields.codec_private.value_or(std::span<const std::byte>{});
+            auto record = fields.codec_private.value_or(std::span<const std::byte>{});
             const auto sound = fields.audio ? read_sound(*fields.audio) : sound_fields{};
             if (!sound) {
                 return std::unexpected(sound.error());
+            }
+
+            auto acm = std::optional<acm_format>{};
+            if (codec == "acm") {
+                auto read = read_acm(record, track);
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+
+                acm = *std::move(read);
+                codec = acm->codec;
+                record = acm->config;
             }
 
             const auto from_element = [&] -> std::expected<media::sound_info, rei::error> {
@@ -1019,8 +1172,28 @@ namespace rei::media {
 
             auto stream = media::audio_stream{.codec = std::string{codec}, .config = {}, .sound = {}};
             auto implied_priming = media::ticks{};
-            if (codec == "aac") {
-                if (!fields.codec_private) {
+            auto built = std::vector<std::byte>{};
+            if (acm && acm->sound) {
+                stream.sound = *acm->sound;
+                stream.depth = acm->depth;
+            } else if (codec == "aac") {
+                const auto old = old_aac_of(fields.codec_id);
+                if (old && old->profile != "LC") {
+                    return std::unexpected(rei::error{
+                        media::error_code::not_supported,
+                        std::format("the {} track is AAC {}, which rei doesn't read", track, old->profile),
+                    });
+                }
+                if (old && !detail::read_aac_config(record)) {
+                    auto made = aac_config_of(*sound, old->sbr, track);
+                    if (!made) {
+                        return std::unexpected(made.error());
+                    }
+
+                    built = *std::move(made);
+                    record = built;
+                }
+                if (record.empty()) {
                     return missing("CodecPrivate");
                 }
 
@@ -1252,7 +1425,7 @@ namespace rei::media {
                 info.language.reset();
             }
 
-            const auto name = known && *known != "pcm" ? *known : std::string_view{shown};
+            const auto name = known && *known != "pcm" && *known != "acm" ? *known : std::string_view{shown};
             if (sound) {
                 auto described =
                     clock.problem
@@ -2522,7 +2695,7 @@ namespace rei::media {
                                           std::bit_cast<std::uint64_t>(*output), long_size_length));
             }
             audio.append_range(number(element_id::channels, stream.sound.channels.count));
-            if (depth) {
+            if (depth && *depth > 0) {
                 audio.append_range(number(element_id::bit_depth, *depth));
             }
             part.bytes.append_range(framed(element_id::audio, {audio}));
