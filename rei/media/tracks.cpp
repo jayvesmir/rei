@@ -435,7 +435,7 @@ namespace rei::media {
     }
 
     auto detail::interleaver::push(const media::packet& packet, std::size_t track) -> void {
-        m_held += packet.data.size();
+        m_held += packet.data.size() + sizeof(media::packet);
         m_lanes[track].waiting.push_back(packet);
     }
 
@@ -469,7 +469,7 @@ namespace rei::media {
         auto& waiting = m_lanes[*chosen].waiting;
         auto packet = std::move(waiting.front());
         waiting.pop_front();
-        m_held -= packet.data.size();
+        m_held -= packet.data.size() + sizeof(media::packet);
         return std::pair{std::move(packet), *chosen};
     }
 
