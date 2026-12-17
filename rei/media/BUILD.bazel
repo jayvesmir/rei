@@ -278,6 +278,32 @@ cc_library(
 )
 
 cc_library(
+    name = "flac",
+    include_prefix = "media",
+
+    srcs = [
+        "audio/flac_decoder.cpp",
+        "audio/flac_encoder.cpp",
+        "audio/flac_file.cpp",
+    ],
+
+    hdrs = [
+        "audio/flac.hpp",
+        "audio/flac_detail.hpp",
+    ],
+
+    deps = [
+        ":audio_detail",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "mp3",
     include_prefix = "media",
 
