@@ -280,6 +280,9 @@ namespace rei::media {
             auto pop() -> std::optional<std::pair<media::packet, std::size_t>>;
         };
 
+        [[nodiscard]] auto read_head(const media::file_source& source)
+            -> std::expected<std::vector<std::byte>, rei::error>;
+
         [[nodiscard]] auto no_track(std::string_view kind, std::span<const media::track_info> tracks)
             -> rei::error;
         [[nodiscard]] auto wrong_track(std::string_view kind, std::size_t track,
@@ -436,10 +439,9 @@ namespace rei::media {
 
       public:
         static auto open(media::file_source source) -> std::expected<basic_demuxer, rei::error> {
-            auto head = std::array<std::byte, 64>{};
-            return source.read(0, head).and_then(
-                [&](std::size_t count) -> std::expected<basic_demuxer, rei::error> {
-                    return _open<0>(std::move(source), std::span{head}.first(count));
+            return detail::read_head(source).and_then(
+                [&](const std::vector<std::byte>& head) -> std::expected<basic_demuxer, rei::error> {
+                    return _open<0>(std::move(source), head);
                 });
         }
 

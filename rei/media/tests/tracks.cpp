@@ -160,6 +160,19 @@ namespace rei::media::tests {
         }
     }
 
+    TEST(media_tracks, shows_containers_what_lies_behind_tags_in_front_of_a_file) {
+        auto tagged = bytes_of({'I', 'D', '3', 4, 0, 0x10, 0, 0, 1, 2});
+        tagged.resize(tagged.size() + 130 + 10);
+        tagged.append_range(bytes_of({'I', 'D', '3', 3, 0, 0, 0, 0, 0, 1, 0xaa}));
+        tagged.append_range(bytes_of({'f', 'L', 'a', 'C'}));
+        EXPECT_EQ(media::detail::read_head(media::file_source{tagged}), bytes_of({'f', 'L', 'a', 'C'}));
+
+        tagged.resize(100);
+        EXPECT_EQ(media::detail::read_head(media::file_source{tagged}), std::vector<std::byte>{});
+        EXPECT_EQ(media::detail::read_head(media::file_source{bytes_of({'I', 'D', '3'})}),
+                  bytes_of({'I', 'D', '3'}));
+    }
+
     TEST(media_tracks, starts_the_count_again_at_a_gap_and_cuts_only_what_the_container_cuts) {
         const auto stream = sound_of("pcm_s16le", 48'000);
         auto clock = media::detail::sound_clock{0};

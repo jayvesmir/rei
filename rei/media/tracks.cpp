@@ -35,6 +35,10 @@ namespace rei::media {
         constexpr auto nanoseconds_per_second = std::uint64_t{1'000'000'000};
         constexpr auto most_held = std::size_t{64} << 20;
         constexpr auto tolerances_per_second = 50;
+        constexpr auto head_length = 64uz;
+        constexpr auto tag_magic = std::string_view{"ID3"};
+        constexpr auto tag_header_length = 10uz;
+        constexpr auto most_tags = 16uz;
 
         auto close_file(std::intptr_t file) noexcept -> void {
 #if defined(_WIN32)
@@ -446,6 +450,34 @@ namespace rei::media {
         waiting.pop_front();
         m_held -= packet.data.size();
         return std::pair{std::move(packet), *chosen};
+    }
+
+    auto detail::read_head(const media::file_source& source)
+        -> std::expected<std::vector<std::byte>, rei::error> {
+        auto offset = std::uint64_t{};
+        for (auto i = 0uz;; i++) {
+            auto head = std::vector<std::byte>(head_length);
+            const auto count = source.read(offset, head);
+            if (!count) {
+                return std::unexpected(count.error());
+            }
+
+            head.resize(*count);
+            const auto tagged = head.size() >= tag_header_length &&
+                                std::ranges::equal(std::span{head}.first(tag_magic.size()),
+                                                   std::as_bytes(std::span{tag_magic}));
+            if (!tagged || i == most_tags) {
+                return head;
+            }
+
+            auto length = std::uint64_t{};
+            for (const auto byte : std::span{head}.subspan(6, 4)) {
+                length = (length << 7) | std::to_integer<std::uint64_t>(byte & std::byte{0x7f});
+            }
+
+            const auto footed = (head[5] & std::byte{0x10}) != std::byte{};
+            offset += length + (tag_header_length * (footed ? 2 : 1));
+        }
     }
 
     auto detail::no_track(std::string_view kind, std::span<const media::track_info> tracks) -> rei::error {
