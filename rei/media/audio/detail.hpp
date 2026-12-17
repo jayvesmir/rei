@@ -21,6 +21,21 @@ namespace rei::media::detail {
         bool sign;
     };
 
+    inline constexpr auto pcm_kinds = std::to_array<detail::pcm_kind>({
+        {.codec = "pcm_u8", .bytes = 1, .floating = false, .big = false, .sign = false},
+        {.codec = "pcm_s8", .bytes = 1, .floating = false, .big = false, .sign = true},
+        {.codec = "pcm_s16le", .bytes = 2, .floating = false, .big = false, .sign = true},
+        {.codec = "pcm_s16be", .bytes = 2, .floating = false, .big = true, .sign = true},
+        {.codec = "pcm_s24le", .bytes = 3, .floating = false, .big = false, .sign = true},
+        {.codec = "pcm_s24be", .bytes = 3, .floating = false, .big = true, .sign = true},
+        {.codec = "pcm_s32le", .bytes = 4, .floating = false, .big = false, .sign = true},
+        {.codec = "pcm_s32be", .bytes = 4, .floating = false, .big = true, .sign = true},
+        {.codec = "pcm_f32le", .bytes = 4, .floating = true, .big = false, .sign = true},
+        {.codec = "pcm_f32be", .bytes = 4, .floating = true, .big = true, .sign = true},
+        {.codec = "pcm_f64le", .bytes = 8, .floating = true, .big = false, .sign = true},
+        {.codec = "pcm_f64be", .bytes = 8, .floating = true, .big = true, .sign = true},
+    });
+
     struct aac_config {
         std::uint8_t object_type{2};
         std::uint32_t rate{};

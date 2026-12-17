@@ -30,21 +30,6 @@ namespace rei::media {
         constexpr auto ac3_block = media::ticks{256};
         constexpr auto mp3_preroll_frames = 10;
 
-        constexpr auto pcm_kinds = std::to_array<detail::pcm_kind>({
-            {.codec = "pcm_u8", .bytes = 1, .floating = false, .big = false, .sign = false},
-            {.codec = "pcm_s8", .bytes = 1, .floating = false, .big = false, .sign = true},
-            {.codec = "pcm_s16le", .bytes = 2, .floating = false, .big = false, .sign = true},
-            {.codec = "pcm_s16be", .bytes = 2, .floating = false, .big = true, .sign = true},
-            {.codec = "pcm_s24le", .bytes = 3, .floating = false, .big = false, .sign = true},
-            {.codec = "pcm_s24be", .bytes = 3, .floating = false, .big = true, .sign = true},
-            {.codec = "pcm_s32le", .bytes = 4, .floating = false, .big = false, .sign = true},
-            {.codec = "pcm_s32be", .bytes = 4, .floating = false, .big = true, .sign = true},
-            {.codec = "pcm_f32le", .bytes = 4, .floating = true, .big = false, .sign = true},
-            {.codec = "pcm_f32be", .bytes = 4, .floating = true, .big = true, .sign = true},
-            {.codec = "pcm_f64le", .bytes = 8, .floating = true, .big = false, .sign = true},
-            {.codec = "pcm_f64be", .bytes = 8, .floating = true, .big = true, .sign = true},
-        });
-
         constexpr auto aac_rates = std::to_array<std::uint32_t>({
             96'000,
             88'200,
@@ -216,18 +201,19 @@ namespace rei::media {
     } // namespace
 
     auto detail::pcm_kind_of(std::string_view codec) noexcept -> std::optional<detail::pcm_kind> {
-        const auto kind = std::ranges::find(pcm_kinds, codec, &detail::pcm_kind::codec);
-        return kind != pcm_kinds.end() ? std::optional{*kind} : std::nullopt;
+        const auto kind = std::ranges::find(detail::pcm_kinds, codec, &detail::pcm_kind::codec);
+        return kind != detail::pcm_kinds.end() ? std::optional{*kind} : std::nullopt;
     }
 
     auto detail::pcm_codec(std::uint32_t bits, bool floating, bool big, bool sign) noexcept
         -> std::optional<std::string_view> {
         const auto bytes = (bits + 7) / 8;
-        const auto kind = std::ranges::find_if(pcm_kinds, [&](const detail::pcm_kind& candidate) -> bool {
-            return candidate.bytes == bytes && candidate.floating == floating && candidate.sign == sign &&
-                   (candidate.big == big || bytes == 1);
-        });
-        return kind != pcm_kinds.end() ? std::optional{kind->codec} : std::nullopt;
+        const auto kind =
+            std::ranges::find_if(detail::pcm_kinds, [&](const detail::pcm_kind& candidate) -> bool {
+                return candidate.bytes == bytes && candidate.floating == floating && candidate.sign == sign &&
+                       (candidate.big == big || bytes == 1);
+            });
+        return kind != detail::pcm_kinds.end() ? std::optional{kind->codec} : std::nullopt;
     }
 
     auto detail::read_aac_config(std::span<const std::byte> config)
