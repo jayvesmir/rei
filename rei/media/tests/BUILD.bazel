@@ -92,15 +92,18 @@ cc_test(
     size = "small",
 
     srcs = [
+        "opus.cpp",
         "support.hpp",
         "tracks.cpp",
     ],
 
     deps = [
         "//rei/core:error",
+        "//rei/media:audio_core",
         "//rei/media:audio_detail",
         "//rei/media:error",
         "//rei/media:image_core",
+        "//rei/media:opus",
         "//rei/media:tracks",
         "@googletest//:gtest_main",
     ],

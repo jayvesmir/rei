@@ -302,6 +302,16 @@ namespace rei::media::tests {
         EXPECT_TRUE(has_error(media::detail::read_opus_head(record), media::error_code::invalid_data,
                               "ends inside its channel mapping"));
 
+        auto projected =
+            media::detail::write_opus_head({.channels = 4, .family = 3, .streams = 2, .coupled = 2});
+        projected.resize(21 + 31);
+        EXPECT_TRUE(has_error(media::detail::read_opus_head(projected), media::error_code::invalid_data,
+                              "ends inside its demixing matrix"));
+        projected.resize(21 + 32);
+        const auto demixed = media::detail::read_opus_head(projected);
+        ASSERT_TRUE(demixed) << demixed.error();
+        EXPECT_EQ(media::detail::opus_layout(*demixed), (media::channel_layout{.count = 4, .speakers = 0}));
+
         const auto info = media::detail::flac_info{
             .smallest_block = 4'096,
             .largest_block = 4'096,
