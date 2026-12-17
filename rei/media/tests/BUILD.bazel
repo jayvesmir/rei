@@ -93,6 +93,7 @@ cc_test(
 
     srcs = [
         "opus.cpp",
+        "sound.cpp",
         "support.hpp",
         "tracks.cpp",
     ],
