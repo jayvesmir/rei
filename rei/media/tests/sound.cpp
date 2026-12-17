@@ -544,8 +544,8 @@ namespace rei::media::tests {
                 opened(tape_of(mono_8k, {{.time = 0, .values = {1}}, {.time = 8'000 * 601, .values = {2}}}));
             auto buffer = std::array<float, 4>{};
             EXPECT_TRUE(has_error(jumping.read(buffer), media::error_code::invalid_data, "600 s"));
-            EXPECT_EQ(jumping.read(buffer).value_or(9), 1);
-            EXPECT_EQ(jumping.read(buffer).value_or(9), 0);
+            EXPECT_EQ(jumping.read(buffer).value_or(9), 1uz);
+            EXPECT_EQ(jumping.read(buffer).value_or(9), 0uz);
 
             const auto late = media::ticks{8'000 * 601};
             const auto within =

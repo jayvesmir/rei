@@ -245,12 +245,12 @@ namespace rei::media::tests {
                  {slice(packets[4], 510, 600), whole(packets[5]), whole(packets[6]), whole(packets[7])});
 
         const auto opened_file = opened(file.bytes);
-        ASSERT_EQ(opened_file.tracks().size(), 1);
+        ASSERT_EQ(opened_file.tracks().size(), 1uz);
         const auto& stream = std::get<media::audio_stream>(opened_file.tracks()[0].stream);
         EXPECT_EQ(stream.codec, "opus");
         EXPECT_EQ(stream.config, opus_head());
         EXPECT_EQ(stream.sound, (media::sound_info{.rate = 48'000, .channels = media::stereo}));
-        EXPECT_EQ(stream.time_base.denominator, 48'000);
+        EXPECT_EQ(stream.time_base.denominator, 48'000U);
         EXPECT_EQ(stream.priming, 312);
         EXPECT_EQ(stream.preroll, 3840);
         EXPECT_EQ(stream.duration, 7180 - 312);
@@ -316,7 +316,7 @@ namespace rei::media::tests {
 
         auto reader = first_track(opened_file);
         const auto read = all_packets(reader);
-        ASSERT_EQ(read.size(), 8);
+        ASSERT_EQ(read.size(), 8uz);
         EXPECT_EQ(read[0]->time, -312);
         EXPECT_EQ(read[1]->time, 648);
         EXPECT_TRUE(has_error(read[2], media::error_code::invalid_data, "damaged"));
@@ -342,12 +342,12 @@ namespace rei::media::tests {
         file.add(3, ends, 960, {whole(opus_packet(20'000, 3))});
 
         const auto chained = opened(file.bytes);
-        ASSERT_EQ(chained.tracks().size(), 1);
+        ASSERT_EQ(chained.tracks().size(), 1uz);
         EXPECT_EQ(duration_of(chained, 0), (2780 - 312) + (1920 - 312));
 
         auto reader = first_track(chained);
         const auto read = all_packets(reader);
-        ASSERT_EQ(read.size(), 6);
+        ASSERT_EQ(read.size(), 6uz);
         EXPECT_EQ(times_of(read).front(), -312);
         EXPECT_EQ(read[2]->duration, 860);
         EXPECT_EQ(read[3]->time, 2468 - 312);
@@ -363,7 +363,7 @@ namespace rei::media::tests {
 
         auto reused = first_track(opened(twice.bytes));
         const auto again = all_packets(reused);
-        ASSERT_EQ(again.size(), 2);
+        ASSERT_EQ(again.size(), 2uz);
         EXPECT_TRUE(has_error(again[1], media::error_code::invalid_data, "reuses its serial number"));
     }
 
@@ -407,13 +407,13 @@ namespace rei::media::tests {
         file.add(10, ends, 10'000, {whole(frame)});
 
         const auto grouped = opened(file.bytes);
-        ASSERT_EQ(grouped.tracks().size(), 2);
+        ASSERT_EQ(grouped.tracks().size(), 2uz);
         const auto& flac = std::get<media::audio_stream>(grouped.tracks()[0].stream);
         EXPECT_EQ(flac.codec, "flac");
         EXPECT_EQ(flac.config, info);
         EXPECT_EQ(flac.sound, (media::sound_info{.rate = 44'100, .channels = media::stereo}));
         EXPECT_EQ(flac.depth, 16);
-        EXPECT_EQ(flac.time_base.denominator, 44'100);
+        EXPECT_EQ(flac.time_base.denominator, 44'100U);
         EXPECT_EQ(flac.duration, 10'000);
 
         const auto& vorbis = std::get<media::audio_stream>(grouped.tracks()[1].stream);
@@ -579,7 +579,7 @@ namespace rei::media::tests {
         EXPECT_EQ(bytes, contents(again));
 
         const auto pages = pages_of(bytes);
-        ASSERT_GE(pages.size(), 5);
+        ASSERT_GE(pages.size(), 5uz);
         EXPECT_EQ(pages[0].flags, begins);
         EXPECT_EQ(pages[0].body, encoder->stream().config);
         auto tags = bytes_of("OpusTags");
@@ -642,7 +642,7 @@ namespace rei::media::tests {
 
         const auto bytes = contents(path);
         const auto pages = pages_of(bytes);
-        EXPECT_EQ(pages[0].size, 79);
+        EXPECT_EQ(pages[0].size, 79uz);
         EXPECT_EQ(pages.back().granule, 10'000);
 
         const auto opened_file = opened(bytes);

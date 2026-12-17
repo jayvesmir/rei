@@ -12,6 +12,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -244,7 +245,8 @@ namespace {
         auto samples = std::vector<float>{};
         for (const auto& packet : file.packets) {
             ASSERT_TRUE(decoder->decode(packet, samples));
-            EXPECT_EQ(samples.size(), 2 * detail::packet_length(file.stream, packet).value_or(0));
+            EXPECT_TRUE(
+                std::cmp_equal(samples.size(), 2 * detail::packet_length(file.stream, packet).value_or(0)));
             decoded.append_range(samples);
         }
 
@@ -421,8 +423,8 @@ namespace {
         const auto file = encode_all(info, {.bitrate = 128'000}, sound);
         ASSERT_TRUE(file) << file.error();
         EXPECT_EQ(file->stream.priming, 2'048);
-        EXPECT_EQ(file->stream.time_base.numerator, 1);
-        EXPECT_EQ(file->stream.time_base.denominator, 48'000);
+        EXPECT_EQ(file->stream.time_base.numerator, 1U);
+        EXPECT_EQ(file->stream.time_base.denominator, 48'000U);
 
         const auto decoded = decode_all(*file);
         ASSERT_TRUE(decoded) << decoded.error();

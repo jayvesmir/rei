@@ -217,7 +217,8 @@ namespace rei::media::tests {
             for (const auto& frame : frames) {
                 const auto result = decoder.decode(frame, packet);
                 ASSERT_TRUE(result) << name << ": " << result.error();
-                EXPECT_EQ(packet.size(), *detail::packet_length(stream, frame) * stream.sound.channels.count);
+                EXPECT_TRUE(std::cmp_equal(packet.size(), *detail::packet_length(stream, frame) *
+                                                              stream.sound.channels.count));
                 decoded.append_range(packet);
             }
 
@@ -248,7 +249,7 @@ namespace rei::media::tests {
         auto silences = 0;
         for (const auto& frame : std::span{frames}.subspan(6)) {
             ASSERT_TRUE(decoder.decode(frame, packet));
-            ASSERT_EQ(packet.size(), *detail::packet_length(stream, frame) * 2);
+            ASSERT_TRUE(std::cmp_equal(packet.size(), *detail::packet_length(stream, frame) * 2));
             if (!silent(packet)) {
                 break;
             }
@@ -439,7 +440,7 @@ namespace rei::media::tests {
             ASSERT_TRUE(file) << file.error();
             const auto& stream = std::get<media::audio_stream>(file->tracks()[0].stream);
             EXPECT_EQ(stream.codec, "mp3");
-            EXPECT_EQ(stream.sound.rate, 32'000);
+            EXPECT_EQ(stream.sound.rate, 32'000U);
             EXPECT_EQ(stream.priming, 576 + 529);
             EXPECT_EQ(stream.duration, 9'600);
 
@@ -650,7 +651,7 @@ namespace rei::media::tests {
         EXPECT_EQ(value(fields + 8, 4), frames);
         EXPECT_TRUE(
             std::ranges::equal(std::span{bytes}.subspan(tag, 4), std::as_bytes(std::span{"LAME", 4})));
-        EXPECT_EQ(value(tag + 21, 3) >> 12, 1'633 - 529);
+        EXPECT_EQ(value(tag + 21, 3) >> 12, 1'633U - 529);
         EXPECT_EQ(value(tag + 21, 3) & 0xfff, cut + 529);
 
         auto checksum = std::uint32_t{};

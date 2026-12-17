@@ -237,7 +237,8 @@ namespace rei::media::tests {
                 ASSERT_TRUE(frame) << frame.error();
                 ASSERT_TRUE(decoder->decode(packet.data, floats));
                 EXPECT_EQ(packet.time, next) << name;
-                EXPECT_EQ(floats.size(), *detail::packet_length(stream, packet.data) * info->channels)
+                EXPECT_TRUE(std::cmp_equal(floats.size(),
+                                           *detail::packet_length(stream, packet.data) * info->channels))
                     << name;
 
                 const auto scale = 1.0 / static_cast<double>(std::uint64_t{1} << (frame->depth - 1));
@@ -457,7 +458,7 @@ namespace rei::media::tests {
             const auto after = detail::read_flac_info(encoder->stream().config);
             ASSERT_TRUE(after) << after.error();
             const auto sizes = packets | std::views::transform(&std::vector<std::byte>::size);
-            EXPECT_EQ(after->samples, length);
+            EXPECT_TRUE(std::cmp_equal(after->samples, length));
             EXPECT_EQ(encoder->stream().duration, length);
             EXPECT_EQ(after->smallest_frame, std::ranges::min(sizes));
             EXPECT_EQ(after->largest_frame, std::ranges::max(sizes));
@@ -525,7 +526,7 @@ namespace rei::media::tests {
         auto decoder = media::flac::decoder::make(encoder->stream());
         ASSERT_TRUE(decoder) << decoder.error();
         auto heard = std::vector<float>{};
-        ASSERT_EQ(packets.size(), 1);
+        ASSERT_EQ(packets.size(), 1uz);
         ASSERT_TRUE(decoder->decode(packets[0], heard));
         EXPECT_EQ(heard, expected | std::views::transform([](float value) -> float {
                              return value / 32'768;
@@ -593,7 +594,7 @@ namespace rei::media::tests {
         EXPECT_EQ(stream_of(*file).duration, length);
         EXPECT_EQ(written->samples, length);
         EXPECT_NE(written->md5, decltype(written->md5){});
-        EXPECT_GT(written->smallest_frame, 0);
+        EXPECT_GT(written->smallest_frame, 0U);
 
         auto heard = reader::open(path);
         ASSERT_TRUE(heard) << heard.error();
@@ -654,7 +655,7 @@ namespace rei::media::tests {
             reread(copied("flac_middle.flac", std::span{packets}.subspan(5), true));
         ASSERT_EQ(middle.packets.size(), packets.size() - 5);
         const auto middle_info = detail::read_flac_info(middle_stream.config);
-        EXPECT_EQ(middle_info->samples, length - (5 * 1'152));
+        EXPECT_TRUE(std::cmp_equal(middle_info->samples, length - (5 * 1'152)));
         EXPECT_EQ(middle_info->md5, decltype(middle_info->md5){});
         auto decoder = media::flac::decoder::make(stream);
         auto copy = std::vector<float>{};
@@ -670,7 +671,7 @@ namespace rei::media::tests {
         }
 
         const auto [open, open_stream] = reread(copied("flac_open.flac", std::span{packets}.first(3), false));
-        EXPECT_EQ(open.packets.size(), 3);
+        EXPECT_EQ(open.packets.size(), 3uz);
         EXPECT_TRUE(open.errors.empty());
         EXPECT_EQ(open_stream.duration, std::nullopt);
 
@@ -689,7 +690,7 @@ namespace rei::media::tests {
         const auto [variable, variable_stream] = reread(even_path);
         const auto variable_info = detail::read_flac_info(variable_stream.config);
         EXPECT_LT(variable_info->smallest_block, variable_info->largest_block);
-        ASSERT_EQ(variable.packets.size(), 2);
+        ASSERT_EQ(variable.packets.size(), 2uz);
         EXPECT_EQ(variable.packets[1].time, 100);
     }
 
