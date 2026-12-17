@@ -236,6 +236,39 @@ namespace rei::media::tests {
             return path;
         }
 
+        auto expect_same_track(const demuxer& before, std::size_t source, const demuxer& after,
+                               std::size_t copy) -> void {
+            const auto& left = before.tracks()[source];
+            const auto& right = after.tracks()[copy];
+            EXPECT_EQ(left.name, right.name);
+            EXPECT_EQ(left.language, right.language);
+            EXPECT_EQ(left.preferred, right.preferred);
+            ASSERT_EQ(left.stream.index(), right.stream.index());
+            if (std::holds_alternative<media::audio_stream>(left.stream)) {
+                const auto& sound = std::get<media::audio_stream>(left.stream);
+                const auto& copied_sound = std::get<media::audio_stream>(right.stream);
+                EXPECT_EQ(sound.codec, copied_sound.codec);
+                EXPECT_EQ(sound.config, copied_sound.config);
+                EXPECT_EQ(sound.sound, copied_sound.sound);
+                EXPECT_EQ(sound.depth, copied_sound.depth);
+                EXPECT_EQ(sound.priming, copied_sound.priming);
+                EXPECT_EQ(sound.preroll, copied_sound.preroll);
+                EXPECT_EQ(sound.duration, copied_sound.duration);
+            }
+
+            const auto expected = packets_of(before, source);
+            const auto actual = packets_of(after, copy);
+            ASSERT_EQ(expected.size(), actual.size());
+            for (auto k = 0uz; k < expected.size(); k++) {
+                SCOPED_TRACE(k);
+                EXPECT_EQ(expected[k].time, actual[k].time);
+                EXPECT_EQ(expected[k].decode_time, actual[k].decode_time);
+                EXPECT_EQ(expected[k].duration, actual[k].duration);
+                EXPECT_EQ(expected[k].key, actual[k].key);
+                EXPECT_EQ(expected[k].data, actual[k].data);
+            }
+        }
+
         auto expect_same(const std::filesystem::path& source, const std::filesystem::path& copy) -> void {
             auto before = demuxer::open(source);
             auto after = demuxer::open(copy);
@@ -244,35 +277,35 @@ namespace rei::media::tests {
             ASSERT_EQ(before->tracks().size(), after->tracks().size());
             for (auto i = 0uz; i < before->tracks().size(); i++) {
                 SCOPED_TRACE(i);
-                const auto& left = before->tracks()[i];
-                const auto& right = after->tracks()[i];
-                EXPECT_EQ(left.name, right.name);
-                EXPECT_EQ(left.language, right.language);
-                EXPECT_EQ(left.preferred, right.preferred);
-                ASSERT_EQ(left.stream.index(), right.stream.index());
-                if (const auto* const sound = std::get_if<media::audio_stream>(&left.stream)) {
-                    const auto& copied_sound = std::get<media::audio_stream>(right.stream);
-                    EXPECT_EQ(sound->codec, copied_sound.codec);
-                    EXPECT_EQ(sound->config, copied_sound.config);
-                    EXPECT_EQ(sound->sound, copied_sound.sound);
-                    EXPECT_EQ(sound->depth, copied_sound.depth);
-                    EXPECT_EQ(sound->priming, copied_sound.priming);
-                    EXPECT_EQ(sound->preroll, copied_sound.preroll);
-                    EXPECT_EQ(sound->duration, copied_sound.duration);
-                }
-
-                const auto expected = packets_of(*before, i);
-                const auto actual = packets_of(*after, i);
-                ASSERT_EQ(expected.size(), actual.size());
-                for (auto k = 0uz; k < expected.size(); k++) {
-                    SCOPED_TRACE(k);
-                    EXPECT_EQ(expected[k].time, actual[k].time);
-                    EXPECT_EQ(expected[k].decode_time, actual[k].decode_time);
-                    EXPECT_EQ(expected[k].duration, actual[k].duration);
-                    EXPECT_EQ(expected[k].key, actual[k].key);
-                    EXPECT_EQ(expected[k].data, actual[k].data);
-                }
+                expect_same_track(*before, i, *after, i);
             }
+        }
+
+        template <typename ContainerType>
+        auto expect_kept_beside_a_picture(const std::filesystem::path& source, std::string_view name)
+            -> void {
+            auto picture = demuxer::open(sound_fixture("mp4_picture_and_sound.mp4"));
+            auto sound = demuxer::open(source);
+            ASSERT_TRUE(picture) << picture.error();
+            ASSERT_TRUE(sound) << sound.error();
+
+            const auto path = scratch() / name;
+            const auto tracks = std::vector<media::track_info>{picture->tracks()[0], sound->tracks()[0]};
+            auto muxer = media::basic_muxer<ContainerType>::create(path, tracks);
+            ASSERT_TRUE(muxer) << muxer.error();
+            for (const auto& packet : packets_of(*picture, 0)) {
+                ASSERT_TRUE(muxer->write(packet, 0));
+            }
+            for (const auto& packet : packets_of(*sound, 0)) {
+                ASSERT_TRUE(muxer->write(packet, 1));
+            }
+            ASSERT_TRUE(muxer->close());
+
+            auto both = demuxer::open(path);
+            ASSERT_TRUE(both) << both.error();
+            ASSERT_EQ(both->tracks().size(), 2uz);
+            expect_same_track(*picture, 0, *both, 0);
+            expect_same_track(*sound, 0, *both, 1);
         }
 
         auto file_bytes(const std::filesystem::path& file) -> std::vector<std::byte> {
@@ -637,6 +670,9 @@ namespace rei::media::tests {
             expect_same(source, copied<media::mp4>(source, "copy.mp4"));
             expect_same(source, copied<media::fragmented_mp4>(source, "fragments.mp4"));
             expect_same(source, copied<media::hybrid_mp4>(source, "hybrid.mp4"));
+            expect_kept_beside_a_picture<media::mp4>(source, "beside.mp4");
+            expect_kept_beside_a_picture<media::fragmented_mp4>(source, "beside_fragments.mp4");
+            expect_kept_beside_a_picture<media::hybrid_mp4>(source, "beside_hybrid.mp4");
         }
 
         const auto both = sound_fixture("mp4_picture_and_sound.mp4");
