@@ -92,6 +92,7 @@ cc_test(
     size = "small",
 
     srcs = [
+        "ogg.cpp",
         "opus.cpp",
         "sound.cpp",
         "support.hpp",
@@ -104,6 +105,7 @@ cc_test(
         "//rei/media:audio_detail",
         "//rei/media:error",
         "//rei/media:image_core",
+        "//rei/media:ogg",
         "//rei/media:opus",
         "//rei/media:pcm",
         "//rei/media:tracks",
