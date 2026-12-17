@@ -1171,7 +1171,8 @@ namespace rei::media::tests {
         EXPECT_TRUE(
             has_error(video_of<demuxer>(written(
                           "vp9.mp4", file({.entry = visual("vp09", {box("vpcC", {words({0x01000000})})})}))),
-                      media::error_code::not_supported, "the file has no video track rei reads, only vp09"));
+                      media::error_code::not_supported,
+                      "in track 0, the video track's sample entry is vp09, which rei doesn't read"));
         EXPECT_TRUE(has_error(video_of<demuxer>(written("still.mp4", file({.timescale = 0}))),
                               media::error_code::invalid_data, "the mdhd box has a timescale of 0"));
         EXPECT_TRUE(has_error(video_of<demuxer>(written("frozen.mp4", file({.movie_timescale = 0}))),
@@ -1283,7 +1284,7 @@ namespace rei::media::tests {
             {
                 offset_of("mdat", 1) + 100,
                 8,
-                std::format("in the moof box at offset {}, sample 1 of the trun box", second),
+                std::format("in the moof box at offset {}, sample 2 of the trun box is 46 bytes", second),
             },
             {offset_of("moof", 2), 16, ""},
             {index + 3, 24, std::format("the file ends 3 bytes into the box at offset {}", index)},
@@ -1457,12 +1458,11 @@ namespace rei::media::tests {
             },
             {
                 fragment({
-                    box("traf",
-                        {box("tfhd", {words({1, 2}), field(32, 8)}), box("trun", {words({0x200, 1, 3})})}),
+                    box("traf", {box("tfhd", {words({1, 2}), field(32, 8)}), box("trun", {words({0, 1})})}),
                     box("traf", {box("tfhd", {words({0, 1})}), box("trun", {words({0x200, 1, 3})})}),
                 }),
                 media::error_code::not_supported,
-                "the traf box of track 1 takes its data from where another track's data end",
+                "the traf box of track 1 takes its data from where track 2's data end, which rei can't tell",
             },
             {
                 fragment({box("traf", {box("trun", {words({0x200, 1, 3})})})}),

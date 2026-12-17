@@ -1,0 +1,762 @@
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <variant>
+#include <vector>
+
+#include "gtest/gtest.h"
+
+#include "rei/core/error.hpp"
+#include "rei/media/error_code.hpp"
+#include "rei/media/tests/support.hpp"
+#include "rei/media/tracks.hpp"
+#include "rei/media/video/mp4.hpp"
+
+namespace rei::media::tests {
+    namespace {
+        using demuxer = media::basic_demuxer<media::mp4>;
+
+        struct sound_trak {
+            std::string handler{"soun"};
+            std::vector<std::byte> entry;
+            std::uint32_t timescale{48'000};
+            std::vector<std::uint32_t> stts{4, 1024};
+            std::uint32_t count{4};
+            std::uint32_t size{10};
+            std::uint32_t chunks{1};
+            std::vector<std::byte> edts;
+        };
+
+        auto field(std::uint64_t value, std::size_t width) -> std::vector<std::byte> {
+            auto bytes = std::vector<std::byte>(width);
+            for (auto i = 0uz; i < width; i++) {
+                bytes[width - 1 - i] = static_cast<std::byte>(value >> (8 * i));
+            }
+
+            return bytes;
+        }
+
+        auto words(std::initializer_list<std::uint32_t> values) -> std::vector<std::byte> {
+            auto bytes = std::vector<std::byte>{};
+            for (const auto value : values) {
+                bytes.append_range(field(value, 4));
+            }
+
+            return bytes;
+        }
+
+        auto text(std::string_view value) -> std::vector<std::byte> {
+            return std::as_bytes(std::span{value}) | std::ranges::to<std::vector>();
+        }
+
+        auto joined(std::initializer_list<std::vector<std::byte>> parts) -> std::vector<std::byte> {
+            auto bytes = std::vector<std::byte>{};
+            for (const auto& part : parts) {
+                bytes.append_range(part);
+            }
+
+            return bytes;
+        }
+
+        auto box(std::string_view type, std::initializer_list<std::vector<std::byte>> parts)
+            -> std::vector<std::byte> {
+            const auto payload = joined(parts);
+            return joined({field(payload.size() + 8, 4), text(type), payload});
+        }
+
+        auto descriptor(std::uint8_t tag, std::initializer_list<std::vector<std::byte>> parts)
+            -> std::vector<std::byte> {
+            const auto payload = joined(parts);
+            return joined({field(tag, 1), field(payload.size(), 1), payload});
+        }
+
+        auto sound_fields(std::uint32_t channels, std::uint32_t bits, std::uint32_t rate)
+            -> std::vector<std::byte> {
+            const auto reference = joined({field(0, 6), field(1, 2), field(0, 8)});
+            const auto format = joined({field(channels, 2), field(bits, 2), field(0, 4)});
+            return joined({reference, format, field(std::uint64_t{rate} << 16, 4)});
+        }
+
+        auto aac_entry() -> std::vector<std::byte> {
+            const auto specific = descriptor(5, {field(0x1190, 2)});
+            const auto rates = joined({field(0, 3), words({0, 0})});
+            const auto config = descriptor(4, {field(0x40, 1), field(0x15, 1), rates, specific});
+            const auto stream =
+                descriptor(3, {field(1, 2), field(0, 1), config, descriptor(6, {field(2, 1)})});
+            return box("mp4a", {sound_fields(2, 16, 48'000), box("esds", {words({0}), stream})});
+        }
+
+        auto edits(std::initializer_list<std::array<std::uint32_t, 3>> entries) -> std::vector<std::byte> {
+            auto table = words({0, static_cast<std::uint32_t>(entries.size())});
+            for (const auto& entry : entries) {
+                table.append_range(words({entry[0], entry[1], entry[2]}));
+            }
+
+            return box("edts", {box("elst", {table})});
+        }
+
+        auto movie(std::uint32_t movie_timescale, std::span<const sound_trak> traks)
+            -> std::vector<std::byte> {
+            auto largest = std::uint64_t{};
+            for (const auto& trak : traks) {
+                largest = std::max(largest, std::uint64_t{trak.count} * trak.size);
+            }
+
+            auto bytes = box("ftyp", {text("isom"), words({0x200}), text("isom")});
+            bytes.append_range(box("mdat", {std::vector<std::byte>(largest, std::byte{0x5a})}));
+
+            auto moov = box("mvhd", {words({0, 0, 0, movie_timescale, 0})});
+            for (auto i = 0uz; i < traks.size(); i++) {
+                const auto& trak = traks[i];
+                auto stts = words({0, static_cast<std::uint32_t>(trak.stts.size() / 2)});
+                for (const auto value : trak.stts) {
+                    stts.append_range(field(value, 4));
+                }
+
+                auto offsets = words({0, trak.chunks});
+                const auto per_chunk = trak.count / trak.chunks;
+                for (auto chunk = 0U; chunk < trak.chunks; chunk++) {
+                    offsets.append_range(field(28 + (std::uint64_t{chunk} * per_chunk * trak.size), 4));
+                }
+
+                const auto stbl = box("stbl", {
+                                                  box("stsd", {words({0, 1}), trak.entry}),
+                                                  box("stts", {stts}),
+                                                  box("stsz", {words({0, trak.size, trak.count})}),
+                                                  box("stsc", {words({0, 1, 1, per_chunk, 1})}),
+                                                  box("stco", {offsets}),
+                                              });
+                const auto mdhd = box("mdhd", {words({0, 0, 0, trak.timescale, 0, 0x55c40000})});
+                const auto name = joined({text("named"), field(0, 1)});
+                const auto hdlr = box("hdlr", {words({0, 0}), text(trak.handler), words({0, 0, 0}), name});
+                const auto mdia = box("mdia", {mdhd, hdlr, box("minf", {stbl})});
+                const auto tkhd = box("tkhd", {words({3, 0, 0, static_cast<std::uint32_t>(i + 1), 0})});
+                moov.append_range(box("trak", {tkhd, trak.edts, mdia}));
+            }
+
+            bytes.append_range(box("moov", {moov}));
+            return bytes;
+        }
+
+        auto written(std::string_view name, std::span<const std::byte> bytes) -> std::filesystem::path {
+            const auto path = scratch() / name;
+            auto out = std::ofstream{path, std::ios::binary};
+            out.write(reinterpret_cast<const char*>(bytes.data()),
+                      static_cast<std::streamsize>(bytes.size()));
+            return path;
+        }
+
+        auto drained(demuxer::audio_track& track) -> std::vector<media::packet> {
+            auto packets = std::vector<media::packet>{};
+            while (true) {
+                auto packet = track.read();
+                EXPECT_TRUE(packet) << packet.error();
+                if (!packet || !*packet) {
+                    return packets;
+                }
+
+                packets.push_back(**std::move(packet));
+            }
+        }
+
+        auto drained(demuxer::video_track& track) -> std::vector<media::packet> {
+            auto packets = std::vector<media::packet>{};
+            while (true) {
+                auto packet = track.read();
+                EXPECT_TRUE(packet) << packet.error();
+                if (!packet || !*packet) {
+                    return packets;
+                }
+
+                packets.push_back(**std::move(packet));
+            }
+        }
+
+        auto sound_of(const std::filesystem::path& file, std::size_t track) -> std::vector<media::packet> {
+            auto opened = demuxer::open(file);
+            EXPECT_TRUE(opened) << opened.error();
+            auto sound = opened->audio(track);
+            EXPECT_TRUE(sound) << sound.error();
+            return sound ? drained(*sound) : std::vector<media::packet>{};
+        }
+
+        auto bytes_of(std::span<const media::packet> packets) -> std::vector<std::byte> {
+            auto bytes = std::vector<std::byte>{};
+            for (const auto& packet : packets) {
+                bytes.append_range(packet.data);
+            }
+
+            return bytes;
+        }
+
+        auto packets_of(const demuxer& file, std::size_t track) -> std::vector<media::packet> {
+            if (std::holds_alternative<media::video_stream>(file.tracks()[track].stream)) {
+                auto picture = file.video(track);
+                EXPECT_TRUE(picture) << picture.error();
+                return picture ? drained(*picture) : std::vector<media::packet>{};
+            }
+
+            auto sound = file.audio(track);
+            EXPECT_TRUE(sound) << sound.error();
+            return sound ? drained(*sound) : std::vector<media::packet>{};
+        }
+
+        template <typename ContainerType>
+        auto copied(const std::filesystem::path& source, std::string_view name) -> std::filesystem::path {
+            const auto path = scratch() / name;
+            auto opened = demuxer::open(source);
+            EXPECT_TRUE(opened) << opened.error();
+            if (!opened) {
+                return path;
+            }
+
+            auto muxer = media::basic_muxer<ContainerType>::create(path, opened->tracks());
+            EXPECT_TRUE(muxer) << muxer.error();
+            for (auto i = 0uz; muxer && i < opened->tracks().size(); i++) {
+                for (const auto& packet : packets_of(*opened, i)) {
+                    const auto put = muxer->write(packet, i);
+                    EXPECT_TRUE(put) << put.error();
+                }
+            }
+            if (muxer) {
+                const auto closed = muxer->close();
+                EXPECT_TRUE(closed) << closed.error();
+            }
+
+            return path;
+        }
+
+        auto expect_same(const std::filesystem::path& source, const std::filesystem::path& copy) -> void {
+            auto before = demuxer::open(source);
+            auto after = demuxer::open(copy);
+            ASSERT_TRUE(before) << before.error();
+            ASSERT_TRUE(after) << after.error();
+            ASSERT_EQ(before->tracks().size(), after->tracks().size());
+            for (auto i = 0uz; i < before->tracks().size(); i++) {
+                SCOPED_TRACE(i);
+                const auto& left = before->tracks()[i];
+                const auto& right = after->tracks()[i];
+                EXPECT_EQ(left.name, right.name);
+                EXPECT_EQ(left.language, right.language);
+                EXPECT_EQ(left.preferred, right.preferred);
+                ASSERT_EQ(left.stream.index(), right.stream.index());
+                if (const auto* const sound = std::get_if<media::audio_stream>(&left.stream)) {
+                    const auto& copied_sound = std::get<media::audio_stream>(right.stream);
+                    EXPECT_EQ(sound->codec, copied_sound.codec);
+                    EXPECT_EQ(sound->config, copied_sound.config);
+                    EXPECT_EQ(sound->sound, copied_sound.sound);
+                    EXPECT_EQ(sound->depth, copied_sound.depth);
+                    EXPECT_EQ(sound->priming, copied_sound.priming);
+                    EXPECT_EQ(sound->preroll, copied_sound.preroll);
+                    EXPECT_EQ(sound->duration, copied_sound.duration);
+                }
+
+                const auto expected = packets_of(*before, i);
+                const auto actual = packets_of(*after, i);
+                ASSERT_EQ(expected.size(), actual.size());
+                for (auto k = 0uz; k < expected.size(); k++) {
+                    SCOPED_TRACE(k);
+                    EXPECT_EQ(expected[k].time, actual[k].time);
+                    EXPECT_EQ(expected[k].decode_time, actual[k].decode_time);
+                    EXPECT_EQ(expected[k].duration, actual[k].duration);
+                    EXPECT_EQ(expected[k].key, actual[k].key);
+                    EXPECT_EQ(expected[k].data, actual[k].data);
+                }
+            }
+        }
+
+        auto track_headers(const std::filesystem::path& file)
+            -> std::vector<std::pair<std::uint32_t, std::uint32_t>> {
+            auto stream = std::ifstream{file, std::ios::binary};
+            const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{stream}, {}};
+            const auto type = std::string_view{"tkhd"};
+            auto headers = std::vector<std::pair<std::uint32_t, std::uint32_t>>{};
+            for (auto at = std::ranges::search(bytes, type).begin(); at != bytes.end();
+                 at = std::ranges::search(std::ranges::subrange(at + 1, bytes.end()), type).begin()) {
+                const auto start = static_cast<std::size_t>(at - bytes.begin()) + 4;
+                const auto byte = [&](std::size_t offset) -> std::uint32_t {
+                    return static_cast<std::uint8_t>(bytes[start + offset]);
+                };
+                headers.emplace_back(byte(3), (byte(34) << 8) | byte(35));
+            }
+
+            return headers;
+        }
+    } // namespace
+
+    TEST(media_mp4_sound, reads_every_codec_in_mp4_and_quicktime_with_the_times_ffmpeg_gives) {
+        using expected_track =
+            std::tuple<std::string_view, std::string_view, std::uint32_t, media::channel_layout,
+                       std::optional<std::uint8_t>, std::size_t, media::ticks, media::ticks, std::size_t>;
+        constexpr auto hexagonal = media::channel_layout{.count = 6, .speakers = 0x137};
+        const auto expected = std::to_array<expected_track>({
+            {"mp4_aac.m4a", "aac", 48'000, media::stereo, std::nullopt, 5, 1024, 4800, 6},
+            {"mp4_aac_program.m4a", "aac", 48'000, hexagonal, std::nullopt, 26, 1024, 4800, 6},
+            {"mp4_aac.mov", "aac", 48'000, media::stereo, std::nullopt, 5, 1024, 4800, 6},
+            {"mp4_opus.mp4", "opus", 48'000, media::stereo, std::nullopt, 19, 312, 4800, 6},
+            {"mp4_flac.mp4", "flac", 48'000, media::stereo, 16, 34, 0, 4800, 5},
+            {"mp4_mp3.mp4", "mp3", 44'100, media::stereo, std::nullopt, 0, 1105, 4410, 5},
+            {"mp4_mp2.mp4", "mp2", 48'000, media::stereo, std::nullopt, 0, 481, 4800, 5},
+            {"mp4_ac3.mp4", "ac3", 48'000, {.count = 6, .speakers = 0x60f}, std::nullopt, 3, 256, 4800, 4},
+            {"mp4_eac3.mp4", "eac3", 48'000, media::stereo, std::nullopt, 5, 256, 4800, 4},
+            {"mp4_alac.m4a", "alac", 48'000, media::stereo, 16, 24, 0, 4800, 2},
+            {"mp4_ipcm.mp4", "pcm_s24le", 48'000, {.count = 6, .speakers = 0x3f}, 24, 0, 0, 2400, 3},
+            {"mp4_fpcm.mp4", "pcm_f32le", 96'000, media::mono, 32, 0, 0, 4800, 5},
+            {"mp4_sowt.mov", "pcm_s16le", 48'000, media::stereo, 16, 0, 0, 4800, 5},
+            {"mp4_in24.mov", "pcm_s24le", 48'000, media::mono, 24, 0, 0, 4800, 5},
+            {"mp4_raw.mov", "pcm_u8", 48'000, media::mono, 8, 0, 0, 4800, 5},
+            {"mp4_lpcm.mov", "pcm_s16le", 48'000, {.count = 6, .speakers = 0x3f}, 16, 0, 0, 2400, 3},
+        });
+        for (const auto& [file, codec, rate, channels, depth, config, priming, duration, count] : expected) {
+            SCOPED_TRACE(file);
+            auto opened = demuxer::open(sound_fixture(file));
+            ASSERT_TRUE(opened) << opened.error();
+            ASSERT_EQ(opened->tracks().size(), 1uz);
+
+            auto track = opened->audio();
+            ASSERT_TRUE(track) << track.error();
+            const auto& stream = track->stream();
+            EXPECT_EQ(stream.codec, codec);
+            EXPECT_EQ(stream.sound.rate, rate);
+            EXPECT_EQ(stream.sound.channels, channels);
+            EXPECT_EQ(stream.depth, depth);
+            EXPECT_EQ(stream.config.size(), config);
+            EXPECT_EQ(stream.time_base.denominator, rate);
+            EXPECT_EQ(stream.priming, priming);
+            EXPECT_EQ(stream.duration, duration);
+
+            const auto packets = drained(*track);
+            ASSERT_EQ(packets.size(), count);
+            EXPECT_EQ(packets.front().time, -priming);
+            EXPECT_EQ(packets.back().time + packets.back().duration.value_or(0), duration);
+            for (auto i = 0uz; i < packets.size(); i++) {
+                EXPECT_TRUE(packets[i].key);
+                EXPECT_FALSE(packets[i].decode_time);
+                if (i > 0) {
+                    EXPECT_EQ(packets[i].time, packets[i - 1].time + *packets[i - 1].duration);
+                }
+            }
+        }
+
+        auto pcm = demuxer::open(sound_fixture("mp4_sowt.mov"));
+        ASSERT_TRUE(pcm) << pcm.error();
+        auto track = pcm->audio();
+        ASSERT_TRUE(track) << track.error();
+        ASSERT_TRUE(track->seek(2000));
+        const auto landed = track->read();
+        ASSERT_TRUE(landed && *landed);
+        EXPECT_EQ((*landed)->time, 1024);
+        EXPECT_EQ((*landed)->data.size(), 4096uz);
+    }
+
+    TEST(media_mp4_sound,
+         lists_picture_and_sound_tracks_in_file_order_with_their_names_languages_and_choice) {
+        auto opened = demuxer::open(sound_fixture("mp4_picture_and_sound.mp4"));
+        ASSERT_TRUE(opened) << opened.error();
+
+        const auto tracks = opened->tracks();
+        ASSERT_EQ(tracks.size(), 3uz);
+        EXPECT_TRUE(std::holds_alternative<media::video_stream>(tracks[0].stream));
+        EXPECT_EQ(std::get<media::audio_stream>(tracks[1].stream).codec, "aac");
+        EXPECT_EQ(tracks[1].name, "Main");
+        EXPECT_EQ(tracks[1].language, "eng");
+        EXPECT_TRUE(tracks[1].preferred);
+        EXPECT_EQ(std::get<media::audio_stream>(tracks[2].stream).codec, "opus");
+        EXPECT_EQ(tracks[2].name, "Commentary");
+        EXPECT_EQ(tracks[2].language, "deu");
+        EXPECT_FALSE(tracks[2].preferred);
+
+        auto chosen = opened->audio();
+        ASSERT_TRUE(chosen) << chosen.error();
+        EXPECT_EQ(chosen->stream().codec, "aac");
+        ASSERT_TRUE(chosen->seek(5000));
+        const auto landed = chosen->read();
+        ASSERT_TRUE(landed && *landed);
+        EXPECT_EQ((*landed)->time, 3072);
+
+        auto picture = opened->video();
+        ASSERT_TRUE(picture) << picture.error();
+        EXPECT_EQ(drained(*picture).size(), 5uz);
+        EXPECT_EQ(sound_of(sound_fixture("mp4_picture_and_sound.mp4"), 2).size(), 11uz);
+    }
+
+    TEST(media_mp4_sound,
+         reads_fragments_of_several_tracks_whether_a_traf_names_its_data_or_follows_the_one_before) {
+        const auto plain = sound_fixture("mp4_picture_and_sound.mp4");
+        for (const auto* const name : {"mp4_fragments.mp4", "mp4_fragments_in_a_row.mp4"}) {
+            SCOPED_TRACE(name);
+            auto fragmented = demuxer::open(sound_fixture(name));
+            ASSERT_TRUE(fragmented) << fragmented.error();
+            ASSERT_EQ(fragmented->tracks().size(), 3uz);
+            EXPECT_EQ(fragmented->tracks()[2].language, "deu");
+
+            auto picture = fragmented->video();
+            auto original = demuxer::open(plain).and_then(
+                [](const demuxer& file) -> std::expected<demuxer::video_track, rei::error> {
+                    return file.video();
+                });
+            ASSERT_TRUE(picture && original);
+            const auto pictures = drained(*picture);
+            const auto originals = drained(*original);
+            EXPECT_EQ(pictures.size(), originals.size());
+            EXPECT_EQ(bytes_of(pictures), bytes_of(originals));
+
+            for (const auto track : {1uz, 2uz}) {
+                const auto sounds = sound_of(sound_fixture(name), track);
+                EXPECT_EQ(bytes_of(sounds), bytes_of(sound_of(plain, track)));
+                EXPECT_EQ(sounds.front().time, 0);
+            }
+        }
+
+        EXPECT_EQ(bytes_of(sound_of(sound_fixture("mp4_pcm_fragments.mp4"), 0)),
+                  bytes_of(sound_of(sound_fixture("mp4_sowt.mov"), 0)));
+    }
+
+    TEST(media_mp4_sound,
+         follows_an_edit_list_from_its_delay_to_its_end_and_refuses_what_it_cant_follow_by_name) {
+        const auto aac_with = [](std::vector<std::byte> edts) -> std::filesystem::path {
+            const auto traks = std::array{sound_trak{.entry = aac_entry(), .edts = std::move(edts)}};
+            return written("edited.mp4", movie(1000, traks));
+        };
+
+        const auto whole = edits({{1000, 0xffffffff, 0x10000}, {50, 1024, 0x10000}});
+        const auto split = edits({{1000, 0xffffffff, 0x10000}, {25, 1024, 0x10000}, {25, 2224, 0x10000}});
+        for (const auto& edited : {whole, split}) {
+            auto opened = demuxer::open(aac_with(edited));
+            ASSERT_TRUE(opened) << opened.error();
+            auto track = opened->audio();
+            ASSERT_TRUE(track) << track.error();
+            EXPECT_EQ(track->stream().priming, 0);
+            EXPECT_EQ(track->stream().duration, 50'400);
+
+            const auto packets = drained(*track);
+            ASSERT_EQ(packets.size(), 4uz);
+            EXPECT_EQ(packets.front().time, 46'976);
+            EXPECT_EQ(packets.front().duration, 1024);
+            EXPECT_EQ(packets.back().time, 50'048);
+            EXPECT_EQ(packets.back().duration, 352);
+        }
+
+        EXPECT_TRUE(has_error(
+            demuxer::open(aac_with(edits({{50, 1024, 0x10000}, {50, 9000, 0x10000}})))
+                .and_then([](const demuxer& file) -> std::expected<demuxer::audio_track, rei::error> {
+                    return file.audio();
+                }),
+            media::error_code::not_supported, "the elst box jumps from media time 3424 to 9000"));
+        EXPECT_TRUE(has_error(
+            demuxer::open(aac_with(edits({{50, 1024, 0x20000}})))
+                .and_then([](const demuxer& file) -> std::expected<demuxer::audio_track, rei::error> {
+                    return file.audio();
+                }),
+            media::error_code::not_supported, "plays the sound at 131072/65536 of its speed"));
+    }
+
+    TEST(media_mp4_sound, converts_another_timescale_to_the_sample_rate_and_says_by_how_much) {
+        const auto traks =
+            std::array{sound_trak{.entry = aac_entry(), .timescale = 1000, .stts = {3, 21, 1, 22}}};
+        const auto file = written("milliseconds.mp4", movie(1000, traks));
+
+        auto source = media::file_source::open(file);
+        ASSERT_TRUE(source) << source.error();
+        auto opened = media::mp4::open(*std::move(source));
+        ASSERT_TRUE(opened) << opened.error();
+        auto reader = opened->track(0);
+        ASSERT_TRUE(reader) << reader.error();
+        EXPECT_EQ(reader->rounding(), 48);
+
+        const auto packets = sound_of(file, 0);
+        EXPECT_EQ(packets | std::views::transform(&media::packet::time) | std::ranges::to<std::vector>(),
+                  (std::vector<media::ticks>{0, 1024, 2048, 3072}));
+    }
+
+    TEST(media_mp4_sound, lists_a_sound_track_it_cant_read_and_says_why_when_it_is_asked_for) {
+        const auto traks = std::array{
+            sound_trak{.entry = box("samr", {sound_fields(1, 16, 8000)}), .timescale = 8000},
+            sound_trak{.handler = "text", .entry = box("tx3g", {field(0, 8)})},
+            sound_trak{.entry = aac_entry()},
+        };
+        auto opened = demuxer::open(written("unknown.mp4", movie(1000, traks)));
+        ASSERT_TRUE(opened) << opened.error();
+        ASSERT_EQ(opened->tracks().size(), 2uz);
+        EXPECT_EQ(std::get<media::audio_stream>(opened->tracks()[0].stream).codec, "samr");
+        EXPECT_EQ(opened->tracks()[0].name, "named");
+        EXPECT_TRUE(has_error(opened->audio(0), media::error_code::not_supported,
+                              "in track 0, the sound track's sample entry is samr, which rei doesn't read"));
+
+        auto readable = opened->audio();
+        ASSERT_TRUE(readable) << readable.error();
+        EXPECT_EQ(readable->stream().codec, "aac");
+        EXPECT_EQ(drained(*readable).size(), 4uz);
+    }
+
+    TEST(media_mp4_sound, indexes_pcm_by_chunk_so_more_frames_than_rei_indexes_samples_open) {
+        constexpr auto frames = 5'000'000U;
+        const auto long_trak = sound_trak{
+            .entry = box("raw ", {sound_fields(1, 8, 48'000)}),
+            .stts = {frames, 1},
+            .count = frames,
+            .size = 1,
+            .chunks = 5,
+        };
+        const auto traks = std::array{long_trak};
+        auto opened = demuxer::open(written("long.mov", movie(48'000, traks)));
+        ASSERT_TRUE(opened) << opened.error();
+        auto track = opened->audio();
+        ASSERT_TRUE(track) << track.error();
+        EXPECT_EQ(track->stream().codec, "pcm_u8");
+        EXPECT_EQ(track->stream().duration, media::ticks{frames});
+
+        ASSERT_TRUE(track->seek(media::ticks{frames} - 10));
+        const auto packets = drained(*track);
+        ASSERT_EQ(packets.size(), 1uz);
+        EXPECT_EQ(packets.front().time, 4'999'424);
+        EXPECT_EQ(packets.front().data.size(), 576uz);
+    }
+
+    TEST(media_mp4_sound, copies_every_codec_sample_exact_alone_and_beside_a_picture) {
+        const auto names = std::to_array<std::string_view>({
+            "mp4_aac.m4a",
+            "mp4_aac_program.m4a",
+            "mp4_aac.mov",
+            "mp4_opus.mp4",
+            "mp4_flac.mp4",
+            "mp4_mp3.mp4",
+            "mp4_mp2.mp4",
+            "mp4_ac3.mp4",
+            "mp4_eac3.mp4",
+            "mp4_alac.m4a",
+            "mp4_ipcm.mp4",
+            "mp4_fpcm.mp4",
+            "mp4_sowt.mov",
+            "mp4_in24.mov",
+            "mp4_lpcm.mov",
+            "mp4_picture_and_sound.mp4",
+            "mp4_pcm_fragments.mp4",
+        });
+        for (const auto name : names) {
+            SCOPED_TRACE(name);
+            const auto source = sound_fixture(name);
+            expect_same(source, copied<media::mp4>(source, "copy.mp4"));
+        }
+
+        const auto headers =
+            track_headers(copied<media::mp4>(sound_fixture("mp4_picture_and_sound.mp4"), "copy.mp4"));
+        const auto expected = std::vector<std::pair<std::uint32_t, std::uint32_t>>{{3, 0}, {3, 2}, {2, 2}};
+        EXPECT_EQ(headers, expected)
+            << "the two sound tracks share a group, and only the preferred one is enabled";
+    }
+
+    TEST(media_mp4_sound, writes_warm_up_a_late_start_and_a_cut_end_as_edits_and_names_as_given) {
+        auto opened = demuxer::open(sound_fixture("mp4_aac.m4a"));
+        ASSERT_TRUE(opened) << opened.error();
+        const auto packets = packets_of(*opened, 0);
+        auto tracks = std::vector<media::track_info>(2, opened->tracks()[0]);
+        tracks[0].name = "Main";
+        tracks[0].language = "en-US";
+        tracks[1].name = "Late";
+        tracks[1].language = "deu";
+        tracks[1].preferred = false;
+
+        const auto path = scratch() / "edits.mp4";
+        auto muxer = media::basic_muxer<media::mp4>::create(path, tracks);
+        ASSERT_TRUE(muxer) << muxer.error();
+        for (auto i = 0uz; i < packets.size(); i++) {
+            auto late = packets[i];
+            late.time += 2000;
+            if (i + 1 == packets.size()) {
+                late.duration = 100;
+            }
+
+            ASSERT_TRUE(muxer->write(packets[i], 0));
+            ASSERT_TRUE(muxer->write(late, 1));
+        }
+        ASSERT_TRUE(muxer->close());
+
+        auto reopened = demuxer::open(path);
+        ASSERT_TRUE(reopened) << reopened.error();
+        ASSERT_EQ(reopened->tracks().size(), 2uz);
+        EXPECT_EQ(reopened->tracks()[0].name, "Main");
+        EXPECT_EQ(reopened->tracks()[0].language, "en-US");
+        EXPECT_TRUE(reopened->tracks()[0].preferred);
+        EXPECT_EQ(reopened->tracks()[1].name, "Late");
+        EXPECT_EQ(reopened->tracks()[1].language, "deu");
+        EXPECT_FALSE(reopened->tracks()[1].preferred);
+
+        const auto first = packets_of(*reopened, 0);
+        ASSERT_EQ(first.size(), packets.size());
+        EXPECT_EQ(first.front().time, -1024);
+        EXPECT_EQ(first.back().duration, packets.back().duration);
+
+        const auto& late = std::get<media::audio_stream>(reopened->tracks()[1].stream);
+        EXPECT_EQ(late.priming, 0);
+        EXPECT_EQ(late.duration, packets.back().time + 2000 + 100);
+        const auto second = packets_of(*reopened, 1);
+        ASSERT_EQ(second.size(), packets.size());
+        for (auto i = 0uz; i < packets.size(); i++) {
+            EXPECT_EQ(second[i].time, packets[i].time + 2000);
+            EXPECT_EQ(second[i].data, packets[i].data);
+        }
+        EXPECT_EQ(second.back().duration, 100);
+    }
+
+    TEST(media_mp4_sound, refuses_streams_and_packets_mp4_cant_hold_by_name) {
+        const auto aac = media::audio_stream{
+            .codec = "aac",
+            .config = field(0x1190, 2),
+            .sound = {.rate = 48'000},
+            .time_base = {.numerator = 1, .denominator = 48'000},
+        };
+        const auto changed = [&](auto change) -> media::audio_stream {
+            auto altered = aac;
+            change(altered);
+            return altered;
+        };
+        const auto family_3 = joined({
+            text("OpusHead"),
+            field(0x0104, 2),
+            field(0, 2),
+            field(0x80bb0000, 4),
+            field(0, 2),
+            field(0x030202, 3),
+            std::vector<std::byte>(32),
+        });
+
+        const auto refusals =
+            std::to_array<std::tuple<media::audio_stream, media::error_code, std::string_view>>({
+                {
+                    changed([](media::audio_stream& altered) -> void {
+                        altered.codec = "pcm_u8";
+                        altered.config.clear();
+                    }),
+                    media::error_code::not_supported,
+                    "the stream's codec is pcm_u8, and MP4's ipcm holds signed samples of 16, 24 or 32 bits",
+                },
+                {
+                    changed([](media::audio_stream& altered) -> void { altered.codec = "vorbis"; }),
+                    media::error_code::not_supported,
+                    "the stream's codec is \"vorbis\", rei writes aac, mp3, mp2, mp1, opus, flac, ac3, eac3, "
+                    "alac and "
+                    "PCM into MP4",
+                },
+                {
+                    changed(
+                        [](media::audio_stream& altered) -> void { altered.time_base.denominator = 1000; }),
+                    media::error_code::invalid_argument,
+                    "the stream's time base is 1/1000, and a sound stream counts its samples, 1/48000",
+                },
+                {
+                    changed([&](media::audio_stream& altered) -> void {
+                        altered.codec = "opus";
+                        altered.config = family_3;
+                        altered.sound.channels = {.count = 4, .speakers = 0};
+                    }),
+                    media::error_code::not_supported,
+                    "the opus stream's channel mapping family is 3, and a dOps box has no room for its "
+                    "demixing matrix",
+                },
+                {
+                    changed([](media::audio_stream& altered) -> void { altered.codec = "ac3"; }),
+                    media::error_code::invalid_argument,
+                    "the ac3 stream's config is 2 bytes, and a dac3 box holds 3",
+                },
+            });
+        const auto path = scratch() / "refused.mp4";
+        for (const auto& [refused, code, mentioned] : refusals) {
+            EXPECT_TRUE(has_error(media::basic_muxer<media::mp4>::create(path, refused), code, mentioned))
+                << mentioned;
+        }
+
+        auto named =
+            std::vector<media::track_info>{{.stream = aac}, {.stream = aac, .name = std::string{"a\0b", 3}}};
+        EXPECT_TRUE(has_error(
+            media::basic_muxer<media::mp4>::create(path, named), media::error_code::invalid_argument,
+            "in track 1, the track's name holds a NUL byte, which ends an MP4 handler's name"));
+        named[1] = {.stream = aac, .language = "en US"};
+        EXPECT_TRUE(has_error(media::basic_muxer<media::mp4>::create(path, named),
+                              media::error_code::invalid_argument,
+                              "in track 1, the track's language \"en US\" isn't a tag"));
+        EXPECT_TRUE(
+            has_error(media::basic_muxer<media::mp4>::create(path, std::span<const media::track_info>{}),
+                      media::error_code::invalid_argument, "an MP4 file needs a track"));
+
+        const auto pcm = changed([](media::audio_stream& altered) -> void {
+            altered.codec = "pcm_s16le";
+            altered.config.clear();
+        });
+        const auto tracks = std::vector<media::track_info>{{.stream = aac}, {.stream = pcm}};
+        auto sink = media::file_sink::create(path);
+        ASSERT_TRUE(sink) << sink.error();
+        auto writer = media::mp4::create(*std::move(sink), tracks);
+        ASSERT_TRUE(writer) << writer.error();
+        const auto packet_refusals = std::to_array<std::tuple<media::packet, std::size_t, std::string_view>>({
+            {{.data = std::vector<std::byte>(8)}, 2, "the packet is for track 2, and the file has 2"},
+            {
+                {.data = std::vector<std::byte>(6)},
+                1,
+                "in track 1, the packet holds 6 bytes, not a whole number of 4-byte",
+            },
+            {
+                {.data = std::vector<std::byte>(8), .duration = 2000},
+                0,
+                "in track 0, the packet lasts 2000 samples, more than the 1024 it decodes to",
+            },
+        });
+        for (const auto& [packet, track, mentioned] : packet_refusals) {
+            EXPECT_TRUE(
+                has_error(writer->write(packet, track), media::error_code::invalid_argument, mentioned))
+                << mentioned;
+        }
+
+        ASSERT_TRUE(writer->write({.data = std::vector<std::byte>(1024), .time = 0}, 1));
+        EXPECT_TRUE(
+            has_error(writer->write({.data = std::vector<std::byte>(1024), .time = 300}, 1),
+                      media::error_code::invalid_argument,
+                      "in track 1, the packet starts at 300 samples, where the PCM packet before it ends at "
+                      "256, and MP4 holds PCM frames back to back"));
+        ASSERT_TRUE(writer->write({.data = std::vector<std::byte>(8), .time = 0, .duration = 500}, 0));
+        EXPECT_TRUE(has_error(
+            writer->write({.data = std::vector<std::byte>(8), .time = 1024}, 0),
+            media::error_code::invalid_argument,
+            "in track 0, the packet before it, at 0 samples, is heard for less than it decodes to"));
+        ASSERT_TRUE(writer->write({.data = std::vector<std::byte>(1024), .time = 256}, 1));
+        ASSERT_TRUE(writer->close());
+
+        auto reopened = demuxer::open(path);
+        ASSERT_TRUE(reopened) << reopened.error();
+        const auto cut = packets_of(*reopened, 0);
+        ASSERT_EQ(cut.size(), 1uz);
+        EXPECT_EQ(cut.front().duration, 500);
+        EXPECT_EQ(bytes_of(packets_of(*reopened, 1)).size(), 2048uz);
+    }
+
+    TEST(media_mp4_sound, puts_flac_s_final_streaminfo_into_the_dfla_box) {
+        auto opened = demuxer::open(sound_fixture("mp4_flac.mp4"));
+        ASSERT_TRUE(opened) << opened.error();
+        const auto final = std::get<media::audio_stream>(opened->tracks()[0].stream);
+        auto early = final;
+        std::ranges::fill(std::span{early.config}.subspan(13), std::byte{});
+
+        const auto path = scratch() / "described.mp4";
+        auto muxer = media::basic_muxer<media::mp4>::create(path, early);
+        ASSERT_TRUE(muxer) << muxer.error();
+        for (const auto& packet : packets_of(*opened, 0)) {
+            ASSERT_TRUE(muxer->write(packet));
+        }
+        ASSERT_TRUE(muxer->finish(0, final));
+        ASSERT_TRUE(muxer->close());
+
+        auto reopened = demuxer::open(path);
+        ASSERT_TRUE(reopened) << reopened.error();
+        EXPECT_EQ(std::get<media::audio_stream>(reopened->tracks()[0].stream).config, final.config);
+    }
+} // namespace rei::media::tests
