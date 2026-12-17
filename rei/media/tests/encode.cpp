@@ -33,10 +33,12 @@
 #include "rei/gpu/tests/gate.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/gpu/vk/raw.hpp"
+#include "rei/media/audio/core.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
+#include "rei/media/tracks.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/detail.hpp"
@@ -49,6 +51,8 @@
 
 namespace rei::media::tests {
     namespace {
+        using namespace std::chrono_literals;
+
         constexpr auto patience = std::chrono::seconds{10};
 
         static_assert(media::vk::frame_encoder<media::vk::video_encoder>);
@@ -1282,6 +1286,81 @@ namespace rei::media::tests {
             EXPECT_EQ(written.packets[i].key, packets[i].key) << "packet " << i;
         }
         EXPECT_TRUE(written.video.duration) << "close finished the file";
+    }
+
+    TEST_F(media_encode, a_video_writer_muxes_sound_beside_its_pictures_and_says_how_far_ahead_it_is) {
+        const auto clip = read_clip("av1_8bit.mp4");
+        ASSERT_GE(clip.packets.size(), 10U);
+        const auto plan = std::make_shared<script>(script{
+            .stream = clip.video,
+            .answers = {},
+            .calls = {},
+            .busy = false,
+        });
+        for (auto i = 0uz; i < 10; i++) {
+            plan->answers.emplace_back(std::vector{clip.packets[i]});
+        }
+        plan->answers.emplace_back(std::vector<media::packet>{});
+
+        const auto picture = gpu::vk::image::make(device(), {
+                                                                .format = gpu::vk::format::r8g8b8a8_unorm,
+                                                                .extent = {.width = 16, .height = 16},
+                                                                .usage = gpu::vk::image_usage::sampled,
+                                                                .name = "given",
+                                                            });
+        ASSERT_TRUE(picture) << picture.error();
+        const auto file = scratch() / "sounded.mkv";
+        const auto info = media::sound_info{.rate = 48'000, .channels = media::stereo};
+        auto writer = scripted_writer::create(device(), file, {.rate = {10, 1}}, info, plan);
+        ASSERT_TRUE(writer) << writer.error();
+
+        const auto tenth = std::vector<float>(std::size_t{4'800} * 2, 0.25F);
+        ASSERT_TRUE(writer->write(media::const_samples{.info = info, .data = tenth}));
+        EXPECT_EQ(writer->lead(), 100ms);
+        EXPECT_TRUE(has_error(writer->write(media::const_samples{.info = {.rate = 44'100}, .data = tenth}),
+                              media::error_code::invalid_argument, "44100 Hz"));
+        EXPECT_EQ(writer->lead(), 100ms) << "refused sound doesn't count";
+
+        for (auto i = 0; i < 10; i++) {
+            ASSERT_TRUE(writer->write(*picture));
+        }
+        EXPECT_EQ(writer->lead(), -900ms);
+        for (auto i = 0; i < 9; i++) {
+            ASSERT_TRUE(writer->write(media::const_samples{.info = info, .data = tenth}));
+        }
+        EXPECT_EQ(writer->lead(), 0ms);
+        const auto closed = writer->close();
+        ASSERT_TRUE(closed) << closed.error();
+
+        const auto opened = media::basic_demuxer<media::matroska>::open(file);
+        ASSERT_TRUE(opened) << opened.error();
+        ASSERT_EQ(opened->tracks().size(), 2U);
+        auto sound = opened->audio(1);
+        ASSERT_TRUE(sound) << sound.error();
+        EXPECT_EQ(sound->stream().sound, info);
+
+        auto heard = media::ticks{};
+        auto expected = media::ticks{-312};
+        while (true) {
+            const auto packet = sound->read();
+            ASSERT_TRUE(packet) << packet.error();
+            if (!*packet) {
+                break;
+            }
+
+            EXPECT_EQ((*packet)->time, expected);
+            expected += 960;
+            heard = (*packet)->time + *(*packet)->duration;
+        }
+        EXPECT_EQ(heard, 48'000);
+        EXPECT_EQ(read_clip(file.string()).packets.size(), 10U);
+
+        plan->answers.emplace_back(std::vector<media::packet>{});
+        auto silent = scripted_writer::create(device(), scratch() / "silent.mkv", {.rate = {10, 1}}, plan);
+        ASSERT_TRUE(silent) << silent.error();
+        EXPECT_TRUE(has_error(silent->write(media::const_samples{.info = info, .data = tenth}),
+                              media::error_code::invalid_argument, "created without sound"));
+        EXPECT_TRUE(silent->close());
     }
 
     TEST_F(media_encode, a_failed_write_to_the_file_is_final_and_close_still_finishes_it_without_a_flush) {

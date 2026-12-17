@@ -13,24 +13,12 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/media/bytes.hpp"
 #include "rei/media/video/core.hpp"
 
 namespace rei::media::detail {
     inline constexpr auto chromaticity_steps = 50000.0;
     inline constexpr auto luminance_steps = 10000.0;
-
-    template <typename ValueType>
-    [[nodiscard]] auto big_endian(std::span<const std::byte> bytes, std::size_t offset) noexcept
-        -> ValueType {
-        auto value = ValueType{};
-        for (const auto byte : bytes.subspan(offset, sizeof(ValueType))) {
-            value = static_cast<ValueType>((value << 8) | std::to_integer<ValueType>(byte));
-        }
-
-        return value;
-    }
-
-    auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void;
 
     class bit_reader {
       private:

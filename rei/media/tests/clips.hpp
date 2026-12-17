@@ -56,13 +56,13 @@ namespace rei::media::tests {
     };
 
     inline auto read_clip(std::string_view file) -> clip {
-        auto opened = media::basic_demuxer<media::mp4, media::matroska>::open(fixture(file));
+        auto opened = video_of<media::basic_demuxer<media::mp4, media::matroska>>(fixture(file));
         EXPECT_TRUE(opened) << opened.error();
         if (!opened) {
             return {};
         }
 
-        auto read = clip{.video = opened->video(), .packets = {}};
+        auto read = clip{.video = opened->stream(), .packets = {}};
         while (true) {
             auto packet = opened->read();
             EXPECT_TRUE(packet) << packet.error();

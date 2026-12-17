@@ -1801,9 +1801,9 @@ namespace rei::media::tests {
             auto writer = media::basic_muxer<media::matroska>::create(path, stream);
             ASSERT_TRUE(writer) << writer.error();
             ASSERT_TRUE(writer->close());
-            const auto copy = media::basic_demuxer<media::mp4, media::matroska>::open(path);
+            const auto copy = video_of<media::basic_demuxer<media::mp4, media::matroska>>(path);
             ASSERT_TRUE(copy) << copy.error();
-            EXPECT_EQ(copy->video().frames.siting, siting) << "Matroska says what the encoder's stream says";
+            EXPECT_EQ(copy->stream().frames.siting, siting) << "Matroska says what the encoder's stream says";
         }
 
         auto unknown = read_clip("av1_8bit.mp4");
@@ -1813,9 +1813,9 @@ namespace rei::media::tests {
         ASSERT_TRUE(writer) << writer.error();
         ASSERT_TRUE(writer->write(unknown.packets.front()));
         ASSERT_TRUE(writer->close());
-        auto contained = media::basic_demuxer<media::mp4, media::matroska>::open(path);
+        auto contained = video_of<media::basic_demuxer<media::mp4, media::matroska>>(path);
         ASSERT_TRUE(contained) << contained.error();
-        auto decoder = media::av1::decoder::make(contained->video());
+        auto decoder = media::av1::decoder::make(contained->stream());
         ASSERT_TRUE(decoder) << decoder.error();
         const auto first = contained->read();
         ASSERT_TRUE(first && *first);

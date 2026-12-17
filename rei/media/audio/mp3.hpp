@@ -1,0 +1,128 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/media/tracks.hpp"
+
+namespace rei::media {
+    struct mp3 {
+        std::optional<std::uint32_t> bitrate;
+
+        class decoder {
+          private:
+            struct state;
+
+            std::unique_ptr<decoder::state> m_state;
+
+            explicit decoder(std::unique_ptr<decoder::state> state) noexcept;
+
+          public:
+            static auto make(const media::audio_stream& stream) -> std::expected<decoder, rei::error>;
+
+            decoder(decoder&& other) noexcept;
+            auto operator=(decoder&& other) noexcept -> decoder&;
+            ~decoder();
+
+            auto decode(std::span<const std::byte> data, std::vector<float>& into)
+                -> std::expected<void, rei::error>;
+            auto reset() noexcept -> void;
+        };
+
+        class encoder {
+          private:
+            struct state;
+
+            std::unique_ptr<encoder::state> m_state;
+
+            explicit encoder(std::unique_ptr<encoder::state> state) noexcept;
+
+          public:
+            static constexpr auto whole_blocks = true;
+
+            static auto make(const media::sound_info& info, const mp3& settings)
+                -> std::expected<encoder, rei::error>;
+
+            encoder(encoder&& other) noexcept;
+            auto operator=(encoder&& other) noexcept -> encoder&;
+            ~encoder();
+
+            [[nodiscard]] auto stream() const noexcept -> const media::audio_stream&;
+            [[nodiscard]] auto block() const noexcept -> media::ticks;
+            auto encode(std::span<const float> block, std::vector<std::byte>& into)
+                -> std::expected<void, rei::error>;
+        };
+
+        class file;
+
+        class reader {
+          private:
+            friend class mp3::file;
+
+            struct state;
+
+            std::unique_ptr<reader::state> m_state;
+
+            explicit reader(std::unique_ptr<reader::state> state) noexcept;
+
+          public:
+            reader(reader&& other) noexcept;
+            auto operator=(reader&& other) noexcept -> reader&;
+            ~reader();
+
+            [[nodiscard]] static auto rounding() noexcept -> media::ticks;
+            auto read() -> std::expected<std::optional<media::packet>, rei::error>;
+            auto seek(media::ticks time) -> std::expected<void, rei::error>;
+        };
+
+        class file {
+          private:
+            friend struct mp3;
+
+            struct state;
+
+            std::shared_ptr<const file::state> m_state;
+
+            explicit file(std::shared_ptr<const file::state> state) noexcept;
+
+          public:
+            [[nodiscard]] auto tracks() const noexcept -> std::span<const media::track_info>;
+            [[nodiscard]] auto track(std::size_t track) const -> std::expected<mp3::reader, rei::error>;
+        };
+
+        class writer {
+          private:
+            friend struct mp3;
+
+            struct state;
+
+            std::unique_ptr<writer::state> m_state;
+
+            explicit writer(std::unique_ptr<writer::state> state) noexcept;
+
+          public:
+            writer(writer&& other) noexcept;
+            auto operator=(writer&& other) noexcept -> writer&;
+            ~writer();
+
+            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
+            auto close() -> std::expected<void, rei::error>;
+        };
+
+        [[nodiscard]] static auto name() noexcept -> std::string_view { return "mp3"; }
+        [[nodiscard]] static auto matches(const media::audio_stream& stream) noexcept -> bool {
+            return stream.codec == "mp3";
+        }
+        [[nodiscard]] static auto matches(std::span<const std::byte> head) noexcept -> bool;
+        [[nodiscard]] static auto open(media::file_source source) -> std::expected<mp3::file, rei::error>;
+        [[nodiscard]] static auto create(media::file_sink sink, std::span<const media::track_info> tracks)
+            -> std::expected<mp3::writer, rei::error>;
+    };
+} // namespace rei::media

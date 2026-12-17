@@ -13,6 +13,7 @@ bazel_dep(name = "highway", version = "1.4.0.bcr.1")
 bazel_dep(name = "libpng", version = "1.6.59.bcr.1")
 bazel_dep(name = "libjpeg_turbo", version = "3.2.1")
 bazel_dep(name = "libavif", version = "1.4.1")
+bazel_dep(name = "opus", version = "1.6.1")
 bazel_dep(name = "zlib", version = "1.4")
 bazel_dep(name = "zstd", version = "1.6.0")
 bazel_dep(name = "brotli", version = "1.2.1")
@@ -208,6 +209,15 @@ http_archive(
     url = "https://github.com/jayvesmir/rei/releases/download/video-clips-1/video-clips-1.tar.gz",
     sha256 = "2fc81aaed635b2be101f69fe1ad5efd45a03734245528916387462588bab84a9",
     build_file = "//third_party:video_clips.bzl",
+    dev_dependency = True,
+)
+
+# Clips for media's sound tests, made by rei/media/tests/clips/sounds.sh.
+http_archive(
+    name = "audio_clips",
+    url = "https://github.com/jayvesmir/rei/releases/download/audio-clips-1/audio-clips-1.tar.gz",
+    sha256 = "69363ecdeff2838b221cd028fff31eebac1413325959fd41d165ba7ff53152ad",
+    build_file = "//third_party:audio_clips.bzl",
     dev_dependency = True,
 )
 

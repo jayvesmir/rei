@@ -45,6 +45,15 @@ namespace rei::media::tests {
         return testing::AssertionSuccess();
     }
 
+    template <typename DemuxerType>
+    auto video_of(const std::filesystem::path& file)
+        -> std::expected<typename DemuxerType::video_track, rei::error> {
+        return DemuxerType::open(file).and_then(
+            [](const DemuxerType& opened) -> std::expected<typename DemuxerType::video_track, rei::error> {
+                return opened.video();
+            });
+    }
+
     template <typename SampleType> auto samples(std::span<const std::byte> bytes) -> std::vector<SampleType> {
         auto values = std::vector<SampleType>(bytes.size() / sizeof(SampleType));
         std::ranges::copy(bytes.first(values.size() * sizeof(SampleType)),
@@ -191,11 +200,19 @@ namespace rei::media::tests {
         return bytes.size() >= suffix.size() && std::ranges::equal(bytes.last(suffix.size()), suffix);
     }
 
-    inline auto fixture(std::string_view name) -> std::filesystem::path {
-        const auto* const anchor = std::getenv("REI_MEDIA_VIDEO_FIXTURES");
-        EXPECT_NE(anchor, nullptr) << "REI_MEDIA_VIDEO_FIXTURES should name one of the fixtures";
+    inline auto beside(const char* variable, std::string_view name) -> std::filesystem::path {
+        const auto* const anchor = std::getenv(variable);
+        EXPECT_NE(anchor, nullptr) << variable << " should name one of the fixtures";
         return anchor == nullptr ? std::filesystem::path{name}
                                  : std::filesystem::path{anchor}.parent_path() / name;
+    }
+
+    inline auto fixture(std::string_view name) -> std::filesystem::path {
+        return beside("REI_MEDIA_VIDEO_FIXTURES", name);
+    }
+
+    inline auto sound_fixture(std::string_view name) -> std::filesystem::path {
+        return beside("REI_MEDIA_AUDIO_FIXTURES", name);
     }
 
     inline auto scratch() -> std::filesystem::path {

@@ -88,6 +88,60 @@ cc_test(
 )
 
 cc_test(
+    name = "sound",
+    size = "small",
+
+    srcs = [
+        "aac.cpp",
+        "flac.cpp",
+        "matroska_sound.cpp",
+        "mp3.cpp",
+        "mp4_sound.cpp",
+        "ogg.cpp",
+        "opus.cpp",
+        "resample.cpp",
+        "sound.cpp",
+        "support.hpp",
+        "tracks.cpp",
+        "wav.cpp",
+    ],
+
+    data = [
+        "@audio_clips//:clips",
+        "@audio_clips//:flac_stereo16.flac",
+    ],
+
+    env = {
+        "REI_MEDIA_AUDIO_FIXTURES": "$(rootpath @audio_clips//:flac_stereo16.flac)",
+    },
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:aac",
+        "//rei/media:audio",
+        "//rei/media:audio_core",
+        "//rei/media:audio_detail",
+        "//rei/media:error",
+        "//rei/media:flac",
+        "//rei/media:image_core",
+        "//rei/media:matroska",
+        "//rei/media:mp3",
+        "//rei/media:mp4",
+        "//rei/media:ogg",
+        "//rei/media:opus",
+        "//rei/media:pcm",
+        "//rei/media:resample",
+        "//rei/media:tracks",
+        "//rei/media:wav",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
     name = "vk",
     size = "small",
 
@@ -141,6 +195,8 @@ cc_test(
         "//rei/crypto:hash",
         "//rei/gpu:vk",
         "//rei/gpu/tests:gate",
+        "//rei/media:audio",
+        "//rei/media:audio_core",
         "//rei/media:av1",
         "//rei/media:h264",
         "//rei/media:h265",
@@ -148,6 +204,7 @@ cc_test(
         "//rei/media:image_core",
         "//rei/media:matroska",
         "//rei/media:mp4",
+        "//rei/media:tracks",
         "//rei/media:video_core",
         "//rei/media:vk_core",
         "//rei/media:video_detail",

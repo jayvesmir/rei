@@ -39,6 +39,7 @@ For a complete list of packages please look inside the [rei](rei/) directory.
 - [libpng](https://github.com/pnggroup/libpng)
 - [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo)
 - [libavif](https://github.com/AOMediaCodec/libavif)
+- [opus](https://github.com/xiph/opus)
 - [brotli](https://github.com/google/brotli)
 - [zlib](https://github.com/madler/zlib)
 - [zstd](https://github.com/meta/zstd)

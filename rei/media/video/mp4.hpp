@@ -8,13 +8,15 @@
 #include <string_view>
 
 #include "rei/core/error.hpp"
-#include "rei/media/video/core.hpp"
+#include "rei/media/tracks.hpp"
 
 namespace rei::media {
     struct mp4 {
+        class file;
+
         class reader {
           private:
-            friend struct mp4;
+            friend class mp4::file;
 
             struct state;
 
@@ -27,9 +29,24 @@ namespace rei::media {
             auto operator=(reader&& other) noexcept -> reader&;
             ~reader();
 
-            [[nodiscard]] auto video() const noexcept -> const media::video_stream&;
+            [[nodiscard]] auto rounding() const noexcept -> media::ticks;
             auto read() -> std::expected<std::optional<media::packet>, rei::error>;
             auto seek(media::ticks time) -> std::expected<void, rei::error>;
+        };
+
+        class file {
+          private:
+            friend struct mp4;
+
+            struct state;
+
+            std::shared_ptr<const file::state> m_state;
+
+            explicit file(std::shared_ptr<const file::state> state) noexcept;
+
+          public:
+            [[nodiscard]] auto tracks() const noexcept -> std::span<const media::track_info>;
+            [[nodiscard]] auto track(std::size_t track) const -> std::expected<mp4::reader, rei::error>;
         };
 
         class writer {
@@ -47,14 +64,15 @@ namespace rei::media {
             auto operator=(writer&& other) noexcept -> writer&;
             ~writer();
 
-            auto write(const media::packet& packet) -> std::expected<void, rei::error>;
+            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
+            auto describe(std::size_t track, const media::stream& stream) -> void;
             auto close() -> std::expected<void, rei::error>;
         };
 
         [[nodiscard]] static auto name() noexcept -> std::string_view;
         [[nodiscard]] static auto matches(std::span<const std::byte> head) noexcept -> bool;
-        [[nodiscard]] static auto open(media::file_source source) -> std::expected<mp4::reader, rei::error>;
-        [[nodiscard]] static auto create(media::file_sink sink, const media::video_stream& stream)
+        [[nodiscard]] static auto open(media::file_source source) -> std::expected<mp4::file, rei::error>;
+        [[nodiscard]] static auto create(media::file_sink sink, std::span<const media::track_info> tracks)
             -> std::expected<mp4::writer, rei::error>;
     };
 
@@ -74,11 +92,12 @@ namespace rei::media {
             auto operator=(writer&& other) noexcept -> writer&;
             ~writer();
 
-            auto write(const media::packet& packet) -> std::expected<void, rei::error>;
+            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
+            auto describe(std::size_t track, const media::stream& stream) -> void;
             auto close() -> std::expected<void, rei::error>;
         };
 
-        [[nodiscard]] static auto create(media::file_sink sink, const media::video_stream& stream)
+        [[nodiscard]] static auto create(media::file_sink sink, std::span<const media::track_info> tracks)
             -> std::expected<fragmented_mp4::writer, rei::error>;
     };
 
@@ -98,11 +117,12 @@ namespace rei::media {
             auto operator=(writer&& other) noexcept -> writer&;
             ~writer();
 
-            auto write(const media::packet& packet) -> std::expected<void, rei::error>;
+            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
+            auto describe(std::size_t track, const media::stream& stream) -> void;
             auto close() -> std::expected<void, rei::error>;
         };
 
-        [[nodiscard]] static auto create(media::file_sink sink, const media::video_stream& stream)
+        [[nodiscard]] static auto create(media::file_sink sink, std::span<const media::track_info> tracks)
             -> std::expected<hybrid_mp4::writer, rei::error>;
     };
 } // namespace rei::media

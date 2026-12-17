@@ -13,6 +13,16 @@ cc_library(
 )
 
 cc_library(
+    name = "bytes",
+    include_prefix = "media",
+
+    hdrs = ["bytes.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "image_core",
     include_prefix = "media",
 
@@ -133,19 +143,258 @@ cc_library(
 )
 
 cc_library(
-    name = "video_core",
+    name = "tracks",
     include_prefix = "media",
 
     srcs = [
-        "video/core.cpp",
-        "video/frame.cpp",
+        "audio/bits.hpp",
+        "audio/detail.cpp",
+        "audio/detail.hpp",
+
+        "tracks.cpp",
     ],
+
+    hdrs = ["tracks.hpp"],
+
+    deps = [
+        ":bytes",
+        ":error",
+        ":image_core",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "audio_detail",
+    include_prefix = "media",
+
+    hdrs = [
+        "audio/bits.hpp",
+        "audio/detail.hpp",
+    ],
+
+    deps = [
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "resample",
+    include_prefix = "media",
+
+    srcs = ["audio/resample.cpp"],
+
+    hdrs = ["audio/resample.hpp"],
+
+    deps = [
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+        "@highway//:hwy",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "audio_core",
+    include_prefix = "media",
+
+    srcs = ["audio/core.cpp"],
+
+    hdrs = ["audio/core.hpp"],
+
+    deps = [
+        ":error",
+        ":image_core",
+        ":resample",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "wav",
+    include_prefix = "media",
+
+    srcs = ["audio/wav.cpp"],
+
+    hdrs = ["audio/wav.hpp"],
+
+    deps = [
+        ":audio_detail",
+        ":bytes",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "pcm",
+    include_prefix = "media",
+
+    srcs = ["audio/pcm.cpp"],
+
+    hdrs = ["audio/pcm.hpp"],
+
+    deps = [
+        ":audio_core",
+        ":audio_detail",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "aac",
+    include_prefix = "media",
+
+    srcs = [
+        "audio/aac_decoder.cpp",
+        "audio/aac_encoder.cpp",
+        "audio/aac_tables.cpp",
+        "audio/aac_tables.hpp",
+        "audio/aac_transform.cpp",
+        "audio/aac_transform.hpp",
+    ],
+
+    hdrs = ["audio/aac.hpp"],
+
+    deps = [
+        ":audio_detail",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "flac",
+    include_prefix = "media",
+
+    srcs = [
+        "audio/flac_decoder.cpp",
+        "audio/flac_encoder.cpp",
+        "audio/flac_file.cpp",
+    ],
+
+    hdrs = [
+        "audio/flac.hpp",
+        "audio/flac_detail.hpp",
+    ],
+
+    deps = [
+        ":audio_detail",
+        ":bytes",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "mp3",
+    include_prefix = "media",
+
+    srcs = [
+        "audio/mp3_decoder.cpp",
+        "audio/mp3_detail.hpp",
+        "audio/mp3_encoder.cpp",
+        "audio/mp3_file.cpp",
+        "audio/mp3_tables.cpp",
+    ],
+
+    hdrs = ["audio/mp3.hpp"],
+
+    deps = [
+        ":audio_detail",
+        ":bytes",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "ogg",
+    include_prefix = "media",
+
+    srcs = ["audio/ogg.cpp"],
+
+    hdrs = ["audio/ogg.hpp"],
+
+    deps = [
+        ":audio_detail",
+        ":bytes",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "opus",
+    include_prefix = "media",
+
+    srcs = ["audio/opus.cpp"],
+
+    hdrs = ["audio/opus.hpp"],
+
+    deps = [
+        ":audio_detail",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+        "@opus",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "video_core",
+    include_prefix = "media",
+
+    srcs = ["video/frame.cpp"],
 
     hdrs = ["video/core.hpp"],
 
     deps = [
         ":error",
         ":image_core",
+        ":tracks",
         ":yuv",
         "//rei/core:error",
     ],
@@ -163,6 +412,7 @@ cc_library(
     hdrs = ["video/detail.hpp"],
 
     deps = [
+        ":bytes",
         ":error",
         ":video_core",
         "//rei/core:error",
@@ -181,8 +431,10 @@ cc_library(
     hdrs = ["video/mp4.hpp"],
 
     deps = [
+        ":audio_detail",
         ":error",
         ":image_core",
+        ":tracks",
         ":video_core",
         ":video_detail",
         "//rei/core:error",
@@ -201,8 +453,10 @@ cc_library(
     hdrs = ["video/matroska.hpp"],
 
     deps = [
+        ":audio_detail",
         ":error",
         ":image_core",
+        ":tracks",
         ":video_core",
         ":video_detail",
         "//rei/core:error",
@@ -434,14 +688,47 @@ cc_library(
 )
 
 cc_library(
+    name = "audio",
+    include_prefix = "media",
+
+    srcs = ["audio/builtin.cpp"],
+
+    hdrs = ["audio.hpp"],
+
+    deps = [
+        ":aac",
+        ":audio_core",
+        ":flac",
+        ":image_core",
+        ":matroska",
+        ":mp3",
+        ":mp4",
+        ":ogg",
+        ":opus",
+        ":pcm",
+        ":tracks",
+        ":wav",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "vk_video",
     include_prefix = "media",
 
     srcs = ["vk/video.cpp"],
 
-    hdrs = ["vk/video.hpp"],
+    hdrs = [
+        "vk/file.hpp",
+        "vk/video.hpp",
+    ],
 
     deps = [
+        ":audio",
+        ":audio_core",
         ":av1",
         ":error",
         ":frame_shaders",
@@ -450,6 +737,8 @@ cc_library(
         ":image_core",
         ":matroska",
         ":mp4",
+        ":opus",
+        ":tracks",
         ":video_core",
         ":video_detail",
         ":vk_core",
