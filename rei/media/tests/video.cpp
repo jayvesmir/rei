@@ -1847,7 +1847,7 @@ namespace rei::media::tests {
                 {
                     mkv::file({.tracks = foreign}),
                     media::error_code::not_supported,
-                    "the file has no video track rei reads, only V_VP9",
+                    "the codec of the V_VP9 track isn't one rei reads",
                 },
                 {
                     mkv::file({.tracks = mkv::track({.type = 2, .codec = "A_OPUS"})}),
@@ -1881,7 +1881,7 @@ namespace rei::media::tests {
 
         const auto garbled =
             video_of<both>(written("garbled.mkv", mkv::file({.tracks = mkv::track({.codec = "V_\x1b[2J"})})));
-        EXPECT_TRUE(has_error(garbled, media::error_code::not_supported, "only V_?[2J"));
+        EXPECT_TRUE(has_error(garbled, media::error_code::not_supported, "the codec of the V_?[2J track"));
         EXPECT_FALSE(garbled.error().detail().contains('\x1b'));
     }
 

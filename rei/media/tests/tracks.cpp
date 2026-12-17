@@ -173,10 +173,11 @@ namespace rei::media::tests {
                   bytes_of({'I', 'D', '3'}));
     }
 
-    TEST(media_tracks, starts_the_count_again_at_a_gap_and_cuts_only_what_the_container_cuts) {
+    TEST(media_tracks, starts_the_count_again_at_a_gap_and_after_a_packet_the_container_cuts) {
         const auto stream = sound_of("pcm_s16le", 48'000);
         auto clock = media::detail::sound_clock{0};
-        auto packets = written_at(std::to_array<media::ticks>({-312, 700, 1'800, 9'000, 9'990}), 1'024);
+        auto packets =
+            written_at(std::to_array<media::ticks>({-312, 700, 1'800, 9'000, 9'990, 10'100, 11'130}), 1'024);
         packets[4].duration = 100;
 
         auto seen = std::vector<placed>{};
@@ -190,6 +191,8 @@ namespace rei::media::tests {
                             {.time = 1'736, .duration = 1'024},
                             {.time = 9'000, .duration = 1'024},
                             {.time = 10'024, .duration = 100},
+                            {.time = 10'100, .duration = 1'024},
+                            {.time = 11'124, .duration = 1'024},
                         }));
 
         auto unknown = media::packet{.data = bytes_of({1, 2, 3}), .time = 500, .duration = 64};
