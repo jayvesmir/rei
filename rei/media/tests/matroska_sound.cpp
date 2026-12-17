@@ -59,6 +59,7 @@ namespace rei::media::tests {
             constexpr auto sampling_frequency = std::uint32_t{0xB5};
             constexpr auto channels = std::uint32_t{0x9F};
             constexpr auto bit_depth = std::uint32_t{0x6264};
+            constexpr auto output_sampling_frequency = std::uint32_t{0x78B5};
             constexpr auto cluster = std::uint32_t{0x1F43B675};
             constexpr auto timestamp = std::uint32_t{0xE7};
             constexpr auto simple_block = std::uint32_t{0xA3};
@@ -82,6 +83,12 @@ namespace rei::media::tests {
                     bytes[width - 1 - i] = static_cast<std::byte>((value >> (8 * i)) & 0xff);
                 }
 
+                return bytes;
+            }
+
+            auto little(std::uint64_t value, std::size_t width) -> std::vector<std::byte> {
+                auto bytes = field(value, width);
+                std::ranges::reverse(bytes);
                 return bytes;
             }
 
@@ -433,6 +440,27 @@ namespace rei::media::tests {
             mkv::field(44'100, 4),
         });
         const auto vorbis = mkv::joined({mkv::field(0x021e00, 3), std::vector<std::byte>(30)});
+        const auto wave = [](std::uint64_t tag, std::uint64_t channels, std::uint64_t rate,
+                             std::uint64_t block, std::uint64_t bits,
+                             const std::vector<std::byte>& extension) -> std::vector<std::byte> {
+            return mkv::element(mkv::codec_private, {
+                                                        mkv::little(tag, 2),
+                                                        mkv::little(channels, 2),
+                                                        mkv::little(rate, 4),
+                                                        mkv::little(rate * block, 4),
+                                                        mkv::little(block, 2),
+                                                        mkv::little(bits, 2),
+                                                        mkv::little(extension.size(), 2),
+                                                        extension,
+                                                    });
+        };
+        const auto extensible = mkv::joined({
+            mkv::little(24, 2),
+            mkv::little(0x3, 4),
+            mkv::little(0x1, 4),
+            mkv::field(0x000010008000, 6),
+            mkv::field(0x00aa00389b71, 6),
+        });
         struct expected_stream {
             std::string_view codec_id;
             std::vector<std::byte> entry;
@@ -458,6 +486,61 @@ namespace rei::media::tests {
                 .priming = 1'024,
                 .preroll = 1'024,
                 .rounding = 45,
+            },
+            {
+                .codec_id = "A_AAC/MPEG4/LC/SBR",
+                .entry = mkv::sound(22'050, 2, {mkv::real(mkv::output_sampling_frequency, 44'100)}),
+                .codec = "aac",
+                .config = mkv::field(0x2b920800, 4),
+                .sound = {.rate = 44'100, .channels = media::stereo},
+                .depth = std::nullopt,
+                .priming = 0,
+                .preroll = 2'048,
+                .rounding = 45,
+            },
+            {
+                .codec_id = "A_AAC/MPEG2/LC",
+                .entry = mkv::sound(48'000, 6),
+                .codec = "aac",
+                .config = mkv::field(0x11b0, 2),
+                .sound = {.rate = 48'000, .channels = media::surround_5_1},
+                .depth = std::nullopt,
+                .priming = 0,
+                .preroll = 1'024,
+                .rounding = 48,
+            },
+            {
+                .codec_id = "A_MS/ACM",
+                .entry = wave(0xfffe, 2, 48'000, 8, 32, extensible),
+                .codec = "pcm_s32le",
+                .config = {},
+                .sound = {.rate = 48'000, .channels = media::stereo},
+                .depth = 24,
+                .priming = 0,
+                .preroll = 0,
+                .rounding = 48,
+            },
+            {
+                .codec_id = "A_MS/ACM",
+                .entry = mkv::joined({wave(0xff, 2, 44'100, 0, 0, {}), mkv::sound(44'100, 2)}),
+                .codec = "aac",
+                .config = mkv::field(0x1210, 2),
+                .sound = {.rate = 44'100, .channels = media::stereo},
+                .depth = std::nullopt,
+                .priming = 0,
+                .preroll = 1'024,
+                .rounding = 45,
+            },
+            {
+                .codec_id = "A_MS/ACM",
+                .entry = mkv::joined({wave(0x55, 1, 22'050, 1, 0, {}), mkv::sound(22'050, 1)}),
+                .codec = "mp3",
+                .config = {},
+                .sound = {.rate = 22'050, .channels = media::mono},
+                .depth = std::nullopt,
+                .priming = 0,
+                .preroll = 11'520,
+                .rounding = 23,
             },
             {
                 .codec_id = "A_OPUS",
@@ -609,6 +692,18 @@ namespace rei::media::tests {
                      "doesn't start with fLaC and a STREAMINFO block",
                  },
                  {"A_AAC", {}, media::error_code::invalid_data, "the A_AAC track has no CodecPrivate"},
+                 {
+                     "A_AAC/MPEG4/SSR",
+                     mkv::sound(48'000, 2),
+                     media::error_code::not_supported,
+                     "the A_AAC/MPEG4/SSR track is AAC SSR, which rei doesn't read",
+                 },
+                 {
+                     "A_MS/ACM",
+                     wave(0x2, 2, 44'100, 1024, 4, {}),
+                     media::error_code::not_supported,
+                     "the A_MS/ACM track's WAVEFORMATEX has the format tag 0x0002",
+                 },
                  {
                      "A_OPUS",
                      mkv::element(mkv::codec_private, {mkv::field(0, 4)}),
