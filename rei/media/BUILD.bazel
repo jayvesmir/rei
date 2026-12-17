@@ -544,6 +544,7 @@ cc_library(
     hdrs = ["vk/video.hpp"],
 
     deps = [
+        ":audio_core",
         ":av1",
         ":error",
         ":frame_shaders",
@@ -552,6 +553,8 @@ cc_library(
         ":image_core",
         ":matroska",
         ":mp4",
+        ":opus",
+        ":tracks",
         ":video_core",
         ":video_detail",
         ":vk_core",
