@@ -218,7 +218,9 @@ namespace rei::media::vk {
 
     template <media::file_demuxer DemuxerType, vk::frame_decoder DecoderType> class basic_video {
       private:
-        DemuxerType m_demuxer;
+        using track = DemuxerType::video_track;
+
+        track m_track;
         DecoderType m_decoder;
         std::deque<vk::frame> m_ready;
         std::optional<media::ticks> m_target;
@@ -226,8 +228,8 @@ namespace rei::media::vk {
         std::optional<media::ticks> m_backed_from;
         std::optional<vk::frame> m_held;
 
-        basic_video(DemuxerType demuxer, DecoderType decoder) noexcept
-            : m_demuxer(std::move(demuxer)), m_decoder(std::move(decoder)) {}
+        basic_video(track opened, DecoderType decoder) noexcept
+            : m_track(std::move(opened)), m_decoder(std::move(decoder)) {}
 
         auto _back_up() -> std::expected<bool, rei::error> {
             if (!m_start || *m_start > *m_target || *m_start == std::numeric_limits<media::ticks>::min() ||
@@ -236,7 +238,7 @@ namespace rei::media::vk {
             }
 
             m_backed_from = std::exchange(m_start, std::nullopt);
-            if (auto sought = m_demuxer.seek(*m_backed_from - 1); !sought) {
+            if (auto sought = m_track.seek(*m_backed_from - 1); !sought) {
                 return std::unexpected(std::move(sought).error());
             }
 
@@ -247,6 +249,25 @@ namespace rei::media::vk {
         }
 
       public:
+        static auto open(const gpu::vk::device& device, track opened,
+                         const vk::video_decoder_options& options = {})
+            -> std::expected<basic_video, rei::error> {
+            auto decoder = DecoderType::make(device, opened.stream(), options);
+            if (!decoder) {
+                return std::unexpected(std::move(decoder).error());
+            }
+
+            return basic_video{std::move(opened), *std::move(decoder)};
+        }
+
+        static auto open(const gpu::vk::device& device, const DemuxerType& demuxer,
+                         const vk::video_decoder_options& options = {})
+            -> std::expected<basic_video, rei::error> {
+            return demuxer.video().and_then([&](track opened) -> std::expected<basic_video, rei::error> {
+                return open(device, std::move(opened), options);
+            });
+        }
+
         static auto open(const gpu::vk::device& device, const std::filesystem::path& file,
                          const vk::video_decoder_options& options = {})
             -> std::expected<basic_video, rei::error> {
@@ -255,15 +276,13 @@ namespace rei::media::vk {
                 return std::unexpected(std::move(demuxer).error());
             }
 
-            auto decoder = DecoderType::make(device, demuxer->video(), options);
-            if (!decoder) {
-                return std::unexpected(media::detail::in_file(decoder.error(), file));
-            }
-
-            return basic_video{*std::move(demuxer), *std::move(decoder)};
+            return open(device, *demuxer, options)
+                .transform_error([&](const rei::error& error) -> rei::error {
+                    return media::detail::in_file(error, file);
+                });
         }
 
-        [[nodiscard]] auto stream() const noexcept -> const media::video_stream& { return m_demuxer.video(); }
+        [[nodiscard]] auto stream() const noexcept -> const media::video_stream& { return m_track.stream(); }
 
         auto next() -> std::expected<std::optional<vk::frame>, rei::error> {
             while (true) {
@@ -296,7 +315,7 @@ namespace rei::media::vk {
                     return std::exchange(m_held, std::nullopt);
                 }
 
-                auto packet = m_demuxer.read();
+                auto packet = m_track.read();
                 if (!packet) {
                     return std::unexpected(std::move(packet).error());
                 }
@@ -342,8 +361,8 @@ namespace rei::media::vk {
         }
 
         auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
-            const auto target = m_demuxer.video().time_base.to_ticks(time);
-            if (auto sought = m_demuxer.seek(target); !sought) {
+            const auto target = m_track.stream().time_base.to_ticks(time);
+            if (auto sought = m_track.seek(target); !sought) {
                 return sought;
             }
 
