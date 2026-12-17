@@ -1,10 +1,14 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <numbers>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -27,6 +31,7 @@ namespace {
     namespace tests = rei::media::tests;
 
     static_assert(media::audio_codec<media::aac>);
+    static_assert(media::encoding_audio_codec<media::aac>);
 
     constexpr auto step = 1.0f / 32'768.0f;
 
@@ -156,6 +161,76 @@ namespace {
         bits.bits(0, 3);
         write_stereo_program(bits);
         return config;
+    }
+
+    auto encode_all(const media::sound_info& info, const media::aac& settings, std::span<const float> sound)
+        -> std::expected<coded, rei::error> {
+        auto encoder = media::basic_audio_encoder<media::aac>::make(info, settings);
+        if (!encoder) {
+            return std::unexpected(encoder.error());
+        }
+
+        auto packets = encoder->encode({.info = info, .data = sound});
+        auto rest = encoder->flush();
+        if (!packets || !rest) {
+            return std::unexpected(packets ? rest.error() : packets.error());
+        }
+
+        auto file = coded{.stream = encoder->stream(), .packets = {}};
+        for (auto& packet : *packets) {
+            file.packets.push_back(std::move(packet.data));
+        }
+        for (auto& packet : *rest) {
+            file.packets.push_back(std::move(packet.data));
+        }
+
+        return file;
+    }
+
+    auto decode_all(const coded& file) -> std::expected<std::vector<float>, rei::error> {
+        auto decoder = media::aac::decoder::make(file.stream);
+        if (!decoder) {
+            return std::unexpected(decoder.error());
+        }
+
+        auto decoded = std::vector<float>{};
+        auto samples = std::vector<float>{};
+        for (const auto& packet : file.packets) {
+            if (auto done = decoder->decode(packet, samples); !done) {
+                return std::unexpected(done.error());
+            }
+
+            decoded.append_range(samples);
+        }
+
+        return decoded;
+    }
+
+    auto stereo_mix(std::size_t frames) -> std::vector<float> {
+        const auto tone = [](double frequency, std::size_t index) -> double {
+            return std::sin(2.0 * std::numbers::pi * frequency * static_cast<double>(index) / 48'000.0);
+        };
+
+        auto sound = std::vector<float>(2 * frames);
+        for (auto i = 0uz; i < frames; i++) {
+            const auto click = i % 12'000 < 64 ? 0.4 * std::sin(static_cast<double>(i) * 1.3) : 0.0;
+            sound[2 * i] = static_cast<float>((0.3 * tone(440.0, i)) + (0.1 * tone(3'000.0, i)) + click);
+            sound[(2 * i) + 1] =
+                static_cast<float>((0.25 * tone(660.0, i)) + (0.05 * tone(7'000.0, i)) + click);
+        }
+
+        return sound;
+    }
+
+    auto noise_ratio(std::span<const float> original, std::span<const float> decoded) -> double {
+        auto signal = 0.0;
+        auto noise = 0.0;
+        for (auto i = 0uz; i < original.size(); i++) {
+            signal += static_cast<double>(original[i]) * original[i];
+            noise += static_cast<double>(decoded[i] - original[i]) * (decoded[i] - original[i]);
+        }
+
+        return 10.0 * std::log10(signal / noise);
     }
 
     TEST(media_aac, decodes_ffmpegs_stereo_stream_within_a_16_bit_step_of_ffmpegs_own_output) {
@@ -337,5 +412,109 @@ namespace {
         ASSERT_TRUE(used->decode(file.packets[10], samples));
         ASSERT_TRUE(fresh->decode(file.packets[10], expected));
         EXPECT_EQ(samples, expected);
+    }
+
+    TEST(media_aac, encodes_sound_that_comes_back_after_its_priming_within_the_planned_noise_and_bitrate) {
+        const auto info = media::sound_info{.rate = 48'000, .channels = media::stereo};
+        const auto sound = stereo_mix(48'000);
+        const auto file = encode_all(info, {.bitrate = 128'000}, sound);
+        ASSERT_TRUE(file) << file.error();
+        EXPECT_EQ(file->stream.priming, 2'048);
+        EXPECT_EQ(file->stream.time_base.numerator, 1);
+        EXPECT_EQ(file->stream.time_base.denominator, 48'000);
+
+        const auto decoded = decode_all(*file);
+        ASSERT_TRUE(decoded) << decoded.error();
+        ASSERT_EQ(decoded->size(), file->packets.size() * 2 * 1'024);
+        ASSERT_GE(decoded->size(), sound.size() + (2 * 2'048));
+        EXPECT_GT(noise_ratio(sound, std::span{*decoded}.subspan(2 * 2'048, sound.size())), 25.0);
+
+        auto bits = 0uz;
+        for (const auto& packet : file->packets) {
+            bits += 8 * packet.size();
+        }
+
+        const auto seconds = static_cast<double>(file->packets.size() * 1'024) / 48'000.0;
+        EXPECT_NEAR(static_cast<double>(bits) / seconds, 128'000.0, 6'400.0);
+    }
+
+    TEST(media_aac, keeps_every_packet_within_the_bit_reservoir_and_silences_samples_that_are_not_finite) {
+        constexpr auto frames = 24'000uz;
+        constexpr auto largest_packet = 2uz * 6'144 / 8;
+        const auto broken = std::array{
+            std::numeric_limits<float>::quiet_NaN(),
+            std::numeric_limits<float>::infinity(),
+            -std::numeric_limits<float>::infinity(),
+        };
+        auto sound = std::vector<float>(2 * frames);
+        for (auto i = 0uz; i < frames; i++) {
+            sound[2 * i] = (i / 24) % 2 == 0 ? 4.0f : -4.0f;
+            sound[(2 * i) + 1] = broken[i % broken.size()];
+        }
+
+        for (const auto bitrate : {6'000U, 576'000U}) {
+            const auto file =
+                encode_all({.rate = 48'000, .channels = media::stereo}, {.bitrate = bitrate}, sound);
+            ASSERT_TRUE(file) << file.error();
+            EXPECT_TRUE(std::ranges::all_of(
+                file->packets, [](const auto& packet) -> bool { return packet.size() <= largest_packet; }));
+
+            const auto decoded = decode_all(*file);
+            ASSERT_TRUE(decoded) << decoded.error();
+            auto loudest = std::array<float, 2>{};
+            for (auto i = 0uz; i < decoded->size(); i++) {
+                ASSERT_TRUE(std::isfinite((*decoded)[i]));
+                loudest[i % 2] = std::max(loudest[i % 2], std::abs((*decoded)[i]));
+            }
+
+            EXPECT_GT(loudest[0], 2.0f);
+            EXPECT_LT(loudest[1], 1e-3f);
+        }
+    }
+
+    TEST(media_aac,
+         places_its_channels_by_configuration_or_program_element_and_refuses_what_aac_cannot_place) {
+        struct placement {
+            media::channel_layout layout;
+            std::uint8_t configuration;
+        };
+
+        for (const auto& [layout, configuration] : {
+                 placement{.layout = {.count = 6, .speakers = 0x3f}, .configuration = 6},
+                 placement{.layout = {.count = 6, .speakers = 0x60f}, .configuration = 0},
+                 placement{.layout = {.count = 8, .speakers = 0xff}, .configuration = 0},
+                 placement{.layout = {.count = 8, .speakers = 0x63f}, .configuration = 12},
+             }) {
+            auto encoder = media::aac::encoder::make({.rate = 44'100, .channels = layout}, {});
+            ASSERT_TRUE(encoder) << encoder.error();
+            const auto& config = encoder->stream().config;
+            EXPECT_EQ(detail::read_aac_config(config)->channels, configuration);
+            if (configuration == 0) {
+                EXPECT_EQ(detail::aac_program_layout(config), layout);
+            }
+
+            auto packet = std::vector<std::byte>{};
+            const auto silence = std::vector<float>(layout.count * 1'024);
+            ASSERT_TRUE(encoder->encode(silence, packet));
+            auto decoder = media::aac::decoder::make(encoder->stream());
+            auto samples = std::vector<float>{};
+            ASSERT_TRUE(decoder && decoder->decode(packet, samples));
+            EXPECT_EQ(samples.size(), silence.size());
+            EXPECT_TRUE(tests::has_error(encoder->encode(std::span{silence}.first(1'000), packet),
+                                         media::error_code::invalid_argument, "blocks of"));
+        }
+
+        const auto make = [](std::uint32_t rate, media::channel_layout layout,
+                             std::uint32_t bitrate) -> std::expected<media::aac::encoder, rei::error> {
+            return media::aac::encoder::make({.rate = rate, .channels = layout}, {.bitrate = bitrate});
+        };
+        EXPECT_TRUE(tests::has_error(make(48'000, {.count = 1, .speakers = 0x1}, 64'000),
+                                     media::error_code::not_supported, "only as a pair"));
+        EXPECT_TRUE(tests::has_error(make(48'000, {.count = 3, .speakers = 0x1003}, 64'000),
+                                     media::error_code::not_supported, "0x1003"));
+        EXPECT_TRUE(tests::has_error(make(50'000, media::stereo, 64'000), media::error_code::not_supported,
+                                     "50000 Hz"));
+        EXPECT_TRUE(tests::has_error(make(48'000, media::stereo, 1'000), media::error_code::invalid_argument,
+                                     "6000 and 576000"));
     }
 } // namespace
