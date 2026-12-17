@@ -196,6 +196,23 @@ namespace rei::media {
 
             return length > 0 ? std::optional{length} : std::nullopt;
         }
+
+        auto alac_length(std::span<const std::byte> config, std::span<const std::byte> data) noexcept
+            -> std::optional<media::ticks> {
+            auto bits = detail::fast_bit_reader{data};
+            bits.skip(3 + 4 + 12);
+            const auto partial = bits.flag();
+            bits.skip(2 + 1);
+            if (partial) {
+                const auto length = media::ticks{bits.bits(32)};
+                return bits.overran() ? std::nullopt : std::optional{length};
+            }
+            if (config.size() < 4 || bits.overran()) {
+                return std::nullopt;
+            }
+
+            return media::ticks{detail::fast_bit_reader{config}.bits(32)};
+        }
     } // namespace
 
     auto detail::pcm_kind_of(std::string_view codec) noexcept -> std::optional<detail::pcm_kind> {
@@ -484,12 +501,15 @@ namespace rei::media {
         if (codec == "flac") {
             return flac_length(data);
         }
-        if (codec == "mp3") {
+        if (codec == "mp3" || codec == "mp2" || codec == "mp1") {
             return detail::read_mp3_header(data).transform(
                 [](const detail::mp3_header& header) -> media::ticks { return header.samples; });
         }
         if (codec == "ac3" || codec == "eac3") {
             return ac3_length(data, codec == "eac3");
+        }
+        if (codec == "alac") {
+            return alac_length(stream.config, data);
         }
 
         return std::nullopt;
