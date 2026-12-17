@@ -95,6 +95,22 @@ namespace rei::media::tests {
             return file;
         }
 
+        auto framed_stream() -> media::audio_stream {
+            const auto info = detail::flac_info{
+                .smallest_block = 16,
+                .largest_block = 4'096,
+                .rate = 44'100,
+                .channels = 1,
+                .depth = 16,
+            };
+
+            return {
+                .codec = "flac",
+                .config = detail::write_flac_info(info),
+                .sound = {.rate = 44'100, .channels = media::mono},
+            };
+        }
+
         auto opened(std::vector<std::byte> bytes) -> media::flac::file {
             auto file = media::flac::open(media::file_source{std::move(bytes)});
             EXPECT_TRUE(file) << file.error();
@@ -657,6 +673,24 @@ namespace rei::media::tests {
         EXPECT_EQ(open.packets.size(), 3);
         EXPECT_TRUE(open.errors.empty());
         EXPECT_EQ(open_stream.duration, std::nullopt);
+
+        const auto values = std::array<std::int16_t, 1>{7};
+        const auto even = std::array{
+            media::packet{.data = frame_of(0, 100, values, true), .time = 0, .key = true},
+            media::packet{.data = frame_of(100, 100, values, true), .time = 100, .key = true},
+        };
+        const auto even_path = scratch() / "flac_even.flac";
+        auto muxer = media::basic_muxer<media::flac>::create(even_path, framed_stream());
+        ASSERT_TRUE(muxer) << muxer.error();
+        for (const auto& packet : even) {
+            EXPECT_TRUE(muxer->write(packet));
+        }
+        EXPECT_TRUE(muxer->close());
+        const auto [variable, variable_stream] = reread(even_path);
+        const auto variable_info = detail::read_flac_info(variable_stream.config);
+        EXPECT_LT(variable_info->smallest_block, variable_info->largest_block);
+        ASSERT_EQ(variable.packets.size(), 2);
+        EXPECT_EQ(variable.packets[1].time, 100);
     }
 
     TEST(media_flac, refuses_tracks_and_packets_a_flac_file_cant_hold_by_name) {
@@ -693,6 +727,16 @@ namespace rei::media::tests {
         damaged.data[damaged.data.size() - 3] ^= std::byte{1};
         EXPECT_TRUE(
             has_error(writer->write(damaged, 0), media::error_code::invalid_argument, "whole FLAC frame"));
+        auto hollow = packets[0];
+        hollow.data.resize(detail::read_flac_header(hollow.data)->length);
+        append_big(hollow.data, detail::flac_crc16(hollow.data), 2);
+        EXPECT_TRUE(
+            has_error(writer->write(hollow, 0), media::error_code::invalid_argument, "whole FLAC frame"));
+        auto swollen = packets[0];
+        swollen.data.resize(detail::read_flac_header(swollen.data)->length + 20'000);
+        append_big(swollen.data, detail::flac_crc16(swollen.data), 2);
+        EXPECT_TRUE(has_error(writer->write(swollen, 0), media::error_code::invalid_argument,
+                              "longer than any frame of 1152 samples"));
         auto cut = packets[0];
         cut.duration = 1'000;
         EXPECT_TRUE(has_error(writer->write(cut, 0), media::error_code::not_supported, "can't end a frame"));
@@ -715,6 +759,14 @@ namespace rei::media::tests {
         ASSERT_TRUE(other) << other.error();
         EXPECT_TRUE(has_error(other->write(packets[0], 0), media::error_code::invalid_argument,
                               "2 channels at 8000 Hz and 16 bits, the stream 1"));
+
+        const auto values = std::array<std::int16_t, 1>{7};
+        auto small = media::flac::create(sink(), std::array{media::track_info{.stream = framed_stream()}});
+        ASSERT_TRUE(small) << small.error();
+        EXPECT_TRUE(small->write({.data = frame_of(0, 10, values, true), .time = 0, .key = true}, 0));
+        EXPECT_TRUE(
+            has_error(small->write({.data = frame_of(10, 10, values, true), .time = 10, .key = true}, 0),
+                      media::error_code::invalid_argument, "only the last may hold fewer than 16"));
     }
 
     TEST(media_flac, refuses_what_isnt_a_flac_file_by_name) {
