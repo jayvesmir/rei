@@ -7,6 +7,7 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -622,6 +623,43 @@ namespace rei::media::tests {
             auto source = audio::open(path);
             ASSERT_TRUE(source) << source.error();
             EXPECT_EQ(everything(*source, 16), ramp(7));
+        }
+
+        TEST(media_sound, saves_to_every_extension_and_loads_back_the_same_length_with_nothing_moved) {
+            const auto info = media::sound_info{.rate = 48'000, .channels = media::stereo};
+            auto values = std::vector<float>(2 * 20'000);
+            for (auto i = 0uz; i < values.size(); i++) {
+                values[i] = static_cast<float>(0.4 * std::sin(0.05 * static_cast<double>(i / 2)));
+            }
+
+            const auto sound = media::sound::make(info, values);
+            ASSERT_TRUE(sound) << sound.error();
+            for (const auto extension : std::to_array<std::string_view>({
+                     ".wav",
+                     ".flac",
+                     ".mp3",
+                     ".m4a",
+                     ".mp4",
+                     ".mka",
+                     ".mkv",
+                     ".opus",
+                     ".ogg",
+                     ".oga",
+                 })) {
+                SCOPED_TRACE(extension);
+                const auto path = scratch() / std::format("every{}", extension);
+                const auto saved = sound->save(path);
+                ASSERT_TRUE(saved) << saved.error();
+                const auto loaded = media::sound::load(path);
+                ASSERT_TRUE(loaded) << loaded.error();
+                EXPECT_EQ(loaded->info(), info);
+
+                const auto heard = loaded->samples().data;
+                ASSERT_EQ(heard.size(), values.size());
+                for (auto i = 2'000uz; i < values.size() - 2'000; i++) {
+                    ASSERT_NEAR(heard[i], values[i], 0.02) << i;
+                }
+            }
         }
     } // namespace
 } // namespace rei::media::tests

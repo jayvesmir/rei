@@ -32,6 +32,7 @@ namespace rei::media::tests {
     namespace {
         static_assert(media::audio_codec<media::mp3>);
         static_assert(media::readable_container<media::mp3>);
+        static_assert(media::writable_container<media::mp3>);
 
         struct read_back {
             std::vector<media::packet> packets;
@@ -150,6 +151,39 @@ namespace rei::media::tests {
             }
 
             return samples;
+        }
+
+        auto timed(const std::vector<std::vector<std::byte>>& frames, media::ticks block, media::ticks start,
+                   media::ticks end) -> std::vector<media::packet> {
+            auto packets = std::vector<media::packet>{};
+            for (auto i = 0uz; i < frames.size(); i++) {
+                const auto time = start + (static_cast<media::ticks>(i) * block);
+                packets.push_back({
+                    .data = frames[i],
+                    .time = time,
+                    .duration = std::clamp<media::ticks>(end - time, 0, block),
+                    .key = true,
+                });
+            }
+
+            return packets;
+        }
+
+        auto write_all(const std::filesystem::path& path, const media::audio_stream& stream,
+                       std::span<const media::packet> packets, bool close) -> void {
+            auto sink = media::file_sink::create(path);
+            ASSERT_TRUE(sink) << sink.error();
+            const auto track = media::track_info{.stream = stream};
+            auto writer = media::mp3::create(*std::move(sink), std::span{&track, 1});
+            ASSERT_TRUE(writer) << writer.error();
+            for (const auto& packet : packets) {
+                const auto written = writer->write(packet, 0);
+                ASSERT_TRUE(written) << written.error();
+            }
+            if (close) {
+                const auto closed = writer->close();
+                ASSERT_TRUE(closed) << closed.error();
+            }
         }
 
         auto read_all(media::mp3::reader& reader) -> read_back {
@@ -541,5 +575,263 @@ namespace rei::media::tests {
             ASSERT_TRUE(decoded) << decoded.error();
             EXPECT_EQ(samples.size(), 2 * 1'152uz);
         }
+    }
+
+    TEST(media_mp3, writes_a_sound_that_reads_back_at_its_length_and_in_place_at_every_mpeg_version) {
+        using writer =
+            media::basic_audio_writer<media::basic_muxer<media::mp3>, media::basic_audio_encoder<media::mp3>>;
+        using demuxer = media::basic_demuxer<media::mp3>;
+        using decoder = media::basic_audio_decoder<media::mp3>;
+        struct setting {
+            std::uint32_t rate;
+            std::uint32_t channels;
+            std::size_t length;
+        };
+
+        for (const auto [rate, channels, length] : {
+                 setting{.rate = 44'100, .channels = 2, .length = 20'000},
+                 setting{.rate = 22'050, .channels = 2, .length = 1},
+                 setting{.rate = 8'000, .channels = 1, .length = 1'153},
+             }) {
+            const auto info = media::sound_info{.rate = rate, .channels = detail::named_layout(channels)};
+            const auto input = tones(rate, channels, length);
+            const auto path = scratch() / "mp3_sound.mp3";
+            auto output = writer::create(path, info);
+            ASSERT_TRUE(output) << output.error();
+            const auto half = length / 2 * channels;
+            ASSERT_TRUE(output->write({.info = info, .data = std::span{input}.first(half)}));
+            ASSERT_TRUE(output->write({.info = info, .data = std::span{input}.subspan(half)}));
+            ASSERT_TRUE(output->close());
+
+            const auto sound = media::sound::load<demuxer, decoder>(path);
+            ASSERT_TRUE(sound) << sound.error();
+            const auto heard = sound->samples().data;
+            ASSERT_EQ(heard.size(), input.size()) << rate;
+            if (length < 20'000) {
+                continue;
+            }
+
+            auto signal = 0.0;
+            auto noise = 0.0;
+            for (auto i = 2'000uz * channels; i < input.size(); i++) {
+                signal += input[i] * input[i];
+                noise += (heard[i] - input[i]) * (heard[i] - input[i]);
+            }
+            EXPECT_GT(10 * std::log10(signal / noise), 30.0);
+        }
+    }
+
+    TEST(media_mp3, names_its_lame_tag_lame_so_ffmpeg_trims_the_exact_delay_and_padding_the_tag_holds) {
+        using writer =
+            media::basic_audio_writer<media::basic_muxer<media::mp3>, media::basic_audio_encoder<media::mp3>>;
+        const auto info = media::sound_info{.rate = 44'100, .channels = media::stereo};
+        const auto length = 10'000uz;
+        const auto path = scratch() / "mp3_tagged_by_rei.mp3";
+        auto output = writer::create(path, info);
+        ASSERT_TRUE(output) << output.error();
+        ASSERT_TRUE(output->write({.info = info, .data = tones(44'100, 2, length)}));
+        ASSERT_TRUE(output->close());
+
+        const auto bytes = read_file(path);
+        const auto value = [&](std::size_t offset, std::size_t width) -> std::uint32_t {
+            auto read = std::uint32_t{};
+            for (const auto byte : std::span{bytes}.subspan(offset, width)) {
+                read = (read << 8) | std::to_integer<std::uint32_t>(byte);
+            }
+
+            return read;
+        };
+        const auto fields = 4uz + 32;
+        const auto tag = fields + 120;
+        const auto frames = (length + 1'633 + 1'151) / 1'152;
+        const auto cut = (frames * 1'152) - 1'633 - length;
+        EXPECT_TRUE(
+            std::ranges::equal(std::span{bytes}.subspan(fields, 4), std::as_bytes(std::span{"Info", 4})));
+        EXPECT_EQ(value(fields + 8, 4), frames);
+        EXPECT_TRUE(
+            std::ranges::equal(std::span{bytes}.subspan(tag, 4), std::as_bytes(std::span{"LAME", 4})));
+        EXPECT_EQ(value(tag + 21, 3) >> 12, 1'633 - 529);
+        EXPECT_EQ(value(tag + 21, 3) & 0xfff, cut + 529);
+
+        auto checksum = std::uint32_t{};
+        for (const auto byte : std::span{bytes}.first(tag + 34)) {
+            checksum ^= std::to_integer<std::uint32_t>(byte);
+            for (auto i = 0; i < 8; i++) {
+                checksum = (checksum & 1) != 0 ? (checksum >> 1) ^ 0xa001 : checksum >> 1;
+            }
+        }
+        EXPECT_EQ(value(tag + 34, 2), checksum);
+
+        const auto file = media::mp3::open(media::file_source{bytes});
+        ASSERT_TRUE(file) << file.error();
+        const auto& stream = std::get<media::audio_stream>(file->tracks()[0].stream);
+        EXPECT_EQ(stream.priming, 1'633);
+        EXPECT_EQ(stream.duration, length);
+    }
+
+    TEST(media_mp3, ends_with_the_last_packet_heard_when_the_padding_is_longer_than_a_frame) {
+        const auto info = media::sound_info{.rate = 44'100, .channels = media::stereo};
+        auto encoder = media::mp3::encoder::make(info, {});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto length = 10'000;
+        const auto packets = timed(encoded(*encoder, tones(44'100, 2, length)), 1'152, -1'633, length);
+        const auto path = scratch() / "mp3_padded.mp3";
+        write_all(path, encoder->stream(), packets, true);
+
+        auto bytes = read_file(path);
+        const auto padding_at = 4uz + 32 + 120 + 22;
+        const auto cut = 1'152 - *packets.back().duration;
+        const auto padding = static_cast<std::uint32_t>(cut + 529 + 1'152);
+        bytes[padding_at] = (bytes[padding_at] & std::byte{0xf0}) | static_cast<std::byte>(padding >> 8);
+        bytes[padding_at + 1] = static_cast<std::byte>(padding);
+
+        const auto file = media::mp3::open(media::file_source{bytes});
+        ASSERT_TRUE(file) << file.error();
+        const auto& stream = std::get<media::audio_stream>(file->tracks()[0].stream);
+        EXPECT_EQ(stream.duration, length - 1'152);
+        auto reader = file->track(0);
+        ASSERT_TRUE(reader) << reader.error();
+        const auto read = read_all(*reader);
+        EXPECT_TRUE(read.errors.empty());
+        ASSERT_EQ(read.packets.size(), packets.size() - 1);
+        EXPECT_EQ(read.packets.back().duration, packets.back().duration);
+        write_all(scratch() / "mp3_padded_copy.mp3", stream, read.packets, true);
+    }
+
+    TEST(media_mp3,
+         writes_packets_as_they_come_with_a_xing_frame_for_a_varying_bitrate_and_an_unclosed_file_reads) {
+        const auto info = media::sound_info{.rate = 44'100, .channels = media::stereo};
+        auto low = media::mp3::encoder::make(info, {.bitrate = 96'000});
+        auto high = media::mp3::encoder::make(info, {.bitrate = 192'000});
+        ASSERT_TRUE(low && high);
+        const auto length = 10'000;
+        const auto input = tones(44'100, 2, length);
+        auto frames = encoded(*low, input);
+        const auto others = encoded(*high, input);
+        for (auto i = 1uz; i < frames.size(); i += 2) {
+            frames[i] = others[i];
+        }
+        const auto packets = timed(frames, 1'152, -1'633, length);
+
+        const auto path = scratch() / "mp3_varying.mp3";
+        write_all(path, low->stream(), packets, true);
+        const auto bytes = read_file(path);
+        EXPECT_TRUE(
+            std::ranges::equal(std::span{bytes}.subspan(4 + 32, 4), std::as_bytes(std::span{"Xing", 4})));
+        const auto file = media::mp3::open(media::file_source{bytes});
+        ASSERT_TRUE(file) << file.error();
+        const auto& stream = std::get<media::audio_stream>(file->tracks()[0].stream);
+        EXPECT_EQ(stream.priming, 1'633);
+        EXPECT_EQ(stream.duration, length);
+
+        auto reader = file->track(0);
+        ASSERT_TRUE(reader) << reader.error();
+        const auto read = read_all(*reader);
+        EXPECT_TRUE(read.errors.empty());
+        ASSERT_EQ(read.packets.size(), packets.size());
+        for (auto i = 0uz; i < packets.size(); i++) {
+            EXPECT_EQ(read.packets[i].data, packets[i].data);
+            EXPECT_EQ(read.packets[i].time, packets[i].time);
+        }
+        EXPECT_EQ(read.packets.back().duration, packets.back().duration);
+
+        const auto copy = scratch() / "mp3_copy.mp3";
+        write_all(copy, stream, read.packets, true);
+        EXPECT_EQ(read_file(copy), bytes);
+
+        const auto unclosed = scratch() / "mp3_unclosed.mp3";
+        write_all(unclosed, low->stream(), std::span{packets}.first(3), false);
+        const auto partial = media::mp3::open(media::file_source{read_file(unclosed)});
+        ASSERT_TRUE(partial) << partial.error();
+        const auto& partial_stream = std::get<media::audio_stream>(partial->tracks()[0].stream);
+        EXPECT_EQ(partial_stream.priming, 1'633);
+        EXPECT_EQ(partial_stream.duration, (3 * 1'152) - 1'633);
+    }
+
+    TEST(media_mp3,
+         refuses_what_an_mp3_file_cant_hold_and_drops_packets_only_before_the_longest_delay_it_states) {
+        const auto info = media::sound_info{.rate = 44'100, .channels = media::stereo};
+        auto encoder = media::mp3::encoder::make(info, {});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto path = scratch() / "mp3_refused.mp3";
+        const auto create = [&](const std::vector<media::track_info>& tracks)
+            -> std::expected<media::mp3::writer, rei::error> {
+            return media::file_sink::create(path).and_then(
+                [&](media::file_sink sink) -> std::expected<media::mp3::writer, rei::error> {
+                    return media::mp3::create(std::move(sink), tracks);
+                });
+        };
+        auto aac = encoder->stream();
+        aac.codec = "aac";
+        auto fast = encoder->stream();
+        fast.sound.rate = 96'000;
+        auto wide = encoder->stream();
+        wide.sound.channels = detail::named_layout(3);
+        EXPECT_TRUE(has_error(create({{.stream = encoder->stream()}, {.stream = encoder->stream()}}),
+                              media::error_code::not_supported, "one sound track"));
+        EXPECT_TRUE(
+            has_error(create({{.stream = aac}}), media::error_code::not_supported, "holds MP3, not aac"));
+        EXPECT_TRUE(has_error(create({{.stream = fast}}), media::error_code::not_supported,
+                              "no sample rate of 96000"));
+        EXPECT_TRUE(
+            has_error(create({{.stream = wide}}), media::error_code::not_supported, "not 3 channels"));
+
+        const auto length = 5'000;
+        const auto start = -1'633 - (4 * 1'152);
+        const auto packets =
+            timed(encoded(*encoder, tones(44'100, 2, length - start - 1'633)), 1'152, start, length);
+        auto other = media::mp3::encoder::make({.rate = 22'050, .channels = media::stereo}, {});
+        ASSERT_TRUE(other) << other.error();
+        const auto slow = encoded(*other, tones(22'050, 2, 100));
+        auto free = media::mp3::open(media::file_source{read_file(sound_fixture("mp3_free.mp3"))});
+        ASSERT_TRUE(free) << free.error();
+        auto free_reader = free->track(0);
+        ASSERT_TRUE(free_reader) << free_reader.error();
+        const auto free_frame = read_all(*free_reader).packets.front();
+
+        auto writer = create({{.stream = encoder->stream()}});
+        ASSERT_TRUE(writer) << writer.error();
+        EXPECT_TRUE(
+            has_error(writer->write(packets[0], 1), media::error_code::invalid_argument, "for track 1"));
+        EXPECT_TRUE(has_error(writer->write({.data = bytes_of({1, 2, 3, 4, 5})}, 0),
+                              media::error_code::invalid_argument, "isn't an MPEG audio layer III frame"));
+        EXPECT_TRUE(has_error(
+            writer->write({.data = std::span{packets[0].data}.first(100) | std::ranges::to<std::vector>()},
+                          0),
+            media::error_code::invalid_argument, "isn't one whole MP3 frame of"));
+        EXPECT_TRUE(has_error(writer->write({.data = slow[0]}, 0), media::error_code::invalid_argument,
+                              "2 channels at 22050 Hz, the stream 2 at 44100 Hz"));
+        EXPECT_TRUE(has_error(writer->write(free_frame, 0), media::error_code::not_supported, "free format"));
+        for (const auto& packet : std::span{packets}.first(3)) {
+            ASSERT_TRUE(writer->write(packet, 0));
+        }
+
+        auto late = packets[3];
+        late.time++;
+        EXPECT_TRUE(
+            has_error(writer->write(late, 0), media::error_code::invalid_argument, "no gaps or overlaps"));
+        auto longer = packets[3];
+        longer.duration = 2'000;
+        EXPECT_TRUE(
+            has_error(writer->write(longer, 0), media::error_code::invalid_argument, "duration is 2000"));
+        for (const auto& packet : std::span{packets}.subspan(3)) {
+            ASSERT_TRUE(writer->write(packet, 0));
+        }
+
+        auto after = packets.back();
+        after.time += 1'152;
+        EXPECT_TRUE(has_error(writer->write(after, 0), media::error_code::invalid_argument, "cut short"));
+        ASSERT_TRUE(writer->close());
+        EXPECT_TRUE(has_error(writer->write(after, 0), media::error_code::invalid_argument, "closed"));
+        EXPECT_TRUE(has_error(writer->close(), media::error_code::invalid_argument, "closed"));
+
+        const auto file = media::mp3::open(media::file_source{read_file(path)});
+        ASSERT_TRUE(file) << file.error();
+        const auto& stream = std::get<media::audio_stream>(file->tracks()[0].stream);
+        EXPECT_EQ(stream.priming, -start - (2 * 1'152));
+        EXPECT_EQ(stream.duration, length);
+        auto reader = file->track(0);
+        ASSERT_TRUE(reader) << reader.error();
+        EXPECT_EQ(read_all(*reader).packets.size(), packets.size() - 2);
     }
 } // namespace rei::media::tests
