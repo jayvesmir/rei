@@ -78,6 +78,7 @@ namespace rei::media::detail {
 
     [[nodiscard]] auto read_opus_head(std::span<const std::byte> config)
         -> std::expected<detail::opus_head, rei::error>;
+    [[nodiscard]] auto opus_layout(const detail::opus_head& head) noexcept -> media::channel_layout;
     [[nodiscard]] auto write_opus_head(const detail::opus_head& head) -> std::vector<std::byte>;
 
     [[nodiscard]] auto read_flac_info(std::span<const std::byte> config)

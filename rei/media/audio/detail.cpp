@@ -308,6 +308,14 @@ namespace rei::media {
         if (read.streams == 0 || read.coupled > read.streams || read.streams + read.coupled > 255) {
             return invalid("the OpusHead record has a channel mapping of impossible streams");
         }
+        if (read.family == 3) {
+            const auto matrix = 2uz * read.channels * (read.streams + read.coupled);
+            if (config.size() < opus_head_length + 2 + matrix) {
+                return invalid("the OpusHead record ends inside its demixing matrix");
+            }
+
+            return read;
+        }
         for (auto i = 0uz; i < read.channels; i++) {
             read.mapping[i] = std::to_integer<std::uint8_t>(config[opus_head_length + 2 + i]);
             if (read.mapping[i] != 255 && read.mapping[i] >= read.streams + read.coupled) {
@@ -316,6 +324,11 @@ namespace rei::media {
         }
 
         return read;
+    }
+
+    auto detail::opus_layout(const detail::opus_head& head) noexcept -> media::channel_layout {
+        return head.family <= 1 ? detail::named_layout(head.channels)
+                                : media::channel_layout{.count = head.channels, .speakers = 0};
     }
 
     auto detail::write_opus_head(const detail::opus_head& head) -> std::vector<std::byte> {
