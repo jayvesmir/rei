@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -614,14 +616,8 @@ namespace rei::media {
         }
 
         auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
-            if (time < std::chrono::nanoseconds{}) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_argument,
-                    std::format("a seek to {} lies before the start of the sound", time),
-                });
-            }
-
-            const auto target = media::time_base{.numerator = 1, .denominator = m_info.rate}.to_ticks(time);
+            const auto target = media::time_base{.numerator = 1, .denominator = m_info.rate}.to_ticks(
+                std::max(time, std::chrono::nanoseconds{}));
             auto start = media::resampler::start{.input = target, .output = target};
             if (m_resampler) {
                 start = m_resampler->start_before(target);
