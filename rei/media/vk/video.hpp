@@ -23,6 +23,7 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/media/audio.hpp"
 #include "rei/media/audio/core.hpp"
 #include "rei/media/audio/opus.hpp"
 #include "rei/media/error_code.hpp"
@@ -395,7 +396,7 @@ namespace rei::media::vk {
         }
     };
 
-    using video = vk::basic_video<media::basic_demuxer<media::mp4, media::matroska>, vk::video_decoder>;
+    using video = vk::basic_video<media::demuxer, vk::video_decoder>;
 
     struct frame_rate {
         std::uint32_t numerator{};

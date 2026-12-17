@@ -703,9 +703,13 @@ cc_library(
 
     srcs = ["vk/video.cpp"],
 
-    hdrs = ["vk/video.hpp"],
+    hdrs = [
+        "vk/file.hpp",
+        "vk/video.hpp",
+    ],
 
     deps = [
+        ":audio",
         ":audio_core",
         ":av1",
         ":error",
