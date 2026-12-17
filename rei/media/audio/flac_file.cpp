@@ -22,15 +22,13 @@
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/audio/flac.hpp"
 #include "rei/media/audio/flac_detail.hpp"
+#include "rei/media/bytes.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
 namespace rei::media {
     namespace {
         constexpr auto magic = std::string_view{"fLaC"};
-        constexpr auto tag_magic = std::string_view{"ID3"};
-        constexpr auto tag_header_length = 10uz;
-        constexpr auto most_tags = 8uz;
         constexpr auto most_blocks = 4'096uz;
         constexpr auto block_header_length = 4uz;
         constexpr auto info_length = 34uz;
@@ -66,29 +64,6 @@ namespace rei::media {
             detail::flac_header header;
         };
 
-        auto big_endian(std::span<const std::byte> bytes) noexcept -> std::uint64_t {
-            auto value = std::uint64_t{};
-            for (const auto byte : bytes) {
-                value = (value << 8) | std::to_integer<std::uint64_t>(byte);
-            }
-
-            return value;
-        }
-
-        auto little_endian(std::span<const std::byte> bytes) noexcept -> std::uint64_t {
-            auto value = std::uint64_t{};
-            for (auto i = bytes.size(); i > 0; i--) {
-                value = (value << 8) | std::to_integer<std::uint64_t>(bytes[i - 1]);
-            }
-
-            return value;
-        }
-
-        auto has_magic(std::span<const std::byte> bytes, std::string_view expected) noexcept -> bool {
-            return bytes.size() >= expected.size() &&
-                   std::ranges::equal(bytes.first(expected.size()), std::as_bytes(std::span{expected}));
-        }
-
         auto read_exactly(const media::file_source& source, std::uint64_t offset, std::size_t count,
                           std::string_view what) -> std::expected<std::vector<std::byte>, rei::error> {
             auto bytes = std::vector<std::byte>(count);
@@ -109,11 +84,12 @@ namespace rei::media {
         auto channel_mask(std::span<const std::byte> block) -> std::optional<std::uint32_t> {
             auto rest = block;
             const auto take = [&] -> std::optional<std::span<const std::byte>> {
-                if (rest.size() < 4 || rest.size() - 4 < little_endian(rest.first(4))) {
+                if (rest.size() < 4 || rest.size() - 4 < detail::little_endian(rest.first(4))) {
                     return std::nullopt;
                 }
 
-                const auto taken = rest.subspan(4, static_cast<std::size_t>(little_endian(rest.first(4))));
+                const auto taken =
+                    rest.subspan(4, static_cast<std::size_t>(detail::little_endian(rest.first(4))));
                 rest = rest.subspan(4 + taken.size());
                 return taken;
             };
@@ -204,22 +180,10 @@ namespace rei::media {
             std::uint32_t block;
         };
 
-        auto put_big(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
-            for (auto i = width; i > 0; i--) {
-                into.push_back(static_cast<std::byte>((value >> (8 * (i - 1))) & 0xff));
-            }
-        }
-
-        auto put_little(std::vector<std::byte>& into, std::uint32_t value) -> void {
-            for (auto i = 0U; i < 4; i++) {
-                into.push_back(static_cast<std::byte>((value >> (8 * i)) & 0xff));
-            }
-        }
-
         auto put_block_header(std::vector<std::byte>& into, block_type type, std::size_t length, bool last)
             -> void {
             into.push_back(static_cast<std::byte>(type) | (last ? last_block : std::byte{}));
-            put_big(into, length, 3);
+            detail::append_big_endian(into, length, 3);
         }
 
         auto renumber(std::span<const std::byte> frame, const detail::flac_header& header,
@@ -229,7 +193,7 @@ namespace rei::media {
             into.append_range(frame.subspan(header.number_end, header.length - 1 - header.number_end));
             into.push_back(static_cast<std::byte>(detail::flac_crc8(into)));
             into.append_range(frame.subspan(header.length, frame.size() - header.length - 2));
-            put_big(into, detail::flac_crc16(into), 2);
+            detail::append_big_endian(into, detail::flac_crc16(into), 2);
         }
     } // namespace
 
@@ -543,7 +507,7 @@ namespace rei::media {
     }
 
     auto flac::matches(std::span<const std::byte> head) noexcept -> bool {
-        return has_magic(head, magic);
+        return detail::begins_with(head, magic);
     }
 
     auto flac::open(media::file_source source) -> std::expected<flac::file, rei::error> {
@@ -552,32 +516,18 @@ namespace rei::media {
             return std::unexpected(size.error());
         }
 
-        auto offset = std::uint64_t{};
-        for (auto i = 0uz; i < most_tags; i++) {
-            auto head = std::array<std::byte, tag_header_length>{};
-            const auto got = source.read(offset, head);
-            if (!got) {
-                return std::unexpected(got.error());
-            }
-            if (*got < head.size() || !has_magic(head, tag_magic)) {
-                break;
-            }
-
-            auto length = std::uint64_t{};
-            for (const auto byte : std::span{head}.subspan(6, 4)) {
-                length = (length << 7) | std::to_integer<std::uint64_t>(byte & std::byte{0x7f});
-            }
-
-            const auto footed = (head[5] & std::byte{0x10}) != std::byte{};
-            offset += length + (tag_header_length * (footed ? 2 : 1));
+        const auto tagged = detail::behind_tags(source);
+        if (!tagged) {
+            return std::unexpected(tagged.error());
         }
 
+        auto offset = *tagged;
         auto signature = std::array<std::byte, 4>{};
         const auto got = source.read(offset, signature);
         if (!got) {
             return std::unexpected(got.error());
         }
-        if (*got < signature.size() || !has_magic(signature, magic)) {
+        if (*got < signature.size() || !detail::begins_with(signature, magic)) {
             return std::unexpected(rei::error{
                 media::error_code::unknown_format,
                 std::format("there is no fLaC signature at offset {}", offset),
@@ -604,7 +554,7 @@ namespace rei::media {
             const auto last = ((*head)[0] & std::byte{0x80}) != std::byte{};
             const auto type =
                 static_cast<block_type>(std::to_integer<std::uint8_t>((*head)[0] & std::byte{0x7f}));
-            const auto length = big_endian(std::span{*head}.subspan(1));
+            const auto length = detail::big_endian(std::span{*head}.subspan(1));
             const auto body = offset + block_header_length;
             if (type == block_type::forbidden) {
                 return std::unexpected(rei::error{
@@ -644,9 +594,10 @@ namespace rei::media {
                 } else {
                     for (auto i = 0uz; i + seek_point_length <= read->size(); i += seek_point_length) {
                         const auto point = std::span{*read}.subspan(i, seek_point_length);
-                        const auto sample = big_endian(point.first(8));
+                        const auto sample = detail::big_endian(point.first(8));
                         if (sample != placeholder && (points.empty() || sample > points.back().sample)) {
-                            points.push_back({.sample = sample, .offset = big_endian(point.subspan(8, 8))});
+                            points.push_back(
+                                {.sample = sample, .offset = detail::big_endian(point.subspan(8, 8))});
                         }
                     }
                 }
@@ -989,9 +940,9 @@ namespace rei::media {
 
         auto table = std::vector<std::byte>{};
         for (const auto& point : current.points) {
-            put_big(table, point.sample, 8);
-            put_big(table, point.offset, 8);
-            put_big(table, point.block, 2);
+            detail::append_big_endian(table, point.sample, 8);
+            detail::append_big_endian(table, point.offset, 8);
+            detail::append_big_endian(table, point.block, 2);
         }
         if (auto written = current.sink.write(current.table_at, table); !written) {
             return written;
@@ -1042,18 +993,18 @@ namespace rei::media {
         if (stream.sound.channels != detail::named_layout(info->channels)) {
             const auto field = std::format("{}0x{:X}", mask_field, stream.sound.channels.speakers);
             put_block_header(head, block_type::vorbis_comment, 4 + 4 + 4 + field.size(), false);
-            put_little(head, 0);
-            put_little(head, 1);
-            put_little(head, static_cast<std::uint32_t>(field.size()));
+            detail::append_little_endian(head, 0, 4);
+            detail::append_little_endian(head, 1, 4);
+            detail::append_little_endian(head, static_cast<std::uint32_t>(field.size()), 4);
             head.append_range(std::as_bytes(std::span{field}));
         }
 
         put_block_header(head, block_type::seektable, table_points * seek_point_length, true);
         const auto table_at = head.size();
         for (auto i = 0uz; i < table_points; i++) {
-            put_big(head, placeholder, 8);
-            put_big(head, 0, 8);
-            put_big(head, 0, 2);
+            detail::append_big_endian(head, placeholder, 8);
+            detail::append_big_endian(head, 0, 8);
+            detail::append_big_endian(head, 0, 2);
         }
         if (auto written = sink.write(0, head); !written) {
             return std::unexpected(written.error());

@@ -49,10 +49,6 @@ namespace rei::media {
             {0, 2, 1, 7, 5, 6, 3, 4},
         });
 
-        auto invalid(std::string what) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::invalid_data, std::move(what)});
-        }
-
         auto refused(std::string_view what, std::int32_t code) -> std::unexpected<rei::error> {
             return std::unexpected(rei::error{
                 code == OPUS_BAD_ARG ? media::error_code::invalid_argument : media::error_code::invalid_data,
@@ -93,12 +89,17 @@ namespace rei::media {
             return std::unexpected(head.error());
         }
         if (head->family == 1 && head->channels > most_channels) {
-            return invalid(
-                std::format("Opus's mapping family 1 holds 1 to 8 channels, not {}", head->channels));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("Opus's mapping family 1 holds 1 to 8 channels, not {}", head->channels),
+            });
         }
         if ((head->family == 2 || head->family == projection_family) && !ambisonic(head->channels)) {
-            return invalid(std::format("ambisonics of mapping family {} can't have {} channels", head->family,
-                                       head->channels));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("ambisonics of mapping family {} can't have {} channels", head->family,
+                            head->channels),
+            });
         }
 
         const auto layout = detail::opus_layout(*head);
@@ -161,7 +162,10 @@ namespace rei::media {
         -> std::expected<void, rei::error> {
         into.clear();
         if (data.empty()) {
-            return invalid("the Opus packet is empty");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the Opus packet is empty",
+            });
         }
         if (data.size() > std::numeric_limits<std::int32_t>::max()) {
             return std::unexpected(rei::error{
@@ -177,7 +181,10 @@ namespace rei::media {
             return refused("the Opus packet's table of contents is damaged", samples);
         }
         if (samples == 0 || samples > longest) {
-            return invalid(std::format("the Opus packet says it lasts {} samples", samples));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the Opus packet says it lasts {} samples", samples),
+            });
         }
 
         into.resize(static_cast<std::size_t>(samples) * m_channels);
@@ -190,9 +197,12 @@ namespace rei::media {
             into.clear();
             return decoded < 0
                        ? refused("libopus can't decode the packet", decoded)
-                       : invalid(std::format("the Opus packet decodes to {} samples, its table of contents "
-                                             "says {}",
-                                             decoded, samples));
+                       : std::unexpected(rei::error{
+                             media::error_code::invalid_data,
+                             std::format("the Opus packet decodes to {} samples, its table of contents "
+                                         "says {}",
+                                         decoded, samples),
+                         });
         }
 
         return {};

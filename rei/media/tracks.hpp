@@ -281,6 +281,8 @@ namespace rei::media {
             auto pop() -> std::optional<std::pair<media::packet, std::size_t>>;
         };
 
+        [[nodiscard]] auto behind_tags(const media::file_source& source)
+            -> std::expected<std::uint64_t, rei::error>;
         [[nodiscard]] auto read_head(const media::file_source& source)
             -> std::expected<std::vector<std::byte>, rei::error>;
 

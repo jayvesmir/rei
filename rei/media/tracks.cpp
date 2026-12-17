@@ -27,6 +27,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/media/audio/detail.hpp"
+#include "rei/media/bytes.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
@@ -36,7 +37,6 @@ namespace rei::media {
         constexpr auto most_held = std::size_t{64} << 20;
         constexpr auto tolerances_per_second = 50;
         constexpr auto head_length = 64uz;
-        constexpr auto tag_magic = std::string_view{"ID3"};
         constexpr auto tag_header_length = 10uz;
         constexpr auto most_tags = 16uz;
 
@@ -459,32 +459,52 @@ namespace rei::media {
         return std::pair{std::move(packet), *chosen};
     }
 
-    auto detail::read_head(const media::file_source& source)
-        -> std::expected<std::vector<std::byte>, rei::error> {
+    auto detail::behind_tags(const media::file_source& source) -> std::expected<std::uint64_t, rei::error> {
         auto offset = std::uint64_t{};
-        for (auto i = 0uz;; i++) {
-            auto head = std::vector<std::byte>(head_length);
-            const auto count = source.read(offset, head);
-            if (!count) {
-                return std::unexpected(count.error());
+        for (auto i = 0uz; i < most_tags; i++) {
+            auto head = std::array<std::byte, tag_header_length>{};
+            const auto got = source.read(offset, head);
+            if (!got) {
+                return std::unexpected(got.error());
             }
 
-            head.resize(*count);
-            const auto tagged = head.size() >= tag_header_length &&
-                                std::ranges::equal(std::span{head}.first(tag_magic.size()),
-                                                   std::as_bytes(std::span{tag_magic}));
-            if (!tagged || i == most_tags) {
-                return head;
+            const auto sizes = std::span{head}.subspan(6, 4);
+            const auto tagged = *got == head.size() && detail::begins_with(head, "ID3") &&
+                                head[3] != std::byte{0xff} &&
+                                std::ranges::none_of(sizes, [](std::byte byte) -> bool {
+                                    return (byte & std::byte{0x80}) != std::byte{};
+                                });
+            if (!tagged) {
+                break;
             }
 
             auto length = std::uint64_t{};
-            for (const auto byte : std::span{head}.subspan(6, 4)) {
-                length = (length << 7) | std::to_integer<std::uint64_t>(byte & std::byte{0x7f});
+            for (const auto byte : sizes) {
+                length = (length << 7) | std::to_integer<std::uint64_t>(byte);
             }
 
             const auto footed = (head[5] & std::byte{0x10}) != std::byte{};
             offset += length + (tag_header_length * (footed ? 2 : 1));
         }
+
+        return offset;
+    }
+
+    auto detail::read_head(const media::file_source& source)
+        -> std::expected<std::vector<std::byte>, rei::error> {
+        const auto offset = detail::behind_tags(source);
+        if (!offset) {
+            return std::unexpected(offset.error());
+        }
+
+        auto head = std::vector<std::byte>(head_length);
+        const auto count = source.read(*offset, head);
+        if (!count) {
+            return std::unexpected(count.error());
+        }
+
+        head.resize(*count);
+        return head;
     }
 
     auto detail::no_track(std::string_view kind, std::span<const media::track_info> tracks) -> rei::error {

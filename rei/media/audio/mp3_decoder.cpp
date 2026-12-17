@@ -166,14 +166,6 @@ namespace rei::media {
             return made;
         }
 
-        auto invalid(std::string detail) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::invalid_data, std::move(detail)});
-        }
-
-        auto unsupported(std::string detail) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::not_supported, std::move(detail)});
-        }
-
         auto gain(std::int32_t quarters) noexcept -> float {
             constexpr auto fractions =
                 std::to_array<float>({1.0F, 1.18920712F, std::numbers::sqrt2_v<float>, 1.68179283F});
@@ -288,8 +280,10 @@ namespace rei::media {
 
                 const auto& table = layer3::pair_tables[selected];
                 if (table.size == 0) {
-                    return invalid(
-                        std::format("the granule selects Huffman table {}, which doesn't exist", selected));
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the granule selects Huffman table {}, which doesn't exist", selected),
+                    });
                 }
 
                 const auto symbol = made.pairs[selected].decode(bits);
@@ -297,7 +291,10 @@ namespace rei::media {
                 values[i + 1] = signed_value(symbol & 15, table.linbits);
             }
             if (bits.position() > end) {
-                return invalid("the granule's big values run past its Huffman data");
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    "the granule's big values run past its Huffman data",
+                });
             }
 
             const auto& quad = made.quads[granule.count1_table ? 1 : 0];
@@ -637,18 +634,28 @@ namespace rei::media {
 
     auto mp3::decoder::make(const media::audio_stream& stream) -> std::expected<decoder, rei::error> {
         if (stream.codec == "mp1" || stream.codec == "mp2") {
-            return unsupported(std::format("MPEG audio layer {} is copied, not decoded",
-                                           stream.codec == "mp1" ? "I" : "II"));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("MPEG audio layer {} is copied, not decoded", stream.codec == "mp1" ? "I" : "II"),
+            });
         }
         if (stream.codec != "mp3") {
-            return unsupported(std::format("the MP3 decoder can't decode {}", stream.codec));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the MP3 decoder can't decode {}", stream.codec),
+            });
         }
         if (stream.sound.channels.count < 1 || stream.sound.channels.count > 2) {
-            return unsupported(
-                std::format("MP3 has one or two channels, not {}", stream.sound.channels.count));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("MP3 has one or two channels, not {}", stream.sound.channels.count),
+            });
         }
         if (std::ranges::find(layer3::rates, stream.sound.rate) == layer3::rates.end()) {
-            return unsupported(std::format("MP3 has no sample rate of {} Hz", stream.sound.rate));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("MP3 has no sample rate of {} Hz", stream.sound.rate),
+            });
         }
 
         static_cast<void>(tables());
@@ -661,15 +668,24 @@ namespace rei::media {
         auto& state = *m_state;
         const auto header = detail::read_mp3_header(data);
         if (!header) {
-            return invalid("the packet doesn't start with an MPEG audio frame header");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the packet doesn't start with an MPEG audio frame header",
+            });
         }
         if (header->layer != 3) {
-            return unsupported(std::format("the packet is MPEG audio layer {}, and only layer III is decoded",
-                                           header->layer == 1 ? "I" : "II"));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the packet is MPEG audio layer {}, and only layer III is decoded",
+                            header->layer == 1 ? "I" : "II"),
+            });
         }
         if (header->rate != state.rate || header->channels != state.channels) {
-            return unsupported(std::format("the stream changes from {} Hz and {} channels to {} Hz and {}",
-                                           state.rate, state.channels, header->rate, header->channels));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the stream changes from {} Hz and {} channels to {} Hz and {}", state.rate,
+                            state.channels, header->rate, header->channels),
+            });
         }
 
         const auto end = header->size == 0 ? data.size() : std::size_t{header->size};
@@ -688,14 +704,20 @@ namespace rei::media {
             const auto stored = static_cast<std::uint16_t>((std::to_integer<std::uint32_t>(data[4]) << 8) |
                                                            std::to_integer<std::uint32_t>(data[5]));
             if (layer3::checksum(covered) != stored) {
-                return invalid("the frame's checksum doesn't match its side information");
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    "the frame's checksum doesn't match its side information",
+                });
             }
         }
 
         const auto side =
             layer3::read_side_info(*header, data.subspan(side_start, layer3::side_size(*header)));
         if (!side) {
-            return invalid("the frame's side information has a reserved block type or too many big values");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the frame's side information has a reserved block type or too many big values",
+            });
         }
 
         const auto own = data.subspan(layer3::data_offset(*header), end - layer3::data_offset(*header));
@@ -720,8 +742,11 @@ namespace rei::media {
             }
         }
         if (!lost && needed > state.main.size() * 8) {
-            return invalid(std::format("the frame's main data needs {} bits, and {} are there", needed,
-                                       state.main.size() * 8));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the frame's main data needs {} bits, and {} are there", needed,
+                            state.main.size() * 8),
+            });
         }
 
         into.assign(std::size_t{header->samples} * channels, 0.0F);
@@ -736,7 +761,10 @@ namespace rei::media {
                     continue;
                 }
                 if (granule.mixed() && header->rate == 8'000) {
-                    return unsupported("mixed blocks at 8 kHz have no defined layout");
+                    return std::unexpected(rei::error{
+                        media::error_code::not_supported,
+                        "mixed blocks at 8 kHz have no defined layout",
+                    });
                 }
 
                 auto bits = detail::fast_bit_reader{std::span{state.main}.subspan(offset / 8)};

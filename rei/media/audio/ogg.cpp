@@ -17,6 +17,7 @@
 #include "rei/core/error.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/audio/ogg.hpp"
+#include "rei/media/bytes.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
@@ -70,35 +71,6 @@ namespace rei::media {
             return value;
         }
 
-        auto little_endian(std::span<const std::byte> bytes, std::size_t offset, std::size_t width) noexcept
-            -> std::uint64_t {
-            auto value = std::uint64_t{};
-            for (auto i = width; i > 0; i--) {
-                value = (value << 8) | std::to_integer<std::uint64_t>(bytes[offset + i - 1]);
-            }
-
-            return value;
-        }
-
-        auto big_endian(std::span<const std::byte> bytes, std::size_t offset, std::size_t width) noexcept
-            -> std::uint64_t {
-            auto value = std::uint64_t{};
-            for (auto i = 0uz; i < width; i++) {
-                value = (value << 8) | std::to_integer<std::uint64_t>(bytes[offset + i]);
-            }
-
-            return value;
-        }
-
-        auto begins_with(std::span<const std::byte> bytes, std::string_view magic) noexcept -> bool {
-            return bytes.size() >= magic.size() &&
-                   std::ranges::equal(bytes.first(magic.size()), std::as_bytes(std::span{magic}));
-        }
-
-        auto invalid(std::string what) -> rei::error {
-            return rei::error{media::error_code::invalid_data, std::move(what)};
-        }
-
         struct page {
             std::uint64_t offset{};
             std::byte flags{};
@@ -126,7 +98,8 @@ namespace rei::media {
             }
 
             const auto head = std::span{header}.first(*got);
-            if (head.size() < header_length || !begins_with(head, page_magic) || head[4] != std::byte{}) {
+            if (head.size() < header_length || !detail::begins_with(head, page_magic) ||
+                head[4] != std::byte{}) {
                 return false;
             }
 
@@ -160,16 +133,16 @@ namespace rei::media {
             value = checksum(std::array<std::byte, 4>{}, value);
             value = checksum(head.subspan(26, 1 + segments), value);
             value = checksum(into.body, value);
-            if (value != little_endian(head, 22, 4)) {
+            if (value != detail::little_endian(head.subspan(22, 4))) {
                 return false;
             }
 
-            const auto granule = static_cast<std::int64_t>(little_endian(head, 6, 8));
+            const auto granule = static_cast<std::int64_t>(detail::little_endian(head.subspan(6, 8)));
             into.offset = offset;
             into.flags = head[5];
             into.granule = granule >= 0 && granule < latest_granule ? std::optional{granule} : std::nullopt;
-            into.serial = static_cast<std::uint32_t>(little_endian(head, 14, 4));
-            into.sequence = static_cast<std::uint32_t>(little_endian(head, 18, 4));
+            into.serial = static_cast<std::uint32_t>(detail::little_endian(head.subspan(14, 4)));
+            into.sequence = static_cast<std::uint32_t>(detail::little_endian(head.subspan(18, 4)));
             return true;
         }
 
@@ -195,7 +168,7 @@ namespace rei::media {
                 const auto seen = std::span{chunk}.first(*got);
                 for (auto i = 0uz;
                      i < scan_length && from + i < until && i + page_magic.size() <= seen.size(); i++) {
-                    if (seen[i] != std::byte{'O'} || !begins_with(seen.subspan(i), page_magic)) {
+                    if (seen[i] != std::byte{'O'} || !detail::begins_with(seen.subspan(i), page_magic)) {
                         continue;
                     }
 
@@ -236,7 +209,7 @@ namespace rei::media {
                 const auto seen = std::span{chunk}.first(*got);
                 starts.clear();
                 for (auto i = 0uz; from + i < stop && i + page_magic.size() <= seen.size(); i++) {
-                    if (seen[i] == std::byte{'O'} && begins_with(seen.subspan(i), page_magic)) {
+                    if (seen[i] == std::byte{'O'} && detail::begins_with(seen.subspan(i), page_magic)) {
                         starts.push_back(from + i);
                     }
                 }
@@ -412,11 +385,13 @@ namespace rei::media {
 
         auto describe_flac(stream_entry& entry, std::span<const std::byte> first) -> void {
             auto stream = media::audio_stream{.codec = "flac"};
-            if (first.size() < flac_first_length || !begins_with(first.subspan(9), flac_signature) ||
+            if (first.size() < flac_first_length || !detail::begins_with(first.subspan(9), flac_signature) ||
                 (first[13] & std::byte{0x7f}) != std::byte{} ||
-                big_endian(first, 14, 3) != flac_info_length) {
-                entry.problem = invalid(
-                    std::format("the first FLAC packet of the Ogg stream 0x{:08x} is damaged", entry.serial));
+                detail::big_endian(first.subspan(14, 3)) != flac_info_length) {
+                entry.problem = rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the first FLAC packet of the Ogg stream 0x{:08x} is damaged", entry.serial),
+                };
             } else if (first[5] != std::byte{1}) {
                 entry.problem = rei::error{
                     media::error_code::not_supported,
@@ -438,7 +413,7 @@ namespace rei::media {
             }
 
             if (first.size() >= flac_first_length) {
-                entry.headers = static_cast<std::size_t>(big_endian(first, 7, 2));
+                entry.headers = static_cast<std::size_t>(detail::big_endian(first.subspan(7, 2)));
                 entry.until_last = entry.headers == 0 && (first[13] & std::byte{0x80}) == std::byte{};
             }
             entry.stream = std::move(stream);
@@ -447,12 +422,15 @@ namespace rei::media {
         auto describe_vorbis(stream_entry& entry, std::vector<std::byte> first) -> void {
             auto stream = media::audio_stream{.codec = "vorbis"};
             if (first.size() < vorbis_identity_length || first[11] == std::byte{} ||
-                little_endian(first, 12, 4) == 0) {
-                entry.problem = invalid(
-                    std::format("the Vorbis header of the Ogg stream 0x{:08x} is damaged", entry.serial));
+                detail::little_endian(std::span{first}.subspan(12, 4)) == 0) {
+                entry.problem = rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the Vorbis header of the Ogg stream 0x{:08x} is damaged", entry.serial),
+                };
             } else {
                 const auto channels = std::to_integer<std::uint32_t>(first[11]);
-                const auto rate = static_cast<std::uint32_t>(little_endian(first, 12, 4));
+                const auto rate =
+                    static_cast<std::uint32_t>(detail::little_endian(std::span{first}.subspan(12, 4)));
                 stream.sound = {.rate = rate, .channels = detail::named_layout(channels)};
                 stream.time_base = {.numerator = 1, .denominator = rate};
                 entry.problem = listed_only("Vorbis", entry.serial,
@@ -467,12 +445,12 @@ namespace rei::media {
         }
 
         auto describe_speex(stream_entry& entry, std::span<const std::byte> first) -> void {
-            if (!begins_with(first, speex_magic) || first.size() < speex_header_length) {
+            if (!detail::begins_with(first, speex_magic) || first.size() < speex_header_length) {
                 return;
             }
 
-            const auto rate = static_cast<std::uint32_t>(little_endian(first, 36, 4));
-            const auto channels = static_cast<std::uint32_t>(little_endian(first, 48, 4));
+            const auto rate = static_cast<std::uint32_t>(detail::little_endian(first.subspan(36, 4)));
+            const auto channels = static_cast<std::uint32_t>(detail::little_endian(first.subspan(48, 4)));
             if (rate != 0) {
                 entry.stream = media::audio_stream{
                     .codec = "speex",
@@ -493,11 +471,11 @@ namespace rei::media {
 
             entry.in_data = false;
             auto& packet = completed.front();
-            if (begins_with(packet, opus_magic)) {
+            if (detail::begins_with(packet, opus_magic)) {
                 describe_opus(entry, packet);
-            } else if (begins_with(packet, flac_magic)) {
+            } else if (detail::begins_with(packet, flac_magic)) {
                 describe_flac(entry, packet);
-            } else if (begins_with(packet, vorbis_magic)) {
+            } else if (detail::begins_with(packet, vorbis_magic)) {
                 describe_vorbis(entry, std::move(packet));
             } else {
                 describe_speex(entry, packet);
@@ -779,9 +757,11 @@ namespace rei::media {
         }
 
         auto damage(std::uint64_t from, std::uint64_t until) -> rei::error {
-            return invalid(
+            return rei::error{
+                media::error_code::invalid_data,
                 std::format("the Ogg pages are damaged from offset {} to {}; the {} bytes were skipped", from,
-                            until, until - from));
+                            until, until - from),
+            };
         }
 
         auto time_packets(const media::audio_stream& stream, const segment& part, position_state& cursor)
@@ -851,17 +831,21 @@ namespace rei::media {
                 return;
             }
             if (cursor.current.has(first_flag)) {
-                cursor.failure =
-                    invalid(std::format("the Ogg stream 0x{:08x} begins again at offset {}, as a chained "
-                                        "link that reuses its serial number",
-                                        part.serial, cursor.current.offset));
+                cursor.failure = rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the Ogg stream 0x{:08x} begins again at offset {}, as a chained "
+                                "link that reuses its serial number",
+                                part.serial, cursor.current.offset),
+                };
                 cursor.position = part.end;
                 return;
             }
             if (cursor.ended) {
-                cursor.failure =
-                    invalid(std::format("the Ogg stream 0x{:08x} goes on at offset {} after its last page",
-                                        part.serial, cursor.current.offset));
+                cursor.failure = rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the Ogg stream 0x{:08x} goes on at offset {} after its last page",
+                                part.serial, cursor.current.offset),
+                };
                 cursor.position = part.end;
                 return;
             }
@@ -871,15 +855,20 @@ namespace rei::media {
             cursor.completed.clear();
             const auto added = cursor.packets.add(cursor.current, cursor.completed);
             if (added.missing && !cursor.damaged) {
-                cursor.failure =
-                    invalid(std::format("the Ogg stream 0x{:08x} jumps from page {} to page {} at offset {}, "
-                                        "losing the packets between",
-                                        part.serial, cursor.current.sequence - *added.missing - 1,
-                                        cursor.current.sequence, cursor.current.offset));
+                cursor.failure = rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the Ogg stream 0x{:08x} jumps from page {} to page {} at offset {}, "
+                                "losing the packets between",
+                                part.serial, cursor.current.sequence - *added.missing - 1,
+                                cursor.current.sequence, cursor.current.offset),
+                };
             } else if (added.unfinished) {
-                cursor.failure = invalid(std::format("a packet of the Ogg stream 0x{:08x} that goes on past "
-                                                     "the page before offset {} never ends, and was skipped",
-                                                     part.serial, cursor.current.offset));
+                cursor.failure = rei::error{
+                    media::error_code::invalid_data,
+                    std::format("a packet of the Ogg stream 0x{:08x} that goes on past "
+                                "the page before offset {} never ends, and was skipped",
+                                part.serial, cursor.current.offset),
+                };
             } else if (added.overflowed) {
                 cursor.failure = rei::error{
                     media::error_code::limit_exceeded,
@@ -960,23 +949,6 @@ namespace rei::media {
         constexpr auto opus_tags_magic = std::string_view{"OpusTags"};
         constexpr auto pre_skip_offset = 10uz;
 
-        auto refused(std::string what) -> rei::error {
-            return rei::error{media::error_code::invalid_argument, std::move(what)};
-        }
-
-        auto append_little_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width)
-            -> void {
-            for (auto i = 0uz; i < width; i++) {
-                into.push_back(static_cast<std::byte>((value >> (8 * i)) & 0xff));
-            }
-        }
-
-        auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
-            for (auto i = width; i > 0; i--) {
-                into.push_back(static_cast<std::byte>((value >> (8 * (i - 1))) & 0xff));
-            }
-        }
-
         auto append_text(std::vector<std::byte>& into, std::string_view text) -> void {
             into.append_range(std::as_bytes(std::span{text}));
         }
@@ -988,10 +960,10 @@ namespace rei::media {
             append_text(made, page_magic);
             made.push_back(std::byte{});
             made.push_back(flags);
-            append_little_endian(made, static_cast<std::uint64_t>(granule.value_or(-1)), 8);
-            append_little_endian(made, serial_number, 4);
-            append_little_endian(made, sequence, 4);
-            append_little_endian(made, 0, 4);
+            detail::append_little_endian(made, static_cast<std::uint64_t>(granule.value_or(-1)), 8);
+            detail::append_little_endian(made, serial_number, 4);
+            detail::append_little_endian(made, sequence, 4);
+            detail::append_little_endian(made, 0, 4);
             made.push_back(static_cast<std::byte>(lacing.size()));
             for (const auto value : lacing) {
                 made.push_back(static_cast<std::byte>(value));
@@ -1018,29 +990,29 @@ namespace rei::media {
             append_text(packet, flac_magic);
             packet.push_back(std::byte{1});
             packet.push_back(std::byte{0});
-            append_big_endian(packet, flac_header_count, 2);
+            detail::append_big_endian(packet, flac_header_count, 2);
             append_text(packet, flac_signature);
             packet.push_back(std::byte{});
-            append_big_endian(packet, flac_info_length, 3);
+            detail::append_big_endian(packet, flac_info_length, 3);
             packet.append_range(info);
             return packet;
         }
 
         auto flac_comment_packet() -> std::vector<std::byte> {
             auto packet = std::vector<std::byte>{flac_comment_type};
-            append_big_endian(packet, 4 + vendor.size() + 4, 3);
-            append_little_endian(packet, vendor.size(), 4);
+            detail::append_big_endian(packet, 4 + vendor.size() + 4, 3);
+            detail::append_little_endian(packet, vendor.size(), 4);
             append_text(packet, vendor);
-            append_little_endian(packet, 0, 4);
+            detail::append_little_endian(packet, 0, 4);
             return packet;
         }
 
         auto opus_tags_packet() -> std::vector<std::byte> {
             auto packet = std::vector<std::byte>{};
             append_text(packet, opus_tags_magic);
-            append_little_endian(packet, vendor.size(), 4);
+            detail::append_little_endian(packet, vendor.size(), 4);
             append_text(packet, vendor);
-            append_little_endian(packet, 0, 4);
+            detail::append_little_endian(packet, 0, 4);
             return packet;
         }
 
@@ -1064,10 +1036,13 @@ namespace rei::media {
             }
             if (stream->sound.rate == 0 || stream->time_base.numerator != 1 ||
                 stream->time_base.denominator != stream->sound.rate) {
-                return std::unexpected(refused(std::format("rei writes Ogg in ticks of 1/{} s, the stream's "
-                                                           "rate, but the stream's time base is {}/{}",
-                                                           stream->sound.rate, stream->time_base.numerator,
-                                                           stream->time_base.denominator)));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("rei writes Ogg in ticks of 1/{} s, the stream's "
+                                "rate, but the stream's time base is {}/{}",
+                                stream->sound.rate, stream->time_base.numerator,
+                                stream->time_base.denominator),
+                });
             }
             if (stream->codec == "opus") {
                 const auto head = detail::read_opus_head(stream->config);
@@ -1075,15 +1050,21 @@ namespace rei::media {
                     return std::unexpected(head.error());
                 }
                 if (stream->sound.rate != opus_rate || stream->sound.channels.count != head->channels) {
-                    return std::unexpected(refused(std::format(
-                        "the stream says {} Hz and {} channels, but Opus runs at {} Hz and its OpusHead says "
-                        "{}",
-                        stream->sound.rate, stream->sound.channels.count, opus_rate, head->channels)));
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("the stream says {} Hz and {} channels, but Opus runs at {} Hz and its "
+                                    "OpusHead says "
+                                    "{}",
+                                    stream->sound.rate, stream->sound.channels.count, opus_rate,
+                                    head->channels),
+                    });
                 }
                 if (!std::in_range<std::uint16_t>(stream->priming)) {
-                    return std::unexpected(refused(
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
                         std::format("the stream's priming of {} samples doesn't fit the OpusHead's pre-skip",
-                                    stream->priming)));
+                                    stream->priming),
+                    });
                 }
 
                 return {};
@@ -1096,15 +1077,21 @@ namespace rei::media {
             if (stream->config.size() != flac_info_length || info->rate != stream->sound.rate ||
                 info->channels != stream->sound.channels.count ||
                 stream->depth.value_or(info->depth) != info->depth) {
-                return std::unexpected(refused(std::format(
-                    "the stream says {} Hz, {} channels and {} bits, but its {} bytes of STREAMINFO say {} "
-                    "Hz, {} and {}",
-                    stream->sound.rate, stream->sound.channels.count, stream->depth.value_or(info->depth),
-                    stream->config.size(), info->rate, info->channels, info->depth)));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the stream says {} Hz, {} channels and {} bits, but its {} bytes of "
+                                "STREAMINFO say {} "
+                                "Hz, {} and {}",
+                                stream->sound.rate, stream->sound.channels.count,
+                                stream->depth.value_or(info->depth), stream->config.size(), info->rate,
+                                info->channels, info->depth),
+                });
             }
             if (stream->priming != 0) {
-                return std::unexpected(refused(
-                    std::format("FLAC has no priming, but the stream says {} samples", stream->priming)));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("FLAC has no priming, but the stream says {} samples", stream->priming),
+                });
             }
 
             return {};
@@ -1302,8 +1289,10 @@ namespace rei::media {
         auto patch_info() -> std::expected<void, rei::error> {
             const auto* const final = std::get_if<media::audio_stream>(&*described);
             if (final == nullptr || final->codec != stream.codec) {
-                return std::unexpected(
-                    refused("the stream described at the end isn't the Ogg file's stream"));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    "the stream described at the end isn't the Ogg file's stream",
+                });
             }
             if (stream.codec == "opus") {
                 if (final->config.size() < pre_skip_offset + 2 ||
@@ -1326,10 +1315,14 @@ namespace rei::media {
             const auto before = detail::read_flac_info(stream.config);
             if (final->config.size() != flac_info_length || info->rate != before->rate ||
                 info->channels != before->channels || info->depth != before->depth) {
-                return std::unexpected(refused(std::format(
-                    "the STREAMINFO described at the end says {} Hz, {} channels and {} bits, but the frames "
-                    "written are {} Hz, {} channels and {} bits",
-                    info->rate, info->channels, info->depth, before->rate, before->channels, before->depth)));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the STREAMINFO described at the end says {} Hz, {} channels and {} bits, "
+                                "but the frames "
+                                "written are {} Hz, {} channels and {} bits",
+                                info->rate, info->channels, info->depth, before->rate, before->channels,
+                                before->depth),
+                });
             }
 
             const auto packet = flac_first_packet(final->config);
@@ -1347,30 +1340,44 @@ namespace rei::media {
         -> std::expected<void, rei::error> {
         auto& current = *m_state;
         if (current.closed) {
-            return std::unexpected(refused("the Ogg writer is closed"));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "the Ogg writer is closed",
+            });
         }
         if (track != 0) {
-            return std::unexpected(refused(std::format("the Ogg file has one track, not track {}", track)));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the Ogg file has one track, not track {}", track),
+            });
         }
 
         const auto length = detail::packet_length(current.stream, packet.data);
         if (!length) {
-            return std::unexpected(
-                refused(std::format("rei can't tell how many samples the {} packet at {} holds",
-                                    current.stream.codec, packet.time)));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("rei can't tell how many samples the {} packet at {} holds", current.stream.codec,
+                            packet.time),
+            });
         }
 
         const auto heard = packet.duration.value_or(*length);
         if (heard < 0 || heard > *length) {
-            return std::unexpected(refused(std::format("the packet at {} lasts {} samples, but it holds {}",
-                                                       packet.time, heard, *length)));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the packet at {} lasts {} samples, but it holds {}", packet.time, heard,
+                            *length),
+            });
         }
         if (current.shortened) {
-            return std::unexpected(refused(std::format("only a track's last packet may be shorter than its "
-                                                       "length, but the packet at {} lasts {} of its "
-                                                       "{} samples and another follows it at {}",
-                                                       current.shortened->time, current.shortened->heard,
-                                                       current.shortened->length, packet.time)));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("only a track's last packet may be shorter than its "
+                            "length, but the packet at {} lasts {} of its "
+                            "{} samples and another follows it at {}",
+                            current.shortened->time, current.shortened->heard, current.shortened->length,
+                            packet.time),
+            });
         }
 
         if (packet.time > latest_granule) {
@@ -1383,13 +1390,19 @@ namespace rei::media {
 
         const auto expected = current.next.value_or(-current.pre_skip);
         if (!current.next && packet.time != expected) {
-            return std::unexpected(refused(std::format(
-                "the first packet starts at {}, but the stream's priming of {} samples puts it at {}",
-                packet.time, current.pre_skip, expected)));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the first packet starts at {}, but the stream's priming of {} samples puts it at {}",
+                    packet.time, current.pre_skip, expected),
+            });
         }
         if (packet.time < expected) {
-            return std::unexpected(refused(std::format(
-                "the packet at {} overlaps the one before it, which ends at {}", packet.time, expected)));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the packet at {} overlaps the one before it, which ends at {}", packet.time,
+                            expected),
+            });
         }
         if (packet.time > expected && !current.lacing.empty()) {
             if (auto flushed = current.flush(std::byte{}); !flushed) {
@@ -1418,7 +1431,10 @@ namespace rei::media {
     auto ogg::writer::close() -> std::expected<void, rei::error> {
         auto& current = *m_state;
         if (current.closed) {
-            return std::unexpected(refused("the Ogg writer is closed"));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "the Ogg writer is closed",
+            });
         }
 
         current.closed = true;
@@ -1439,7 +1455,7 @@ namespace rei::media {
     }
 
     auto ogg::matches(std::span<const std::byte> head) noexcept -> bool {
-        return begins_with(head, page_magic) && head.size() > 4 && head[4] == std::byte{};
+        return detail::begins_with(head, page_magic) && head.size() > 4 && head[4] == std::byte{};
     }
 
     auto ogg::open(media::file_source source) -> std::expected<ogg::file, rei::error> {
@@ -1454,11 +1470,16 @@ namespace rei::media {
             return std::unexpected(found.error());
         }
         if (!*found) {
-            return std::unexpected(invalid("the file holds no Ogg page"));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the file holds no Ogg page",
+            });
         }
         if (!first.has(first_flag)) {
-            return std::unexpected(invalid(
-                std::format("the first Ogg page, at offset {}, doesn't begin a stream", first.offset)));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the first Ogg page, at offset {}, doesn't begin a stream", first.offset),
+            });
         }
 
         const auto links = read_links(source, *size, first.offset);

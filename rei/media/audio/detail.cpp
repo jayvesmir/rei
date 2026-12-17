@@ -16,6 +16,7 @@
 #include "rei/core/error.hpp"
 #include "rei/media/audio/bits.hpp"
 #include "rei/media/audio/detail.hpp"
+#include "rei/media/bytes.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
@@ -40,27 +41,6 @@ namespace rei::media {
             {0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256},
             {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160},
         });
-
-        auto invalid(std::string_view what) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::invalid_data, std::string{what}});
-        }
-
-        auto little_endian(std::span<const std::byte> bytes, std::size_t offset, std::size_t width) noexcept
-            -> std::uint32_t {
-            auto value = std::uint32_t{};
-            for (auto i = width; i > 0; i--) {
-                value = (value << 8) | std::to_integer<std::uint32_t>(bytes[offset + i - 1]);
-            }
-
-            return value;
-        }
-
-        auto append_little_endian(std::vector<std::byte>& into, std::uint32_t value, std::size_t width)
-            -> void {
-            for (auto i = 0uz; i < width; i++) {
-                into.push_back(static_cast<std::byte>((value >> (8 * i)) & 0xff));
-            }
-        }
 
         auto aac_object_type(detail::fast_bit_reader& bits) noexcept -> std::uint8_t {
             const auto type = bits.bits(5);
@@ -435,10 +415,16 @@ namespace rei::media {
             bits.skip(1);
         }
         if (bits.overran()) {
-            return invalid("the AudioSpecificConfig ends early");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the AudioSpecificConfig ends early",
+            });
         }
         if (read.rate == 0) {
-            return invalid("the AudioSpecificConfig has a reserved sample rate");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the AudioSpecificConfig has a reserved sample rate",
+            });
         }
 
         read.position = bits.position();
@@ -524,7 +510,10 @@ namespace rei::media {
 
         bits.skip_far(comment - used);
         if (bits.overran()) {
-            return invalid("the AAC program config element ends early");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the AAC program config element ends early",
+            });
         }
 
         const auto all_heights = std::span{heights};
@@ -540,7 +529,10 @@ namespace rei::media {
         elements.append_range(back);
         elements.append_range(low);
         if (elements.empty()) {
-            return invalid("the AAC program config element places no channels");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the AAC program config element places no channels",
+            });
         }
 
         return elements;
@@ -581,7 +573,10 @@ namespace rei::media {
         -> std::expected<detail::opus_head, rei::error> {
         if (config.size() < opus_head_length ||
             !std::ranges::equal(config.first(opus_magic.size()), std::as_bytes(std::span{opus_magic}))) {
-            return invalid("the OpusHead record is damaged");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the OpusHead record is damaged",
+            });
         }
         if ((config[8] & std::byte{0xf0}) != std::byte{}) {
             return std::unexpected(rei::error{
@@ -592,35 +587,50 @@ namespace rei::media {
 
         auto read = detail::opus_head{
             .channels = std::to_integer<std::uint8_t>(config[9]),
-            .pre_skip = static_cast<std::uint16_t>(little_endian(config, 10, 2)),
-            .input_rate = little_endian(config, 12, 4),
-            .gain = static_cast<std::int16_t>(little_endian(config, 16, 2)),
+            .pre_skip = static_cast<std::uint16_t>(little_endian(config.subspan(10, 2))),
+            .input_rate = static_cast<std::uint32_t>(little_endian(config.subspan(12, 4))),
+            .gain = static_cast<std::int16_t>(little_endian(config.subspan(16, 2))),
             .family = std::to_integer<std::uint8_t>(config[18]),
         };
         if (read.channels == 0) {
-            return invalid("the OpusHead record has no channels");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the OpusHead record has no channels",
+            });
         }
         if (read.family == 0) {
             if (read.channels > 2) {
-                return invalid("the OpusHead record has more than two channels and no mapping");
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    "the OpusHead record has more than two channels and no mapping",
+                });
             }
 
             read.coupled = read.channels - 1;
             return read;
         }
         if (config.size() < opus_head_length + 2 + read.channels) {
-            return invalid("the OpusHead record ends inside its channel mapping");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the OpusHead record ends inside its channel mapping",
+            });
         }
 
         read.streams = std::to_integer<std::uint8_t>(config[19]);
         read.coupled = std::to_integer<std::uint8_t>(config[20]);
         if (read.streams == 0 || read.coupled > read.streams || read.streams + read.coupled > 255) {
-            return invalid("the OpusHead record has a channel mapping of impossible streams");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the OpusHead record has a channel mapping of impossible streams",
+            });
         }
         if (read.family == 3) {
             const auto matrix = 2uz * read.channels * (read.streams + read.coupled);
             if (config.size() < opus_head_length + 2 + matrix) {
-                return invalid("the OpusHead record ends inside its demixing matrix");
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    "the OpusHead record ends inside its demixing matrix",
+                });
             }
 
             return read;
@@ -628,7 +638,10 @@ namespace rei::media {
         for (auto i = 0uz; i < read.channels; i++) {
             read.mapping[i] = std::to_integer<std::uint8_t>(config[opus_head_length + 2 + i]);
             if (read.mapping[i] != 255 && read.mapping[i] >= read.streams + read.coupled) {
-                return invalid("the OpusHead record maps a channel to a stream it doesn't have");
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    "the OpusHead record maps a channel to a stream it doesn't have",
+                });
             }
         }
 
@@ -663,7 +676,10 @@ namespace rei::media {
     auto detail::read_flac_info(std::span<const std::byte> config)
         -> std::expected<detail::flac_info, rei::error> {
         if (config.size() < flac_info_length) {
-            return invalid("the STREAMINFO record is shorter than 34 bytes");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the STREAMINFO record is shorter than 34 bytes",
+            });
         }
 
         auto bits = detail::fast_bit_reader{config};
@@ -680,7 +696,10 @@ namespace rei::media {
         read.samples |= bits.bits(32);
         std::ranges::copy(config.subspan(18, read.md5.size()), read.md5.begin());
         if (read.rate == 0 || read.largest_block < 16 || read.smallest_block > read.largest_block) {
-            return invalid("the STREAMINFO record has an impossible rate or block size");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the STREAMINFO record has an impossible rate or block size",
+            });
         }
 
         return read;

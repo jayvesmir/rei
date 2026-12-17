@@ -176,14 +176,6 @@ namespace rei::media {
             return made;
         }
 
-        auto damaged(std::string what) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::invalid_data, std::move(what)});
-        }
-
-        auto unsupported(std::string what) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::not_supported, std::move(what)});
-        }
-
         auto truncated() -> std::unexpected<rei::error> {
             return std::unexpected(
                 rei::error{media::error_code::truncated, "the AAC packet ends inside its data"});
@@ -383,8 +375,11 @@ namespace rei::media {
                     }
                 }
                 if (info.max_bands > frame.short_bands()) {
-                    return damaged(std::format("the AAC packet codes {} of {} short window bands",
-                                               info.max_bands, frame.short_bands()));
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        std::format("the AAC packet codes {} of {} short window bands", info.max_bands,
+                                    frame.short_bands()),
+                    });
                 }
 
                 return {};
@@ -394,11 +389,16 @@ namespace rei::media {
             info.groups = 1;
             info.group_lengths = {1};
             if (bits.flag()) {
-                return unsupported("the AAC packet uses prediction, which AAC-LC doesn't have");
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    "the AAC packet uses prediction, which AAC-LC doesn't have",
+                });
             }
             if (info.max_bands > frame.long_bands()) {
-                return damaged(
-                    std::format("the AAC packet codes {} of {} bands", info.max_bands, frame.long_bands()));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the AAC packet codes {} of {} bands", info.max_bands, frame.long_bands()),
+                });
             }
 
             return {};
@@ -419,7 +419,10 @@ namespace rei::media {
 
                     const auto book = static_cast<std::uint8_t>(bits.bits(4));
                     if (book == detail::aac_reserved_book) {
-                        return damaged("the AAC packet uses the reserved codebook 12");
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            "the AAC packet uses the reserved codebook 12",
+                        });
                     }
 
                     auto length = 0U;
@@ -429,7 +432,10 @@ namespace rei::media {
                         length += step;
                     }
                     if (band + length > window.max_bands) {
-                        return damaged("an AAC section runs past the last coded band");
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            "an AAC section runs past the last coded band",
+                        });
                     }
 
                     std::fill_n(stream.books.begin() +
@@ -459,7 +465,10 @@ namespace rei::media {
                                book == detail::aac_opposed_intensity_book) {
                         position += codes.read(bits) - detail::aac_difference_offset;
                         if (std::abs(position) > largest_position) {
-                            return damaged("an AAC intensity position leaves its range");
+                            return std::unexpected(rei::error{
+                                media::error_code::invalid_data,
+                                "an AAC intensity position leaves its range",
+                            });
                         }
 
                         stream.scales[index] = position;
@@ -468,15 +477,20 @@ namespace rei::media {
                                              : codes.read(bits) - detail::aac_difference_offset;
                         first_noise = false;
                         if (std::abs(noise) > largest_position) {
-                            return damaged("an AAC noise energy leaves its range");
+                            return std::unexpected(rei::error{
+                                media::error_code::invalid_data,
+                                "an AAC noise energy leaves its range",
+                            });
                         }
 
                         stream.scales[index] = noise;
                     } else {
                         scale += codes.read(bits) - detail::aac_difference_offset;
                         if (scale < 0 || scale > 255) {
-                            return damaged(
-                                std::format("an AAC scalefactor of {} leaves the range 0 to 255", scale));
+                            return std::unexpected(rei::error{
+                                media::error_code::invalid_data,
+                                std::format("an AAC scalefactor of {} leaves the range 0 to 255", scale),
+                            });
                         }
 
                         stream.scales[index] = scale;
@@ -503,8 +517,11 @@ namespace rei::media {
                     filter.length = bits.bits(short_windows ? 4 : 6);
                     filter.order = bits.bits(short_windows ? 3 : 5);
                     if (filter.order > largest) {
-                        return damaged(std::format("an AAC TNS filter has order {}, more than {}",
-                                                   filter.order, largest));
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            std::format("an AAC TNS filter has order {}, more than {}", filter.order,
+                                        largest),
+                        });
                     }
                     if (filter.order == 0) {
                         continue;
@@ -586,7 +603,10 @@ namespace rei::media {
                                 while (bits.flag()) {
                                     ones++;
                                     if (ones > 8) {
-                                        return damaged("an AAC escape sequence is longer than 8191 allows");
+                                        return std::unexpected(rei::error{
+                                            media::error_code::invalid_data,
+                                            "an AAC escape sequence is longer than 8191 allows",
+                                        });
                                     }
                                 }
 
@@ -659,13 +679,19 @@ namespace rei::media {
             auto pulse_count = 0uz;
             if (bits.flag()) {
                 if (stream.window.short_windows()) {
-                    return damaged("an AAC packet has pulse data in short windows");
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        "an AAC packet has pulse data in short windows",
+                    });
                 }
 
                 pulse_count = bits.bits(2) + 1uz;
                 const auto start = bits.bits(6);
                 if (start >= frame.long_bands()) {
-                    return damaged("AAC pulse data starts past the last band");
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        "AAC pulse data starts past the last band",
+                    });
                 }
 
                 auto position = static_cast<std::size_t>(frame.bands.long_offsets[start]);
@@ -673,7 +699,10 @@ namespace rei::media {
                     position += bits.bits(5);
                     pulses[i] = {position, static_cast<std::int32_t>(bits.bits(4))};
                     if (position >= frame.length) {
-                        return damaged("an AAC pulse lies past the end of the spectrum");
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            "an AAC pulse lies past the end of the spectrum",
+                        });
                     }
                 }
             }
@@ -685,7 +714,10 @@ namespace rei::media {
                 }
             }
             if (bits.flag()) {
-                return unsupported("the AAC packet has gain control data, which only AAC SSR has");
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    "the AAC packet has gain control data, which only AAC SSR has",
+                });
             }
             if (auto read = read_spectrum(bits, frame, stream); !read) {
                 return read;
@@ -969,9 +1001,11 @@ namespace rei::media {
                 return {};
             }
             if (read.layout.count != expected_channels) {
-                return unsupported(
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
                     std::format("the AAC program config element places {} channels, the stream has {}",
-                                read.layout.count, expected_channels));
+                                read.layout.count, expected_channels),
+                });
             }
 
             layout = std::move(read);
@@ -999,28 +1033,51 @@ namespace rei::media {
         case 2:
             break;
         case 1:
-            return unsupported("AAC Main is not supported, only AAC-LC");
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "AAC Main is not supported, only AAC-LC",
+            });
         case 3:
-            return unsupported("AAC SSR is not supported, only AAC-LC");
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "AAC SSR is not supported, only AAC-LC",
+            });
         case 4:
-            return unsupported("AAC LTP is not supported, only AAC-LC");
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "AAC LTP is not supported, only AAC-LC",
+            });
         case 5:
         case 29:
-            return unsupported("HE-AAC is not supported, only AAC-LC");
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "HE-AAC is not supported, only AAC-LC",
+            });
         case 6:
         case 20:
-            return unsupported("scalable AAC is not supported, only AAC-LC");
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "scalable AAC is not supported, only AAC-LC",
+            });
         case 17:
         case 19:
         case 23:
         case 39:
-            return unsupported(std::format(
-                "error-resilient AAC (object type {}) is not supported, only AAC-LC", config->object_type));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("error-resilient AAC (object type {}) is not supported, only AAC-LC",
+                            config->object_type),
+            });
         case 42:
-            return unsupported("xHE-AAC is not supported, only AAC-LC");
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "xHE-AAC is not supported, only AAC-LC",
+            });
         default:
-            return unsupported(std::format("MPEG-4 audio object type {} is not supported, only AAC-LC",
-                                           config->object_type));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("MPEG-4 audio object type {} is not supported, only AAC-LC", config->object_type),
+            });
         }
 
         auto bits = detail::fast_bit_reader{stream.config};
@@ -1038,7 +1095,10 @@ namespace rei::media {
         } else {
             layout = configured_program(config->channels);
             if (!layout) {
-                return unsupported(std::format("AAC channel configuration {} is reserved", config->channels));
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("AAC channel configuration {} is reserved", config->channels),
+                });
             }
         }
 
@@ -1048,26 +1108,35 @@ namespace rei::media {
                 extension = 32 + bits.bits(6);
             }
             if (extension == 5 && bits.flag()) {
-                return unsupported(
-                    "HE-AAC is not supported, only AAC-LC: the AudioSpecificConfig signals SBR");
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    "HE-AAC is not supported, only AAC-LC: the AudioSpecificConfig signals SBR",
+                });
             }
         }
         if (stream.sound.rate != config->rate) {
-            return unsupported(std::format("the stream's rate of {} Hz isn't its AudioSpecificConfig's {} Hz",
-                                           stream.sound.rate, config->rate));
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the stream's rate of {} Hz isn't its AudioSpecificConfig's {} Hz",
+                            stream.sound.rate, config->rate),
+            });
         }
 
         if (layout) {
             if (layout->layout.count != stream.sound.channels.count) {
-                return unsupported(
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
                     std::format("the AAC configuration's channel count of {} isn't the stream's {}",
-                                layout->layout.count, stream.sound.channels.count));
+                                layout->layout.count, stream.sound.channels.count),
+                });
             }
             const auto named = !layout->tagged || layout->layout.speakers != 0;
             if (named && layout->layout.speakers != stream.sound.channels.speakers) {
-                return unsupported(
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
                     std::format("the AAC configuration places speakers 0x{:x}, the stream says 0x{:x}",
-                                layout->layout.speakers, stream.sound.channels.speakers));
+                                layout->layout.speakers, stream.sound.channels.speakers),
+                });
             }
         }
 
@@ -1120,7 +1189,10 @@ namespace rei::media {
             case element::pair: {
                 const auto tag = static_cast<std::uint8_t>(bits.bits(4));
                 if (!state.layout) {
-                    return damaged("the AAC stream has no channel configuration before its first channel");
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
+                        "the AAC stream has no channel configuration before its first channel",
+                    });
                 }
 
                 const auto& places = state.layout->places;
@@ -1130,10 +1202,12 @@ namespace rei::media {
                 const auto place =
                     mono_in_stereo ? std::optional{places[0]} : state.place_of(kind, tag, seen);
                 if (!place) {
-                    return damaged(
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_data,
                         std::format("the AAC packet has a {} (tag {}) that its channel configuration "
                                     "doesn't place",
-                                    element_name(kind), tag));
+                                    element_name(kind), tag),
+                    });
                 }
 
                 auto& left = state.streams[place->outputs[0]];
@@ -1164,7 +1238,10 @@ namespace rei::media {
                     right.window = left.window;
                     mask = bits.bits(2);
                     if (mask == 3) {
-                        return damaged("the AAC packet uses the reserved M/S mask 3");
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_data,
+                            "the AAC packet uses the reserved M/S mask 3",
+                        });
                     }
                     for (auto group = 0uz; group < left.window.groups; group++) {
                         for (auto band = 0uz; band < left.window.max_bands; band++) {
@@ -1191,7 +1268,10 @@ namespace rei::media {
                 break;
             }
             case element::coupling:
-                return unsupported("the AAC packet has a coupling channel element, which rei doesn't decode");
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    "the AAC packet has a coupling channel element, which rei doesn't decode",
+                });
             case element::data:
                 skip_data(bits);
                 break;
@@ -1220,7 +1300,10 @@ namespace rei::media {
         const auto channels = state.channels.size();
         for (auto channel = 0uz; channel < channels; channel++) {
             if (!state.filled[channel]) {
-                return damaged(std::format("the AAC packet lacks channel {}", channel));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the AAC packet lacks channel {}", channel),
+                });
             }
         }
 
@@ -1238,7 +1321,10 @@ namespace rei::media {
         }
         if (!finite) {
             reset();
-            return damaged("the AAC packet decodes to values beyond any range");
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                "the AAC packet decodes to values beyond any range",
+            });
         }
 
         return {};

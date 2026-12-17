@@ -17,6 +17,7 @@
 #include "rei/core/error.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/audio/wav.hpp"
+#include "rei/media/bytes.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
@@ -37,22 +38,7 @@ namespace rei::media {
             std::to_array<std::uint8_t>({0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71});
 
         auto number(std::span<const std::byte> bytes, bool big) noexcept -> std::uint64_t {
-            auto value = std::uint64_t{};
-            for (auto i = 0uz; i < bytes.size(); i++) {
-                value = (value << 8) | std::to_integer<std::uint64_t>(bytes[big ? i : bytes.size() - 1 - i]);
-            }
-
-            return value;
-        }
-
-        auto is(std::span<const std::byte> bytes, std::string_view name) noexcept -> bool {
-            return std::ranges::equal(bytes.first(name.size()), std::as_bytes(std::span{name}));
-        }
-
-        auto append(std::vector<std::byte>& into, std::uint64_t value, std::size_t bytes) -> void {
-            for (auto i = 0uz; i < bytes; i++) {
-                into.push_back(static_cast<std::byte>((value >> (8 * i)) & 0xff));
-            }
+            return big ? detail::big_endian(bytes) : detail::little_endian(bytes);
         }
 
         auto append(std::vector<std::byte>& into, std::string_view name) -> void {
@@ -193,7 +179,7 @@ namespace rei::media {
         auto patches = std::vector<std::pair<std::uint64_t, std::vector<std::byte>>>{};
         const auto field = [&](std::uint64_t offset, std::uint64_t value, std::size_t length) -> void {
             auto encoded = std::vector<std::byte>{};
-            append(encoded, value, length);
+            detail::append_little_endian(encoded, value, length);
             patches.emplace_back(offset, std::move(encoded));
         };
         if (riff <= unknown_size) {
@@ -205,11 +191,11 @@ namespace rei::media {
         } else {
             auto ds64 = std::vector<std::byte>{};
             append(ds64, "ds64");
-            append(ds64, ds64_length, 4);
-            append(ds64, riff, 8);
-            append(ds64, bytes, 8);
-            append(ds64, samples, 8);
-            append(ds64, 0, 4);
+            detail::append_little_endian(ds64, ds64_length, 4);
+            detail::append_little_endian(ds64, riff, 8);
+            detail::append_little_endian(ds64, bytes, 8);
+            detail::append_little_endian(ds64, samples, 8);
+            detail::append_little_endian(ds64, 0, 4);
             auto magic = std::vector<std::byte>{};
             append(magic, "RF64");
             patches.emplace_back(header_length, std::move(ds64));
@@ -230,8 +216,9 @@ namespace rei::media {
 
     auto wav::matches(std::span<const std::byte> head) noexcept -> bool {
         return head.size() >= header_length &&
-               (is(head, "RIFF") || is(head, "RIFX") || is(head, "RF64") || is(head, "BW64")) &&
-               is(head.subspan(8), "WAVE");
+               (detail::begins_with(head, "RIFF") || detail::begins_with(head, "RIFX") ||
+                detail::begins_with(head, "RF64") || detail::begins_with(head, "BW64")) &&
+               detail::begins_with(head.subspan(8), "WAVE");
     }
 
     auto wav::open(media::file_source source) -> std::expected<wav::file, rei::error> {
@@ -250,8 +237,8 @@ namespace rei::media {
                 rei::error{media::error_code::unknown_format, "the file isn't a WAV file"});
         }
 
-        const auto big = is(head, "RIFX");
-        const auto wide = is(head, "RF64") || is(head, "BW64");
+        const auto big = detail::begins_with(head, "RIFX");
+        const auto wide = detail::begins_with(head, "RF64") || detail::begins_with(head, "BW64");
         auto riff = number(std::span{head}.subspan(4, 4), big);
         auto wide_data = std::optional<std::uint64_t>{};
         auto found = std::optional<detail::wave_format>{};
@@ -272,7 +259,7 @@ namespace rei::media {
             const auto length = number(std::span{chunk}.subspan(4), big);
             if (wide && offset == header_length) {
                 auto fields = std::array<std::byte, ds64_length>{};
-                if (!is(chunk, "ds64") || length < ds64_length) {
+                if (!detail::begins_with(chunk, "ds64") || length < ds64_length) {
                     return std::unexpected(rei::error{
                         media::error_code::invalid_data,
                         "an RF64 file doesn't start with a ds64 chunk of at least 28 bytes",
@@ -286,7 +273,7 @@ namespace rei::media {
 
                 riff = number(std::span{fields}.first(8), big);
                 wide_data = number(std::span{fields}.subspan(8, 8), big);
-            } else if (is(chunk, "fmt ")) {
+            } else if (detail::begins_with(chunk, "fmt ")) {
                 auto fields =
                     std::vector<std::byte>(std::min<std::uint64_t>(length, extensible_format_length));
                 if (const auto count = source.read(body, fields); !count || *count < fields.size()) {
@@ -308,7 +295,7 @@ namespace rei::media {
                 }
 
                 found = *parsed;
-            } else if (is(chunk, "data")) {
+            } else if (detail::begins_with(chunk, "data")) {
                 const auto stated = length == unknown_size && wide_data ? *wide_data : length;
                 const auto riff_known = riff != 0 && (wide || riff != unknown_size);
                 const auto unended = (length == unknown_size && !wide_data) || stated > available ||
@@ -396,43 +383,43 @@ namespace rei::media {
                                 sound.channels.speakers != detail::named_layout(channels).speakers;
         const auto tag = kind->floating ? float_tag : integer_tag;
         auto format = std::vector<std::byte>{};
-        append(format, extensible ? extensible_tag : tag, 2);
-        append(format, channels, 2);
-        append(format, sound.rate, 4);
-        append(format, sound.rate * block, 4);
-        append(format, block, 2);
-        append(format, bits, 2);
+        detail::append_little_endian(format, extensible ? extensible_tag : tag, 2);
+        detail::append_little_endian(format, channels, 2);
+        detail::append_little_endian(format, sound.rate, 4);
+        detail::append_little_endian(format, sound.rate * block, 4);
+        detail::append_little_endian(format, block, 2);
+        detail::append_little_endian(format, bits, 2);
         if (extensible) {
-            append(format, extensible_format_length - plain_format_length - 2, 2);
-            append(format, valid, 2);
-            append(format, sound.channels.speakers, 4);
-            append(format, tag, 4);
-            append(format, 0, 2);
-            append(format, 0x10, 2);
+            detail::append_little_endian(format, extensible_format_length - plain_format_length - 2, 2);
+            detail::append_little_endian(format, valid, 2);
+            detail::append_little_endian(format, sound.channels.speakers, 4);
+            detail::append_little_endian(format, tag, 4);
+            detail::append_little_endian(format, 0, 2);
+            detail::append_little_endian(format, 0x10, 2);
             format.append_range(std::as_bytes(std::span{guid_tail}));
         } else if (kind->floating) {
-            append(format, 0, 2);
+            detail::append_little_endian(format, 0, 2);
         }
 
         auto header = std::vector<std::byte>{};
         append(header, "RIFF");
-        append(header, unknown_size, 4);
+        detail::append_little_endian(header, unknown_size, 4);
         append(header, "WAVE");
         append(header, "JUNK");
-        append(header, ds64_length, 4);
+        detail::append_little_endian(header, ds64_length, 4);
         header.resize(header.size() + ds64_length);
         append(header, "fmt ");
-        append(header, format.size(), 4);
+        detail::append_little_endian(header, format.size(), 4);
         header.append_range(format);
         auto fact = std::optional<std::uint64_t>{};
         if (kind->floating) {
             append(header, "fact");
-            append(header, 4, 4);
+            detail::append_little_endian(header, 4, 4);
             fact = header.size();
-            append(header, unknown_size, 4);
+            detail::append_little_endian(header, unknown_size, 4);
         }
         append(header, "data");
-        append(header, unknown_size, 4);
+        detail::append_little_endian(header, unknown_size, 4);
         if (auto written = sink.write(0, header); !written) {
             return std::unexpected(std::move(written).error());
         }

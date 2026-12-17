@@ -32,12 +32,6 @@ namespace rei::media::detail {
         constexpr auto most_y = 0.84;
     } // namespace
 
-    auto append_big_endian(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
-        for (auto i = width; i > 0; i--) {
-            into.push_back(static_cast<std::byte>((value >> (8 * (i - 1))) & 0xff));
-        }
-    }
-
     auto printable(std::span<const std::byte> bytes) -> std::string {
         constexpr auto longest = 32uz;
         return bytes.first(std::min(bytes.size(), longest)) |
