@@ -94,9 +94,11 @@ cc_test(
     srcs = [
         "ogg.cpp",
         "opus.cpp",
+        "resample.cpp",
         "sound.cpp",
         "support.hpp",
         "tracks.cpp",
+        "wav.cpp",
     ],
 
     deps = [
@@ -108,7 +110,9 @@ cc_test(
         "//rei/media:ogg",
         "//rei/media:opus",
         "//rei/media:pcm",
+        "//rei/media:resample",
         "//rei/media:tracks",
+        "//rei/media:wav",
         "@googletest//:gtest_main",
     ],
 
