@@ -381,7 +381,10 @@ namespace rei::media {
 
         packet.duration = std::min(packet.duration.value_or(*length), *length);
         m_first = m_first.value_or(packet.time);
-        m_next = packet.time + *length;
+        m_next.reset();
+        if (packet.duration == *length) {
+            m_next = packet.time + *length;
+        }
     }
 
     detail::interleaver::interleaver(std::span<const media::track_info> tracks) {
