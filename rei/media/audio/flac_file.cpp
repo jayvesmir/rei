@@ -3,6 +3,7 @@
 #include <bit>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -851,6 +852,15 @@ namespace rei::media {
                 std::format("the packet's duration is {} ticks, and FLAC can't end a frame of {} "
                             "samples early",
                             *packet.duration, header->block),
+            });
+        }
+
+        const auto base = media::time_base{.numerator = 1, .denominator = info.rate};
+        if (current.frames == 0 && base.to_duration(packet.time) == std::chrono::nanoseconds::max()) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the packet starts {} ticks into the stream, past the 292 years rei's times hold",
+                            packet.time),
             });
         }
 
