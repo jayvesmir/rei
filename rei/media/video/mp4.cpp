@@ -32,10 +32,12 @@
 
 namespace rei::media {
     namespace {
-        constexpr auto largest_moov = std::uint64_t{1} << 27;
-        constexpr auto most_samples = std::size_t{1} << 22;
+        constexpr auto largest_moov = std::uint64_t{1} << 30;
+        constexpr auto small_moov = std::uint64_t{1} << 28;
+        constexpr auto most_samples = std::uint64_t{1} << 26;
+        constexpr auto few_samples = std::uint64_t{1} << 22;
         constexpr auto most_tracks = std::size_t{1'024};
-        constexpr auto largest_record = largest_moov / 8;
+        constexpr auto largest_record = std::uint64_t{1} << 24;
         constexpr auto widest_field = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
         constexpr auto latest_offset = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
         constexpr auto widest_side = std::uint32_t{std::numeric_limits<std::uint16_t>::max()};
@@ -53,7 +55,7 @@ namespace rei::media {
         constexpr auto track_enabled = std::uint64_t{1};
         constexpr auto version_1 = std::uint64_t{1} << 24;
         constexpr auto largest_moof = std::uint64_t{1} << 27;
-        constexpr auto most_fragments = most_samples;
+        constexpr auto most_fragments = std::size_t{1} << 22;
         constexpr auto farthest = media::ticks{1} << 62;
         constexpr auto fragmented_brand = std::string_view{"iso5"};
         constexpr auto tfhd_base_offset = std::uint32_t{0x000001};
@@ -106,16 +108,27 @@ namespace rei::media {
         constexpr auto terminator = std::array<std::byte, 1>{};
         constexpr auto pcm_entries = std::to_array<std::string_view>(
             {"ipcm", "fpcm", "sowt", "twos", "in24", "in32", "fl32", "fl64", "raw ", "lpcm", "NONE"});
+        constexpr auto names_of_programs = std::to_array<std::string_view>(
+            {"SoundHandler", "VideoHandler", "Core Media Audio", "Core Media Video"});
         constexpr auto speaker_positions =
             std::to_array<std::uint32_t>({0x1, 0x2, 0x4, 0x8, 0x200, 0x400, 0x40, 0x80, 0x10, 0x20, 0x100});
         constexpr auto ac3_speakers =
             std::to_array<std::uint32_t>({0x3, 0x4, 0x3, 0x7, 0x103, 0x107, 0x603, 0x607});
         constexpr auto ac3_rates = std::to_array<std::uint32_t>({48'000, 44'100, 32'000});
         constexpr auto largest_frame = std::uint64_t{1} << 16;
+
         struct box {
             std::string type;
             std::span<const std::byte> data;
         };
+
+        auto sample_limit(std::uint64_t file_size) noexcept -> std::size_t {
+            return static_cast<std::size_t>(std::clamp(file_size / 16, few_samples, most_samples));
+        }
+
+        auto moov_limit(std::uint64_t file_size) noexcept -> std::uint64_t {
+            return std::clamp(file_size / 4, small_moov, largest_moov);
+        }
 
         struct header {
             std::string type;
@@ -578,11 +591,11 @@ namespace rei::media {
                 }
 
                 const auto length = head->size - head->length;
-                if (length > largest_moov) {
+                if (length > moov_limit(size)) {
                     return std::unexpected(rei::error{
                         media::error_code::limit_exceeded,
                         std::format("the moov box at offset {} is {} bytes, more than the {} rei reads",
-                                    offset, length, largest_moov),
+                                    offset, length, moov_limit(size)),
                     });
                 }
 
@@ -999,7 +1012,8 @@ namespace rei::media {
                 return std::unexpected(rei::error{
                     media::error_code::limit_exceeded,
                     std::format("the {} track has {} samples, more than the {} rei indexes{}", kind, count,
-                                room, room < most_samples ? " beside the file's other tracks" : ""),
+                                room,
+                                room < sample_limit(file_size) ? " beside the file's other tracks" : ""),
                 });
             }
 
@@ -1123,7 +1137,7 @@ namespace rei::media {
                 }
             }
 
-            const auto chunks = chunk_table(stbl, most_samples);
+            const auto chunks = chunk_table(stbl, sample_limit(file_size));
             if (!chunks) {
                 return std::unexpected(chunks.error());
             }
@@ -2517,7 +2531,7 @@ namespace rei::media {
                   std::vector<listed_track>& listed, std::span<const trex_entry> extends)
             -> std::optional<rei::error> {
             auto clocks = std::vector<track_clock>{};
-            auto room = most_samples;
+            auto room = sample_limit(size);
             for (const auto& track : listed) {
                 auto last = std::optional<media::ticks>{};
                 if (!track.samples.empty()) {
@@ -2859,7 +2873,7 @@ namespace rei::media {
                 auto listed = listed_track{};
                 const auto filled =
                     fill_track(listed, info, *trak, *mdia, parsed.extends, mvex != movie->end(), movie_scale,
-                               file_size, most_samples - used);
+                               file_size, sample_limit(file_size) - used);
                 if (!filled) {
                     listed.failure = filled.error();
                     listed.samples.clear();
@@ -3984,7 +3998,7 @@ namespace rei::media {
             };
         }
 
-        auto plain_movie(std::span<const stored_track> tracks)
+        auto plain_movie(std::span<const stored_track> tracks, std::uint64_t file_size)
             -> std::expected<std::vector<std::byte>, rei::error> {
             const auto written =
                 tracks | std::views::transform(&stored_track::track) | std::ranges::to<std::vector>();
@@ -4006,11 +4020,11 @@ namespace rei::media {
             }
 
             auto moov = movie_box(movie_scale, duration, traks, {});
-            if (moov.size() - 8 > largest_moov) {
+            if (moov.size() - 8 > moov_limit(file_size)) {
                 return std::unexpected(rei::error{
                     media::error_code::limit_exceeded,
                     std::format("the moov box would hold {} bytes, more than the {} rei reads",
-                                moov.size() - 8, largest_moov),
+                                moov.size() - 8, moov_limit(file_size)),
                 });
             }
 
@@ -4712,7 +4726,7 @@ namespace rei::media {
                 const auto cut = due && ((leading == index && packet.key && !current.pending.empty()) ||
                                          starts >= *due || held + kept > largest_fragment);
                 const auto adds = !pcm || (kept != 0 && (cut || current.pending.empty())) ? 1uz : 0uz;
-                if (indexed + adds > most_samples) {
+                if (indexed + adds > sample_limit(end)) {
                     return std::unexpected(rei::error{
                         media::error_code::limit_exceeded,
                         std::format("the file holds {} samples already, as many as rei reads", indexed),
@@ -5225,7 +5239,7 @@ namespace rei::media {
         if (!record) {
             return std::unexpected(in_track(record.error(), track, current.tracks.size()));
         }
-        if (current.indexed + adds > most_samples) {
+        if (current.indexed + adds > sample_limit(current.end)) {
             return std::unexpected(rei::error{
                 media::error_code::limit_exceeded,
                 std::format("the file holds {} samples already, as many as rei reads", current.indexed),
@@ -5268,7 +5282,7 @@ namespace rei::media {
         }
 
         current.closed = true;
-        const auto moov = plain_movie(current.tracks);
+        const auto moov = plain_movie(current.tracks, current.end);
         if (!moov) {
             return std::unexpected(moov.error());
         }
@@ -5471,7 +5485,7 @@ namespace rei::media {
             stored.push_back(std::move(item.stored));
         }
 
-        const auto moov = plain_movie(stored);
+        const auto moov = plain_movie(stored, fragments.end);
         if (!moov) {
             return std::unexpected(moov.error());
         }
