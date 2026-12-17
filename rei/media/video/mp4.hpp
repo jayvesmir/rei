@@ -93,6 +93,7 @@ namespace rei::media {
             ~writer();
 
             auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
+            auto describe(std::size_t track, const media::stream& stream) -> void;
             auto close() -> std::expected<void, rei::error>;
         };
 
@@ -117,6 +118,7 @@ namespace rei::media {
             ~writer();
 
             auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
+            auto describe(std::size_t track, const media::stream& stream) -> void;
             auto close() -> std::expected<void, rei::error>;
         };
 
