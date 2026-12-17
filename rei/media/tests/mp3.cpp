@@ -2,12 +2,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -61,6 +63,7 @@ namespace rei::media::tests {
             EXPECT_TRUE(header);
             return {
                 .codec = "mp3",
+                .config = {},
                 .sound = {.rate = header->rate, .channels = detail::named_layout(header->channels)},
                 .time_base = {.numerator = 1, .denominator = header->rate},
             };
@@ -100,6 +103,53 @@ namespace rei::media::tests {
             }
 
             return tag;
+        }
+
+        auto tones(std::uint32_t rate, std::uint32_t channels, std::size_t length) -> std::vector<float> {
+            auto samples = std::vector<float>{};
+            for (auto i = 0uz; i < length; i++) {
+                const auto time = static_cast<double>(i) / rate;
+                for (auto channel = 0U; channel < channels; channel++) {
+                    const auto low = std::sin(2 * std::numbers::pi * (300.0 + (100.0 * channel)) * time);
+                    const auto high = std::sin(2 * std::numbers::pi * 1'250.0 * time);
+                    samples.push_back(static_cast<float>((0.4 * low) + (0.2 * high)));
+                }
+            }
+
+            return samples;
+        }
+
+        auto encoded(media::mp3::encoder& encoder, std::span<const float> samples)
+            -> std::vector<std::vector<std::byte>> {
+            const auto channels = std::size_t{encoder.stream().sound.channels.count};
+            const auto block = static_cast<std::size_t>(encoder.block()) * channels;
+            auto padded = samples | std::ranges::to<std::vector>();
+            padded.resize(padded.size() + (static_cast<std::size_t>(encoder.stream().priming) * channels));
+            padded.resize((padded.size() + block - 1) / block * block);
+
+            auto packets = std::vector<std::vector<std::byte>>{};
+            for (auto at = 0uz; at < padded.size(); at += block) {
+                auto packet = std::vector<std::byte>{};
+                const auto done = encoder.encode(std::span{padded}.subspan(at, block), packet);
+                EXPECT_TRUE(done) << done.error();
+                packets.push_back(std::move(packet));
+            }
+
+            return packets;
+        }
+
+        auto decoded(const media::audio_stream& stream, const std::vector<std::vector<std::byte>>& packets)
+            -> std::vector<float> {
+            auto decoder = decoder_for(stream);
+            auto samples = std::vector<float>{};
+            auto one = std::vector<float>{};
+            for (const auto& packet : packets) {
+                const auto done = decoder.decode(packet, one);
+                EXPECT_TRUE(done) << done.error();
+                samples.append_range(one);
+            }
+
+            return samples;
         }
 
         auto read_all(media::mp3::reader& reader) -> read_back {
@@ -207,7 +257,7 @@ namespace rei::media::tests {
     }
 
     TEST(media_mp3, makes_a_decoder_only_for_what_it_decodes_and_says_why) {
-        auto stream = media::audio_stream{.codec = "mp2", .sound = {.rate = 44'100}};
+        auto stream = media::audio_stream{.codec = "mp2", .config = {}, .sound = {.rate = 44'100}};
         EXPECT_TRUE(
             has_error(media::mp3::decoder::make(stream), media::error_code::not_supported, "layer II"));
 
@@ -221,6 +271,126 @@ namespace rei::media::tests {
 
         stream.sound.rate = 11'025;
         EXPECT_TRUE(media::mp3::decoder::make(stream));
+    }
+
+    TEST(media_mp3, encodes_every_mpeg_version_at_its_exact_bitrate_and_decodes_back_in_place) {
+        struct setting {
+            std::uint32_t rate;
+            std::uint32_t channels;
+            std::uint32_t bitrate;
+            media::ticks block;
+        };
+
+        for (const auto [rate, channels, bitrate, block] : {
+                 setting{.rate = 44'100, .channels = 2, .bitrate = 128'000, .block = 1'152},
+                 setting{.rate = 22'050, .channels = 2, .bitrate = 64'000, .block = 576},
+                 setting{.rate = 8'000, .channels = 1, .bitrate = 16'000, .block = 576},
+             }) {
+            const auto info = media::sound_info{.rate = rate, .channels = detail::named_layout(channels)};
+            auto encoder = media::mp3::encoder::make(info, {.bitrate = bitrate});
+            ASSERT_TRUE(encoder) << encoder.error();
+            const auto stream = encoder->stream();
+            EXPECT_EQ(stream.codec, "mp3");
+            EXPECT_EQ(stream.sound, info);
+            EXPECT_EQ(stream.priming, 1'633);
+            EXPECT_EQ(encoder->block(), block);
+
+            const auto input = tones(rate, channels, rate);
+            const auto packets = encoded(*encoder, input);
+            auto bytes = 0uz;
+            for (const auto& packet : packets) {
+                const auto header = detail::read_mp3_header(packet);
+                ASSERT_TRUE(header) << rate;
+                EXPECT_EQ(header->size, packet.size());
+                EXPECT_EQ(header->bitrate, bitrate);
+                bytes += packet.size();
+            }
+            EXPECT_EQ(bytes, packets.size() * static_cast<std::size_t>(block) * bitrate / 8 / rate) << rate;
+
+            const auto output = decoded(stream, packets);
+            ASSERT_EQ(output.size(), packets.size() * static_cast<std::size_t>(block) * channels);
+            const auto error_at = [&](std::size_t skip) -> double {
+                auto sum = 0.0;
+                for (auto i = rate / 10 * channels; i < input.size(); i++) {
+                    const auto difference = output[i + (skip * channels)] - input[i];
+                    sum += difference * difference;
+                }
+
+                return sum;
+            };
+            const auto aligned = error_at(1'633);
+            for (const auto skip : {1'631uz, 1'632uz, 1'634uz, 1'635uz}) {
+                EXPECT_LT(aligned * 2, error_at(skip)) << rate << ", " << skip;
+            }
+
+            auto signal = 0.0;
+            for (const auto value : std::span{input}.subspan(rate / 10 * channels)) {
+                signal += value * value;
+            }
+            EXPECT_GT(10 * std::log10(signal / aligned), 30.0) << rate;
+        }
+    }
+
+    TEST(media_mp3, makes_an_encoder_only_for_rates_bitrates_and_layouts_mp3_carries_and_names_them) {
+        const auto make =
+            [](std::uint32_t rate, media::channel_layout channels,
+               std::optional<std::uint32_t> bitrate) -> std::expected<media::mp3::encoder, rei::error> {
+            return media::mp3::encoder::make({.rate = rate, .channels = channels}, {.bitrate = bitrate});
+        };
+
+        EXPECT_TRUE(make(44'100, media::stereo, 320'000));
+        EXPECT_TRUE(make(11'025, media::mono, 8'000));
+        for (const auto rate :
+             {8'000U, 11'025U, 12'000U, 16'000U, 22'050U, 24'000U, 32'000U, 44'100U, 48'000U}) {
+            EXPECT_TRUE(make(rate, media::stereo, std::nullopt)) << rate;
+            EXPECT_TRUE(make(rate, media::mono, std::nullopt)) << rate;
+        }
+        EXPECT_TRUE(
+            has_error(make(96'000, media::stereo, 128'000), media::error_code::not_supported,
+                      "8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000 Hz, not 96000"));
+        EXPECT_TRUE(
+            has_error(make(22'050, media::stereo, 192'000), media::error_code::invalid_argument,
+                      "8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 kbit/s, not 192000"));
+        EXPECT_TRUE(has_error(make(48'000, media::stereo, 128'500), media::error_code::invalid_argument,
+                              "not 128500 bit/s"));
+        EXPECT_TRUE(has_error(make(48'000, detail::named_layout(3), 128'000),
+                              media::error_code::not_supported, "mono or stereo, not 3 channels"));
+        EXPECT_TRUE(has_error(make(48'000, {.count = 2, .speakers = 0}, 128'000),
+                              media::error_code::not_supported, "speakers 0x0"));
+    }
+
+    TEST(media_mp3,
+         encodes_silence_full_scale_squares_clicks_and_non_finite_samples_into_packets_that_decode) {
+        const auto rate = 44'100uz;
+        auto square = std::vector<float>(rate * 2);
+        auto clicks = std::vector<float>(rate * 2);
+        auto broken = tones(44'100, 2, rate);
+        for (auto i = 0uz; i < square.size(); i++) {
+            square[i] = (i / 2 / 100) % 2 == 0 ? 1.0F : -1.0F;
+            clicks[i] = i % 4'410 == 0 ? 1.0F : 0.0F;
+        }
+        for (auto i = 1'000uz; i < 1'400uz; i++) {
+            broken[i] = std::numeric_limits<float>::quiet_NaN();
+            broken[i + 4'000] =
+                i % 2 == 0 ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity();
+            broken[i + 8'000] = 1e30F;
+        }
+
+        for (const auto& [name, input] : {
+                 std::pair{"silence", std::vector<float>(rate * 2)},
+                 std::pair{"square", square},
+                 std::pair{"clicks", clicks},
+                 std::pair{"non-finite", broken},
+             }) {
+            auto encoder = media::mp3::encoder::make({.rate = 44'100, .channels = media::stereo}, {});
+            ASSERT_TRUE(encoder) << encoder.error();
+            const auto output = decoded(encoder->stream(), encoded(*encoder, input));
+            EXPECT_TRUE(std::ranges::all_of(output, [](float value) -> bool { return std::isfinite(value); }))
+                << name;
+            if (std::string_view{name} == "silence") {
+                EXPECT_TRUE(silent(output));
+            }
+        }
     }
 
     TEST(media_mp3, trims_what_the_lame_tag_says_and_reads_through_tags_at_both_ends) {
