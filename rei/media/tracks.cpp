@@ -368,11 +368,11 @@ namespace rei::media {
             return;
         }
 
-        const auto tolerance = std::max<media::ticks>(stream.sound.rate / tolerances_per_second, m_rounding);
-        if (m_next) {
-            if (packet.time >= *m_next - tolerance && packet.time <= *m_next + tolerance) {
-                packet.time = *m_next;
-            }
+        const auto jitter =
+            std::min<media::ticks>(stream.sound.rate / tolerances_per_second, *length - m_rounding - 1);
+        const auto tolerance = std::max(jitter, m_rounding);
+        if (m_next && packet.time >= *m_next - tolerance && packet.time <= *m_next + tolerance) {
+            packet.time = *m_next;
         } else if (m_first && *length > 0) {
             const auto past = (packet.time - *m_first) % *length;
             const auto behind = past < 0 ? past + *length : past;
