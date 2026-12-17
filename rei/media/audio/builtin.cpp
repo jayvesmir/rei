@@ -13,6 +13,7 @@
 namespace rei::media {
     namespace {
         constexpr auto wav_extensions = std::to_array<std::string_view>({".wav"});
+        constexpr auto flac_extensions = std::to_array<std::string_view>({".flac"});
         constexpr auto matroska_extensions = std::to_array<std::string_view>({".mka", ".mkv"});
         constexpr auto ogg_extensions = std::to_array<std::string_view>({".opus", ".ogg", ".oga"});
 
@@ -43,6 +44,9 @@ namespace rei::media {
     }
 
     auto sound::save(const std::filesystem::path& file) const -> std::expected<void, rei::error> {
+        if (detail::has_extension(file, flac_extensions)) {
+            return save(file, media::flac{});
+        }
         if (detail::has_extension(file, matroska_extensions) || detail::has_extension(file, ogg_extensions)) {
             return save(file, media::opus{});
         }
@@ -56,6 +60,9 @@ namespace rei::media {
         if (detail::has_extension(file, wav_extensions)) {
             return write<media::wav>(*this, file, encoding);
         }
+        if (detail::has_extension(file, flac_extensions)) {
+            return write<media::flac>(*this, file, encoding);
+        }
         if (detail::has_extension(file, matroska_extensions)) {
             return write<media::matroska>(*this, file, encoding);
         }
@@ -64,10 +71,13 @@ namespace rei::media {
         }
 
         return std::unexpected(detail::unknown_extension(
-            file, {"WAV (.wav)", "Matroska (.mka, .mkv)", "Ogg (.opus, .ogg, .oga)"}));
+            file, {"WAV (.wav)", "FLAC (.flac)", "Matroska (.mka, .mkv)", "Ogg (.opus, .ogg, .oga)"}));
     }
 
     template auto sound::save<media::pcm>(const std::filesystem::path& file, const media::pcm& encoding) const
+        -> std::expected<void, rei::error>;
+    template auto sound::save<media::flac>(const std::filesystem::path& file,
+                                           const media::flac& encoding) const
         -> std::expected<void, rei::error>;
     template auto sound::save<media::opus>(const std::filesystem::path& file,
                                            const media::opus& encoding) const

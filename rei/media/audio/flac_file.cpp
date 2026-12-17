@@ -14,6 +14,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -87,14 +88,6 @@ namespace rei::media {
                    std::ranges::equal(bytes.first(expected.size()), std::as_bytes(std::span{expected}));
         }
 
-        auto truncated(std::string detail) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::truncated, std::move(detail)});
-        }
-
-        auto invalid(std::string detail) -> std::unexpected<rei::error> {
-            return std::unexpected(rei::error{media::error_code::invalid_data, std::move(detail)});
-        }
-
         auto read_exactly(const media::file_source& source, std::uint64_t offset, std::size_t count,
                           std::string_view what) -> std::expected<std::vector<std::byte>, rei::error> {
             auto bytes = std::vector<std::byte>(count);
@@ -103,7 +96,10 @@ namespace rei::media {
                 return std::unexpected(got.error());
             }
             if (*got < count) {
-                return truncated(std::format("the FLAC file ends inside {} at offset {}", what, offset));
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
+                    std::format("the FLAC file ends inside {} at offset {}", what, offset),
+                });
             }
 
             return bytes;
@@ -193,6 +189,47 @@ namespace rei::media {
                 return std::span<const std::byte>{m_bytes}.subspan(static_cast<std::size_t>(offset - m_at));
             }
         };
+
+        constexpr auto table_points = 100uz;
+        constexpr auto point_spacing = 10U;
+        constexpr auto most_samples = std::uint64_t{1} << 36;
+        constexpr auto most_frames = std::uint64_t{1} << 31;
+        constexpr auto least_block = std::uint16_t{16};
+        constexpr auto last_block = std::byte{0x80};
+
+        struct table_point {
+            std::uint64_t sample;
+            std::uint64_t offset;
+            std::uint32_t block;
+        };
+
+        auto put_big(std::vector<std::byte>& into, std::uint64_t value, std::size_t width) -> void {
+            for (auto i = width; i > 0; i--) {
+                into.push_back(static_cast<std::byte>((value >> (8 * (i - 1))) & 0xff));
+            }
+        }
+
+        auto put_little(std::vector<std::byte>& into, std::uint32_t value) -> void {
+            for (auto i = 0U; i < 4; i++) {
+                into.push_back(static_cast<std::byte>((value >> (8 * i)) & 0xff));
+            }
+        }
+
+        auto put_block_header(std::vector<std::byte>& into, block_type type, std::size_t length, bool last)
+            -> void {
+            into.push_back(static_cast<std::byte>(type) | (last ? last_block : std::byte{}));
+            put_big(into, length, 3);
+        }
+
+        auto renumber(std::span<const std::byte> frame, const detail::flac_header& header,
+                      std::uint64_t number, std::vector<std::byte>& into) -> void {
+            into.assign(frame.begin(), frame.begin() + static_cast<std::ptrdiff_t>(header.number_start));
+            detail::write_flac_number(number, into);
+            into.append_range(frame.subspan(header.number_end, header.length - 1 - header.number_end));
+            into.push_back(static_cast<std::byte>(detail::flac_crc8(into)));
+            into.append_range(frame.subspan(header.length, frame.size() - header.length - 2));
+            put_big(into, detail::flac_crc16(into), 2);
+        }
     } // namespace
 
     struct flac::file::state {
@@ -569,17 +606,23 @@ namespace rei::media {
             const auto length = big_endian(std::span{*head}.subspan(1));
             const auto body = offset + block_header_length;
             if (type == block_type::forbidden) {
-                return invalid(
-                    std::format("the metadata block at offset {} has the forbidden type 127", offset));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the metadata block at offset {} has the forbidden type 127", offset),
+                });
             }
             if (length > *size - body) {
-                return truncated(
+                return std::unexpected(rei::error{
+                    media::error_code::truncated,
                     std::format("the metadata block at offset {} claims {} bytes, past the end of the file",
-                                offset, length));
+                                offset, length),
+                });
             }
             if (!streaminfo && (type != block_type::streaminfo || length < info_length)) {
-                return invalid(
-                    std::format("the first metadata block at offset {} isn't a STREAMINFO record", offset));
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the first metadata block at offset {} isn't a STREAMINFO record", offset),
+                });
             }
 
             if (type == block_type::streaminfo && !streaminfo) {
@@ -619,8 +662,10 @@ namespace rei::media {
             return std::unexpected(info.error());
         }
         if (info->depth < 4) {
-            return invalid(
-                std::format("the STREAMINFO record has {} bits per sample, FLAC has 4 to 32", info->depth));
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the STREAMINFO record has {} bits per sample, FLAC has 4 to 32", info->depth),
+            });
         }
 
         for (auto& point : points) {
@@ -688,5 +733,306 @@ namespace rei::media {
         };
         opened.tracks.push_back({.stream = std::move(stream)});
         return flac::file{std::make_shared<const file::state>(std::move(opened))};
+    }
+
+    struct flac::writer::state {
+        media::file_sink sink;
+        detail::flac_info base;
+        std::optional<detail::flac_info> described{};
+        std::uint64_t table_at;
+        std::uint64_t frames_at;
+        std::uint64_t end;
+        std::uint64_t frames{};
+        std::uint64_t samples{};
+        media::ticks start{};
+        bool variable{};
+        bool by_sample{};
+        std::uint64_t first_number{};
+        std::uint32_t first_block{};
+        std::uint32_t latest_block{};
+        std::optional<std::uint32_t> smallest_block{};
+        std::uint32_t largest_block{};
+        std::uint32_t smallest_frame{};
+        std::uint32_t largest_frame{};
+        bool ended{};
+        bool closed{};
+        std::vector<table_point> points{};
+        std::uint64_t spacing;
+        std::uint64_t next_point{};
+        std::vector<std::byte> scratch{};
+    };
+
+    flac::writer::writer(std::unique_ptr<writer::state> state) noexcept : m_state(std::move(state)) {}
+    flac::writer::writer(writer&& other) noexcept = default;
+    auto flac::writer::operator=(writer&& other) noexcept -> writer& = default;
+    flac::writer::~writer() = default;
+
+    auto flac::writer::write(const media::packet& packet, std::size_t track)
+        -> std::expected<void, rei::error> {
+        auto& current = *m_state;
+        if (current.closed) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "the FLAC writer is closed",
+            });
+        }
+        if (track != 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("a FLAC file holds one track, and the packet is for track {}", track),
+            });
+        }
+
+        const auto header = detail::read_flac_header(packet.data);
+        if (!header || packet.data.size() < header->length + 2 || detail::flac_crc16(packet.data) != 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the packet of {} bytes isn't a whole FLAC frame", packet.data.size()),
+            });
+        }
+
+        const auto& info = current.base;
+        if (header->channels != info.channels || header->rate.value_or(info.rate) != info.rate ||
+            header->depth.value_or(info.depth) != info.depth) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the FLAC frame has {} channels at {} Hz and {} bits, the stream {} at {} "
+                            "Hz and {} bits",
+                            header->channels, header->rate.value_or(info.rate),
+                            header->depth.value_or(info.depth), info.channels, info.rate, info.depth),
+            });
+        }
+        if (header->block > info.largest_block) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the FLAC frame holds {} samples, and the stream's STREAMINFO record "
+                            "allows {}",
+                            header->block, info.largest_block),
+            });
+        }
+        if (current.frames > 0 && header->variable != current.variable) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "the FLAC frame's blocking strategy isn't the one of the stream's first frame",
+            });
+        }
+        if (current.frames == 1 && !header->variable) {
+            current.by_sample =
+                header->number - current.first_number == current.samples && current.samples > 1;
+        }
+        if (current.frames > 0 && !header->variable && !current.by_sample &&
+            (current.ended || header->block > current.first_block)) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("a FLAC frame of {} samples came after one of {} in a stream of fixed "
+                            "blocks of {}, where only the last may be shorter",
+                            header->block, current.latest_block, current.first_block),
+            });
+        }
+        if (packet.duration && std::cmp_less(*packet.duration, header->block)) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("the packet's duration is {} ticks, and FLAC can't end a frame of {} "
+                            "samples early",
+                            *packet.duration, header->block),
+            });
+        }
+
+        const auto expected = current.start + static_cast<media::ticks>(current.samples);
+        if (current.frames > 0 && packet.time != expected) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the packet starts at tick {} and the FLAC stream is at {}; FLAC holds no "
+                            "gaps or overlaps",
+                            packet.time, expected),
+            });
+        }
+
+        const auto counted = header->variable || current.by_sample;
+        const auto number = counted ? current.samples : current.frames;
+        if (counted ? current.samples >= most_samples : current.frames >= most_frames) {
+            return std::unexpected(rei::error{
+                media::error_code::limit_exceeded,
+                std::format("a FLAC stream can't number a frame at sample {}", current.samples),
+            });
+        }
+
+        auto bytes = std::span<const std::byte>{packet.data};
+        if (header->number != number) {
+            renumber(bytes, *header, number, current.scratch);
+            bytes = current.scratch;
+        }
+        if (auto written = current.sink.write(current.end, bytes); !written) {
+            return written;
+        }
+
+        if (current.samples >= current.next_point) {
+            if (current.points.size() == table_points) {
+                for (auto i = 0uz; i < table_points / 2; i++) {
+                    current.points[i] = current.points[2 * i];
+                }
+                current.points.resize(table_points / 2);
+                current.spacing *= 2;
+            }
+
+            current.points.push_back({
+                .sample = current.samples,
+                .offset = current.end - current.frames_at,
+                .block = header->block,
+            });
+            current.next_point = ((current.samples / current.spacing) + 1) * current.spacing;
+        }
+
+        const auto size = static_cast<std::uint32_t>(bytes.size());
+        if (current.frames == 0) {
+            current.start = packet.time;
+            current.variable = header->variable;
+            current.first_number = header->number;
+            current.first_block = header->block;
+            current.smallest_frame = size;
+        } else {
+            current.smallest_block =
+                std::min(current.smallest_block.value_or(current.latest_block), current.latest_block);
+        }
+
+        current.latest_block = header->block;
+        current.largest_block = std::max(current.largest_block, header->block);
+        current.smallest_frame = std::min(current.smallest_frame, size);
+        current.largest_frame = std::max(current.largest_frame, size);
+        current.ended = header->block < current.first_block;
+        current.end += bytes.size();
+        current.frames++;
+        current.samples += header->block;
+        return {};
+    }
+
+    auto flac::writer::describe(std::size_t track, const media::stream& stream) -> void {
+        const auto* const sound = std::get_if<media::audio_stream>(&stream);
+        if (track != 0 || sound == nullptr || !flac::matches(*sound)) {
+            return;
+        }
+
+        if (auto info = detail::read_flac_info(sound->config)) {
+            m_state->described = *info;
+        }
+    }
+
+    auto flac::writer::close() -> std::expected<void, rei::error> {
+        auto& current = *m_state;
+        if (current.closed) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                "the FLAC writer is closed",
+            });
+        }
+
+        current.closed = true;
+        if (auto synced = current.sink.sync(); !synced) {
+            return synced;
+        }
+
+        auto info = current.base;
+        info.samples = current.samples < most_samples ? current.samples : 0;
+        info.md5 = {};
+        for (const auto& known : {current.described, std::optional{current.base}}) {
+            if (known && current.samples > 0 && known->samples == current.samples) {
+                info.md5 = known->md5;
+                break;
+            }
+        }
+        if (current.frames > 0) {
+            const auto largest = std::max<std::uint32_t>(current.largest_block, least_block);
+            info.largest_block = static_cast<std::uint16_t>(largest);
+            info.smallest_block = static_cast<std::uint16_t>(
+                std::clamp<std::uint32_t>(current.smallest_block.value_or(largest), least_block, largest));
+            info.smallest_frame = current.smallest_frame;
+            info.largest_frame = current.largest_frame;
+        }
+        if (auto written =
+                current.sink.write(magic.size() + block_header_length, detail::write_flac_info(info));
+            !written) {
+            return written;
+        }
+
+        auto table = std::vector<std::byte>{};
+        for (const auto& point : current.points) {
+            put_big(table, point.sample, 8);
+            put_big(table, point.offset, 8);
+            put_big(table, point.block, 2);
+        }
+        if (auto written = current.sink.write(current.table_at, table); !written) {
+            return written;
+        }
+
+        return current.sink.sync();
+    }
+
+    auto flac::create(media::file_sink sink, std::span<const media::track_info> tracks)
+        -> std::expected<flac::writer, rei::error> {
+        if (tracks.size() != 1 || !std::holds_alternative<media::audio_stream>(tracks[0].stream)) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                "rei writes one sound track in a FLAC file",
+            });
+        }
+
+        const auto& stream = std::get<media::audio_stream>(tracks[0].stream);
+        if (!flac::matches(stream)) {
+            return std::unexpected(rei::error{
+                media::error_code::not_supported,
+                std::format("a FLAC file holds FLAC, not {}", stream.codec),
+            });
+        }
+
+        const auto info = detail::read_flac_info(stream.config);
+        if (!info) {
+            return std::unexpected(info.error());
+        }
+        if (info->channels != stream.sound.channels.count || info->rate != stream.sound.rate) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the STREAMINFO record has {} channels at {} Hz, the stream {} at {} Hz",
+                            info->channels, info->rate, stream.sound.channels.count, stream.sound.rate),
+            });
+        }
+
+        auto unknown = *info;
+        unknown.smallest_frame = 0;
+        unknown.largest_frame = 0;
+        unknown.samples = 0;
+        unknown.md5 = {};
+
+        auto head = std::vector<std::byte>{};
+        head.append_range(std::as_bytes(std::span{magic}));
+        put_block_header(head, block_type::streaminfo, info_length, false);
+        head.append_range(detail::write_flac_info(unknown));
+        if (stream.sound.channels != detail::named_layout(info->channels)) {
+            const auto field = std::format("{}0x{:X}", mask_field, stream.sound.channels.speakers);
+            put_block_header(head, block_type::vorbis_comment, 4 + 4 + 4 + field.size(), false);
+            put_little(head, 0);
+            put_little(head, 1);
+            put_little(head, static_cast<std::uint32_t>(field.size()));
+            head.append_range(std::as_bytes(std::span{field}));
+        }
+
+        put_block_header(head, block_type::seektable, table_points * seek_point_length, true);
+        const auto table_at = head.size();
+        for (auto i = 0uz; i < table_points; i++) {
+            put_big(head, placeholder, 8);
+            put_big(head, 0, 8);
+            put_big(head, 0, 2);
+        }
+        if (auto written = sink.write(0, head); !written) {
+            return std::unexpected(written.error());
+        }
+
+        return flac::writer{std::make_unique<writer::state>(writer::state{
+            .sink = std::move(sink),
+            .base = *info,
+            .table_at = table_at,
+            .frames_at = head.size(),
+            .end = head.size(),
+            .spacing = std::uint64_t{point_spacing} * info->rate,
+        })};
     }
 } // namespace rei::media
