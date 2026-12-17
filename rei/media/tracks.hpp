@@ -185,7 +185,8 @@ namespace rei::media {
         std::default_initializable<ContainerType> && media::packet_reader<typename ContainerType::reader> &&
         std::copyable<typename ContainerType::file> &&
         requires(const ContainerType& container, std::span<const std::byte> head, media::file_source source,
-                 const ContainerType::file& file, const ContainerType::reader& reader, std::size_t track) {
+                 const typename ContainerType::file& file, const typename ContainerType::reader& reader,
+                 std::size_t track) {
             { container.name() } noexcept -> std::convertible_to<std::string_view>;
             { container.matches(head) } noexcept -> std::same_as<bool>;
             {
