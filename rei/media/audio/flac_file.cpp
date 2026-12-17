@@ -784,7 +784,8 @@ namespace rei::media {
         }
 
         const auto header = detail::read_flac_header(packet.data);
-        if (!header || packet.data.size() < header->length + 2 || detail::flac_crc16(packet.data) != 0) {
+        if (!header || packet.data.size() < header->length + header->channels + 2 ||
+            detail::flac_crc16(packet.data) != 0) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_argument,
                 std::format("the packet of {} bytes isn't a whole FLAC frame", packet.data.size()),
@@ -810,6 +811,13 @@ namespace rei::media {
                             header->block, info.largest_block),
             });
         }
+        if (packet.data.size() > header->length + body_bound(*header, info) + 2) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format("the FLAC frame of {} bytes is longer than any frame of {} samples can be",
+                            packet.data.size(), header->block),
+            });
+        }
         if (current.frames > 0 && header->variable != current.variable) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_argument,
@@ -819,6 +827,14 @@ namespace rei::media {
         if (current.frames == 1 && !header->variable) {
             current.by_sample =
                 header->number - current.first_number == current.samples && current.samples > 1;
+        }
+        if (current.frames > 0 && current.latest_block < least_block) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "a FLAC frame came after one of {} samples, and only the last may hold fewer than {}",
+                    current.latest_block, least_block),
+            });
         }
         if (current.frames > 0 && !header->variable && !current.by_sample &&
             (current.ended || header->block > current.first_block)) {
@@ -947,6 +963,13 @@ namespace rei::media {
                 std::clamp<std::uint32_t>(current.smallest_block.value_or(largest), least_block, largest));
             info.smallest_frame = current.smallest_frame;
             info.largest_frame = current.largest_frame;
+        }
+        if (current.variable && info.smallest_block == info.largest_block) {
+            if (info.largest_block > least_block) {
+                info.smallest_block--;
+            } else {
+                info.largest_block++;
+            }
         }
         if (auto written =
                 current.sink.write(magic.size() + block_header_length, detail::write_flac_info(info));
