@@ -1628,7 +1628,8 @@ namespace rei::media {
             return std::pair{*codec, bits};
         }
 
-        auto describe_sound(const box& entry, bool iso) -> std::expected<sound_entry, rei::error> {
+        auto describe_sound(const box& entry, bool iso, std::uint32_t timescale)
+            -> std::expected<sound_entry, rei::error> {
             if (auto checked = fields(entry, 28); !checked) {
                 return std::unexpected(checked.error());
             }
@@ -1889,6 +1890,9 @@ namespace rei::media {
                 rate = given.value_or(rate);
                 layout = named ? named : layout;
             }
+            if (rate == 0) {
+                rate = timescale;
+            }
             if (!(rate >= 1) || rate > static_cast<double>(std::numeric_limits<std::uint32_t>::max()) ||
                 rate != static_cast<double>(static_cast<std::uint32_t>(rate))) {
                 return std::unexpected(rei::error{
@@ -2051,7 +2055,7 @@ namespace rei::media {
             listed.timescale = media_scale;
             if (sound) {
                 auto& stream = std::get<media::audio_stream>(info.stream);
-                auto described = describe_sound(entry, stsd->data[0] != std::byte{});
+                auto described = describe_sound(entry, stsd->data[0] != std::byte{}, media_scale);
                 if (!described) {
                     return std::unexpected(described.error());
                 }
@@ -2717,6 +2721,7 @@ namespace rei::media {
                 } else if (const auto header = detail::read_mp3_header(bytes)) {
                     constexpr auto layers = std::to_array<std::string_view>({"mp1", "mp2", "mp3"});
                     stream.codec = layers[std::clamp<std::size_t>(header->layer, 1, layers.size()) - 1];
+                    stream.sound.channels = detail::named_layout(header->channels);
                     return {};
                 }
             }
@@ -2771,7 +2776,7 @@ namespace rei::media {
                 end = std::max(end, item.time + duration);
             }
 
-            const auto earliest = edit.delay - stream.preroll;
+            const auto earliest = edit.delay > 0 ? edit.delay : -stream.preroll;
             std::erase_if(track.samples, [&](const sample& item) -> bool {
                 return (edit.end && item.time >= *edit.end) || item.time + item.duration <= earliest;
             });
