@@ -101,6 +101,7 @@ namespace rei::media {
             -> rei::error;
         [[nodiscard]] auto heard(const media::sound_info& info, std::vector<float> decoded,
                                  const media::packet& packet) -> std::expected<media::sound, rei::error>;
+        [[nodiscard]] auto too_much_silence(std::uint32_t rate) -> rei::error;
         [[nodiscard]] auto too_long_gap(media::ticks position, media::ticks time, std::uint32_t rate)
             -> rei::error;
     } // namespace detail
@@ -115,11 +116,16 @@ namespace rei::media {
 
         template <typename AudioType>
         static auto _read(AudioType& audio) -> std::expected<media::sound, rei::error> {
+            const auto& from = audio.stream().sound;
+            const auto longest = static_cast<media::ticks>(from.rate) * detail::longest_gap.count();
             auto data = std::vector<float>{};
             while (true) {
                 auto next = audio.next();
                 if (!next) {
                     return std::unexpected(std::move(next).error());
+                }
+                if (audio.m_silence > longest) {
+                    return std::unexpected(detail::too_much_silence(from.rate));
                 }
                 if (!*next) {
                     return sound::make(audio.info(), std::move(data));
@@ -417,7 +423,10 @@ namespace rei::media {
         media::ticks m_input{};
         media::ticks m_output{};
         media::ticks m_discard{};
+        media::ticks m_silence{};
         bool m_ended{};
+
+        friend class media::sound;
 
         basic_audio(track_type track, DecoderType decoder, const media::sound_info& info,
                     std::optional<media::resampler> resampler)
@@ -464,6 +473,7 @@ namespace rei::media {
                 const auto gap = m_waiting->time() - m_input;
                 if (gap > 0) {
                     const auto silence = std::min(gap, detail::silence_block);
+                    m_silence += silence;
                     return _feed(std::vector<float>(static_cast<std::size_t>(silence) * from.channels.count));
                 }
 
@@ -493,7 +503,8 @@ namespace rei::media {
             if (decoded->length() == 0 || time <= m_input - decoded->length()) {
                 return {};
             }
-            if (time > m_input && time - m_input > longest) {
+            const auto end = m_track.stream().duration;
+            if (time > m_input && time - m_input > longest && (!end || time >= *end)) {
                 const auto error = detail::too_long_gap(m_input, time, from.rate);
                 _end();
                 return std::unexpected(error);

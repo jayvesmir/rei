@@ -95,12 +95,22 @@ namespace rei::media {
         return media::sound::make(info, std::move(decoded), packet.time + start);
     }
 
+    auto detail::too_much_silence(std::uint32_t rate) -> rei::error {
+        return rei::error{
+            media::error_code::limit_exceeded,
+            std::format(
+                "the sound's gaps hold more than {} s of silence, more than a whole-file read fills in at "
+                "{} Hz; read it with basic_audio instead",
+                detail::longest_gap.count(), rate),
+        };
+    }
+
     auto detail::too_long_gap(media::ticks position, media::ticks time, std::uint32_t rate) -> rei::error {
         return rei::error{
             media::error_code::invalid_data,
-            std::format(
-                "the sound jumps from {} s to {} s, and gaps of more than {} s aren't filled with silence",
-                seconds(position, rate), seconds(time, rate), detail::longest_gap.count()),
+            std::format("the sound jumps from {} s to {} s, more than {} s and past the track's duration, "
+                        "so the gap isn't filled with silence",
+                        seconds(position, rate), seconds(time, rate), detail::longest_gap.count()),
         };
     }
 
