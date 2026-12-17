@@ -538,22 +538,6 @@ namespace rei::media::detail {
         constexpr auto short_8 =
             std::to_array<std::uint16_t>({0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 60, 72, 88, 108, 128});
 
-        constexpr auto standard_rates = std::to_array<std::uint32_t>({
-            96'000,
-            88'200,
-            64'000,
-            48'000,
-            44'100,
-            32'000,
-            24'000,
-            22'050,
-            16'000,
-            12'000,
-            11'025,
-            8'000,
-            7'350,
-        });
-
         constexpr auto long_offsets = std::to_array<std::span<const std::uint16_t>>({
             long_96,
             long_96,
@@ -628,20 +612,21 @@ namespace rei::media::detail {
     }
 
     auto aac_rate_index(std::uint32_t rate) noexcept -> std::size_t {
-        for (auto i = 0uz; i < standard_rates.size(); i++) {
-            if (standard_rates[i] == rate) {
+        for (auto i = 0uz; i < detail::aac_rates.size(); i++) {
+            if (detail::aac_rates[i] == rate) {
                 return i;
             }
         }
 
-        for (auto i = 0uz; i + 2 < standard_rates.size(); i++) {
-            const auto between = std::sqrt(static_cast<double>(standard_rates[i]) * standard_rates[i + 1]);
+        for (auto i = 0uz; i + 2 < detail::aac_rates.size(); i++) {
+            const auto between =
+                std::sqrt(static_cast<double>(detail::aac_rates[i]) * detail::aac_rates[i + 1]);
             if (static_cast<double>(rate) >= between) {
                 return i;
             }
         }
 
-        return standard_rates.size() - 2;
+        return detail::aac_rates.size() - 2;
     }
 
     auto aac_bands_of(std::uint32_t rate, std::uint32_t length) -> detail::aac_bands {

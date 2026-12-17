@@ -258,6 +258,7 @@ cc_library(
 
     srcs = [
         "audio/aac_decoder.cpp",
+        "audio/aac_encoder.cpp",
         "audio/aac_tables.cpp",
         "audio/aac_tables.hpp",
         "audio/aac_transform.cpp",
