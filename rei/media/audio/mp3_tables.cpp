@@ -1258,14 +1258,6 @@ namespace rei::media {
         constexpr auto alias_coefficients =
             std::to_array<double>({-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037});
 
-        constexpr auto layer1_bitrates = std::to_array<std::array<std::uint32_t, 15>>({
-            {0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448},
-            {0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256},
-        });
-
-        constexpr auto layer2_bitrates =
-            std::to_array<std::uint32_t>({0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384});
-
         constexpr auto table(std::span<const layer3::huffman_code> codes, std::uint32_t size,
                              std::uint32_t linbits) noexcept -> layer3::pair_table {
             return {.codes = codes, .size = size, .linbits = linbits};
@@ -1407,97 +1399,38 @@ namespace rei::media {
             {{{8, 8, 5, 0}, {15, 12, 9, 0}, {6, 18, 9, 0}}},
         });
 
-    auto layer3::header::bitrate() const noexcept -> std::uint32_t {
-        const auto first = version == layer3::version::mpeg1;
-        if (layer == 1) {
-            return layer1_bitrates[first ? 0 : 1][bitrate_index] * 1'000;
-        }
-        if (layer == 2 && first) {
-            return layer2_bitrates[bitrate_index] * 1'000;
-        }
-
-        return (first ? mpeg1_bitrates : mpeg2_bitrates)[bitrate_index] * 1'000;
+    auto layer3::frequency_index(const detail::mp3_header& header) noexcept -> std::size_t {
+        return ((header.version - 1uz) * 3) + header.rate_index;
     }
 
-    auto layer3::header::samples() const noexcept -> std::uint32_t {
-        if (layer == 1) {
-            return 384;
-        }
-
-        return layer == 3 && version != layer3::version::mpeg1 ? 576 : 1'152;
+    auto layer3::granules(const detail::mp3_header& header) noexcept -> std::uint32_t {
+        return header.version == 1 ? 2 : 1;
     }
 
-    auto layer3::header::size() const noexcept -> std::uint32_t {
-        if (bitrate_index == 0) {
+    auto layer3::side_size(const detail::mp3_header& header) noexcept -> std::uint32_t {
+        if (header.layer != 3) {
             return 0;
         }
-
-        const auto padded = padding ? 1U : 0U;
-        if (layer == 1) {
-            return ((12 * bitrate() / rate()) + padded) * 4;
+        if (header.version == 1) {
+            return header.channels == 1 ? 17 : 32;
         }
 
-        return (samples() / 8 * bitrate() / rate()) + padded;
+        return header.channels == 1 ? 9 : 17;
     }
 
-    auto layer3::header::side_size() const noexcept -> std::uint32_t {
-        if (layer != 3) {
-            return 0;
-        }
-        if (version == layer3::version::mpeg1) {
-            return channels() == 1 ? 17 : 32;
-        }
-
-        return channels() == 1 ? 9 : 17;
+    auto layer3::data_offset(const detail::mp3_header& header) noexcept -> std::uint32_t {
+        return 4 + (header.checksum ? 2 : 0) + layer3::side_size(header);
     }
 
-    auto layer3::read_header(std::span<const std::byte> bytes) noexcept -> std::optional<layer3::header> {
-        if (bytes.size() < 4) {
-            return std::nullopt;
-        }
-
-        auto bits = detail::fast_bit_reader{bytes.first(4)};
-        const auto sync = bits.bits(11);
-        const auto version = bits.bits(2);
-        const auto layer = bits.bits(2);
-        auto read = layer3::header{
-            .checksum = !bits.flag(),
-            .bitrate_index = static_cast<std::uint8_t>(bits.bits(4)),
-        };
-        const auto rate = bits.bits(2);
-        if (sync != 0x7ff || version == 1 || layer == 0 || read.bitrate_index == 15 || rate == 3) {
-            return std::nullopt;
-        }
-
-        read.version = version == 3   ? layer3::version::mpeg1
-                       : version == 2 ? layer3::version::mpeg2
-                                      : layer3::version::mpeg2_5;
-        read.layer = static_cast<std::uint8_t>(4 - layer);
-        read.rate_index = static_cast<std::uint8_t>((static_cast<std::uint32_t>(read.version) * 3) + rate);
-        read.padding = bits.flag();
-        read.private_bit = bits.flag();
-        read.mode = static_cast<std::uint8_t>(bits.bits(2));
-        read.mode_extension = static_cast<std::uint8_t>(bits.bits(2));
-        read.copyright = bits.flag();
-        read.original = bits.flag();
-        read.emphasis = static_cast<std::uint8_t>(bits.bits(2));
-        if (read.emphasis == 2 || (read.layer != 3 && read.version == layer3::version::mpeg2_5)) {
-            return std::nullopt;
-        }
-
-        return read;
-    }
-
-    auto layer3::write_header(const layer3::header& header) noexcept -> std::array<std::byte, 4> {
-        constexpr auto version_bits = std::to_array<std::uint32_t>({3, 2, 0});
-        const auto rate = header.rate_index % 3U;
-        const auto value = (0x7ffU << 21) | (version_bits[static_cast<std::size_t>(header.version)] << 19) |
+    auto layer3::write_header(const detail::mp3_header& header) noexcept -> std::array<std::byte, 4> {
+        constexpr auto version_bits = std::to_array<std::uint32_t>({0, 3, 2, 0});
+        const auto value = (0x7ffU << 21) | (version_bits[header.version] << 19) |
                            ((4U - header.layer) << 17) | ((header.checksum ? 0U : 1U) << 16) |
-                           (std::uint32_t{header.bitrate_index} << 12) | (rate << 10) |
-                           ((header.padding ? 1U : 0U) << 9) | ((header.private_bit ? 1U : 0U) << 8) |
-                           (std::uint32_t{header.mode} << 6) | (std::uint32_t{header.mode_extension} << 4) |
-                           ((header.copyright ? 1U : 0U) << 3) | ((header.original ? 1U : 0U) << 2) |
-                           header.emphasis;
+                           (std::uint32_t{header.bitrate_index} << 12) |
+                           (std::uint32_t{header.rate_index} << 10) | ((header.padding ? 1U : 0U) << 9) |
+                           ((header.private_bit ? 1U : 0U) << 8) | (std::uint32_t{header.mode} << 6) |
+                           (std::uint32_t{header.mode_extension} << 4) | ((header.copyright ? 1U : 0U) << 3) |
+                           ((header.original ? 1U : 0U) << 2) | header.emphasis;
         return {
             static_cast<std::byte>(value >> 24),
             static_cast<std::byte>((value >> 16) & 0xff),
@@ -1506,10 +1439,10 @@ namespace rei::media {
         };
     }
 
-    auto layer3::same_stream(const layer3::header& first, const layer3::header& second) noexcept -> bool {
-        return first.version == second.version && first.layer == second.layer &&
-               first.rate_index == second.rate_index && first.channels() == second.channels() &&
-               (first.bitrate_index == 0) == (second.bitrate_index == 0);
+    auto layer3::same_stream(const detail::mp3_header& first, const detail::mp3_header& second) noexcept
+        -> bool {
+        return first.version == second.version && first.layer == second.layer && first.rate == second.rate &&
+               first.channels == second.channels && (first.bitrate == 0) == (second.bitrate == 0);
     }
 
     auto layer3::checksum(std::span<const std::byte> bytes) noexcept -> std::uint16_t {
@@ -1524,15 +1457,15 @@ namespace rei::media {
         return static_cast<std::uint16_t>(crc & 0xffff);
     }
 
-    auto layer3::read_side_info(const layer3::header& header, std::span<const std::byte> bytes) noexcept
+    auto layer3::read_side_info(const detail::mp3_header& header, std::span<const std::byte> bytes) noexcept
         -> std::optional<layer3::side_info> {
-        if (bytes.size() < header.side_size()) {
+        if (bytes.size() < layer3::side_size(header)) {
             return std::nullopt;
         }
 
-        const auto first = header.version == layer3::version::mpeg1;
-        const auto channels = header.channels();
-        auto bits = detail::fast_bit_reader{bytes.first(header.side_size())};
+        const auto first = header.version == 1;
+        const auto channels = header.channels;
+        auto bits = detail::fast_bit_reader{bytes.first(layer3::side_size(header))};
         auto read = layer3::side_info{.main_data_begin = bits.bits(first ? 9 : 8)};
         read.private_bits = bits.bits(first ? (channels == 1 ? 5 : 3) : (channels == 1 ? 1 : 2));
         if (first) {
@@ -1543,7 +1476,7 @@ namespace rei::media {
             }
         }
 
-        for (auto index = 0uz; index < header.granules(); index++) {
+        for (auto index = 0uz; index < layer3::granules(header); index++) {
             for (auto channel = 0uz; channel < channels; channel++) {
                 auto& granule = read.granules[index][channel];
                 granule.part2_3_length = bits.bits(12);
@@ -1583,10 +1516,10 @@ namespace rei::media {
         return read;
     }
 
-    auto layer3::write_side_info(const layer3::header& header, const layer3::side_info& side,
+    auto layer3::write_side_info(const detail::mp3_header& header, const layer3::side_info& side,
                                  std::vector<std::byte>& into) -> void {
-        const auto first = header.version == layer3::version::mpeg1;
-        const auto channels = header.channels();
+        const auto first = header.version == 1;
+        const auto channels = header.channels;
         auto bits = detail::bit_writer{into};
         bits.bits(side.main_data_begin, first ? 9 : 8);
         bits.bits(side.private_bits, first ? (channels == 1 ? 5 : 3) : (channels == 1 ? 1 : 2));
@@ -1598,7 +1531,7 @@ namespace rei::media {
             }
         }
 
-        for (auto index = 0uz; index < header.granules(); index++) {
+        for (auto index = 0uz; index < layer3::granules(header); index++) {
             for (auto channel = 0uz; channel < channels; channel++) {
                 const auto& granule = side.granules[index][channel];
                 bits.bits(granule.part2_3_length, 12);
@@ -1632,9 +1565,9 @@ namespace rei::media {
         }
     }
 
-    auto layer3::regions_of(const layer3::header& header, const layer3::granule& granule) noexcept
+    auto layer3::regions_of(const detail::mp3_header& header, const layer3::granule& granule) noexcept
         -> layer3::regions {
-        const auto& bands = layer3::long_bands[header.rate_index];
+        const auto& bands = layer3::long_bands[layer3::frequency_index(header)];
         if (!granule.window_switching) {
             const auto first = std::min<std::size_t>(granule.region0_count + 1uz, layer3::long_band_count);
             const auto second = std::min<std::size_t>(granule.region0_count + granule.region1_count + 2uz,
@@ -1649,7 +1582,7 @@ namespace rei::media {
         }
         if (granule.short_blocks()) {
             return {
-                .first_end = 3U * layer3::short_bands[header.rate_index][3],
+                .first_end = 3U * layer3::short_bands[layer3::frequency_index(header)][3],
                 .second_end = layer3::granule_lines,
             };
         }

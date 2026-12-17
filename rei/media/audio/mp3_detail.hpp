@@ -7,9 +7,9 @@
 #include <span>
 #include <vector>
 
-namespace rei::media::detail::layer3 {
-    enum class version : std::uint8_t { mpeg1, mpeg2, mpeg2_5 };
+#include "rei/media/audio/detail.hpp"
 
+namespace rei::media::detail::layer3 {
     inline constexpr auto rates = std::to_array<std::uint32_t>({
         44'100,
         48'000,
@@ -22,11 +22,6 @@ namespace rei::media::detail::layer3 {
         8'000,
     });
 
-    inline constexpr auto mpeg1_bitrates =
-        std::to_array<std::uint32_t>({0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320});
-    inline constexpr auto mpeg2_bitrates =
-        std::to_array<std::uint32_t>({0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160});
-
     inline constexpr auto granule_lines = 576uz;
     inline constexpr auto subbands = 32uz;
     inline constexpr auto subband_lines = 18uz;
@@ -34,38 +29,13 @@ namespace rei::media::detail::layer3 {
     inline constexpr auto short_band_count = 13uz;
     inline constexpr auto decoder_delay = 529;
 
-    struct header {
-        layer3::version version{};
-        std::uint8_t layer{3};
-        bool checksum{};
-        std::uint8_t bitrate_index{};
-        std::uint8_t rate_index{};
-        bool padding{};
-        bool private_bit{};
-        std::uint8_t mode{};
-        std::uint8_t mode_extension{};
-        bool copyright{};
-        bool original{};
-        std::uint8_t emphasis{};
+    [[nodiscard]] auto frequency_index(const detail::mp3_header& header) noexcept -> std::size_t;
+    [[nodiscard]] auto granules(const detail::mp3_header& header) noexcept -> std::uint32_t;
+    [[nodiscard]] auto side_size(const detail::mp3_header& header) noexcept -> std::uint32_t;
+    [[nodiscard]] auto data_offset(const detail::mp3_header& header) noexcept -> std::uint32_t;
 
-        [[nodiscard]] auto rate() const noexcept -> std::uint32_t { return rates[rate_index]; }
-        [[nodiscard]] auto bitrate() const noexcept -> std::uint32_t;
-        [[nodiscard]] auto channels() const noexcept -> std::uint32_t { return mode == 3 ? 1 : 2; }
-        [[nodiscard]] auto granules() const noexcept -> std::uint32_t {
-            return version == layer3::version::mpeg1 ? 2 : 1;
-        }
-        [[nodiscard]] auto samples() const noexcept -> std::uint32_t;
-        [[nodiscard]] auto size() const noexcept -> std::uint32_t;
-        [[nodiscard]] auto side_size() const noexcept -> std::uint32_t;
-        [[nodiscard]] auto data_offset() const noexcept -> std::uint32_t {
-            return 4 + (checksum ? 2 : 0) + side_size();
-        }
-    };
-
-    [[nodiscard]] auto read_header(std::span<const std::byte> bytes) noexcept
-        -> std::optional<layer3::header>;
-    [[nodiscard]] auto write_header(const layer3::header& header) noexcept -> std::array<std::byte, 4>;
-    [[nodiscard]] auto same_stream(const layer3::header& first, const layer3::header& second) noexcept
+    [[nodiscard]] auto write_header(const detail::mp3_header& header) noexcept -> std::array<std::byte, 4>;
+    [[nodiscard]] auto same_stream(const detail::mp3_header& first, const detail::mp3_header& second) noexcept
         -> bool;
     [[nodiscard]] auto checksum(std::span<const std::byte> bytes) noexcept -> std::uint16_t;
 
@@ -98,9 +68,10 @@ namespace rei::media::detail::layer3 {
         std::array<std::array<layer3::granule, 2>, 2> granules{};
     };
 
-    [[nodiscard]] auto read_side_info(const layer3::header& header, std::span<const std::byte> bytes) noexcept
+    [[nodiscard]] auto read_side_info(const detail::mp3_header& header,
+                                      std::span<const std::byte> bytes) noexcept
         -> std::optional<layer3::side_info>;
-    auto write_side_info(const layer3::header& header, const layer3::side_info& side,
+    auto write_side_info(const detail::mp3_header& header, const layer3::side_info& side,
                          std::vector<std::byte>& into) -> void;
 
     struct regions {
@@ -108,7 +79,7 @@ namespace rei::media::detail::layer3 {
         std::uint32_t second_end;
     };
 
-    [[nodiscard]] auto regions_of(const layer3::header& header, const layer3::granule& granule) noexcept
+    [[nodiscard]] auto regions_of(const detail::mp3_header& header, const layer3::granule& granule) noexcept
         -> layer3::regions;
 
     struct slen_choice {

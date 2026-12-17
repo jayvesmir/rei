@@ -73,11 +73,17 @@ namespace rei::media::detail {
         std::uint8_t version{1};
         std::uint8_t layer{3};
         bool checksum{};
+        std::uint8_t bitrate_index{};
+        std::uint8_t rate_index{};
         std::uint32_t bitrate{};
         std::uint32_t rate{};
         bool padding{};
+        bool private_bit{};
         std::uint8_t mode{};
         std::uint8_t mode_extension{};
+        bool copyright{};
+        bool original{};
+        std::uint8_t emphasis{};
         std::uint8_t channels{};
         std::uint32_t samples{};
         std::uint32_t size{};
@@ -115,6 +121,8 @@ namespace rei::media::detail {
 
     [[nodiscard]] auto read_mp3_header(std::span<const std::byte> bytes) noexcept
         -> std::optional<detail::mp3_header>;
+    [[nodiscard]] auto mp3_bitrates(std::uint8_t version, std::uint8_t layer) noexcept
+        -> std::span<const std::uint16_t, 15>;
 
     [[nodiscard]] auto named_layout(std::uint32_t channels) noexcept -> media::channel_layout;
     [[nodiscard]] auto aac_layout(std::uint32_t configuration) noexcept

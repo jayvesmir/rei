@@ -259,7 +259,7 @@ namespace rei::media {
             return choice.preflag;
         }
 
-        auto read_spectrum(detail::fast_bit_reader& bits, std::size_t end, const layer3::header& header,
+        auto read_spectrum(detail::fast_bit_reader& bits, std::size_t end, const detail::mp3_header& header,
                            const layer3::granule& granule, std::array<std::int32_t, lines>& values)
             -> std::expected<std::size_t, rei::error> {
             const auto& made = tables();
@@ -320,7 +320,7 @@ namespace rei::media {
             return std::min(i, lines);
         }
 
-        auto requantize(const layer3::header& header, const layer3::granule& granule, bool preflag,
+        auto requantize(const detail::mp3_header& header, const layer3::granule& granule, bool preflag,
                         const scalefactors& factors, const std::array<std::int32_t, lines>& values,
                         std::size_t count, spectrum& into) -> void {
             const auto& powers = tables().powers;
@@ -336,8 +336,8 @@ namespace rei::media {
                 }
             };
 
-            const auto& long_bands = layer3::long_bands[header.rate_index];
-            const auto& short_bands = layer3::short_bands[header.rate_index];
+            const auto& long_bands = layer3::long_bands[layer3::frequency_index(header)];
+            const auto& short_bands = layer3::short_bands[layer3::frequency_index(header)];
             const auto long_end = !granule.short_blocks() ? lines : granule.mixed() ? 36uz : 0uz;
             for (auto band = 0uz; band < layer3::long_band_count && long_bands[band] < long_end; band++) {
                 const auto boost = factors.long_values[band] + (preflag ? layer3::pretab[band] : 0);
@@ -364,9 +364,9 @@ namespace rei::media {
             float right;
         };
 
-        auto ratios(const layer3::header& header, const layer3::granule& granule, std::uint32_t position)
+        auto ratios(const detail::mp3_header& header, const layer3::granule& granule, std::uint32_t position)
             -> intensity_ratios {
-            if (header.version == layer3::version::mpeg1) {
+            if (header.version == 1) {
                 if (position == 6) {
                     return {.left = 1.0F, .right = 0.0F};
                 }
@@ -390,14 +390,14 @@ namespace rei::media {
             return {.left = 1.0F, .right = static_cast<float>(std::pow(base, position / 2))};
         }
 
-        auto apply_intensity(const layer3::header& header, const layer3::granule& granule,
+        auto apply_intensity(const detail::mp3_header& header, const layer3::granule& granule,
                              const scalefactors& factors, std::array<spectrum, 2>& spectra,
                              std::array<bool, lines>& processed) -> void {
             auto& left = spectra[0];
             auto& right = spectra[1];
-            const auto first = header.version == layer3::version::mpeg1;
-            const auto& long_bands = layer3::long_bands[header.rate_index];
-            const auto& short_bands = layer3::short_bands[header.rate_index];
+            const auto first = header.version == 1;
+            const auto& long_bands = layer3::long_bands[layer3::frequency_index(header)];
+            const auto& short_bands = layer3::short_bands[layer3::frequency_index(header)];
 
             const auto apply = [&](std::size_t from, std::size_t until, std::uint32_t position,
                                    std::uint32_t limit) -> void {
@@ -472,7 +472,7 @@ namespace rei::media {
             }
         }
 
-        auto apply_stereo(const layer3::header& header, const layer3::granule& right_granule,
+        auto apply_stereo(const detail::mp3_header& header, const layer3::granule& right_granule,
                           const scalefactors& right_factors, std::array<spectrum, 2>& spectra) -> void {
             auto processed = std::array<bool, lines>{};
             if ((header.mode_extension & 1) != 0) {
@@ -493,8 +493,9 @@ namespace rei::media {
             }
         }
 
-        auto reorder(const layer3::header& header, const layer3::granule& granule, spectrum& values) -> void {
-            const auto& short_bands = layer3::short_bands[header.rate_index];
+        auto reorder(const detail::mp3_header& header, const layer3::granule& granule, spectrum& values)
+            -> void {
+            const auto& short_bands = layer3::short_bands[layer3::frequency_index(header)];
             const auto lowest = granule.mixed() ? 3uz : 0uz;
             auto copy = values;
             for (auto band = lowest; band < layer3::short_band_count; band++) {
@@ -658,7 +659,7 @@ namespace rei::media {
     auto mp3::decoder::decode(std::span<const std::byte> data, std::vector<float>& into)
         -> std::expected<void, rei::error> {
         auto& state = *m_state;
-        const auto header = layer3::read_header(data);
+        const auto header = detail::read_mp3_header(data);
         if (!header) {
             return invalid("the packet doesn't start with an MPEG audio frame header");
         }
@@ -666,24 +667,24 @@ namespace rei::media {
             return unsupported(std::format("the packet is MPEG audio layer {}, and only layer III is decoded",
                                            header->layer == 1 ? "I" : "II"));
         }
-        if (header->rate() != state.rate || header->channels() != state.channels) {
+        if (header->rate != state.rate || header->channels != state.channels) {
             return unsupported(std::format("the stream changes from {} Hz and {} channels to {} Hz and {}",
-                                           state.rate, state.channels, header->rate(), header->channels()));
+                                           state.rate, state.channels, header->rate, header->channels));
         }
 
-        const auto end = header->size() == 0 ? data.size() : std::size_t{header->size()};
-        if (data.size() < end || data.size() < header->data_offset()) {
+        const auto end = header->size == 0 ? data.size() : std::size_t{header->size};
+        if (data.size() < end || data.size() < layer3::data_offset(*header)) {
             return std::unexpected(rei::error{
                 media::error_code::truncated,
                 std::format("the packet holds {} bytes of a {}-byte frame", data.size(),
-                            std::max<std::size_t>(end, header->data_offset())),
+                            std::max<std::size_t>(end, layer3::data_offset(*header))),
             });
         }
 
         const auto side_start = 4uz + (header->checksum ? 2 : 0);
         if (header->checksum) {
             auto covered = std::vector<std::byte>{data[2], data[3]};
-            covered.append_range(data.subspan(side_start, header->side_size()));
+            covered.append_range(data.subspan(side_start, layer3::side_size(*header)));
             const auto stored = static_cast<std::uint16_t>((std::to_integer<std::uint32_t>(data[4]) << 8) |
                                                            std::to_integer<std::uint32_t>(data[5]));
             if (layer3::checksum(covered) != stored) {
@@ -691,12 +692,13 @@ namespace rei::media {
             }
         }
 
-        const auto side = layer3::read_side_info(*header, data.subspan(side_start, header->side_size()));
+        const auto side =
+            layer3::read_side_info(*header, data.subspan(side_start, layer3::side_size(*header)));
         if (!side) {
             return invalid("the frame's side information has a reserved block type or too many big values");
         }
 
-        const auto own = data.subspan(header->data_offset(), end - header->data_offset());
+        const auto own = data.subspan(layer3::data_offset(*header), end - layer3::data_offset(*header));
         const auto lost = side->main_data_begin > state.reservoir.size();
         state.main.clear();
         if (!lost) {
@@ -710,9 +712,9 @@ namespace rei::media {
                                   state.reservoir.end() - static_cast<std::ptrdiff_t>(most_kept));
         }
 
-        const auto channels = std::size_t{header->channels()};
+        const auto channels = std::size_t{header->channels};
         auto needed = 0uz;
-        for (auto granule = 0uz; granule < header->granules(); granule++) {
+        for (auto granule = 0uz; granule < layer3::granules(*header); granule++) {
             for (auto channel = 0uz; channel < channels; channel++) {
                 needed += side->granules[granule][channel].part2_3_length;
             }
@@ -722,9 +724,9 @@ namespace rei::media {
                                        state.main.size() * 8));
         }
 
-        into.assign(std::size_t{header->samples()} * channels, 0.0F);
+        into.assign(std::size_t{header->samples} * channels, 0.0F);
         auto offset = 0uz;
-        for (auto index = 0uz; index < header->granules(); index++) {
+        for (auto index = 0uz; index < layer3::granules(*header); index++) {
             const auto& granules = side->granules[index];
             for (auto channel = 0uz; channel < channels; channel++) {
                 const auto& granule = granules[channel];
@@ -733,7 +735,7 @@ namespace rei::media {
                     state.counts[channel] = 0;
                     continue;
                 }
-                if (granule.mixed() && header->rate() == 8'000) {
+                if (granule.mixed() && header->rate == 8'000) {
                     return unsupported("mixed blocks at 8 kHz have no defined layout");
                 }
 
@@ -741,7 +743,7 @@ namespace rei::media {
                 bits.skip(static_cast<std::uint32_t>(offset % 8));
                 auto& factors = state.factors[channel];
                 auto preflag = granule.preflag;
-                if (header->version == layer3::version::mpeg1) {
+                if (header->version == 1) {
                     read_mpeg1_scalefactors(bits, granule, side->scfsi[channel], index == 1, factors);
                 } else {
                     const auto intensity =

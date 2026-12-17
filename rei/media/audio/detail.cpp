@@ -49,7 +49,7 @@ namespace rei::media {
 
         constexpr auto mp3_rates = std::to_array<std::uint32_t>({44'100, 48'000, 32'000});
 
-        constexpr auto mp3_bitrates = std::to_array<std::array<std::uint16_t, 15>>({
+        constexpr auto mp3_bitrate_tables = std::to_array<std::array<std::uint16_t, 15>>({
             {0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448},
             {0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384},
             {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320},
@@ -631,34 +631,50 @@ namespace rei::media {
         const auto sync = bits.bits(11);
         const auto version = bits.bits(2);
         const auto layer = bits.bits(2);
-        const auto unprotected = bits.flag();
-        const auto bitrate = bits.bits(4);
-        const auto rate = bits.bits(2);
-        if (sync != 0x7ff || version == 1 || layer == 0 || bitrate == 0 || bitrate == 15 || rate == 3) {
-            return std::nullopt;
-        }
-
         auto read = detail::mp3_header{
             .version = static_cast<std::uint8_t>(version == 3   ? 1
                                                  : version == 2 ? 2
                                                                 : 3),
             .layer = static_cast<std::uint8_t>(4 - layer),
-            .checksum = !unprotected,
+            .checksum = !bits.flag(),
+            .bitrate_index = static_cast<std::uint8_t>(bits.bits(4)),
+            .rate_index = static_cast<std::uint8_t>(bits.bits(2)),
         };
+        if (sync != 0x7ff || version == 1 || layer == 0 || read.bitrate_index == 15 || read.rate_index == 3) {
+            return std::nullopt;
+        }
+
         read.padding = bits.flag();
-        bits.skip(1);
+        read.private_bit = bits.flag();
         read.mode = static_cast<std::uint8_t>(bits.bits(2));
         read.mode_extension = static_cast<std::uint8_t>(bits.bits(2));
-        read.channels = read.mode == 3 ? 1 : 2;
+        read.copyright = bits.flag();
+        read.original = bits.flag();
+        read.emphasis = static_cast<std::uint8_t>(bits.bits(2));
+        if (read.emphasis == 2 || (read.version == 3 && read.layer != 3)) {
+            return std::nullopt;
+        }
 
-        const auto first = read.version == 1;
-        const auto table = first ? read.layer - 1U : read.layer == 1 ? 3U : 4U;
-        read.bitrate = mp3_bitrates[table][bitrate] * 1'000U;
-        read.rate = mp3_rates[rate] >> (read.version - 1);
-        read.samples = read.layer == 1 ? 384 : read.layer == 3 && !first ? 576 : 1'152;
+        read.channels = read.mode == 3 ? 1 : 2;
+        read.bitrate = detail::mp3_bitrates(read.version, read.layer)[read.bitrate_index] * 1'000U;
+        read.rate = mp3_rates[read.rate_index] >> (read.version - 1);
+        read.samples = read.layer == 1 ? 384 : read.layer == 3 && read.version != 1 ? 576 : 1'152;
+        if (read.bitrate == 0) {
+            return read;
+        }
+
         read.size = read.layer == 1 ? ((12 * read.bitrate / read.rate) + (read.padding ? 1 : 0)) * 4
                                     : (read.samples / 8 * read.bitrate / read.rate) + (read.padding ? 1 : 0);
         return read;
+    }
+
+    auto detail::mp3_bitrates(std::uint8_t version, std::uint8_t layer) noexcept
+        -> std::span<const std::uint16_t, 15> {
+        if (version == 1) {
+            return mp3_bitrate_tables[layer - 1U];
+        }
+
+        return mp3_bitrate_tables[layer == 1 ? 3 : 4];
     }
 
     auto detail::named_layout(std::uint32_t channels) noexcept -> media::channel_layout {
