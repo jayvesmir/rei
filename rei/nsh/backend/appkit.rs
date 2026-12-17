@@ -12,7 +12,7 @@ use nsh_platform_macos::{AppOptions, AppSource, run_app, set_components};
 use appkit_surface::native;
 
 pub use surfaces::{surface, surface_name, take_surface};
-pub use targets::{target, target_kind};
+pub use targets::{layer, target, target_kind};
 
 pub enum refusal {
     no_backend(String),

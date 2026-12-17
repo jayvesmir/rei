@@ -11,7 +11,7 @@ use nsh_core::element::Root;
 use nsh_core::time::Instant;
 
 pub use surfaceless::{surface, surface_name, take_surface};
-pub use targets::{target, target_kind};
+pub use targets::{layer, target, target_kind};
 
 pub enum refusal {
     no_backend(String),

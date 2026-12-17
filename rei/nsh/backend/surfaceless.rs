@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::targets::target;
+use crate::targets::{layer, target};
 
 pub enum surface {}
 
@@ -18,7 +18,7 @@ impl surface {
     }
 }
 
-pub fn surface_name() -> Result<&'static str, String> {
+pub fn surface_name(_: layer) -> Result<&'static str, String> {
     Err(
         "a surface needs a desktop backend: gtk on Linux (--@rei//rei/nsh:backend=gtk), \
          or the default on macOS and Windows"
