@@ -212,6 +212,15 @@ http_archive(
     dev_dependency = True,
 )
 
+# Clips for media's sound tests, made by rei/media/tests/clips/sounds.sh.
+http_archive(
+    name = "audio_clips",
+    url = "https://github.com/jayvesmir/rei/releases/download/audio-clips-1/audio-clips-1.tar.gz",
+    sha256 = "69363ecdeff2838b221cd028fff31eebac1413325959fd41d165ba7ff53152ad",
+    build_file = "//third_party:audio_clips.bzl",
+    dev_dependency = True,
+)
+
 # Conformance cases for formats::json.
 http_archive(
     name = "json_test",

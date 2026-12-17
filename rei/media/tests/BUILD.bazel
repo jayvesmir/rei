@@ -92,6 +92,11 @@ cc_test(
     size = "small",
 
     srcs = [
+        "aac.cpp",
+        "flac.cpp",
+        "matroska_sound.cpp",
+        "mp3.cpp",
+        "mp4_sound.cpp",
         "ogg.cpp",
         "opus.cpp",
         "resample.cpp",
@@ -101,13 +106,27 @@ cc_test(
         "wav.cpp",
     ],
 
+    data = [
+        "@audio_clips//:clips",
+        "@audio_clips//:flac_stereo16.flac",
+    ],
+
+    env = {
+        "REI_MEDIA_AUDIO_FIXTURES": "$(rootpath @audio_clips//:flac_stereo16.flac)",
+    },
+
     deps = [
         "//rei/core:error",
+        "//rei/media:aac",
         "//rei/media:audio",
         "//rei/media:audio_core",
         "//rei/media:audio_detail",
         "//rei/media:error",
+        "//rei/media:flac",
         "//rei/media:image_core",
+        "//rei/media:matroska",
+        "//rei/media:mp3",
+        "//rei/media:mp4",
         "//rei/media:ogg",
         "//rei/media:opus",
         "//rei/media:pcm",
