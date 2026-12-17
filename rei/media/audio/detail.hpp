@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/media/audio/bits.hpp"
 #include "rei/media/tracks.hpp"
 
 namespace rei::media::detail {
@@ -82,6 +83,14 @@ namespace rei::media::detail {
         std::uint32_t size{};
     };
 
+    enum class aac_element : std::uint8_t { single, pair, coupling, effects, data, program, fill, end };
+
+    struct aac_channel_element {
+        detail::aac_element kind;
+        std::uint8_t tag;
+        std::array<std::uint32_t, 2> speakers;
+    };
+
     [[nodiscard]] auto pcm_kind_of(std::string_view codec) noexcept -> std::optional<detail::pcm_kind>;
     [[nodiscard]] auto pcm_codec(std::uint32_t bits, bool floating, bool big, bool sign) noexcept
         -> std::optional<std::string_view>;
@@ -90,6 +99,10 @@ namespace rei::media::detail {
         -> std::expected<detail::aac_config, rei::error>;
     [[nodiscard]] auto write_aac_config(const media::sound_info& info)
         -> std::expected<std::vector<std::byte>, rei::error>;
+    [[nodiscard]] auto read_aac_program(detail::fast_bit_reader& bits)
+        -> std::expected<std::vector<detail::aac_channel_element>, rei::error>;
+    [[nodiscard]] auto aac_program_layout(std::span<const std::byte> config)
+        -> std::optional<media::channel_layout>;
 
     [[nodiscard]] auto read_opus_head(std::span<const std::byte> config)
         -> std::expected<detail::opus_head, rei::error>;

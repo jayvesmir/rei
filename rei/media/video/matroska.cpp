@@ -1028,6 +1028,9 @@ namespace rei::media {
 
                 auto layout = detail::aac_layout(config->channels);
                 if (config->channels == 0) {
+                    layout = detail::aac_program_layout(record);
+                }
+                if (config->channels == 0 && !layout) {
                     const auto channels = counted_channels(sound->channels, track);
                     if (!channels) {
                         return std::unexpected(channels.error());

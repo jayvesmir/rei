@@ -47,6 +47,14 @@ namespace rei::media::detail {
             _fill();
         }
 
+        auto skip_far(std::size_t count) noexcept -> void {
+            for (; count > 32; count -= 32) {
+                skip(32);
+            }
+
+            skip(static_cast<std::uint32_t>(count));
+        }
+
         auto bits(std::uint32_t count) noexcept -> std::uint32_t {
             const auto value = peek(count);
             skip(count);

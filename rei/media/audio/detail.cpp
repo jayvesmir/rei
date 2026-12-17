@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -198,6 +199,124 @@ namespace rei::media {
 
             return media::ticks{detail::fast_bit_reader{config}.bits(32)};
         }
+
+        constexpr auto front_left = 0x1U;
+        constexpr auto front_right = 0x2U;
+        constexpr auto front_center = 0x4U;
+        constexpr auto low_frequency = 0x8U;
+        constexpr auto back_left = 0x10U;
+        constexpr auto back_right = 0x20U;
+        constexpr auto front_left_center = 0x40U;
+        constexpr auto front_right_center = 0x80U;
+        constexpr auto back_center = 0x100U;
+        constexpr auto side_left = 0x200U;
+        constexpr auto side_right = 0x400U;
+        constexpr auto top_front_left = 0x1000U;
+        constexpr auto top_front_center = 0x2000U;
+        constexpr auto top_front_right = 0x4000U;
+        constexpr auto top_back_left = 0x8000U;
+        constexpr auto top_back_center = 0x10000U;
+        constexpr auto top_back_right = 0x20000U;
+        constexpr auto aac_height_sync = 0xacU;
+        constexpr auto level_height = 0U;
+        constexpr auto above_height = 1U;
+
+        using detail::aac_channel_element;
+        using detail::aac_element;
+        using overhead = std::array<std::uint32_t, 3>;
+
+        auto read_group(detail::fast_bit_reader& bits, std::uint32_t count)
+            -> std::vector<aac_channel_element> {
+            auto group = std::vector<aac_channel_element>{};
+            for (auto i = 0U; i < count; i++) {
+                const auto pair = bits.flag();
+                group.push_back({
+                    .kind = pair ? aac_element::pair : aac_element::single,
+                    .tag = static_cast<std::uint8_t>(bits.bits(4)),
+                    .speakers = {},
+                });
+            }
+
+            return group;
+        }
+
+        auto name_front(std::span<aac_channel_element> front) -> void {
+            auto first_pair = 0uz;
+            if (!front.empty() && front[0].kind == aac_element::single) {
+                front[0].speakers[0] = front_center;
+                first_pair = 1;
+            }
+
+            const auto pairs = front.size() - first_pair;
+            for (auto i = first_pair; i < front.size(); i++) {
+                if (front[i].kind != aac_element::pair || pairs > 2) {
+                    continue;
+                }
+
+                const auto outer = i + 1 == front.size();
+                front[i].speakers = outer ? std::array{front_left, front_right}
+                                          : std::array{front_left_center, front_right_center};
+            }
+        }
+
+        auto name_side(std::span<aac_channel_element> side) -> void {
+            if (side.size() == 1 && side[0].kind == aac_element::pair) {
+                side[0].speakers = {side_left, side_right};
+            }
+        }
+
+        auto name_back(std::span<aac_channel_element> back) -> void {
+            const auto back_pairs = std::ranges::count(back, aac_element::pair, &aac_channel_element::kind);
+            auto pair = 0;
+            for (auto i = 0uz; i < back.size(); i++) {
+                if (back[i].kind == aac_element::pair && back_pairs <= 2) {
+                    const auto outer = back_pairs == 2 && pair++ == 0;
+                    back[i].speakers =
+                        outer ? std::array{side_left, side_right} : std::array{back_left, back_right};
+                } else if (back[i].kind == aac_element::single && i + 1 == back.size()) {
+                    back[i].speakers = {back_center, 0};
+                }
+            }
+        }
+
+        auto name_above(std::span<aac_channel_element> above, const overhead& names) -> void {
+            const auto [center, left, right] = names;
+            if (above.size() == 1 && above[0].kind == aac_element::single) {
+                above[0].speakers[0] = center;
+            } else if (above.size() == 1) {
+                above[0].speakers = {left, right};
+            } else if (above.size() == 2 && above[0].kind == aac_element::single &&
+                       above[1].kind == aac_element::pair) {
+                above[0].speakers[0] = center;
+                above[1].speakers = {left, right};
+            }
+        }
+
+        template <typename NamingType>
+        auto name_at_heights(std::vector<aac_channel_element>& group, std::span<const std::uint32_t> heights,
+                             NamingType name_level, std::optional<overhead> above) -> void {
+            for (const auto height : {level_height, above_height}) {
+                auto chosen = std::vector<aac_channel_element>{};
+                for (auto i = 0uz; i < group.size(); i++) {
+                    if (heights[i] == height) {
+                        chosen.push_back(group[i]);
+                    }
+                }
+                if (height == level_height) {
+                    name_level(chosen);
+                } else if (above) {
+                    name_above(chosen, *above);
+                }
+
+                auto next = chosen.begin();
+                for (auto i = 0uz; i < group.size(); i++) {
+                    if (heights[i] == height) {
+                        group[i].speakers = next->speakers;
+                        next++;
+                    }
+                }
+            }
+        }
     } // namespace
 
     auto detail::pcm_kind_of(std::string_view codec) noexcept -> std::optional<detail::pcm_kind> {
@@ -269,6 +388,112 @@ namespace rei::media {
         bits.bits(*configuration, 4);
         bits.bits(0, 3);
         return config;
+    }
+
+    auto detail::read_aac_program(detail::fast_bit_reader& bits)
+        -> std::expected<std::vector<detail::aac_channel_element>, rei::error> {
+        bits.skip(4 + 2 + 4);
+        const auto fronts = bits.bits(4);
+        const auto sides = bits.bits(4);
+        const auto backs = bits.bits(4);
+        const auto effects = bits.bits(2);
+        const auto data = bits.bits(3);
+        const auto couplings = bits.bits(4);
+        if (bits.flag()) {
+            bits.skip(4);
+        }
+        if (bits.flag()) {
+            bits.skip(4);
+        }
+        if (bits.flag()) {
+            bits.skip(3);
+        }
+
+        auto front = read_group(bits, fronts);
+        auto side = read_group(bits, sides);
+        auto back = read_group(bits, backs);
+        auto low = std::vector<aac_channel_element>{};
+        for (auto i = 0U; i < effects; i++) {
+            low.push_back({
+                .kind = aac_element::effects,
+                .tag = static_cast<std::uint8_t>(bits.bits(4)),
+                .speakers = {i == 0 ? low_frequency : 0, 0},
+            });
+        }
+
+        bits.skip_far(4uz * data);
+        bits.skip_far(5uz * couplings);
+        bits.align();
+        const auto comment = 8uz * bits.bits(8);
+        const auto placed = fronts + sides + backs;
+        auto heights = std::vector<std::uint32_t>(placed, level_height);
+        const auto described = 8uz + (8uz * (((2uz * placed) + 7) / 8)) + 8uz;
+        auto used = 0uz;
+        if (comment >= described && bits.bits(8) == aac_height_sync) {
+            for (auto& height : heights) {
+                height = bits.bits(2);
+            }
+
+            bits.align();
+            bits.skip(8);
+            used = described;
+        } else if (comment >= 8) {
+            used = 8;
+        }
+
+        bits.skip_far(comment - used);
+        if (bits.overran()) {
+            return invalid("the AAC program config element ends early");
+        }
+
+        const auto all_heights = std::span{heights};
+        name_at_heights(front, all_heights.first(fronts), name_front,
+                        overhead{top_front_center, top_front_left, top_front_right});
+        name_at_heights(side, all_heights.subspan(fronts, sides), name_side, std::nullopt);
+        name_at_heights(back, all_heights.last(backs), name_back,
+                        overhead{top_back_center, top_back_left, top_back_right});
+
+        auto elements = std::vector<aac_channel_element>{};
+        elements.append_range(front);
+        elements.append_range(side);
+        elements.append_range(back);
+        elements.append_range(low);
+        if (elements.empty()) {
+            return invalid("the AAC program config element places no channels");
+        }
+
+        return elements;
+    }
+
+    auto detail::aac_program_layout(std::span<const std::byte> config)
+        -> std::optional<media::channel_layout> {
+        const auto read = detail::read_aac_config(config);
+        if (!read || read->channels != 0) {
+            return std::nullopt;
+        }
+
+        auto bits = detail::fast_bit_reader{config};
+        bits.skip_far(read->position);
+        const auto elements = detail::read_aac_program(bits);
+        if (!elements) {
+            return std::nullopt;
+        }
+
+        auto layout = media::channel_layout{.count = 0, .speakers = 0};
+        for (const auto& element : *elements) {
+            const auto width = element.kind == aac_element::pair ? 2uz : 1uz;
+            for (const auto speaker : std::span{element.speakers}.first(width)) {
+                if (speaker == 0 || (layout.speakers & speaker) != 0) {
+                    return std::nullopt;
+                }
+
+                layout.speakers |= speaker;
+            }
+
+            layout.count += static_cast<std::uint32_t>(width);
+        }
+
+        return layout;
     }
 
     auto detail::read_opus_head(std::span<const std::byte> config)
