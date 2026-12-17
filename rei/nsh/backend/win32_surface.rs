@@ -296,6 +296,14 @@ impl NativeComponent for hosted {
             return;
         };
         made._place(&at);
+        let size = (
+            u32::try_from(at.size.0).unwrap_or(0),
+            u32::try_from(at.size.1).unwrap_or(0),
+        );
+        if shared.native().extent() == size {
+            return;
+        }
+
         let _ = unsafe {
             SetWindowPos(
                 window,
