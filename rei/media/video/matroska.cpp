@@ -19,11 +19,13 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
+#include "rei/media/tracks.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/detail.hpp"
 #include "rei/media/video/matroska.hpp"
@@ -324,8 +326,9 @@ namespace rei::media {
             };
         }
 
-        auto read_element(media::file_source& source, std::uint64_t offset, std::optional<std::uint64_t> end,
-                          std::string_view parent) -> std::expected<element, rei::error> {
+        auto read_element(const media::file_source& source, std::uint64_t offset,
+                          std::optional<std::uint64_t> end, std::string_view parent)
+            -> std::expected<element, rei::error> {
             auto bytes = std::array<std::byte, 12>{};
             const auto room = end ? std::min<std::uint64_t>(bytes.size(), *end - offset) : bytes.size();
             const auto wanted = std::span{bytes}.first(static_cast<std::size_t>(room));
@@ -371,7 +374,7 @@ namespace rei::media {
             return element{.id = found.id, .offset = offset, .data = data, .size = found.size};
         }
 
-        auto read_whole(media::file_source& source, const element& found)
+        auto read_whole(const media::file_source& source, const element& found)
             -> std::expected<std::vector<std::byte>, rei::error> {
             if (!found.size) {
                 return std::unexpected(rei::error{
@@ -757,6 +760,8 @@ namespace rei::media {
             }
 
             return media::video_stream{
+                .codec = {},
+                .config = {},
                 .frames = frames,
                 .orientation = orientation,
                 .mastering = mastering,
@@ -1009,7 +1014,7 @@ namespace rei::media {
             return found;
         }
 
-        auto read_unsigned(media::file_source& source, const element& found)
+        auto read_unsigned(const media::file_source& source, const element& found)
             -> std::expected<std::uint64_t, rei::error> {
             auto bytes = std::array<std::byte, 8>{};
             const auto size = found.size.value_or(0);
@@ -1038,7 +1043,7 @@ namespace rei::media {
             return unsigned_of(wanted, name_of(found.id));
         }
 
-        auto read_block(media::file_source& source, const layout& file, const element& found,
+        auto read_block(const media::file_source& source, const layout& file, const element& found,
                         const cluster_state& cluster, std::optional<media::ticks> duration, bool referenced)
             -> std::expected<std::optional<block>, rei::error> {
             auto bytes = std::array<std::byte, 11>{};
@@ -1110,7 +1115,7 @@ namespace rei::media {
             };
         }
 
-        auto read_group(media::file_source& source, const layout& file, const element& group,
+        auto read_group(const media::file_source& source, const layout& file, const element& group,
                         const cluster_state& cluster) -> std::expected<std::optional<block>, rei::error> {
             const auto end = group.data + group.size.value_or(0);
             auto found = std::optional<element>{};
@@ -1162,7 +1167,7 @@ namespace rei::media {
             return read_block(source, file, *found, cluster, duration, referenced);
         }
 
-        auto next_block(media::file_source& source, const layout& file, cursor& place)
+        auto next_block(const media::file_source& source, const layout& file, cursor& place)
             -> std::expected<std::optional<block>, rei::error> {
             const auto end = file.end;
             const auto finish = [&](rei::error error) -> std::expected<std::optional<block>, rei::error> {
@@ -1348,28 +1353,50 @@ namespace rei::media {
         }
     } // namespace
 
-    struct matroska::reader::state {
+    struct matroska::file::state {
         media::file_source source;
         layout file;
         std::uint64_t start;
-        media::video_stream video;
+        std::vector<media::track_info> tracks;
         std::optional<media::ticks> default_duration;
         std::vector<cue> cues;
+    };
+
+    struct matroska::reader::state {
+        std::shared_ptr<const file::state> opened;
         cursor place;
     };
+
+    matroska::file::file(std::shared_ptr<const file::state> state) noexcept : m_state(std::move(state)) {}
+
+    auto matroska::file::tracks() const noexcept -> std::span<const media::track_info> {
+        return m_state->tracks;
+    }
+
+    auto matroska::file::track(std::size_t track) const -> std::expected<matroska::reader, rei::error> {
+        if (track >= m_state->tracks.size()) {
+            return std::unexpected(detail::wrong_track("video", track, m_state->tracks));
+        }
+
+        return matroska::reader{std::make_unique<reader::state>(reader::state{
+            .opened = m_state,
+            .place = {.offset = m_state->start, .cluster = std::nullopt},
+        })};
+    }
 
     matroska::reader::reader(std::unique_ptr<reader::state> state) noexcept : m_state(std::move(state)) {}
     matroska::reader::reader(reader&& other) noexcept = default;
     auto matroska::reader::operator=(reader&& other) noexcept -> reader& = default;
     matroska::reader::~reader() = default;
 
-    auto matroska::reader::video() const noexcept -> const media::video_stream& {
-        return m_state->video;
+    auto matroska::reader::rounding() const noexcept -> media::ticks {
+        return 0;
     }
 
     auto matroska::reader::read() -> std::expected<std::optional<media::packet>, rei::error> {
-        auto& current = *m_state;
-        const auto found = next_block(current.source, current.file, current.place);
+        const auto& current = *m_state->opened;
+        auto& at = m_state->place;
+        const auto found = next_block(current.source, current.file, at);
         if (!found) {
             return std::unexpected(found.error());
         }
@@ -1379,7 +1406,7 @@ namespace rei::media {
 
         const auto& item = **found;
         if (item.offset > current.file.size || item.size > current.file.size - item.offset) {
-            current.place = cursor{.offset = current.file.end, .cluster = std::nullopt};
+            at = cursor{.offset = current.file.end, .cluster = std::nullopt};
             return std::unexpected(rei::error{
                 media::error_code::truncated,
                 std::format("the file ends at offset {}, inside the block at offset {}", current.file.size,
@@ -1400,7 +1427,7 @@ namespace rei::media {
             return std::unexpected(got.error());
         }
         if (*got < data.size()) {
-            current.place = cursor{.offset = current.file.end, .cluster = std::nullopt};
+            at = cursor{.offset = current.file.end, .cluster = std::nullopt};
             return std::unexpected(rei::error{
                 media::error_code::truncated,
                 std::format("the file ends inside the block at offset {}", item.element),
@@ -1416,7 +1443,8 @@ namespace rei::media {
     }
 
     auto matroska::reader::seek(media::ticks time) -> std::expected<void, rei::error> {
-        auto& current = *m_state;
+        const auto& current = *m_state->opened;
+        auto& at = m_state->place;
         auto starts = std::vector<std::uint64_t>{};
         auto cued = std::optional<cue>{};
         for (const auto& point : current.cues) {
@@ -1460,12 +1488,12 @@ namespace rei::media {
                 }
             }
             if (chosen) {
-                current.place = chosen->first;
+                at = chosen->first;
                 return {};
             }
         }
 
-        current.place = {.offset = current.start, .cluster = std::nullopt};
+        at = {.offset = current.start, .cluster = std::nullopt};
         return {};
     }
 
@@ -1479,7 +1507,7 @@ namespace rei::media {
         return head.size() >= magic.size() && std::ranges::equal(head.first(magic.size()), magic);
     }
 
-    auto matroska::open(media::file_source source) -> std::expected<matroska::reader, rei::error> {
+    auto matroska::open(media::file_source source) -> std::expected<matroska::file, rei::error> {
         const auto size = source.size();
         if (!size) {
             return std::unexpected(size.error());
@@ -1730,7 +1758,7 @@ namespace rei::media {
             track->video.duration = static_cast<media::ticks>(std::llround(*length));
         }
 
-        return matroska::reader{std::make_unique<matroska::reader::state>(matroska::reader::state{
+        return matroska::file{std::make_shared<const file::state>(file::state{
             .source = std::move(source),
             .file =
                 {
@@ -1741,10 +1769,9 @@ namespace rei::media {
                     .delay = track->delay,
                 },
             .start = start,
-            .video = std::move(track->video),
+            .tracks = {{.stream = std::move(track->video)}},
             .default_duration = track->default_duration,
             .cues = std::move(index),
-            .place = {.offset = start, .cluster = std::nullopt},
         })};
     }
 
@@ -1770,7 +1797,8 @@ namespace rei::media {
     auto matroska::writer::operator=(writer&& other) noexcept -> writer& = default;
     matroska::writer::~writer() = default;
 
-    auto matroska::writer::write(const media::packet& packet) -> std::expected<void, rei::error> {
+    auto matroska::writer::write(const media::packet& packet, std::size_t)
+        -> std::expected<void, rei::error> {
         auto& current = *m_state;
         if (current.closed) {
             return std::unexpected(
@@ -1939,8 +1967,14 @@ namespace rei::media {
         return current.sink.write(current.segment - long_size_length, size);
     }
 
-    auto matroska::create(media::file_sink sink, const media::video_stream& stream)
+    auto matroska::create(media::file_sink sink, std::span<const media::track_info> tracks)
         -> std::expected<matroska::writer, rei::error> {
+        if (tracks.size() != 1 || !std::holds_alternative<media::video_stream>(tracks[0].stream)) {
+            return std::unexpected(
+                rei::error{media::error_code::not_supported, "rei writes one video track"});
+        }
+
+        const auto& stream = std::get<media::video_stream>(tracks[0].stream);
         const auto kind = std::ranges::find(codecs, stream.codec, &codec_entry::codec);
         if (kind == codecs.end()) {
             return std::unexpected(rei::error{
@@ -2093,7 +2127,7 @@ namespace rei::media {
             });
         }
 
-        const auto tracks = framed(element_id::tracks, {entry});
+        const auto entries = framed(element_id::tracks, {entry});
 
         const auto cues_room = void_like(seek_entry(element_id::cues, 0));
         auto seeks = framed(element_id::seek_head,
@@ -2118,7 +2152,7 @@ namespace rei::media {
         const auto segment = header.size();
         header.append_range(seeks);
         header.append_range(info);
-        header.append_range(tracks);
+        header.append_range(entries);
         if (auto written = sink.write(0, header); !written) {
             return std::unexpected(written.error());
         }

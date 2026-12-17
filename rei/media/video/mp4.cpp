@@ -18,11 +18,13 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
+#include "rei/media/tracks.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/detail.hpp"
 #include "rei/media/video/mp4.hpp"
@@ -317,7 +319,7 @@ namespace rei::media {
             return rest.first(count * width);
         }
 
-        auto read_moov(media::file_source& source, std::uint64_t size)
+        auto read_moov(const media::file_source& source, std::uint64_t size)
             -> std::expected<movie_data, rei::error> {
             auto offset = std::uint64_t{};
             while (size - offset >= 8) {
@@ -1055,8 +1057,8 @@ namespace rei::media {
             return samples;
         }
 
-        auto walk(media::file_source& source, std::uint64_t size, std::uint64_t from, video_track& track)
-            -> std::optional<rei::error> {
+        auto walk(const media::file_source& source, std::uint64_t size, std::uint64_t from,
+                  video_track& track) -> std::optional<rei::error> {
             auto clock = track.samples.empty()
                              ? media::ticks{}
                              : track.samples.back().decode_time + track.samples.back().duration;
@@ -1409,6 +1411,18 @@ namespace rei::media {
             detail::append_big_endian(brands, minor_version, 4);
             brands.append_range(std::as_bytes(std::span{compatible}));
             return boxed("ftyp", {brands});
+        }
+
+        auto only_video(std::span<const media::track_info> tracks)
+            -> std::expected<media::video_stream, rei::error> {
+            if (tracks.size() != 1 || !std::holds_alternative<media::video_stream>(tracks[0].stream)) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    "rei writes one video track",
+                });
+            }
+
+            return std::get<media::video_stream>(tracks[0].stream);
         }
 
         auto track_of(const media::video_stream& stream) -> std::expected<written_track, rei::error> {
@@ -2150,48 +2164,67 @@ namespace rei::media {
         };
     } // namespace
 
-    struct mp4::reader::state {
+    struct mp4::file::state {
         media::file_source source;
         std::uint64_t size;
-        media::video_stream video;
+        std::vector<media::track_info> tracks;
         std::vector<sample> samples;
         std::optional<rei::error> damage;
+    };
+
+    struct mp4::reader::state {
+        std::shared_ptr<const file::state> opened;
         std::size_t next;
     };
+
+    mp4::file::file(std::shared_ptr<const file::state> state) noexcept : m_state(std::move(state)) {}
+
+    auto mp4::file::tracks() const noexcept -> std::span<const media::track_info> {
+        return m_state->tracks;
+    }
+
+    auto mp4::file::track(std::size_t track) const -> std::expected<mp4::reader, rei::error> {
+        if (track >= m_state->tracks.size()) {
+            return std::unexpected(detail::wrong_track("video", track, m_state->tracks));
+        }
+
+        return mp4::reader{std::make_unique<reader::state>(reader::state{.opened = m_state, .next = 0})};
+    }
 
     mp4::reader::reader(std::unique_ptr<reader::state> state) noexcept : m_state(std::move(state)) {}
     mp4::reader::reader(reader&& other) noexcept = default;
     auto mp4::reader::operator=(reader&& other) noexcept -> reader& = default;
     mp4::reader::~reader() = default;
 
-    auto mp4::reader::video() const noexcept -> const media::video_stream& {
-        return m_state->video;
+    auto mp4::reader::rounding() const noexcept -> media::ticks {
+        return 0;
     }
 
     auto mp4::reader::read() -> std::expected<std::optional<media::packet>, rei::error> {
-        auto& current = *m_state;
-        if (current.next >= current.samples.size()) {
-            if (current.next == current.samples.size() && current.damage) {
-                current.next++;
-                return std::unexpected(*current.damage);
+        auto& next = m_state->next;
+        const auto& file = *m_state->opened;
+        if (next >= file.samples.size()) {
+            if (next == file.samples.size() && file.damage) {
+                next++;
+                return std::unexpected(*file.damage);
             }
 
             return std::nullopt;
         }
 
-        const auto& item = current.samples[current.next];
-        const auto number = current.next + 1;
-        current.next++;
-        if (item.offset > current.size || item.size > current.size - item.offset) {
+        const auto& item = file.samples[next];
+        const auto number = next + 1;
+        next++;
+        if (item.offset > file.size || item.size > file.size - item.offset) {
             return std::unexpected(rei::error{
                 media::error_code::truncated,
                 std::format("sample {} at offset {} is {} bytes, past the end of the file at {}", number,
-                            item.offset, item.size, current.size),
+                            item.offset, item.size, file.size),
             });
         }
 
         auto data = std::vector<std::byte>(item.size);
-        const auto got = current.source.read(item.offset, data);
+        const auto got = file.source.read(item.offset, data);
         if (!got) {
             return std::unexpected(got.error());
         }
@@ -2212,16 +2245,17 @@ namespace rei::media {
     }
 
     auto mp4::reader::seek(media::ticks time) -> std::expected<void, rei::error> {
-        auto& current = *m_state;
+        auto& next = m_state->next;
+        const auto& file = *m_state->opened;
         auto chosen = std::optional<std::size_t>{};
-        for (auto i = 0uz; i < current.samples.size(); i++) {
-            const auto& item = current.samples[i];
-            if (item.key && item.time <= time && (!chosen || item.time > current.samples[*chosen].time)) {
+        for (auto i = 0uz; i < file.samples.size(); i++) {
+            const auto& item = file.samples[i];
+            if (item.key && item.time <= time && (!chosen || item.time > file.samples[*chosen].time)) {
                 chosen = i;
             }
         }
 
-        current.next = chosen.value_or(0);
+        next = chosen.value_or(0);
         return {};
     }
 
@@ -2237,7 +2271,7 @@ namespace rei::media {
                });
     }
 
-    auto mp4::open(media::file_source source) -> std::expected<mp4::reader, rei::error> {
+    auto mp4::open(media::file_source source) -> std::expected<mp4::file, rei::error> {
         const auto size = source.size();
         if (!size) {
             return std::unexpected(size.error());
@@ -2261,13 +2295,12 @@ namespace rei::media {
             return std::unexpected(settled.error());
         }
 
-        return mp4::reader{std::make_unique<mp4::reader::state>(mp4::reader::state{
+        return mp4::file{std::make_shared<const file::state>(file::state{
             .source = std::move(source),
             .size = *size,
-            .video = std::move(track->video),
+            .tracks = {{.stream = std::move(track->video)}},
             .samples = std::move(track->samples),
             .damage = std::move(damage),
-            .next = 0,
         })};
     }
 
@@ -2286,7 +2319,7 @@ namespace rei::media {
     auto mp4::writer::operator=(writer&& other) noexcept -> writer& = default;
     mp4::writer::~writer() = default;
 
-    auto mp4::writer::write(const media::packet& packet) -> std::expected<void, rei::error> {
+    auto mp4::writer::write(const media::packet& packet, std::size_t) -> std::expected<void, rei::error> {
         auto& current = *m_state;
         if (current.closed) {
             return std::unexpected(
@@ -2463,9 +2496,9 @@ namespace rei::media {
                                   detail::mdat_front(current.end - current.data));
     }
 
-    auto mp4::create(media::file_sink sink, const media::video_stream& stream)
+    auto mp4::create(media::file_sink sink, std::span<const media::track_info> tracks)
         -> std::expected<mp4::writer, rei::error> {
-        auto track = track_of(stream);
+        auto track = only_video(tracks).and_then(track_of);
         if (!track) {
             return std::unexpected(track.error());
         }
@@ -2499,7 +2532,8 @@ namespace rei::media {
     auto fragmented_mp4::writer::operator=(writer&& other) noexcept -> writer& = default;
     fragmented_mp4::writer::~writer() = default;
 
-    auto fragmented_mp4::writer::write(const media::packet& packet) -> std::expected<void, rei::error> {
+    auto fragmented_mp4::writer::write(const media::packet& packet, std::size_t)
+        -> std::expected<void, rei::error> {
         auto& current = *m_state;
         if (current.closed) {
             return std::unexpected(
@@ -2549,30 +2583,31 @@ namespace rei::media {
         return fragments.sink.write(fragments.end, boxed("mfra", {table, boxed("mfro", {mfro})}));
     }
 
-    auto fragmented_mp4::create(media::file_sink sink, const media::video_stream& stream)
+    auto fragmented_mp4::create(media::file_sink sink, std::span<const media::track_info> tracks)
         -> std::expected<fragmented_mp4::writer, rei::error> {
-        return track_of(stream).transform([&](written_track track) -> fragmented_mp4::writer {
-            auto head = file_type(fragmented_brand, track.kind.fragmented_brands);
-            return fragmented_mp4::writer{
-                std::make_unique<fragmented_mp4::writer::state>(fragmented_mp4::writer::state{
-                    .fragments =
-                        {
-                            .sink = std::move(sink),
-                            .track = std::move(track),
-                            .head = std::move(head),
-                            .shift = 0,
-                            .pending = {},
-                            .payload = {},
-                            .last_decode = std::nullopt,
-                            .last_delta = std::nullopt,
-                            .last_duration = std::nullopt,
-                            .end = 0,
-                            .taken = 0,
-                            .placed = {},
-                        },
-                    .closed = false,
-                })};
-        });
+        return only_video(tracks).and_then(track_of).transform(
+            [&](written_track track) -> fragmented_mp4::writer {
+                auto head = file_type(fragmented_brand, track.kind.fragmented_brands);
+                return fragmented_mp4::writer{
+                    std::make_unique<fragmented_mp4::writer::state>(fragmented_mp4::writer::state{
+                        .fragments =
+                            {
+                                .sink = std::move(sink),
+                                .track = std::move(track),
+                                .head = std::move(head),
+                                .shift = 0,
+                                .pending = {},
+                                .payload = {},
+                                .last_decode = std::nullopt,
+                                .last_delta = std::nullopt,
+                                .last_duration = std::nullopt,
+                                .end = 0,
+                                .taken = 0,
+                                .placed = {},
+                            },
+                        .closed = false,
+                    })};
+            });
     }
 
     struct hybrid_mp4::writer::state {
@@ -2587,7 +2622,8 @@ namespace rei::media {
     auto hybrid_mp4::writer::operator=(writer&& other) noexcept -> writer& = default;
     hybrid_mp4::writer::~writer() = default;
 
-    auto hybrid_mp4::writer::write(const media::packet& packet) -> std::expected<void, rei::error> {
+    auto hybrid_mp4::writer::write(const media::packet& packet, std::size_t)
+        -> std::expected<void, rei::error> {
         auto& current = *m_state;
         if (current.closed) {
             return std::unexpected(
@@ -2637,33 +2673,35 @@ namespace rei::media {
         return fragments.sink.write(current.front, detail::mdat_front(fragments.end - data));
     }
 
-    auto hybrid_mp4::create(media::file_sink sink, const media::video_stream& stream)
+    auto hybrid_mp4::create(media::file_sink sink, std::span<const media::track_info> tracks)
         -> std::expected<hybrid_mp4::writer, rei::error> {
-        return track_of(stream).transform([&](written_track track) -> hybrid_mp4::writer {
-            auto head = file_type(fragmented_brand, track.kind.fragmented_brands);
-            const auto front = head.size();
-            head.append_range(boxed("free", {}));
-            head.append_range(boxed("free", {}));
-            return hybrid_mp4::writer{std::make_unique<hybrid_mp4::writer::state>(hybrid_mp4::writer::state{
-                .fragments =
-                    {
-                        .sink = std::move(sink),
-                        .track = std::move(track),
-                        .head = std::move(head),
-                        .shift = 0,
-                        .pending = {},
-                        .payload = {},
-                        .last_decode = std::nullopt,
-                        .last_delta = std::nullopt,
-                        .last_duration = std::nullopt,
-                        .end = 0,
-                        .taken = 0,
-                        .placed = {},
-                    },
-                .front = front,
-                .samples = {},
-                .closed = false,
-            })};
-        });
+        return only_video(tracks).and_then(track_of).transform(
+            [&](written_track track) -> hybrid_mp4::writer {
+                auto head = file_type(fragmented_brand, track.kind.fragmented_brands);
+                const auto front = head.size();
+                head.append_range(boxed("free", {}));
+                head.append_range(boxed("free", {}));
+                return hybrid_mp4::writer{
+                    std::make_unique<hybrid_mp4::writer::state>(hybrid_mp4::writer::state{
+                        .fragments =
+                            {
+                                .sink = std::move(sink),
+                                .track = std::move(track),
+                                .head = std::move(head),
+                                .shift = 0,
+                                .pending = {},
+                                .payload = {},
+                                .last_decode = std::nullopt,
+                                .last_delta = std::nullopt,
+                                .last_duration = std::nullopt,
+                                .end = 0,
+                                .taken = 0,
+                                .placed = {},
+                            },
+                        .front = front,
+                        .samples = {},
+                        .closed = false,
+                    })};
+            });
     }
 } // namespace rei::media

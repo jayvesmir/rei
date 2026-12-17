@@ -8,13 +8,15 @@
 #include <string_view>
 
 #include "rei/core/error.hpp"
-#include "rei/media/video/core.hpp"
+#include "rei/media/tracks.hpp"
 
 namespace rei::media {
     struct matroska {
+        class file;
+
         class reader {
           private:
-            friend struct matroska;
+            friend class matroska::file;
 
             struct state;
 
@@ -27,9 +29,24 @@ namespace rei::media {
             auto operator=(reader&& other) noexcept -> reader&;
             ~reader();
 
-            [[nodiscard]] auto video() const noexcept -> const media::video_stream&;
+            [[nodiscard]] auto rounding() const noexcept -> media::ticks;
             auto read() -> std::expected<std::optional<media::packet>, rei::error>;
             auto seek(media::ticks time) -> std::expected<void, rei::error>;
+        };
+
+        class file {
+          private:
+            friend struct matroska;
+
+            struct state;
+
+            std::shared_ptr<const file::state> m_state;
+
+            explicit file(std::shared_ptr<const file::state> state) noexcept;
+
+          public:
+            [[nodiscard]] auto tracks() const noexcept -> std::span<const media::track_info>;
+            [[nodiscard]] auto track(std::size_t track) const -> std::expected<matroska::reader, rei::error>;
         };
 
         class writer {
@@ -47,15 +64,15 @@ namespace rei::media {
             auto operator=(writer&& other) noexcept -> writer&;
             ~writer();
 
-            auto write(const media::packet& packet) -> std::expected<void, rei::error>;
+            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
             auto close() -> std::expected<void, rei::error>;
         };
 
         [[nodiscard]] static auto name() noexcept -> std::string_view;
         [[nodiscard]] static auto matches(std::span<const std::byte> head) noexcept -> bool;
         [[nodiscard]] static auto open(media::file_source source)
-            -> std::expected<matroska::reader, rei::error>;
-        [[nodiscard]] static auto create(media::file_sink sink, const media::video_stream& stream)
+            -> std::expected<matroska::file, rei::error>;
+        [[nodiscard]] static auto create(media::file_sink sink, std::span<const media::track_info> tracks)
             -> std::expected<matroska::writer, rei::error>;
     };
 } // namespace rei::media
