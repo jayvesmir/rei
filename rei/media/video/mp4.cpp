@@ -3839,8 +3839,12 @@ namespace rei::media {
                     edits.push_back(
                         {.duration = end, .start = std::uint64_t{} - static_cast<std::uint64_t>(first)});
                 } else if (first > 0) {
-                    edits.push_back({.duration = static_cast<std::uint64_t>(first), .start = std::nullopt});
-                    edits.push_back({.duration = end - static_cast<std::uint64_t>(first), .start = 0});
+                    const auto shown = static_cast<std::uint64_t>(
+                                           std::ranges::min(samples, {}, &written_sample::time).time) *
+                                       unit;
+                    edits.push_back({.duration = shown, .start = std::nullopt});
+                    edits.push_back(
+                        {.duration = end - shown, .start = shown - static_cast<std::uint64_t>(first)});
                 }
             }
 
@@ -3985,16 +3989,7 @@ namespace rei::media {
             auto presentation = std::uint64_t{};
             if (stored.first) {
                 const auto first = *stored.first;
-                const auto start = std::max(first, media::ticks{});
-                if (stored.end <= start) {
-                    return std::unexpected(rei::error{
-                        media::error_code::invalid_argument,
-                        std::format("the track's packets end at {} samples, before any of them is heard",
-                                    stored.end),
-                    });
-                }
-
-                const auto end = static_cast<std::uint64_t>(stored.end);
+                const auto end = static_cast<std::uint64_t>(std::max(stored.end, media::ticks{}));
                 if (first < 0) {
                     edits.push_back(
                         {.duration = end, .start = std::uint64_t{} - static_cast<std::uint64_t>(first)});
