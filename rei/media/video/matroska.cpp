@@ -2086,13 +2086,7 @@ namespace rei::media {
                 auto& last = packets.back();
                 const auto length = last.duration ? last.duration : detail::packet_length(stream, last.data);
                 if (!length) {
-                    return std::unexpected(rei::error{
-                        media::error_code::not_supported,
-                        std::format(
-                            "the {} at offset {} has a DiscardPadding, but rei doesn't know how long its "
-                            "{} frame is",
-                            name_of(item.kind), item.element, stream.codec),
-                    });
+                    break;
                 }
                 if (cut < *length) {
                     last.duration = *length - cut;
@@ -2319,9 +2313,9 @@ namespace rei::media {
                     padding = detail::scale(*length - *packet.duration, nanoseconds_per_second, rate,
                                             detail::rounding::nearest);
                 }
-                if (!length && packet.duration != track.first_length) {
-                    duration = detail::scale(packet.duration.value_or(0), ticks_per_second, rate,
-                                             detail::rounding::nearest);
+                if (!length && packet.duration && packet.duration != track.first_length) {
+                    duration =
+                        detail::scale(*packet.duration, ticks_per_second, rate, detail::rounding::nearest);
                 }
             }
 
@@ -3030,6 +3024,9 @@ namespace rei::media {
                         if (!position || slot == wanted.end()) {
                             return {};
                         }
+                        if (*slot == element_id::cues && *position >= *size - segment->data) {
+                            return {};
+                        }
                         if (*position >= end - segment->data) {
                             return std::unexpected(rei::error{
                                 media::error_code::invalid_data,
@@ -3085,6 +3082,9 @@ namespace rei::media {
                                  });
         if (!located) {
             return std::unexpected(located.error());
+        }
+        if (cues && cues->size && *cues->size > *size - cues->data) {
+            cues.reset();
         }
         if (!info || !tracks) {
             return std::unexpected(rei::error{
@@ -3226,13 +3226,6 @@ namespace rei::media {
         if (written.sound) {
             const auto& sound = *written.sound;
             const auto measured = detail::packet_length(sound, packet.data);
-            if (!measured && !packet.duration) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_argument,
-                    std::format("the {} packet has no duration, and rei can't tell how long its frame is",
-                                sound.codec),
-                });
-            }
             if (measured && packet.duration && *packet.duration > *measured) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
@@ -3448,7 +3441,13 @@ namespace rei::media {
         auto entries = std::vector<std::byte>{};
         auto written = std::vector<muxed_track>{};
         for (auto i = 0uz; i < tracks.size(); i++) {
-            const auto* sound = std::get_if<media::audio_stream>(&tracks[i].stream);
+            auto stream = tracks[i].stream;
+            auto* const sound = std::get_if<media::audio_stream>(&stream);
+            if (sound != nullptr && sound->codec == "opus") {
+                const auto head = detail::read_opus_head(sound->config);
+                sound->priming = std::max(sound->priming, head ? media::ticks{head->pre_skip} : 0);
+            }
+
             auto payload = common_fields(tracks[i], i, sound != nullptr ? 2 : 1);
             auto streaminfo = std::optional<std::size_t>{};
             if (sound != nullptr) {
@@ -3461,7 +3460,7 @@ namespace rei::media {
                     [&](std::size_t offset) -> std::size_t { return payload.size() + offset; });
                 payload.append_range(part->bytes);
             } else {
-                auto part = picture_payload(std::get<media::video_stream>(tracks[i].stream));
+                auto part = picture_payload(std::get<media::video_stream>(stream));
                 if (!part) {
                     return std::unexpected(part.error());
                 }
@@ -3474,8 +3473,7 @@ namespace rei::media {
             const auto head = entry.size() - payload.size();
             written.push_back({
                 .sound = sound != nullptr ? std::optional{*sound} : std::nullopt,
-                .base = sound != nullptr ? sound->time_base
-                                         : std::get<media::video_stream>(tracks[i].stream).time_base,
+                .base = sound != nullptr ? sound->time_base : std::get<media::video_stream>(stream).time_base,
                 .default_duration_room = entries.size() + entry.size() - room.size(),
                 .streaminfo_at = streaminfo.transform(
                     [&](std::size_t offset) -> std::uint64_t { return entries.size() + head + offset; }),
