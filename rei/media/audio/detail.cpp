@@ -31,22 +31,6 @@ namespace rei::media {
         constexpr auto ac3_block = media::ticks{256};
         constexpr auto mp3_preroll_frames = 10;
 
-        constexpr auto aac_rates = std::to_array<std::uint32_t>({
-            96'000,
-            88'200,
-            64'000,
-            48'000,
-            44'100,
-            32'000,
-            24'000,
-            22'050,
-            16'000,
-            12'000,
-            11'025,
-            8'000,
-            7'350,
-        });
-
         constexpr auto mp3_rates = std::to_array<std::uint32_t>({44'100, 48'000, 32'000});
 
         constexpr auto mp3_bitrate_tables = std::to_array<std::array<std::uint16_t, 15>>({
@@ -89,7 +73,7 @@ namespace rei::media {
                 return bits.bits(24);
             }
 
-            return index < aac_rates.size() ? aac_rates[index] : 0;
+            return index < detail::aac_rates.size() ? detail::aac_rates[index] : 0;
         }
 
         auto opus_length(std::span<const std::byte> data) noexcept -> std::optional<media::ticks> {
@@ -335,6 +319,103 @@ namespace rei::media {
         return kind != detail::pcm_kinds.end() ? std::optional{kind->codec} : std::nullopt;
     }
 
+    auto detail::read_wave_format(std::span<const std::byte> body, bool big, std::string_view where)
+        -> std::expected<detail::wave_format, rei::error> {
+        constexpr auto plain_length = 16uz;
+        constexpr auto extension_at = 18uz;
+        constexpr auto extensible_length = 40uz;
+        constexpr auto speaker_bits = std::uint32_t{0x3'ffff};
+        constexpr auto guid_tail =
+            std::to_array<std::uint8_t>({0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71});
+        const auto field = [&](std::size_t offset, std::size_t length) -> std::uint64_t {
+            auto value = std::uint64_t{};
+            for (auto i = 0uz; i < length; i++) {
+                value =
+                    (value << 8) | std::to_integer<std::uint64_t>(body[offset + (big ? i : length - 1 - i)]);
+            }
+
+            return value;
+        };
+        if (body.size() < plain_length) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the {} has {} bytes, fewer than 16", where, body.size()),
+            });
+        }
+
+        auto tag = static_cast<std::uint32_t>(field(0, 2));
+        const auto channels = static_cast<std::uint32_t>(field(2, 2));
+        const auto rate = static_cast<std::uint32_t>(field(4, 4));
+        const auto block = field(12, 2);
+        const auto bits = field(14, 2);
+        auto valid = bits;
+        auto layout = detail::named_layout(channels);
+        if (tag == 0xfffe) {
+            if (body.size() < extensible_length) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_data,
+                    std::format("the extensible {} has {} bytes, fewer than 40", where, body.size()),
+                });
+            }
+            if (field(28, 2) != 0 || field(30, 2) != 0x10 ||
+                !std::ranges::equal(body.subspan(32, guid_tail.size()),
+                                    std::as_bytes(std::span{guid_tail}))) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format("the {}'s subformat isn't one of the WAVE format tags", where),
+                });
+            }
+
+            tag = static_cast<std::uint32_t>(field(24, 4));
+            valid = field(18, 2);
+            auto speakers = static_cast<std::uint32_t>(field(20, 4)) & speaker_bits;
+            while (std::cmp_greater(std::popcount(speakers), channels)) {
+                speakers &= ~std::bit_floor(speakers);
+            }
+            layout = {
+                .count = channels,
+                .speakers = std::cmp_equal(std::popcount(speakers), channels) ? speakers : 0,
+            };
+        }
+        if (channels == 0 || rate == 0) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("the {} says {} channels at {} Hz", where, channels, rate),
+            });
+        }
+
+        auto format = detail::wave_format{
+            .tag = tag,
+            .sound = {.rate = rate, .channels = layout},
+            .codec = std::nullopt,
+            .depth = std::nullopt,
+            .block = block,
+            .extension = body.size() > extension_at
+                             ? body.subspan(extension_at,
+                                            std::min<std::size_t>(field(16, 2), body.size() - extension_at))
+                             : std::span<const std::byte>{},
+        };
+        if (tag != 0x1 && tag != 0x3) {
+            return format;
+        }
+
+        const auto floating = tag == 0x3;
+        const auto width = block / channels;
+        format.codec =
+            detail::pcm_codec(static_cast<std::uint32_t>(width * 8), floating, big, floating || width > 1);
+        const auto fits = floating ? bits == width * 8 : bits > 0 && bits <= width * 8;
+        if (!format.codec || block % channels != 0 || !fits) {
+            return std::unexpected(rei::error{
+                media::error_code::invalid_data,
+                std::format("{}-bit {} samples in blocks of {} bytes for {} channels aren't PCM rei reads",
+                            bits, floating ? "float" : "integer", block, channels),
+            });
+        }
+
+        format.depth = static_cast<std::uint8_t>(valid > 0 && valid <= bits ? valid : bits);
+        return format;
+    }
+
     auto detail::read_aac_config(std::span<const std::byte> config)
         -> std::expected<detail::aac_config, rei::error> {
         auto bits = detail::fast_bit_reader{config};
@@ -366,14 +447,14 @@ namespace rei::media {
 
     auto detail::write_aac_config(const media::sound_info& info)
         -> std::expected<std::vector<std::byte>, rei::error> {
-        const auto rate = std::ranges::find(aac_rates, info.rate);
+        const auto rate = std::ranges::find(detail::aac_rates, info.rate);
         auto configuration = std::optional<std::uint32_t>{};
         for (auto i = std::uint32_t{1}; i <= 12; i++) {
             if (detail::aac_layout(i) == info.channels) {
                 configuration = i;
             }
         }
-        if (rate == aac_rates.end() || !configuration) {
+        if (rate == detail::aac_rates.end() || !configuration) {
             return std::unexpected(rei::error{
                 media::error_code::not_supported,
                 std::format("AAC has no configuration for {} channels (speakers 0x{:x}) at {} Hz",
@@ -384,7 +465,7 @@ namespace rei::media {
         auto config = std::vector<std::byte>{};
         auto bits = detail::bit_writer{config};
         bits.bits(2, 5);
-        bits.bits(static_cast<std::uint32_t>(rate - aac_rates.begin()), 4);
+        bits.bits(static_cast<std::uint32_t>(rate - detail::aac_rates.begin()), 4);
         bits.bits(*configuration, 4);
         bits.bits(0, 3);
         return config;

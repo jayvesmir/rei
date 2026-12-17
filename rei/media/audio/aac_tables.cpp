@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "rei/media/audio/aac_tables.hpp"
+#include "rei/media/audio/detail.hpp"
 
 namespace rei::media::detail {
     namespace {

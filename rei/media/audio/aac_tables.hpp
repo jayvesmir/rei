@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -25,22 +24,6 @@ namespace rei::media::detail {
         std::uint32_t tns_long;
         std::uint32_t tns_short;
     };
-
-    inline constexpr auto aac_rates = std::to_array<std::uint32_t>({
-        96'000,
-        88'200,
-        64'000,
-        48'000,
-        44'100,
-        32'000,
-        24'000,
-        22'050,
-        16'000,
-        12'000,
-        11'025,
-        8'000,
-        7'350,
-    });
 
     inline constexpr auto aac_zero_book = std::uint8_t{0};
     inline constexpr auto aac_escape_book = std::uint8_t{11};

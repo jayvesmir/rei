@@ -31,18 +31,10 @@ namespace rei::media {
         constexpr auto integer_tag = std::uint64_t{0x1};
         constexpr auto float_tag = std::uint64_t{0x3};
         constexpr auto extensible_tag = std::uint64_t{0xfffe};
-        constexpr auto speaker_bits = std::uint32_t{0x3'ffff};
         constexpr auto longest_packet = std::uint64_t{1'024};
         constexpr auto largest_packet = std::uint64_t{1} << 20;
         constexpr auto guid_tail =
             std::to_array<std::uint8_t>({0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71});
-
-        struct format {
-            std::string_view codec;
-            media::sound_info sound;
-            std::uint8_t depth;
-            std::uint64_t block;
-        };
 
         auto number(std::span<const std::byte> bytes, bool big) noexcept -> std::uint64_t {
             auto value = std::uint64_t{};
@@ -65,92 +57,6 @@ namespace rei::media {
 
         auto append(std::vector<std::byte>& into, std::string_view name) -> void {
             into.append_range(std::as_bytes(std::span{name}));
-        }
-
-        auto layout_of(std::uint64_t mask, std::uint32_t channels) noexcept -> media::channel_layout {
-            auto speakers = static_cast<std::uint32_t>(mask) & speaker_bits;
-            while (std::cmp_greater(std::popcount(speakers), channels)) {
-                speakers &= ~std::bit_floor(speakers);
-            }
-
-            return {
-                .count = channels,
-                .speakers = std::cmp_equal(std::popcount(speakers), channels) ? speakers : 0,
-            };
-        }
-
-        auto read_format(std::span<const std::byte> body, bool big) -> std::expected<format, rei::error> {
-            const auto field = [&](std::size_t offset, std::size_t length) -> std::uint64_t {
-                return number(body.subspan(offset, length), big);
-            };
-            if (body.size() < plain_format_length) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_data,
-                    std::format("the fmt chunk has {} bytes, fewer than 16", body.size()),
-                });
-            }
-
-            auto tag = field(0, 2);
-            const auto channels = static_cast<std::uint32_t>(field(2, 2));
-            const auto rate = static_cast<std::uint32_t>(field(4, 4));
-            const auto block = field(12, 2);
-            const auto bits = field(14, 2);
-            auto valid = bits;
-            auto layout = detail::named_layout(channels);
-            if (tag == extensible_tag) {
-                if (body.size() < extensible_format_length) {
-                    return std::unexpected(rei::error{
-                        media::error_code::invalid_data,
-                        std::format("the extensible fmt chunk has {} bytes, fewer than 40", body.size()),
-                    });
-                }
-                if (field(28, 2) != 0 || field(30, 2) != 0x10 ||
-                    !std::ranges::equal(body.subspan(32, guid_tail.size()),
-                                        std::as_bytes(std::span{guid_tail}))) {
-                    return std::unexpected(rei::error{
-                        media::error_code::not_supported,
-                        "the fmt chunk's subformat isn't one of the WAVE format tags",
-                    });
-                }
-
-                tag = field(24, 4);
-                valid = field(18, 2);
-                layout = layout_of(field(20, 4), channels);
-            }
-            if (channels == 0 || rate == 0) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_data,
-                    std::format("the fmt chunk says {} channels at {} Hz", channels, rate),
-                });
-            }
-            if (tag != integer_tag && tag != float_tag) {
-                return std::unexpected(rei::error{
-                    media::error_code::not_supported,
-                    std::format("WAV format 0x{:04x} isn't one rei reads; it reads PCM (1) and float (3)",
-                                tag),
-                });
-            }
-
-            const auto floating = tag == float_tag;
-            const auto width = block / channels;
-            const auto codec = detail::pcm_codec(static_cast<std::uint32_t>(width * 8), floating, big,
-                                                 floating || width > 1);
-            const auto fits = floating ? bits == width * 8 : bits > 0 && bits <= width * 8;
-            if (!codec || block % channels != 0 || !fits) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_data,
-                    std::format(
-                        "{}-bit {} samples in blocks of {} bytes for {} channels aren't PCM rei reads", bits,
-                        floating ? "float" : "integer", block, channels),
-                });
-            }
-
-            return format{
-                .codec = *codec,
-                .sound = {.rate = rate, .channels = layout},
-                .depth = static_cast<std::uint8_t>(valid > 0 && valid <= bits ? valid : bits),
-                .block = block,
-            };
         }
     } // namespace
 
@@ -348,7 +254,7 @@ namespace rei::media {
         const auto wide = is(head, "RF64") || is(head, "BW64");
         auto riff = number(std::span{head}.subspan(4, 4), big);
         auto wide_data = std::optional<std::uint64_t>{};
-        auto found = std::optional<format>{};
+        auto found = std::optional<detail::wave_format>{};
         auto data = std::optional<std::pair<std::uint64_t, std::uint64_t>>{};
         auto offset = std::uint64_t{header_length};
         while (!(found && data) && offset < *size && *size - offset >= chunk_header_length) {
@@ -389,9 +295,16 @@ namespace rei::media {
                                                  : count.error());
                 }
 
-                auto parsed = read_format(fields, big);
+                auto parsed = detail::read_wave_format(fields, big, "fmt chunk");
                 if (!parsed) {
                     return std::unexpected(std::move(parsed).error());
+                }
+                if (!parsed->codec) {
+                    return std::unexpected(rei::error{
+                        media::error_code::not_supported,
+                        std::format("WAV format 0x{:04x} isn't one rei reads; it reads PCM (1) and float (3)",
+                                    parsed->tag),
+                    });
                 }
 
                 found = *parsed;
@@ -418,10 +331,11 @@ namespace rei::media {
             });
         }
 
-        const auto& [codec, sound, depth, block] = *found;
+        const auto& sound = found->sound;
+        const auto block = found->block;
         const auto bytes = data->second - (data->second % block);
-        auto stream = media::audio_stream{.codec = std::string{codec}, .config = {}, .sound = sound};
-        stream.depth = depth;
+        auto stream = media::audio_stream{.codec = std::string{*found->codec}, .config = {}, .sound = sound};
+        stream.depth = found->depth;
         stream.time_base = {.numerator = 1, .denominator = sound.rate};
         stream.duration = static_cast<media::ticks>(bytes / block);
         auto state = file::state{

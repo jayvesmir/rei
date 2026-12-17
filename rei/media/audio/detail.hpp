@@ -37,6 +37,31 @@ namespace rei::media::detail {
         {.codec = "pcm_f64be", .bytes = 8, .floating = true, .big = true, .sign = true},
     });
 
+    struct wave_format {
+        std::uint32_t tag;
+        media::sound_info sound;
+        std::optional<std::string_view> codec;
+        std::optional<std::uint8_t> depth;
+        std::uint64_t block;
+        std::span<const std::byte> extension;
+    };
+
+    inline constexpr auto aac_rates = std::to_array<std::uint32_t>({
+        96'000,
+        88'200,
+        64'000,
+        48'000,
+        44'100,
+        32'000,
+        24'000,
+        22'050,
+        16'000,
+        12'000,
+        11'025,
+        8'000,
+        7'350,
+    });
+
     struct aac_config {
         std::uint8_t object_type{2};
         std::uint32_t rate{};
@@ -100,6 +125,8 @@ namespace rei::media::detail {
     [[nodiscard]] auto pcm_kind_of(std::string_view codec) noexcept -> std::optional<detail::pcm_kind>;
     [[nodiscard]] auto pcm_codec(std::uint32_t bits, bool floating, bool big, bool sign) noexcept
         -> std::optional<std::string_view>;
+    [[nodiscard]] auto read_wave_format(std::span<const std::byte> body, bool big, std::string_view where)
+        -> std::expected<detail::wave_format, rei::error>;
 
     [[nodiscard]] auto read_aac_config(std::span<const std::byte> config)
         -> std::expected<detail::aac_config, rei::error>;
