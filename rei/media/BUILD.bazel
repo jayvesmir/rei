@@ -186,6 +186,7 @@ cc_library(
         ":error",
         ":tracks",
         "//rei/core:error",
+        "@highway//:hwy",
     ],
 
     cxxopts = CXXOPTS,

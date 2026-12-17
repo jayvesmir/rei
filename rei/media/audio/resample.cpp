@@ -11,13 +11,21 @@
 #include <utility>
 #include <vector>
 
+#include "hwy/highway.h"
+
 #include "rei/core/error.hpp"
 #include "rei/media/audio/resample.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
+HWY_BEFORE_NAMESPACE();
+
 namespace rei::media {
     namespace {
+        namespace portable = hwy::HWY_NAMESPACE;
+
+        using floats = portable::ScalableTag<float>;
+
         constexpr auto lowest_rate = std::uint32_t{8'000};
         constexpr auto highest_rate = std::uint32_t{384'000};
         constexpr auto passband = 0.91;
@@ -175,13 +183,27 @@ namespace rei::media {
             return sum;
         }
 
-        auto dot(std::span<const float> weights, std::span<const float> values) noexcept -> float {
-            auto sum = 0.0;
-            for (auto i = 0uz; i < weights.size(); i++) {
-                sum += static_cast<double>(weights[i]) * values[i];
+        HWY_ATTR auto dot(std::span<const float> weights, std::span<const float> values) noexcept -> float {
+            const auto tag = floats{};
+            const auto lanes = portable::Lanes(tag);
+            auto first = portable::Zero(tag);
+            auto second = portable::Zero(tag);
+            auto index = 0uz;
+            while (index + (2 * lanes) <= weights.size()) {
+                first = portable::MulAdd(portable::LoadU(tag, weights.data() + index),
+                                         portable::LoadU(tag, values.data() + index), first);
+                second = portable::MulAdd(portable::LoadU(tag, weights.data() + index + lanes),
+                                          portable::LoadU(tag, values.data() + index + lanes), second);
+                index += 2 * lanes;
             }
 
-            return static_cast<float>(sum);
+            auto sum = portable::ReduceSum(tag, portable::Add(first, second));
+            while (index < weights.size()) {
+                sum += weights[index] * values[index];
+                index++;
+            }
+
+            return sum;
         }
 
         auto normalize(std::span<float> row) noexcept -> void {
@@ -450,3 +472,5 @@ namespace rei::media {
         m_produced = 0;
     }
 } // namespace rei::media
+
+HWY_AFTER_NAMESPACE();
