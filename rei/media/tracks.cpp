@@ -73,16 +73,20 @@ namespace rei::media {
             return saturated;
         }
 
-        auto quotient = std::uint64_t{};
-        auto remainder = high;
-        for (auto bit = 0uz; bit < 64; bit++) {
-            const auto carry = remainder >> 63;
-            remainder = (remainder << 1) | (low >> 63);
-            low <<= 1;
-            quotient <<= 1;
-            if (carry != 0 || remainder >= divisor) {
-                remainder -= divisor;
-                quotient |= 1;
+        auto quotient = low / divisor;
+        auto remainder = low % divisor;
+        if (high != 0) {
+            quotient = 0;
+            remainder = high;
+            for (auto bit = 0uz; bit < 64; bit++) {
+                const auto carry = remainder >> 63;
+                remainder = (remainder << 1) | (low >> 63);
+                low <<= 1;
+                quotient <<= 1;
+                if (carry != 0 || remainder >= divisor) {
+                    remainder -= divisor;
+                    quotient |= 1;
+                }
             }
         }
 
