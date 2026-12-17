@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -15,6 +16,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/media/audio.hpp"
 #include "rei/media/audio/core.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/audio/pcm.hpp"
@@ -297,6 +299,49 @@ namespace rei::media::tests {
                                           .first(std::min(block.size(), 2uz * (5'000 - target)));
                 EXPECT_TRUE(std::ranges::equal(std::span{block}.first(*count), expected)) << target;
             }
+        }
+
+        TEST(media_wav, runs_the_notes_example_program_with_wav_files) {
+            const auto info = media::sound_info{.rate = 44'100, .channels = media::stereo};
+            auto values = std::vector<float>(2 * 44'100);
+            for (auto i = 0uz; i < values.size(); i++) {
+                values[i] = (static_cast<float>((i * 13) % 256) / 128.0f) - 1.0f;
+            }
+
+            const auto original = media::sound::make(info, values);
+            ASSERT_TRUE(original) << original.error();
+            const auto ding_path = scratch() / "ding.wav";
+            ASSERT_TRUE(original->save(ding_path));
+
+            const auto ding = media::sound::load(ding_path);
+            ASSERT_TRUE(ding) << ding.error();
+            EXPECT_EQ(ding->info(), info);
+            EXPECT_TRUE(std::ranges::equal(ding->samples().data, values));
+            EXPECT_EQ(info_of(contents(ding_path)).codec, "pcm_s24le");
+
+            const auto song_path = scratch() / "song.wav";
+            ASSERT_TRUE(ding->save(song_path, media::pcm{.format = media::pcm_format::f32le}));
+            auto song = media::audio::open(song_path, {.rate = 48'000, .channels = media::stereo});
+            ASSERT_TRUE(song) << song.error();
+            ASSERT_TRUE(song->seek(std::chrono::milliseconds{250}));
+
+            auto block = std::array<float, 2'048>{};
+            auto total = 0uz;
+            while (true) {
+                const auto count = song->read(block);
+                ASSERT_TRUE(count) << count.error();
+                if (*count == 0) {
+                    break;
+                }
+
+                total += *count;
+            }
+            EXPECT_EQ(total, 2uz * 36'000);
+
+            EXPECT_TRUE(
+                has_error(ding->save(scratch() / "ding.aiff"), media::error_code::unknown_format, ".wav"));
+            EXPECT_TRUE(has_error(ding->save(scratch() / "ding.wav", media::opus{}),
+                                  media::error_code::not_supported));
         }
 
         TEST(media_wav, refuses_what_it_cant_read_or_write_by_name) {

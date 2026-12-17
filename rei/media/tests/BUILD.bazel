@@ -103,6 +103,7 @@ cc_test(
 
     deps = [
         "//rei/core:error",
+        "//rei/media:audio",
         "//rei/media:audio_core",
         "//rei/media:audio_detail",
         "//rei/media:error",
@@ -175,6 +176,7 @@ cc_test(
         "//rei/crypto:hash",
         "//rei/gpu:vk",
         "//rei/gpu/tests:gate",
+        "//rei/media:audio",
         "//rei/media:audio_core",
         "//rei/media:av1",
         "//rei/media:h264",

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -19,6 +20,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <vulkan/vulkan_core.h>
@@ -30,13 +32,17 @@
 #include "rei/crypto/hash.hpp"
 #include "rei/gpu/tests/gate.hpp"
 #include "rei/gpu/vk.hpp"
+#include "rei/media/audio.hpp"
+#include "rei/media/audio/core.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
+#include "rei/media/tracks.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
+#include "rei/media/vk/file.hpp"
 #include "rei/media/vk/session.hpp"
 #include "rei/media/vk/texture.hpp"
 #include "rei/media/vk/video.hpp"
@@ -1042,6 +1048,84 @@ namespace rei::media::tests {
                               media::error_code::not_supported,
                               "and the stream's frames are up to 16384x8704"));
     }
+    TEST_F(media_video, a_file_gives_its_pictures_and_sound_in_the_order_they_are_presented) {
+        const auto info = media::sound_info{.rate = 48'000, .channels = media::mono};
+        const auto tone = std::vector<float>(48'000, 0.25f);
+        const auto sound = media::sound::make(info, tone);
+        ASSERT_TRUE(sound) << sound.error();
+        const auto alone = scratch() / "file_alone.wav";
+        ASSERT_TRUE(sound->save(alone));
+
+        const auto heard = [](media::vk::file& file) -> std::size_t {
+            auto samples = 0uz;
+            for (auto next = file.next(); next && *next; next = file.next()) {
+                const auto* const piece = std::get_if<media::sound>(&**next);
+                EXPECT_NE(piece, nullptr);
+                samples += piece != nullptr ? piece->samples().data.size() : 0;
+            }
+
+            return samples;
+        };
+        auto only = media::vk::file::open(device(), alone);
+        ASSERT_TRUE(only) << only.error();
+        EXPECT_FALSE(only->video());
+        EXPECT_TRUE(only->audio());
+        EXPECT_EQ(heard(*only), 48'000uz);
+        ASSERT_TRUE(only->seek(std::chrono::milliseconds{750}));
+        EXPECT_EQ(heard(*only), 12'000uz);
+
+        const auto clip = read_clip("av1_8bit.mp4");
+        const auto pcm = media::audio_stream{
+            .codec = "pcm_s16le",
+            .sound = info,
+            .time_base = {.numerator = 1, .denominator = info.rate},
+        };
+        const auto both = scratch() / "file_both.mkv";
+        auto muxer = media::basic_muxer<media::matroska>::create(
+            both, std::array{media::track_info{.stream = clip.video}, media::track_info{.stream = pcm}});
+        ASSERT_TRUE(muxer) << muxer.error();
+        for (const auto& packet : clip.packets) {
+            ASSERT_TRUE(muxer->write(packet, 0));
+        }
+        for (auto i = 0; i < 25; i++) {
+            ASSERT_TRUE(muxer->write(
+                {.data = std::vector<std::byte>(1'920), .time = i * 960, .duration = 960, .key = true}, 1));
+        }
+        ASSERT_TRUE(muxer->close());
+
+        auto file = media::vk::file::open(device(), both);
+        if (!decodes("av1")) {
+            EXPECT_TRUE(has_error(file, media::error_code::not_supported, "file_both.mkv"));
+            return;
+        }
+        ASSERT_TRUE(file) << file.error();
+
+        const auto base = file->video()->stream().time_base;
+        auto pictures = 0uz;
+        auto shown = std::chrono::nanoseconds{};
+        auto played = std::chrono::nanoseconds{};
+        while (true) {
+            const auto before = file->audio()->position();
+            auto next = file->next();
+            ASSERT_TRUE(next) << next.error();
+            if (!*next) {
+                break;
+            }
+            if (const auto* const picture = std::get_if<media::vk::frame>(&**next)) {
+                shown = base.to_duration(picture->time());
+                EXPECT_TRUE(shown < before || before >= std::chrono::milliseconds{500}) << pictures;
+                pictures++;
+            } else {
+                EXPECT_GE(before, played);
+                EXPECT_TRUE(pictures == 0 || pictures == clip.packets.size() || before >= shown);
+                played = before;
+            }
+        }
+
+        EXPECT_EQ(pictures, clip.packets.size());
+        EXPECT_EQ(file->audio()->position(), std::chrono::milliseconds{500});
+    }
+
     static_assert(
         media::vk::detail::vulkan_codec<media::h265>::every_slot &&
             !media::vk::detail::vulkan_codec<media::h264>::every_slot &&
