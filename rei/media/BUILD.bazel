@@ -333,6 +333,7 @@ cc_library(
 
     deps = [
         ":audio_detail",
+        ":bytes",
         ":error",
         ":tracks",
         "//rei/core:error",
