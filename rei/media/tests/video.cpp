@@ -48,14 +48,13 @@ namespace elsewhere {
     struct still {
         class reader {
           private:
-            media::video_stream m_video{.codec = "still"};
             std::vector<std::byte> m_frame;
             bool m_done{};
 
           public:
             explicit reader(std::vector<std::byte> frame) noexcept : m_frame(std::move(frame)) {}
 
-            [[nodiscard]] auto video() const noexcept -> const media::video_stream& { return m_video; }
+            [[nodiscard]] static auto rounding() noexcept -> media::ticks { return 0; }
 
             auto read() -> std::expected<std::optional<media::packet>, rei::error> {
                 if (m_done) {
@@ -72,16 +71,38 @@ namespace elsewhere {
             }
         };
 
+        class file {
+          private:
+            std::vector<media::track_info> m_tracks;
+            std::vector<std::byte> m_frame;
+
+          public:
+            explicit file(std::vector<std::byte> frame) : m_frame(std::move(frame)) {
+                auto video = media::video_stream{};
+                video.codec = "still";
+                m_tracks.push_back({.stream = std::move(video)});
+            }
+
+            [[nodiscard]] auto tracks() const noexcept -> std::span<const media::track_info> {
+                return m_tracks;
+            }
+
+            [[nodiscard]] auto track([[maybe_unused]] std::size_t track) const
+                -> std::expected<reader, rei::error> {
+                return reader{m_frame};
+            }
+        };
+
         [[nodiscard]] static auto name() noexcept -> std::string_view { return "still"; }
 
         [[nodiscard]] static auto matches(std::span<const std::byte> head) noexcept -> bool {
             return head.size() >= 4 && std::ranges::equal(head.first(4), std::as_bytes(std::span{"STIL", 4}));
         }
 
-        [[nodiscard]] static auto open(media::file_source source) -> std::expected<reader, rei::error> {
+        [[nodiscard]] static auto open(media::file_source source) -> std::expected<file, rei::error> {
             auto frame = std::vector<std::byte>(*source.size() - 4);
             return source.read(4, frame).transform(
-                [&]([[maybe_unused]] std::size_t count) -> reader { return reader{std::move(frame)}; });
+                [&]([[maybe_unused]] std::size_t count) -> file { return file{std::move(frame)}; });
         }
     };
 } // namespace elsewhere
@@ -102,7 +123,8 @@ namespace rei::media::tests {
         static_assert(media::byte_source<media::file_source> && !std::copyable<media::file_source>);
         static_assert(media::readable_container<media::mp4> && media::readable_container<media::matroska> &&
                       media::readable_container<elsewhere::still>);
-        static_assert(std::movable<both> && !std::copyable<both>);
+        static_assert(std::copyable<both> && std::movable<both::video_track> &&
+                      !std::copyable<both::video_track>);
         static_assert(media::byte_sink<media::file_sink> && !std::copyable<media::file_sink>);
         static_assert(media::writable_container<media::matroska> && media::writable_container<media::mp4>);
         static_assert(media::file_muxer<muxer> && !media::file_muxer<media::matroska::writer> &&
@@ -816,10 +838,17 @@ namespace rei::media::tests {
 
         auto frame = text("STIL");
         frame.append_range(words({0x01020304}));
-        auto still = either::open(written("frame.still", frame));
+        const auto pictured = either::open(written("frame.still", frame));
+        ASSERT_TRUE(pictured) << pictured.error();
+        EXPECT_EQ(pictured->format(), "still");
+        EXPECT_TRUE(has_error(pictured->audio(), media::error_code::not_supported, "has no audio track"));
+        EXPECT_TRUE(has_error(pictured->audio(0), media::error_code::invalid_argument, "isn't audio"));
+        EXPECT_TRUE(
+            has_error(pictured->video(1), media::error_code::invalid_argument, "there is no track 1"));
+
+        auto still = pictured->video();
         ASSERT_TRUE(still) << still.error();
-        EXPECT_EQ(still->format(), "still");
-        EXPECT_EQ(still->video().codec, "still");
+        EXPECT_EQ(still->stream().codec, "still");
         EXPECT_EQ(still->read()->value().data, words({0x01020304}));
         EXPECT_FALSE(still->read()->has_value());
         ASSERT_TRUE(still->seek(0));
@@ -829,27 +858,27 @@ namespace rei::media::tests {
         ASSERT_TRUE(movie) << movie.error();
         auto moved = std::move(*movie);
         EXPECT_EQ(moved.format(), "mp4");
-        EXPECT_EQ(moved.video().codec, "av1");
+        EXPECT_EQ(moved.video()->stream().codec, "av1");
 
         const auto prose = written("prose.mp4", text("not a video at all"));
-        EXPECT_TRUE(has_error(either::open(prose), media::error_code::unknown_format,
+        EXPECT_TRUE(has_error(video_of<either>(prose), media::error_code::unknown_format,
                               "prose.mp4: none of still, mp4 recognises it"));
         EXPECT_TRUE(
-            has_error(demuxer::open(prose), media::error_code::unknown_format, "prose.mp4: not a mp4"));
-        EXPECT_TRUE(has_error(demuxer::open(written("empty.mp4", {})), media::error_code::unknown_format,
+            has_error(video_of<demuxer>(prose), media::error_code::unknown_format, "prose.mp4: not a mp4"));
+        EXPECT_TRUE(has_error(video_of<demuxer>(written("empty.mp4", {})), media::error_code::unknown_format,
                               "empty.mp4: not a mp4"));
-        EXPECT_TRUE(has_error(demuxer::open(scratch() / "missing.mp4"), std::errc::no_such_file_or_directory,
-                              "missing.mp4"));
-        EXPECT_TRUE(has_error(demuxer::open(scratch()), std::errc::is_a_directory, scratch().string()));
+        EXPECT_TRUE(has_error(video_of<demuxer>(scratch() / "missing.mp4"),
+                              std::errc::no_such_file_or_directory, "missing.mp4"));
+        EXPECT_TRUE(has_error(video_of<demuxer>(scratch()), std::errc::is_a_directory, scratch().string()));
     }
 
     TEST(media_demuxer, reads_every_fixtures_packets_and_stream_as_ffmpeg_reports_them) {
         for (const auto& expected : fixtures) {
             SCOPED_TRACE(expected.name);
-            auto opened = both::open(fixture(expected.name));
+            auto opened = video_of<both>(fixture(expected.name));
             ASSERT_TRUE(opened) << opened.error();
 
-            const auto& video = opened->video();
+            const auto& video = opened->stream();
             EXPECT_EQ(video.codec, expected.codec);
             EXPECT_EQ(video.frames.width, expected.width);
             EXPECT_EQ(video.frames.height, expected.height);
@@ -900,7 +929,7 @@ namespace rei::media::tests {
     TEST(media_demuxer, seeks_to_the_keyframe_with_the_latest_time_at_or_before_the_one_asked_for) {
         for (const auto& expected : fixtures) {
             SCOPED_TRACE(expected.name);
-            auto opened = both::open(fixture(expected.name));
+            auto opened = video_of<both>(fixture(expected.name));
             ASSERT_TRUE(opened) << opened.error();
 
             const auto packets = drained(*opened);
@@ -926,7 +955,7 @@ namespace rei::media::tests {
             }
 
             EXPECT_EQ(landing(std::numeric_limits<media::ticks>::min()), keys.front());
-            if (const auto end = opened->video().duration) {
+            if (const auto end = opened->stream().duration) {
                 EXPECT_EQ(landing(*end), keys.back());
             }
             EXPECT_EQ(landing(std::numeric_limits<media::ticks>::max()), keys.back());
@@ -976,7 +1005,7 @@ namespace rei::media::tests {
 
         for (const auto& [name, parts, data, keys] : cases) {
             SCOPED_TRACE(name);
-            auto opened = demuxer::open(written(name, file(parts)));
+            auto opened = video_of<demuxer>(written(name, file(parts)));
             ASSERT_TRUE(opened) << opened.error();
 
             const auto packets = drained(*opened);
@@ -986,20 +1015,20 @@ namespace rei::media::tests {
                       keys);
             EXPECT_EQ(packets | std::views::transform(&media::packet::time) | std::ranges::to<std::vector>(),
                       (std::vector<media::ticks>{0, 100, 200, 300}));
-            EXPECT_EQ(opened->video().duration, 400);
+            EXPECT_EQ(opened->stream().duration, 400);
         }
     }
 
     TEST(media_mp4, times_frames_in_presentation_order_with_negative_offsets_and_seeks_by_that_order) {
         constexpr auto back = [](std::uint32_t ticks) -> std::uint32_t { return ~ticks + 1; };
-        auto opened = demuxer::open(
+        auto opened = video_of<demuxer>(
             written("reordered.mp4",
                     file({
                         .stts = box("stts", {words({0, 4, 1, 100, 1, 50, 1, 150, 1, 100})}),
                         .ctts = box("ctts", {words({0, 4, 1, 0, 1, 200, 1, back(50), 1, back(100)})}),
                     })));
         ASSERT_TRUE(opened) << opened.error();
-        EXPECT_EQ(opened->video().duration, 350);
+        EXPECT_EQ(opened->stream().duration, 350);
         EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{
                                                  {0, -100, 100, true},
                                                  {300, 0, 50, false},
@@ -1027,10 +1056,10 @@ namespace rei::media::tests {
             return box("edts", {box("elst", {table})});
         };
 
-        auto opened = demuxer::open(
+        auto opened = video_of<demuxer>(
             written("edited.mp4", file({.edts = edits({{300, -1}, {1000, 100}}), .movie_timescale = 600})));
         ASSERT_TRUE(opened) << opened.error();
-        EXPECT_EQ(opened->video().duration, 800);
+        EXPECT_EQ(opened->stream().duration, 800);
         EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{
                                                  {400, 400, 100, true},
                                                  {500, 500, 100, false},
@@ -1039,12 +1068,12 @@ namespace rei::media::tests {
                                              }));
 
         EXPECT_TRUE(has_error(
-            demuxer::open(written("far.mp4", file({
-                                                 .edts = edits({{std::uint64_t{1} << 62, -1}, {0, 0}}),
-                                                 .timescale = 0xffffffff,
-                                             }))),
+            video_of<demuxer>(written("far.mp4", file({
+                                                     .edts = edits({{std::uint64_t{1} << 62, -1}, {0, 0}}),
+                                                     .timescale = 0xffffffff,
+                                                 }))),
             media::error_code::invalid_data, "the edit list moves the track by 9223372036854775807 ticks"));
-        EXPECT_TRUE(has_error(demuxer::open(written("before.mp4", file({.edts = edits({{1000, -2}})}))),
+        EXPECT_TRUE(has_error(video_of<demuxer>(written("before.mp4", file({.edts = edits({{1000, -2}})}))),
                               media::error_code::invalid_data, "the elst box has an edit at media time -2"));
     }
 
@@ -1073,11 +1102,11 @@ namespace rei::media::tests {
                 {visual("hev1", {hvcc(0xfdf8f8)}), "h265", media::frame_format::nv12},
             });
         for (const auto& [entry, codec, format] : readable) {
-            auto opened = demuxer::open(written("format.mp4", file({.entry = entry})));
+            auto opened = video_of<demuxer>(written("format.mp4", file({.entry = entry})));
             ASSERT_TRUE(opened) << opened.error();
-            EXPECT_EQ(opened->video().codec, codec);
-            EXPECT_EQ(opened->video().frames.format, format) << codec;
-            EXPECT_EQ(opened->video().config, std::span{entry}.subspan(94) | std::ranges::to<std::vector>());
+            EXPECT_EQ(opened->stream().codec, codec);
+            EXPECT_EQ(opened->stream().frames.format, format) << codec;
+            EXPECT_EQ(opened->stream().config, std::span{entry}.subspan(94) | std::ranges::to<std::vector>());
         }
 
         const auto refused =
@@ -1110,19 +1139,19 @@ namespace rei::media::tests {
                 {visual("av01", {}), media::error_code::invalid_data, "the av01 box has no av1C box"},
             });
         for (const auto& [entry, code, mentioned] : refused) {
-            EXPECT_TRUE(
-                has_error(demuxer::open(written("refused.mp4", file({.entry = entry}))), code, mentioned));
+            EXPECT_TRUE(has_error(video_of<demuxer>(written("refused.mp4", file({.entry = entry}))), code,
+                                  mentioned));
         }
 
         const auto av1c = box("av1C", {words({0x81000c00})});
         const auto profile = box("colr", {text("prof"), words({0})});
         const auto legacy = box("colr", {text("nclc"), field(0x000100010006, 6)});
-        auto tagged =
-            demuxer::open(written("tagged.mp4", file({.entry = visual("av01", {av1c, profile, legacy})})));
+        auto tagged = video_of<demuxer>(
+            written("tagged.mp4", file({.entry = visual("av01", {av1c, profile, legacy})})));
         ASSERT_TRUE(tagged) << tagged.error();
-        EXPECT_EQ(tagged->video().frames.color, bt709);
-        EXPECT_EQ(tagged->video().frames.matrix, media::matrix::bt601);
-        EXPECT_EQ(tagged->video().frames.range, media::range::limited);
+        EXPECT_EQ(tagged->stream().frames.color, bt709);
+        EXPECT_EQ(tagged->stream().frames.matrix, media::matrix::bt601);
+        EXPECT_EQ(tagged->stream().frames.range, media::range::limited);
 
         const auto matrices = std::to_array<std::pair<std::array<std::uint32_t, 4>, media::orientation>>({
             {{0, 0x10000, 0xffff0000, 0}, media::orientation::rotated_90},
@@ -1132,31 +1161,31 @@ namespace rei::media::tests {
             {{46341, 46341, 0xffff4afb, 46341}, media::orientation::upright},
         });
         for (const auto& [matrix, orientation] : matrices) {
-            auto turned = demuxer::open(written("turned.mp4", file({.matrix = matrix})));
+            auto turned = video_of<demuxer>(written("turned.mp4", file({.matrix = matrix})));
             ASSERT_TRUE(turned) << turned.error();
-            EXPECT_EQ(turned->video().orientation, orientation) << matrix[0] << ' ' << matrix[1];
+            EXPECT_EQ(turned->stream().orientation, orientation) << matrix[0] << ' ' << matrix[1];
         }
     }
 
     TEST(media_mp4, refuses_foreign_tracks_and_zero_timescales) {
         EXPECT_TRUE(
-            has_error(demuxer::open(written(
+            has_error(video_of<demuxer>(written(
                           "vp9.mp4", file({.entry = visual("vp09", {box("vpcC", {words({0x01000000})})})}))),
                       media::error_code::not_supported, "the file has no video track rei reads, only vp09"));
-        EXPECT_TRUE(has_error(demuxer::open(written("still.mp4", file({.timescale = 0}))),
+        EXPECT_TRUE(has_error(video_of<demuxer>(written("still.mp4", file({.timescale = 0}))),
                               media::error_code::invalid_data, "the mdhd box has a timescale of 0"));
-        EXPECT_TRUE(has_error(demuxer::open(written("frozen.mp4", file({.movie_timescale = 0}))),
+        EXPECT_TRUE(has_error(video_of<demuxer>(written("frozen.mp4", file({.movie_timescale = 0}))),
                               media::error_code::invalid_data, "the mvhd box has a timescale of 0"));
     }
 
     TEST(media_mp4,
          reads_another_muxers_fragments_as_their_plain_source_and_fragments_after_the_moovs_samples) {
-        auto plain = demuxer::open(fixture("h264_bframes.mp4"));
-        auto fragmented = demuxer::open(fixture("h264_fragmented.mp4"));
+        auto plain = video_of<demuxer>(fixture("h264_bframes.mp4"));
+        auto fragmented = video_of<demuxer>(fixture("h264_fragmented.mp4"));
         ASSERT_TRUE(plain) << plain.error();
         ASSERT_TRUE(fragmented) << fragmented.error();
-        EXPECT_EQ(fragmented->video().config, plain->video().config);
-        EXPECT_EQ(fragmented->video().duration, plain->video().duration);
+        EXPECT_EQ(fragmented->stream().config, plain->stream().config);
+        EXPECT_EQ(fragmented->stream().duration, plain->stream().duration);
 
         const auto copied = drained(*fragmented);
         const auto source = drained(*plain);
@@ -1202,7 +1231,7 @@ namespace rei::media::tests {
                                                         box("trun", {words({0x800, 1, 100})}),
                                                     }),
                                             }));
-        auto continued = demuxer::open(written("continued.mp4", both_kinds));
+        auto continued = video_of<demuxer>(written("continued.mp4", both_kinds));
         ASSERT_TRUE(continued) << continued.error();
         const auto read = drained(*continued);
         EXPECT_EQ(timings(read), (std::vector<timing>{
@@ -1231,7 +1260,7 @@ namespace rei::media::tests {
                       field(0x010203, 3),
                       field(0x010203, 3),
                   }));
-        EXPECT_EQ(continued->video().duration, 1400);
+        EXPECT_EQ(continued->stream().duration, 1400);
     }
 
     TEST(media_mp4, reads_a_cut_fragmented_file_up_to_its_last_whole_fragment_and_names_the_cut_once_a_pass) {
@@ -1261,7 +1290,7 @@ namespace rei::media::tests {
         });
         for (const auto& [length, packets, mentioned] : cuts) {
             SCOPED_TRACE(length);
-            auto cut = demuxer::open(written("cut.mp4", std::span{whole}.first(length)));
+            auto cut = video_of<demuxer>(written("cut.mp4", std::span{whole}.first(length)));
             ASSERT_TRUE(cut) << cut.error();
             for (auto pass = 0uz; pass < 2; pass++) {
                 auto count = 0uz;
@@ -1451,7 +1480,7 @@ namespace rei::media::tests {
             auto bytes = file(empty);
             bytes.append_range(good);
             bytes.append_range(bad);
-            auto opened = demuxer::open(written("damaged.mp4", bytes));
+            auto opened = video_of<demuxer>(written("damaged.mp4", bytes));
             ASSERT_TRUE(opened) << opened.error();
             auto before = std::vector<media::packet>{};
             for (auto i = 0uz; i < 2; i++) {
@@ -1468,22 +1497,23 @@ namespace rei::media::tests {
 
         auto foreign = empty;
         foreign.mvex = box("mvex", {box("trex", {words({0, 2, 1, 100, 0, 0})})});
-        EXPECT_TRUE(has_error(demuxer::open(written("foreign.mp4", file(foreign))),
+        EXPECT_TRUE(has_error(video_of<demuxer>(written("foreign.mp4", file(foreign))),
                               media::error_code::invalid_data, "the mvex box has no trex box for track 1"));
         auto described = empty;
         described.mvex = box("mvex", {box("trex", {words({0, 1, 2, 100, 0, 0})})});
-        EXPECT_TRUE(has_error(demuxer::open(written("described.mp4", file(described))),
+        EXPECT_TRUE(has_error(video_of<demuxer>(written("described.mp4", file(described))),
                               media::error_code::not_supported, "samples use sample description 2"));
     }
 
     TEST(media_mp4, reports_damage_saying_what_is_wrong_and_where) {
         const auto whole = file({});
-        EXPECT_TRUE(has_error(demuxer::open(written("cut.mp4", std::span{whole}.first(whole.size() - 10))),
-                              media::error_code::truncated, "the moov box at offset 46 is"));
-        EXPECT_TRUE(has_error(demuxer::open(written("bare.mp4", std::span{whole}.first(16))),
+        EXPECT_TRUE(
+            has_error(video_of<demuxer>(written("cut.mp4", std::span{whole}.first(whole.size() - 10))),
+                      media::error_code::truncated, "the moov box at offset 46 is"));
+        EXPECT_TRUE(has_error(video_of<demuxer>(written("bare.mp4", std::span{whole}.first(16))),
                               media::error_code::invalid_data, "the file has no moov box"));
 
-        const auto garbled = demuxer::open(written(
+        const auto garbled = video_of<demuxer>(written(
             "garbled.mp4", file({.edts = box("edts", {words({100}), text("\x1b[2J"), words({0, 0})})})));
         EXPECT_TRUE(has_error(garbled, media::error_code::invalid_data,
                               "the ?[2J box in the edts box is 100 bytes, more than the 16 left"));
@@ -1527,11 +1557,11 @@ namespace rei::media::tests {
             },
         });
         for (const auto& [parts, code, mentioned] : damaged) {
-            EXPECT_TRUE(has_error(demuxer::open(written("damaged.mp4", file(parts))), code, mentioned));
+            EXPECT_TRUE(has_error(video_of<demuxer>(written("damaged.mp4", file(parts))), code, mentioned));
         }
 
-        auto beyond =
-            demuxer::open(written("beyond.mp4", file({.chunks = box("stco", {words({0, 2, 32, 4000})})})));
+        auto beyond = video_of<demuxer>(
+            written("beyond.mp4", file({.chunks = box("stco", {words({0, 2, 32, 4000})})})));
         ASSERT_TRUE(beyond) << beyond.error();
         EXPECT_TRUE(beyond->read()->has_value());
         EXPECT_TRUE(beyond->read()->has_value());
@@ -1598,13 +1628,12 @@ namespace rei::media::tests {
 
         for (const auto streamed : {false, true}) {
             SCOPED_TRACE(streamed);
-            auto opened = both::open(written(
+            auto opened = video_of<both>(written(
                 "walked.mkv", mkv::file({.tracks = tracks, .body = body(last), .streamed = streamed})));
             ASSERT_TRUE(opened) << opened.error();
-            EXPECT_EQ(opened->format(), "matroska");
-            EXPECT_EQ(opened->video().time_base.numerator, 1U);
-            EXPECT_EQ(opened->video().time_base.denominator, 1000U);
-            EXPECT_FALSE(opened->video().duration.has_value());
+            EXPECT_EQ(opened->stream().time_base.numerator, 1U);
+            EXPECT_EQ(opened->stream().time_base.denominator, 1000U);
+            EXPECT_FALSE(opened->stream().duration.has_value());
 
             const auto packets = drained(*opened);
             const auto expected = std::vector<timing>{
@@ -1629,7 +1658,7 @@ namespace rei::media::tests {
             }
         }
 
-        auto astray = both::open(
+        auto astray = video_of<both>(
             written("astray.mkv", mkv::file({.tracks = tracks, .body = body(last + clusters[2].size())})));
         ASSERT_TRUE(astray) << astray.error();
         EXPECT_TRUE(astray->seek(2999));
@@ -1638,8 +1667,9 @@ namespace rei::media::tests {
     }
 
     TEST(media_matroska, describes_the_stream_from_codec_private_colour_projection_and_info_as_mp4_does) {
-        const auto opened = [](const mkv::segment_parts& parts) -> std::expected<both, rei::error> {
-            return both::open(written("described.mkv", mkv::file(parts)));
+        const auto opened =
+            [](const mkv::segment_parts& parts) -> std::expected<both::video_track, rei::error> {
+            return video_of<both>(written("described.mkv", mkv::file(parts)));
         };
 
         const auto readable = std::to_array<
@@ -1661,9 +1691,9 @@ namespace rei::media::tests {
         for (const auto& [codec_id, record, codec, format] : readable) {
             const auto described = opened({.tracks = mkv::track({.codec = codec_id, .record = record})});
             ASSERT_TRUE(described) << described.error();
-            EXPECT_EQ(described->video().codec, codec);
-            EXPECT_EQ(described->video().frames.format, format) << codec;
-            EXPECT_EQ(described->video().config, record) << codec;
+            EXPECT_EQ(described->stream().codec, codec);
+            EXPECT_EQ(described->stream().frames.format, format) << codec;
+            EXPECT_EQ(described->stream().config, record) << codec;
         }
 
         const auto colour = [&](std::uint64_t primaries, std::uint64_t transfer, std::uint64_t matrix,
@@ -1677,7 +1707,7 @@ namespace rei::media::tests {
                                           });
             const auto described = opened({.tracks = mkv::track({.video = video})});
             EXPECT_TRUE(described) << described.error();
-            return described ? described->video().frames : media::frame_info{};
+            return described ? described->stream().frames : media::frame_info{};
         };
         const auto hdr = colour(9, 16, 9, 2);
         EXPECT_EQ(hdr.color, media::rec2020_pq);
@@ -1716,7 +1746,7 @@ namespace rei::media::tests {
             const auto described =
                 opened({.tracks = mkv::track({.video = mkv::element(mkv::colour, {children})})});
             ASSERT_TRUE(described) << described.error();
-            EXPECT_EQ(described->video().frames.siting, siting);
+            EXPECT_EQ(described->stream().frames.siting, siting);
         }
 
         const auto beside = opened({
@@ -1730,8 +1760,8 @@ namespace rei::media::tests {
             }),
         });
         ASSERT_TRUE(beside) << beside.error();
-        EXPECT_EQ(beside->video().frames.color, unspecified);
-        EXPECT_EQ(beside->video().frames.siting, media::chroma_siting::top_left)
+        EXPECT_EQ(beside->stream().frames.color, unspecified);
+        EXPECT_EQ(beside->stream().frames.siting, media::chroma_siting::top_left)
             << "the siting stands without the colour codes rei can't hold";
 
         const auto turned = [&](std::uint64_t type, double yaw, double pitch,
@@ -1744,7 +1774,7 @@ namespace rei::media::tests {
                                                              });
             const auto described = opened({.tracks = mkv::track({.video = video})});
             EXPECT_TRUE(described) << described.error();
-            return described ? described->video().orientation : media::orientation::upright;
+            return described ? described->stream().orientation : media::orientation::upright;
         };
         for (const auto& [yaw, roll, orientation] :
              std::to_array<std::tuple<double, double, media::orientation>>({
@@ -1771,8 +1801,8 @@ namespace rei::media::tests {
              })) {
             const auto described = opened({.info = mkv::number(mkv::timestamp_scale, scale)});
             ASSERT_TRUE(described) << described.error();
-            EXPECT_EQ(described->video().time_base.numerator, numerator) << scale;
-            EXPECT_EQ(described->video().time_base.denominator, denominator) << scale;
+            EXPECT_EQ(described->stream().time_base.numerator, numerator) << scale;
+            EXPECT_EQ(described->stream().time_base.denominator, denominator) << scale;
         }
 
         const auto delayed = mkv::joined({
@@ -1785,7 +1815,7 @@ namespace rei::media::tests {
             .tracks = mkv::track({.extra = delayed}),
         });
         ASSERT_TRUE(timed) << timed.error();
-        EXPECT_EQ(timed->video().duration, 2401);
+        EXPECT_EQ(timed->stream().duration, 2401);
         EXPECT_EQ(timings(drained(*timed)), (std::vector<timing>{{-3, std::nullopt, 42, true}}));
     }
 
@@ -1846,11 +1876,11 @@ namespace rei::media::tests {
                 },
             });
         for (const auto& [bytes, code, mentioned] : refused) {
-            EXPECT_TRUE(has_error(both::open(written("refused.mkv", bytes)), code, mentioned));
+            EXPECT_TRUE(has_error(video_of<both>(written("refused.mkv", bytes)), code, mentioned));
         }
 
         const auto garbled =
-            both::open(written("garbled.mkv", mkv::file({.tracks = mkv::track({.codec = "V_\x1b[2J"})})));
+            video_of<both>(written("garbled.mkv", mkv::file({.tracks = mkv::track({.codec = "V_\x1b[2J"})})));
         EXPECT_TRUE(has_error(garbled, media::error_code::not_supported, "only V_?[2J"));
         EXPECT_FALSE(garbled.error().detail().contains('\x1b'));
     }
@@ -1890,7 +1920,7 @@ namespace rei::media::tests {
         });
         const auto whole = mkv::file({.body = body});
 
-        auto damaged = both::open(written("damaged.mkv", whole));
+        auto damaged = video_of<both>(written("damaged.mkv", whole));
         ASSERT_TRUE(damaged) << damaged.error();
         EXPECT_EQ(damaged->read()->value().time, 0);
         EXPECT_TRUE(has_error(damaged->read(), media::error_code::not_supported,
@@ -1908,7 +1938,7 @@ namespace rei::media::tests {
         EXPECT_FALSE(damaged->read()->has_value());
 
         const auto last_cluster = 39uz;
-        auto truncated = both::open(
+        auto truncated = video_of<both>(
             written("cut.mkv", std::span{whole}.first(whole.size() - overrun.size() - last_cluster - 2)));
         ASSERT_TRUE(truncated) << truncated.error();
         for (auto i = 0uz; i < 5; i++) {
@@ -1918,18 +1948,18 @@ namespace rei::media::tests {
                               "the file ends inside the SimpleBlock at offset"));
         EXPECT_FALSE(truncated->read()->has_value());
 
-        EXPECT_TRUE(has_error(both::open(written("bare.mkv", std::span{whole}.first(20))),
+        EXPECT_TRUE(has_error(video_of<both>(written("bare.mkv", std::span{whole}.first(20))),
                               media::error_code::truncated,
                               "the file ends at offset 20, inside the EBML element at offset 0"));
         EXPECT_TRUE(has_error(
-            both::open(
+            video_of<both>(
                 written("loose.mkv", mkv::file({.body = mkv::joined({mkv::unsized(mkv::tags, {}), body})}))),
             media::error_code::invalid_data, "has an unknown size, which only a Cluster may have"));
 
         auto huge = mkv::file({.tracks = {}, .body = {}, .streamed = true});
         huge.append_range(
             mkv::joined({field(mkv::tracks, 4), field(0x01, 1), field(std::uint64_t{1} << 27, 7)}));
-        EXPECT_TRUE(has_error(both::open(written("huge.mkv", huge)), media::error_code::limit_exceeded,
+        EXPECT_TRUE(has_error(video_of<both>(written("huge.mkv", huge)), media::error_code::limit_exceeded,
                               "is 134217728 bytes, more than the 67108864 rei reads"));
     }
 
@@ -1945,18 +1975,18 @@ namespace rei::media::tests {
             std::to_array<std::string_view>({"av1_tools.mp4", "av1_hidden_key.mp4", "av1_lost_key.mp4"}));
         for (const auto name : names) {
             SCOPED_TRACE(name);
-            auto source = both::open(fixture(name));
+            auto source = video_of<both>(fixture(name));
             ASSERT_TRUE(source) << source.error();
 
-            const auto original = source->video();
+            const auto original = source->stream();
             const auto packets = drained(*source);
             const auto path = scratch() / "copy.mkv";
             ASSERT_TRUE(muxed(path, original, packets).close());
 
-            auto copy = both::open(path);
+            auto copy = video_of<both>(path);
             ASSERT_TRUE(copy) << copy.error();
-            const auto& video = copy->video();
-            EXPECT_EQ(copy->format(), "matroska");
+            const auto& video = copy->stream();
+            EXPECT_EQ(both::open(path)->format(), "matroska");
             EXPECT_EQ(video.codec, original.codec);
             EXPECT_EQ(video.config, original.config);
             EXPECT_EQ(video.frames.width, original.frames.width);
@@ -2004,18 +2034,18 @@ namespace rei::media::tests {
     TEST(
         media_matroska,
         leaves_a_file_that_reads_whole_with_the_frame_duration_shared_so_far_until_close_adds_cues_and_sizes) {
-        auto source = both::open(fixture("h264_bframes.mp4"));
+        auto source = video_of<both>(fixture("h264_bframes.mp4"));
         ASSERT_TRUE(source) << source.error();
         const auto packets = drained(*source);
         const auto unclosed = scratch() / "unclosed.mkv";
         const auto closed = scratch() / "closed.mkv";
         {
-            auto writing = muxed(unclosed, source->video(), packets);
-            auto early = both::open(unclosed);
+            auto writing = muxed(unclosed, source->stream(), packets);
+            auto early = video_of<both>(unclosed);
             ASSERT_TRUE(early) << early.error();
             EXPECT_EQ(drained(*early).size(), packets.size());
         }
-        ASSERT_TRUE(muxed(closed, source->video(), packets).close());
+        ASSERT_TRUE(muxed(closed, source->stream(), packets).close());
 
         const auto after =
             [](std::span<const std::byte> file,
@@ -2048,7 +2078,7 @@ namespace rei::media::tests {
         EXPECT_FALSE(after(left_bytes, cues_entry).has_value());
         EXPECT_FALSE(std::ranges::contains_subrange(left_bytes, cues));
         const auto empty = scratch() / "empty.mkv";
-        ASSERT_TRUE(muxer::create(empty, source->video())->close());
+        ASSERT_TRUE(muxer::create(empty, source->stream())->close());
         EXPECT_FALSE(std::ranges::contains_subrange(contents(empty), cues_entry));
 
         const auto closed_bytes = contents(closed);
@@ -2061,12 +2091,12 @@ namespace rei::media::tests {
         ASSERT_LT(segment->first + pointed->second, closed_bytes.size());
         EXPECT_TRUE(has_prefix(std::span{closed_bytes}.subspan(segment->first + pointed->second), cues));
 
-        auto left = both::open(unclosed);
-        auto finished = both::open(closed);
+        auto left = video_of<both>(unclosed);
+        auto finished = video_of<both>(closed);
         ASSERT_TRUE(left) << left.error();
         ASSERT_TRUE(finished) << finished.error();
-        EXPECT_FALSE(left->video().duration.has_value());
-        EXPECT_EQ(finished->video().duration, 801);
+        EXPECT_FALSE(left->stream().duration.has_value());
+        EXPECT_EQ(finished->stream().duration, 801);
 
         const auto read = drained(*left);
         EXPECT_EQ(timings(read), timings(drained(*finished)));
@@ -2076,7 +2106,7 @@ namespace rei::media::tests {
                       std::views::transform(&media::packet::time) | std::ranges::to<std::vector>(),
                   (std::vector<media::ticks>{0, 267, 534}));
 
-        const auto lands = [](both& opened) -> void {
+        const auto lands = [](both::video_track& opened) -> void {
             for (const auto& [target, landing] : std::to_array<std::pair<media::ticks, media::ticks>>({
                      {800, 534},
                      {533, 267},
@@ -2093,7 +2123,7 @@ namespace rei::media::tests {
 
         const auto durations =
             [](const std::filesystem::path& path) -> std::vector<std::optional<media::ticks>> {
-            auto opened = both::open(path);
+            auto opened = video_of<both>(path);
             EXPECT_TRUE(opened) << opened.error();
             if (!opened) {
                 return {};
@@ -2108,7 +2138,7 @@ namespace rei::media::tests {
         auto varied = packets;
         varied[12].duration = 1000;
         const auto changing = scratch() / "changing.mkv";
-        auto writer = muxed(changing, source->video(), std::span{varied}.first(12));
+        auto writer = muxed(changing, source->stream(), std::span{varied}.first(12));
         EXPECT_EQ(durations(changing), std::span{shared}.first(12) | std::ranges::to<std::vector>());
         for (const auto& packet : std::span{varied}.subspan(12)) {
             ASSERT_TRUE(writer.write(packet));
@@ -2120,7 +2150,7 @@ namespace rei::media::tests {
         auto late = packets;
         late.front().duration.reset();
         const auto undated = scratch() / "undated.mkv";
-        ASSERT_TRUE(muxed(undated, source->video(), late).close());
+        ASSERT_TRUE(muxed(undated, source->stream(), late).close());
         EXPECT_EQ(durations(undated), none);
         EXPECT_EQ(durations(closed), shared);
     }
@@ -2182,7 +2212,7 @@ namespace rei::media::tests {
                         .close());
         EXPECT_EQ(clusters(contents(path)), (std::vector<media::ticks>{0, 1000, 1050, 45000, 12231}));
 
-        auto opened = both::open(path);
+        auto opened = video_of<both>(path);
         ASSERT_TRUE(opened) << opened.error();
         EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{
                                                  {0, std::nullopt, std::nullopt, true},
@@ -2201,7 +2231,7 @@ namespace rei::media::tests {
         auto skewed = stream;
         skewed.time_base = {.numerator = 0xffffffff, .denominator = 0xfffffffb};
         ASSERT_TRUE(muxed(path, skewed, made({{std::int64_t{1} << 32, true}})).close());
-        auto far = both::open(path);
+        auto far = video_of<both>(path);
         ASSERT_TRUE(far) << far.error();
         EXPECT_EQ(far->read()->value().time, 4'294'967'300'000);
     }
@@ -2286,7 +2316,7 @@ namespace rei::media::tests {
         EXPECT_TRUE(
             has_error(writer->close(), media::error_code::invalid_argument, "the Matroska writer is closed"));
 
-        auto opened = both::open(path);
+        auto opened = video_of<both>(path);
         ASSERT_TRUE(opened) << opened.error();
         EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{{40, std::nullopt, std::nullopt, true}}));
     }
@@ -2341,10 +2371,10 @@ namespace rei::media::tests {
                                                               })))
                 << "a Colour element that holds the two and nothing else";
 
-            auto opened = both::open(path);
+            auto opened = video_of<both>(path);
             ASSERT_TRUE(opened) << opened.error();
-            EXPECT_EQ(opened->video().frames.siting, siting);
-            ASSERT_TRUE(muxed(scratch() / "copy.mkv", opened->video(), drained(*opened)).close());
+            EXPECT_EQ(opened->stream().frames.siting, siting);
+            ASSERT_TRUE(muxed(scratch() / "copy.mkv", opened->stream(), drained(*opened)).close());
             EXPECT_EQ(contents(scratch() / "copy.mkv"), bytes) << "a copy through rei keeps it";
         }
 
@@ -2393,18 +2423,18 @@ namespace rei::media::tests {
 
         for (const auto name : names) {
             SCOPED_TRACE(name);
-            auto source = both::open(fixture(name));
+            auto source = video_of<both>(fixture(name));
             ASSERT_TRUE(source) << source.error();
 
-            const auto original = source->video();
+            const auto original = source->stream();
             const auto packets = drained(*source);
             const auto path = scratch() / "copy.mp4";
             ASSERT_TRUE(muxed<mp4_muxer>(path, original, packets).close());
 
-            auto copy = both::open(path);
+            auto copy = video_of<both>(path);
             ASSERT_TRUE(copy) << copy.error();
-            const auto& video = copy->video();
-            EXPECT_EQ(copy->format(), "mp4");
+            const auto& video = copy->stream();
+            EXPECT_EQ(both::open(path)->format(), "mp4");
             EXPECT_EQ(video.codec, original.codec);
             EXPECT_EQ(video.config, original.config);
             EXPECT_EQ(video.frames.width, original.frames.width);
@@ -2540,15 +2570,15 @@ namespace rei::media::tests {
         {
             auto writer = muxed<mp4_muxer>(path, stream, packets);
             EXPECT_EQ(contents(path), mkv::joined({ftyp, box("free", {}), words({0}), text("mdat"), data}));
-            EXPECT_TRUE(
-                has_error(demuxer::open(path), media::error_code::invalid_data, "the file has no moov box"));
+            EXPECT_TRUE(has_error(video_of<demuxer>(path), media::error_code::invalid_data,
+                                  "the file has no moov box"));
             ASSERT_TRUE(writer.close());
         }
         EXPECT_EQ(contents(path), mkv::joined({ftyp, box("free", {}), box("mdat", {data}), moov}));
 
         const auto empty_copy = [&](const media::video_stream& from) -> std::vector<std::byte> {
             EXPECT_TRUE(muxed<mp4_muxer>(path, from, {}).close());
-            auto opened = demuxer::open(path);
+            auto opened = video_of<demuxer>(path);
             EXPECT_TRUE(opened) << opened.error();
             EXPECT_TRUE(opened && !opened->read()->has_value());
             return contents(path);
@@ -2598,7 +2628,7 @@ namespace rei::media::tests {
         const auto copied = [&](const media::video_stream& from, std::span<const media::packet> packets)
             -> std::pair<std::vector<std::byte>, std::vector<timing>> {
             EXPECT_TRUE(muxed<mp4_muxer>(path, from, packets).close());
-            auto opened = demuxer::open(path);
+            auto opened = video_of<demuxer>(path);
             EXPECT_TRUE(opened) << opened.error();
             if (!opened) {
                 return {};
@@ -2699,9 +2729,9 @@ namespace rei::media::tests {
             begins_with(inside(ntsc, {"moov", "trak", "mdia", "mdhd"}), words({0, 0, 0, 30000, 3003})));
         EXPECT_EQ(inside(ntsc, {"moov", "trak", "mdia", "minf", "stbl", "stts"}), words({0, 1, 3, 1001}));
 
-        auto opened = demuxer::open(path);
+        auto opened = video_of<demuxer>(path);
         ASSERT_TRUE(opened) << opened.error();
-        const auto base = opened->video().time_base;
+        const auto base = opened->stream().time_base;
         EXPECT_EQ(base.numerator, 1U);
         EXPECT_EQ(base.denominator, 30000U);
         EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{
@@ -2726,7 +2756,7 @@ namespace rei::media::tests {
         EXPECT_EQ(inside(composed, {"moov", "trak", "mdia", "minf", "stbl", "ctts"}),
                   words({0, 3, 1, 1001, 1, 2002, 1, 0}));
         EXPECT_EQ(inside(composed, {"moov", "trak", "edts", "elst"}), words({0, 1, 3003, 1001, 0x10000}));
-        auto shifted = demuxer::open(path);
+        auto shifted = video_of<demuxer>(path);
         ASSERT_TRUE(shifted) << shifted.error();
         EXPECT_EQ(timings(drained(*shifted)), (std::vector<timing>{
                                                   {0, -1001, 1001, true},
@@ -2737,9 +2767,9 @@ namespace rei::media::tests {
         auto halves = stream;
         halves.time_base = {.numerator = 2, .denominator = 60};
         ASSERT_TRUE(muxed<mp4_muxer>(path, halves, steps).close());
-        auto halved = demuxer::open(path);
+        auto halved = video_of<demuxer>(path);
         ASSERT_TRUE(halved) << halved.error();
-        EXPECT_EQ(halved->video().time_base.denominator, 30U);
+        EXPECT_EQ(halved->stream().time_base.denominator, 30U);
         EXPECT_EQ(timings(drained(*halved)),
                   timings(steps | std::views::transform([](media::packet packet) -> media::packet {
                               packet.decode_time = packet.time;
@@ -2778,9 +2808,9 @@ namespace rei::media::tests {
                                                                       words({0x10000}),
                                                                   }));
 
-        auto widened = demuxer::open(path);
+        auto widened = video_of<demuxer>(path);
         ASSERT_TRUE(widened) << widened.error();
-        EXPECT_EQ(widened->video().duration, static_cast<media::ticks>(end));
+        EXPECT_EQ(widened->stream().duration, static_cast<media::ticks>(end));
         EXPECT_EQ(timings(drained(*widened)),
                   (std::vector<timing>{
                       {start, start, longest, true},
@@ -2957,7 +2987,7 @@ namespace rei::media::tests {
         EXPECT_TRUE(
             has_error(writer->close(), media::error_code::invalid_argument, "the MP4 writer is closed"));
 
-        auto opened = demuxer::open(path);
+        auto opened = video_of<demuxer>(path);
         ASSERT_TRUE(opened) << opened.error();
         const auto kept = drained(*opened);
         EXPECT_EQ(timings(kept), (std::vector<timing>{{40, 10, 20, true}, {60, 60, 20, false}}));
@@ -2997,9 +3027,9 @@ namespace rei::media::tests {
         EXPECT_TRUE(begins_with(inside(contents(path), {"moov", "mvhd"}),
                                 mkv::joined({words({0x01000000}), std::vector<std::byte>(16), words({1000}),
                                              field(widest + 6, 8)})));
-        auto edged = demuxer::open(path);
+        auto edged = video_of<demuxer>(path);
         ASSERT_TRUE(edged) << edged.error();
-        EXPECT_EQ(edged->video().duration, widest + 6);
+        EXPECT_EQ(edged->stream().duration, widest + 6);
         EXPECT_EQ(timings(drained(*edged)), (std::vector<timing>{
                                                 {latest + 1, 1, widest - latest, true},
                                                 {widest + 1, widest + 1, 0, false},
@@ -3014,7 +3044,7 @@ namespace rei::media::tests {
             {.data = field(4, 1), .time = half + widest, .duration = 5, .key = false},
         };
         ASSERT_TRUE(muxed<mp4_muxer>(path, stream, derived_edges).close());
-        auto derived_edged = demuxer::open(path);
+        auto derived_edged = video_of<demuxer>(path);
         ASSERT_TRUE(derived_edged) << derived_edged.error();
         EXPECT_EQ(timings(drained(*derived_edged)), (std::vector<timing>{
                                                         {half, 1 - half, widest, true},
@@ -3082,7 +3112,7 @@ namespace rei::media::tests {
                       "the packet decodes at 1 ticks, but the packets before it have no decode time, and "
                       "the writer derives the decode times of a stream whose packets give none"));
         ASSERT_TRUE(undecoded->close());
-        auto undecoded_read = demuxer::open(path);
+        auto undecoded_read = video_of<demuxer>(path);
         ASSERT_TRUE(undecoded_read) << undecoded_read.error();
         EXPECT_EQ(timings(drained(*undecoded_read)), (std::vector<timing>{{0, 0, 1, true}}));
 
@@ -3107,10 +3137,10 @@ namespace rei::media::tests {
 
         for (const auto name : names) {
             SCOPED_TRACE(name);
-            auto source = both::open(fixture(name));
+            auto source = video_of<both>(fixture(name));
             ASSERT_TRUE(source) << source.error();
 
-            const auto original = source->video();
+            const auto original = source->stream();
             const auto packets = drained(*source);
             const auto decodes = packets |
                                  std::views::transform([](const media::packet& packet) -> media::ticks {
@@ -3139,10 +3169,10 @@ namespace rei::media::tests {
             }
             ASSERT_TRUE(writer->close());
 
-            auto copy = both::open(path);
+            auto copy = video_of<both>(path);
             ASSERT_TRUE(copy) << copy.error();
-            const auto& video = copy->video();
-            EXPECT_EQ(copy->format(), "mp4");
+            const auto& video = copy->stream();
+            EXPECT_EQ(both::open(path)->format(), "mp4");
             EXPECT_EQ(video.codec, original.codec);
             EXPECT_EQ(video.config, original.config);
             EXPECT_EQ(video.frames.width, original.frames.width);
@@ -3304,13 +3334,13 @@ namespace rei::media::tests {
         EXPECT_TRUE(contents(path).empty());
         ASSERT_TRUE(writer->write(packets[2]));
         EXPECT_EQ(contents(path), mkv::joined({head, first}));
-        auto early = demuxer::open(path);
+        auto early = video_of<demuxer>(path);
         ASSERT_TRUE(early) << early.error();
         EXPECT_EQ(timings(drained(*early)), (std::vector<timing>{{0, 0, 40, true}, {40, 40, 40, false}}));
         ASSERT_TRUE(writer->close());
         EXPECT_EQ(contents(path), finished);
 
-        auto late = demuxer::open(path);
+        auto late = video_of<demuxer>(path);
         ASSERT_TRUE(late) << late.error();
         EXPECT_EQ(timings(drained(*late)),
                   (std::vector<timing>{{0, 0, 40, true}, {40, 40, 40, false}, {80, 80, 50, true}}));
@@ -3318,7 +3348,7 @@ namespace rei::media::tests {
         ASSERT_TRUE(media::basic_muxer<media::fragmented_mp4>::create(path, stream)->close());
         EXPECT_EQ(contents(path), mkv::joined({head, box("mfra", {box("tfra", {words({0x01000000, 1, 0, 0})}),
                                                                   box("mfro", {words({0, 48})})})}));
-        auto none = demuxer::open(path);
+        auto none = video_of<demuxer>(path);
         ASSERT_TRUE(none) << none.error();
         EXPECT_FALSE(none->read()->has_value());
     }
@@ -3384,7 +3414,7 @@ namespace rei::media::tests {
         EXPECT_TRUE(begins_with(inside(file, {"moof", "traf", "trun"}),
                                 words({0xf01, 4, 160, 1, 1, 0, 2, 1, 1, 0x10000, 7})));
 
-        auto opened = demuxer::open(path);
+        auto opened = video_of<demuxer>(path);
         ASSERT_TRUE(opened) << opened.error();
         EXPECT_EQ(timings(drained(*opened)), (std::vector<timing>{
                                                  {0, -2, 2, true},
@@ -3396,7 +3426,7 @@ namespace rei::media::tests {
                                                  {2101, 2101, 1, false},
                                                  {4100, 4100, 1, false},
                                              }));
-        EXPECT_EQ(opened->video().duration, 4101);
+        EXPECT_EQ(opened->stream().duration, 4101);
 
         const auto tfra = inside(file, {"mfra", "tfra"});
         ASSERT_TRUE(tfra.has_value());
@@ -3425,7 +3455,7 @@ namespace rei::media::tests {
         const auto started = contents(path);
         EXPECT_FALSE(inside(started, {"moov", "trak", "edts"}).has_value());
         EXPECT_EQ(fragments(started), (std::vector<std::pair<std::uint64_t, std::uint32_t>>{{500, 1}}));
-        auto starting = demuxer::open(path);
+        auto starting = video_of<demuxer>(path);
         ASSERT_TRUE(starting) << starting.error();
         EXPECT_EQ(timings(drained(*starting)), (std::vector<timing>{{500, 500, 40, true}}));
     }
@@ -3464,7 +3494,7 @@ namespace rei::media::tests {
                               media::error_code::invalid_argument, "the fragmented MP4 writer is closed"));
         EXPECT_TRUE(has_error(writer->close(), media::error_code::invalid_argument,
                               "the fragmented MP4 writer is closed"));
-        auto opened = demuxer::open(path);
+        auto opened = video_of<demuxer>(path);
         ASSERT_TRUE(opened) << opened.error();
         EXPECT_EQ(timings(drained(*opened)),
                   (std::vector<timing>{{0, 0, 100, true}, {100, 100, 33, false}, {133, 101, 1, false}}));
@@ -3546,10 +3576,10 @@ namespace rei::media::tests {
         auto refused = std::vector<std::string_view>{};
         for (const auto name : names) {
             SCOPED_TRACE(name);
-            auto source = both::open(fixture(name));
+            auto source = video_of<both>(fixture(name));
             ASSERT_TRUE(source) << source.error();
 
-            const auto original = source->video();
+            const auto original = source->stream();
             const auto packets = drained(*source);
             const auto fragmented_path = scratch() / "fragmented.mp4";
             const auto path = scratch() / "hybrid.mp4";
@@ -3580,12 +3610,12 @@ namespace rei::media::tests {
             const auto plain_path = scratch() / "plain.mp4";
             ASSERT_TRUE(muxed<mp4_muxer>(plain_path, original, packets).close());
 
-            auto copy = both::open(path);
-            auto plain = both::open(plain_path);
+            auto copy = video_of<both>(path);
+            auto plain = video_of<both>(plain_path);
             ASSERT_TRUE(copy) << copy.error();
             ASSERT_TRUE(plain) << plain.error();
-            EXPECT_EQ(copy->format(), "mp4");
-            EXPECT_EQ(fields_of(copy->video()), fields_of(plain->video()));
+            EXPECT_EQ(both::open(path)->format(), "mp4");
+            EXPECT_EQ(fields_of(copy->stream()), fields_of(plain->stream()));
             const auto copied = drained(*copy);
             const auto expected = drained(*plain);
             EXPECT_EQ(timings(copied), timings(expected));
@@ -3687,7 +3717,7 @@ namespace rei::media::tests {
         EXPECT_EQ(in_stbl(file, "stco"), words({0, 2, static_cast<std::uint32_t>(data),
                                                 static_cast<std::uint32_t>(data + 5 + 108)}));
         EXPECT_EQ(unchunked(*moov, ""), unchunked(*inside(contents(plain_path), {"moov"}), ""));
-        auto opened = demuxer::open(path);
+        auto opened = video_of<demuxer>(path);
         ASSERT_TRUE(opened) << opened.error();
         EXPECT_EQ(timings(drained(*opened)),
                   (std::vector<timing>{{0, 0, 40, true}, {40, 40, 40, false}, {80, 80, 50, true}}));
@@ -3708,7 +3738,7 @@ namespace rei::media::tests {
                                   }));
         EXPECT_EQ(in_stbl(contents(path), "stsc"), words({0, 0}));
         EXPECT_EQ(in_stbl(contents(path), "stco"), words({0, 0}));
-        auto none = demuxer::open(path);
+        auto none = video_of<demuxer>(path);
         ASSERT_TRUE(none) << none.error();
         EXPECT_FALSE(none->read()->has_value());
 
@@ -3723,7 +3753,7 @@ namespace rei::media::tests {
                   words({0, 2, 500, 0xffffffff, 0x10000, 80, 0, 0x10000}));
         EXPECT_EQ(unchunked(*inside(started, {"moov"}), ""),
                   unchunked(*inside(contents(plain_path), {"moov"}), ""));
-        auto starting = demuxer::open(path);
+        auto starting = video_of<demuxer>(path);
         ASSERT_TRUE(starting) << starting.error();
         EXPECT_EQ(timings(drained(*starting)),
                   (std::vector<timing>{{500, 500, 40, true}, {540, 540, 40, false}}));
@@ -3757,7 +3787,7 @@ namespace rei::media::tests {
             });
         }
         const auto read = [](std::span<const std::byte> bytes) -> std::vector<media::packet> {
-            auto opened = demuxer::open(written("state.mp4", bytes));
+            auto opened = video_of<demuxer>(written("state.mp4", bytes));
             EXPECT_TRUE(opened) << opened.error();
             return opened ? drained(*opened) : std::vector<media::packet>{};
         };
@@ -3847,7 +3877,7 @@ namespace rei::media::tests {
                               media::error_code::invalid_argument, "the hybrid MP4 writer is closed"));
         EXPECT_TRUE(has_error(writer->close(), media::error_code::invalid_argument,
                               "the hybrid MP4 writer is closed"));
-        auto opened = demuxer::open(path);
+        auto opened = video_of<demuxer>(path);
         ASSERT_TRUE(opened) << opened.error();
         EXPECT_EQ(timings(drained(*opened)),
                   (std::vector<timing>{{0, 0, 100, true}, {100, 100, 33, false}, {133, 101, 1, false}}));
@@ -3892,7 +3922,7 @@ namespace rei::media::tests {
         EXPECT_TRUE(
             has_prefix(left, mkv::joined({box("ftyp", {text("iso5"), words({0x200}), text("iso5iso6mp41")}),
                                           box("free", {}), box("free", {})})));
-        auto fragments = demuxer::open(path);
+        auto fragments = video_of<demuxer>(path);
         ASSERT_TRUE(fragments) << fragments.error();
         EXPECT_EQ(timings(drained(*fragments)), (std::vector<timing>{
                                                     {last_second + 200, last_second, 100, true},
@@ -3920,7 +3950,7 @@ namespace rei::media::tests {
             return std::ranges::distance(std::filesystem::directory_iterator{"/proc/self/fd"});
         };
         const auto read_back = [](const std::filesystem::path& path) -> std::vector<media::packet> {
-            auto opened = both::open(path);
+            auto opened = video_of<both>(path);
             EXPECT_TRUE(opened) << opened.error();
             return opened ? drained(*opened) : std::vector<media::packet>{};
         };
@@ -4114,12 +4144,12 @@ namespace rei::media::tests {
             const auto bytes = contents(path);
             EXPECT_FALSE(std::ranges::search(bytes, expected).empty())
                 << "the records' bytes as laid out by hand";
-            auto opened = both::open(path);
+            auto opened = video_of<both>(path);
             ASSERT_TRUE(opened) << opened.error();
-            EXPECT_EQ(opened->video().mastering, given.mastering);
-            EXPECT_EQ(opened->video().light_level, given.light_level);
-            EXPECT_EQ(opened->video().frames.color, given.frames.color);
-            EXPECT_EQ(opened->video().frames.matrix, given.frames.matrix);
+            EXPECT_EQ(opened->stream().mastering, given.mastering);
+            EXPECT_EQ(opened->stream().light_level, given.light_level);
+            EXPECT_EQ(opened->stream().frames.color, given.frames.color);
+            EXPECT_EQ(opened->stream().frames.matrix, given.frames.matrix);
             EXPECT_EQ(drained(*opened).size(), packets.size());
         };
         ASSERT_TRUE(muxed(scratch() / "records.mkv", stream, packets).close());
@@ -4233,9 +4263,9 @@ namespace rei::media::tests {
                                const std::vector<std::byte>& colour) -> media::video_stream {
             const auto path = written(
                 name, mkv::file({.tracks = mkv::track({.video = mkv::element(mkv::colour, {colour})})}));
-            auto reader = both::open(path);
+            auto reader = video_of<both>(path);
             EXPECT_TRUE(reader) << reader.error();
-            return reader ? reader->video() : media::video_stream{};
+            return reader ? reader->stream() : media::video_stream{};
         };
 
         const auto whole = opened("whole.mkv", mkv::joined({
@@ -4258,10 +4288,10 @@ namespace rei::media::tests {
                                                      field(std::bit_cast<std::uint64_t>(double{0.68f}), 8)}))
                 .empty())
             << "written back as the 8-byte double of the same value";
-        auto again = both::open(scratch() / "whole_copy.mkv");
+        auto again = video_of<both>(scratch() / "whole_copy.mkv");
         ASSERT_TRUE(again) << again.error();
-        EXPECT_EQ(again->video().mastering, whole.mastering);
-        EXPECT_EQ(again->video().light_level, whole.light_level);
+        EXPECT_EQ(again->stream().mastering, whole.mastering);
+        EXPECT_EQ(again->stream().light_level, whole.light_level);
 
         const auto partial = std::to_array<std::pair<std::string_view, std::vector<std::byte>>>({
             {"luminance only", metadata(floats, 8, 10)},
@@ -4282,7 +4312,7 @@ namespace rei::media::tests {
                          .light_level)
             << "a MaxCLL past the 16 bits every other carriage has";
         EXPECT_TRUE(has_error(
-            both::open(written(
+            video_of<both>(written(
                 "short.mkv",
                 mkv::file({.tracks = mkv::track(
                                {.video = mkv::element(
@@ -4318,38 +4348,38 @@ namespace rei::media::tests {
             made.entry = box("av01", {fields});
             return made;
         };
-        auto boxed = both::open(written("records.mp4", file(entry({
-                                                           clli,
-                                                           mdcv,
-                                                           box("clli", {field(1, 4)}),
-                                                           box("mdcv", {std::vector<std::byte>(24)}),
-                                                       }))));
+        auto boxed = video_of<both>(written("records.mp4", file(entry({
+                                                               clli,
+                                                               mdcv,
+                                                               box("clli", {field(1, 4)}),
+                                                               box("mdcv", {std::vector<std::byte>(24)}),
+                                                           }))));
         ASSERT_TRUE(boxed) << boxed.error();
-        ASSERT_TRUE(boxed->video().mastering && boxed->video().light_level);
-        EXPECT_EQ(*boxed->video().light_level,
+        ASSERT_TRUE(boxed->stream().mastering && boxed->stream().light_level);
+        EXPECT_EQ(*boxed->stream().light_level,
                   (media::content_light_level{.max_content = 1000, .max_frame_average = 400}))
             << "the first clli";
-        EXPECT_EQ(*boxed->video().mastering, (media::mastering_display{
-                                                 .red = {.x = 0.68, .y = 0.32},
-                                                 .green = {.x = 0.265, .y = 0.69},
-                                                 .blue = {.x = 0.15, .y = 0.06},
-                                                 .white = {.x = 0.3127, .y = 0.329},
-                                                 .max_luminance = 1000.0,
-                                                 .min_luminance = 0.005,
-                                             }))
+        EXPECT_EQ(*boxed->stream().mastering, (media::mastering_display{
+                                                  .red = {.x = 0.68, .y = 0.32},
+                                                  .green = {.x = 0.265, .y = 0.69},
+                                                  .blue = {.x = 0.15, .y = 0.06},
+                                                  .white = {.x = 0.3127, .y = 0.329},
+                                                  .max_luminance = 1000.0,
+                                                  .min_luminance = 0.005,
+                                              }))
             << "the first mdcv, green, blue and red in that order";
         EXPECT_TRUE(has_error(
-            both::open(written("short.mp4", file(entry({box("mdcv", {std::vector<std::byte>(20)})})))),
+            video_of<both>(written("short.mp4", file(entry({box("mdcv", {std::vector<std::byte>(20)})})))),
             media::error_code::invalid_data, "the mdcv box has 20 bytes, too few for its fields"));
-        EXPECT_TRUE(has_error(both::open(written("short.mp4", file(entry({box("clli", {field(0, 2)})})))),
+        EXPECT_TRUE(has_error(video_of<both>(written("short.mp4", file(entry({box("clli", {field(0, 2)})})))),
                               media::error_code::invalid_data,
                               "the clli box has 2 bytes, too few for its fields"));
-        auto older = both::open(written("older.mp4", file(entry({
-                                                         box("SmDm", {std::vector<std::byte>(28)}),
-                                                         box("CoLL", {field(0, 8)}),
-                                                     }))));
+        auto older = video_of<both>(written("older.mp4", file(entry({
+                                                             box("SmDm", {std::vector<std::byte>(28)}),
+                                                             box("CoLL", {field(0, 8)}),
+                                                         }))));
         ASSERT_TRUE(older) << older.error();
-        EXPECT_FALSE(older->video().mastering || older->video().light_level) << "SmDm and CoLL aren't read";
+        EXPECT_FALSE(older->stream().mastering || older->stream().light_level) << "SmDm and CoLL aren't read";
     }
 } // namespace rei::media::tests
 

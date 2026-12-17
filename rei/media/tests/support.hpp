@@ -45,6 +45,15 @@ namespace rei::media::tests {
         return testing::AssertionSuccess();
     }
 
+    template <typename DemuxerType>
+    auto video_of(const std::filesystem::path& file)
+        -> std::expected<typename DemuxerType::video_track, rei::error> {
+        return DemuxerType::open(file).and_then(
+            [](const DemuxerType& opened) -> std::expected<typename DemuxerType::video_track, rei::error> {
+                return opened.video();
+            });
+    }
+
     template <typename SampleType> auto samples(std::span<const std::byte> bytes) -> std::vector<SampleType> {
         auto values = std::vector<SampleType>(bytes.size() / sizeof(SampleType));
         std::ranges::copy(bytes.first(values.size() * sizeof(SampleType)),
