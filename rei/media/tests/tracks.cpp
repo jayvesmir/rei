@@ -201,6 +201,25 @@ namespace rei::media::tests {
         EXPECT_EQ(unknown.duration, 64);
     }
 
+    TEST(media_tracks, keeps_the_hole_of_one_lost_packet_and_gives_the_exact_time_after_it) {
+        const auto stream = sound_of("pcm_s16le", 48'000);
+        const auto times = std::to_array<media::ticks>({0, 960, 2'880, 3'888, 5'808, 6'720});
+
+        auto exact = media::detail::sound_clock{0};
+        auto rounded = media::detail::sound_clock{48};
+        auto counted = std::vector<media::ticks>{};
+        auto placed_back = std::vector<media::ticks>{};
+        for (auto& packet : written_at(times, 960)) {
+            auto copy = packet;
+            exact.place(stream, packet);
+            rounded.place(stream, copy);
+            counted.push_back(packet.time);
+            placed_back.push_back(copy.time);
+        }
+        EXPECT_EQ(counted, (std::vector<media::ticks>{0, 960, 2'880, 3'840, 5'808, 6'768}));
+        EXPECT_EQ(placed_back, (std::vector<media::ticks>{0, 960, 2'880, 3'840, 5'760, 6'720}));
+    }
+
     TEST(media_tracks, gives_packets_of_several_tracks_in_order_of_time_and_waits_for_the_slower_one) {
         auto video = media::video_stream{};
         video.time_base = {.numerator = 1, .denominator = 25};

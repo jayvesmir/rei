@@ -737,6 +737,9 @@ namespace rei::media::tests {
         append_big(swollen.data, detail::flac_crc16(swollen.data), 2);
         EXPECT_TRUE(has_error(writer->write(swollen, 0), media::error_code::invalid_argument,
                               "longer than any frame of 1152 samples"));
+        auto distant = packets[0];
+        distant.time = std::numeric_limits<media::ticks>::max();
+        EXPECT_TRUE(has_error(writer->write(distant, 0), media::error_code::invalid_argument, "292 years"));
         auto cut = packets[0];
         cut.duration = 1'000;
         EXPECT_TRUE(has_error(writer->write(cut, 0), media::error_code::not_supported, "can't end a frame"));
