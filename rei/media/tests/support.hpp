@@ -200,11 +200,19 @@ namespace rei::media::tests {
         return bytes.size() >= suffix.size() && std::ranges::equal(bytes.last(suffix.size()), suffix);
     }
 
-    inline auto fixture(std::string_view name) -> std::filesystem::path {
-        const auto* const anchor = std::getenv("REI_MEDIA_VIDEO_FIXTURES");
-        EXPECT_NE(anchor, nullptr) << "REI_MEDIA_VIDEO_FIXTURES should name one of the fixtures";
+    inline auto beside(const char* variable, std::string_view name) -> std::filesystem::path {
+        const auto* const anchor = std::getenv(variable);
+        EXPECT_NE(anchor, nullptr) << variable << " should name one of the fixtures";
         return anchor == nullptr ? std::filesystem::path{name}
                                  : std::filesystem::path{anchor}.parent_path() / name;
+    }
+
+    inline auto fixture(std::string_view name) -> std::filesystem::path {
+        return beside("REI_MEDIA_VIDEO_FIXTURES", name);
+    }
+
+    inline auto sound_fixture(std::string_view name) -> std::filesystem::path {
+        return beside("REI_MEDIA_AUDIO_FIXTURES", name);
     }
 
     inline auto scratch() -> std::filesystem::path {
