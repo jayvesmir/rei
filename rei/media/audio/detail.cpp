@@ -31,6 +31,7 @@ namespace rei::media {
         constexpr auto ac3_samples = media::ticks{1'536};
         constexpr auto ac3_block = media::ticks{256};
         constexpr auto mp3_preroll_frames = 10;
+        constexpr auto longest_aac_frame = media::ticks{2'048};
 
         constexpr auto plain_format_length = 16uz;
         constexpr auto extensible_format_length = 40uz;
@@ -841,7 +842,9 @@ namespace rei::media {
         if (codec == "aac") {
             return detail::read_aac_config(stream.config)
                 .transform([&](const detail::aac_config& config) -> std::optional<media::ticks> {
-                    return media::ticks{config.length} * stream.sound.rate / config.rate;
+                    return config.length.transform([&](std::uint32_t length) -> media::ticks {
+                        return media::ticks{length} * stream.sound.rate / config.rate;
+                    });
                 })
                 .value_or(std::nullopt);
         }
@@ -868,7 +871,7 @@ namespace rei::media {
             return opus_preroll * stream.sound.rate / opus_rate;
         }
         if (codec == "aac") {
-            return detail::packet_length(stream, {}).value_or(0);
+            return detail::packet_length(stream, {}).value_or(longest_aac_frame);
         }
         if (codec == "mp3") {
             return media::ticks{1'152} * mp3_preroll_frames;

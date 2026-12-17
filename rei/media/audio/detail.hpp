@@ -66,7 +66,7 @@ namespace rei::media::detail {
         std::uint8_t object_type{2};
         std::uint32_t rate{};
         std::uint8_t channels{};
-        std::uint32_t length{1024};
+        std::optional<std::uint32_t> length{};
         std::optional<std::uint32_t> extended_rate{};
         std::size_t position{};
     };

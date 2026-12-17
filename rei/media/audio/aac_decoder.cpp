@@ -1134,13 +1134,13 @@ namespace rei::media {
                 rei::error{media::error_code::invalid_data, "the AAC stream has no channels"});
         }
 
+        const auto length = config->length.value_or(1'024);
+        const auto short_length = length / 8;
         auto frame = frame_shape{
-            .length = config->length,
-            .short_length = config->length / 8,
-            .bands = detail::aac_bands_of(config->rate, config->length),
+            .length = length,
+            .short_length = short_length,
+            .bands = detail::aac_bands_of(config->rate, length),
         };
-        const auto length = frame.length;
-        const auto short_length = frame.short_length;
         return decoder{std::make_unique<decoder::state>(decoder::state{
             .frame = std::move(frame),
             .layout = std::move(layout),
