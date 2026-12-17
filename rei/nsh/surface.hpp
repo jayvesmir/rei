@@ -16,6 +16,7 @@ struct HWND__;
 
 namespace rei::nsh {
     using extent = rei_nsh_extent;
+    using surface_layer = rei_nsh_surface_layer;
 
     struct wayland_target {
         wl_display* display;
@@ -91,9 +92,9 @@ namespace rei::nsh {
       private:
       public:
         template <nsh::listener_of<nsh::native_surface> Listener>
-        explicit surface_view(Listener listener)
+        explicit surface_view(Listener listener, nsh::surface_layer layer = nsh::surface_layer::over_content)
             : nsh::element(detail::make<detail::element_box>(
-                  rei_nsh_surface_view, detail::hearing<nsh::native_surface>(std::move(listener)))) {}
+                  rei_nsh_surface_view, detail::hearing<nsh::native_surface>(std::move(listener)), layer)) {}
 
         template <typename Self, typename Kid> auto child(this Self&& self, Kid&& kid) -> Self = delete;
     };
