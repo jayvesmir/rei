@@ -201,6 +201,7 @@ namespace rei::media {
         decoders m_decoder;
         media::audio_stream m_stream;
         std::vector<float> m_decoded;
+        std::optional<media::ticks> m_end;
 
         basic_audio_decoder(decoders decoder, media::audio_stream stream)
             : m_decoder(std::move(decoder)), m_stream(std::move(stream)) {}
@@ -239,6 +240,11 @@ namespace rei::media {
         [[nodiscard]] auto stream() const noexcept -> const media::audio_stream& { return m_stream; }
 
         auto decode(const media::packet& packet) -> std::expected<media::sound, rei::error> {
+            if (m_end && packet.time < *m_end) {
+                reset();
+            }
+
+            m_end = packet.time + packet.duration.value_or(0);
             auto decoded = std::visit(
                 [&](auto& decoder) -> std::expected<void, rei::error> {
                     return decoder.decode(packet.data, m_decoded);
@@ -253,6 +259,7 @@ namespace rei::media {
 
         auto reset() noexcept -> void {
             std::visit([](auto& decoder) noexcept -> void { decoder.reset(); }, m_decoder);
+            m_end.reset();
         }
     };
 
