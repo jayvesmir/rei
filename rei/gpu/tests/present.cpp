@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <format>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,11 +13,21 @@
 #include "rei/core/tests.hpp"
 #include "rei/gpu/tests/support.hpp"
 #include "rei/gpu/vk.hpp"
+#include "rei/gpu/vk/raw.hpp"
 
 namespace rei::gpu::tests {
     namespace {
         constexpr auto square = vk::extent{.width = 64, .height = 64};
         constexpr auto wide = vk::extent{.width = 128, .height = 96};
+
+        auto heard = std::vector<std::string>{};
+        auto destroy_surface = PFN_vkDestroySurfaceKHR{};
+
+        auto VKAPI_PTR recorded_destroy(VkInstance instance, VkSurfaceKHR surface,
+                                        const VkAllocationCallbacks* allocator) -> void {
+            heard.emplace_back("vkDestroySurfaceKHR");
+            destroy_surface(instance, surface, allocator);
+        }
     } // namespace
 
     TEST_F(vulkan, a_frame_is_drawn_read_back_and_presented_behind_the_waits_rei_owes) {
@@ -238,5 +250,38 @@ namespace rei::gpu::tests {
         EXPECT_GE(frames.size(), 1U);
 
         ASSERT_TRUE(device().wait_idle());
+    }
+
+    TEST_F(vulkan, an_adopted_surface_releases_its_owner_after_its_handle_and_its_last_copy) {
+        if (!surface()) {
+            GTEST_SKIP() << "no driver here has a headless surface";
+        }
+
+        auto& table = const_cast<volk::VolkInstanceTable&>(instance().raw());
+        const auto info =
+            VkHeadlessSurfaceCreateInfoEXT{.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT};
+        VkSurfaceKHR handle{};
+        ASSERT_EQ(table.vkCreateHeadlessSurfaceEXT(instance().handle(), &info, nullptr, &handle), VK_SUCCESS);
+
+        heard.clear();
+        destroy_surface = std::exchange(table.vkDestroySurfaceKHR, &recorded_destroy);
+
+        auto owner = std::shared_ptr<const int>(new int{}, [](const int* gone) -> void {
+            heard.emplace_back("owner released");
+            delete gone;
+        });
+        const auto watched = std::weak_ptr<const int>{owner};
+        auto adopted = std::optional{vk::surface::adopt(instance(), handle, std::move(owner))};
+        auto copy = std::optional{*adopted};
+
+        adopted.reset();
+        EXPECT_FALSE(watched.expired());
+        EXPECT_TRUE(heard.empty());
+
+        copy.reset();
+        EXPECT_TRUE(watched.expired());
+        EXPECT_EQ(heard, (std::vector<std::string>{"vkDestroySurfaceKHR", "owner released"}));
+
+        table.vkDestroySurfaceKHR = destroy_surface;
     }
 } // namespace rei::gpu::tests

@@ -6,9 +6,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use nsh_core::geometry::{Point, Points};
+use nsh_core::geometry::{DevicePixels, Point, Points, Size};
 use nsh_core::platform::Os;
 use nsh_core::time::Clock;
+use nsh_core::{EventKind, EventPayload};
 use nsh_engine::EngineConfig;
 use nsh_testing::{
     DialogAnswer, DragOptions, Headless, SCREEN_TEXT_LIMIT, TouchAction, TouchPointer, screen_texts,
@@ -19,6 +20,7 @@ use crate::app::{option_kind, text_option};
 use crate::drawn::{drawing, drawn_look, drawn_record};
 use crate::element::{bounds, closure_props, point, root_closure};
 use crate::journal::{class_record, install, unknown_classes};
+use crate::pixels::pixel_size;
 
 #[cfg(target_os = "macos")]
 const host: Os = Os::MacOs;
@@ -471,6 +473,54 @@ pub unsafe extern "C" fn rei_nsh_headless_fail_images(
     guard(failure, || {
         unsafe { driver(app) }?
             .step(|run| run.fail_images(&url).map_err(|text| (status::step, text)))
+    })
+}
+
+/// # Safety
+/// Called from outside nsh's callbacks, `app` is null or a live app that nothing else uses during
+/// the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_set_pixel_ratio(
+    failure: sink,
+    app: *mut headless_app,
+    ratio: f32,
+) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.set_environment(&format!("setPixelRatio({ratio})"), |environment| {
+                environment.pixel_ratio = ratio
+            })
+            .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes. Called from outside nsh's callbacks, `app` is null or a
+/// live app that nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_load_image(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    loaded: pixel_size,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            let id = run
+                .screen()
+                .id(&selector)
+                .map_err(|text| (status::step, text))?;
+            let size = Size::new(DevicePixels(loaded.width), DevicePixels(loaded.height));
+            run.engine()
+                .control()
+                .dispatch_event(id, EventKind::Load, EventPayload::Image(size));
+            run.settle();
+            run.wait(Duration::ZERO)
+                .map_err(|text| (status::step, text))
+        })
     })
 }
 

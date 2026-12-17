@@ -21,6 +21,7 @@
 #include "rei/nsh/animated.hpp"
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/error_code.hpp"
+#include "rei/nsh/pixels.hpp"
 #include "rei/nsh/signal.hpp"
 #include "rei/nsh/task.hpp"
 
@@ -853,11 +854,22 @@ namespace rei::nsh {
             : nsh::element(detail::make<detail::element_box>(
                   rei_nsh_image, detail::prop<std::string_view>(std::move(source)))) {}
 
+        template <nsh::reactive<nsh::pixels> Source>
+        explicit image(Source source)
+            : nsh::element(detail::make<detail::element_box>(rei_nsh_image_pixels,
+                                                             detail::prop<nsh::pixels>(std::move(source)))) {}
+
         template <typename Self, typename Kid> auto child(this Self&& self, Kid&& kid) -> Self = delete;
 
         template <typename Self, nsh::listener_of<std::string_view> Listener>
         auto on_error(this Self&& self, Listener listener) -> Self {
             self.template _listen<std::string_view>(rei_nsh_image_on_error, std::move(listener));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::listener_of<nsh::pixel_size> Listener>
+        auto on_load(this Self&& self, Listener listener) -> Self {
+            self.template _listen<nsh::pixel_size>(rei_nsh_image_on_load, std::move(listener));
             return std::forward<Self>(self);
         }
     };

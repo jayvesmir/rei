@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -62,6 +63,11 @@ namespace rei::nsh {
 
         template <typename Self> auto modal(this Self&& self, bool modal) -> Self {
             self.m_window.set(rei_nsh_window_modal, modal);
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto close_on_press(this Self&& self, bool close) -> Self {
+            self.m_window.set(rei_nsh_window_close_on_press, close);
             return std::forward<Self>(self);
         }
 
@@ -146,5 +152,91 @@ namespace rei::nsh {
         concept declares_windows =
             std::same_as<typename detail::result_value<std::invoke_result_t<Make&>>::type, nsh::window> ||
             std::same_as<typename detail::result_value<std::invoke_result_t<Make&>>::type, nsh::windows>;
+
+        inline auto window_size(nsh::size given) -> std::expected<nsh::size, rei::error> {
+            if (!std::isfinite(given.width) || !std::isfinite(given.height) || given.width < 1.0F ||
+                given.height < 1.0F) {
+                return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
+                                                  "a window size is finite and at least 1 by 1 point"});
+            }
+
+            return given;
+        }
     } // namespace detail
+
+    using window_mode = rei_nsh_window_mode;
+    using window_state = rei_nsh_window_state;
+
+    class window_ref {
+      private:
+        rei_nsh_node m_node;
+
+        template <typename... Args>
+        [[nodiscard]] auto _send(detail::operation<rei_nsh_node, Args...> request,
+                                 std::type_identity_t<Args>... args) const
+            -> std::expected<void, rei::error> {
+            return detail::call(request, m_node, args...);
+        }
+
+      public:
+        window_ref([[maybe_unused]] detail::from_handle tag, rei_nsh_node node) : m_node(node) {}
+
+        [[nodiscard]] auto state() const -> std::expected<std::optional<nsh::window_state>, rei::error> {
+            auto seen = rei_nsh_window_state_option{};
+            return _send(rei_nsh_window_ref_state, &seen).transform([&] -> std::optional<nsh::window_state> {
+                if (seen.kind == rei_nsh_option_kind::absent) {
+                    return std::nullopt;
+                }
+
+                return seen.state;
+            });
+        }
+
+        [[nodiscard]] auto resize(nsh::size size) const -> std::expected<void, rei::error> {
+            return detail::window_size(size).and_then(
+                [&](nsh::size checked) -> std::expected<void, rei::error> {
+                    return _send(rei_nsh_window_ref_resize, checked);
+                });
+        }
+
+        [[nodiscard]] auto minimize() const -> std::expected<void, rei::error> {
+            return _send(rei_nsh_window_ref_minimize);
+        }
+
+        [[nodiscard]] auto restore() const -> std::expected<void, rei::error> {
+            return _send(rei_nsh_window_ref_restore);
+        }
+
+        [[nodiscard]] auto set_mode(nsh::window_mode mode) const -> std::expected<void, rei::error> {
+            return _send(rei_nsh_window_ref_set_mode, mode);
+        }
+
+        [[nodiscard]] auto show() const -> std::expected<void, rei::error> {
+            return _send(rei_nsh_window_ref_show);
+        }
+
+        [[nodiscard]] auto hide() const -> std::expected<void, rei::error> {
+            return _send(rei_nsh_window_ref_hide);
+        }
+
+        [[nodiscard]] auto focus() const -> std::expected<void, rei::error> {
+            return _send(rei_nsh_window_ref_focus);
+        }
+
+        [[nodiscard]] auto close() const -> std::expected<void, rei::error> {
+            return _send(rei_nsh_window_ref_close);
+        }
+    };
+
+    [[nodiscard]] inline auto current_window() -> std::expected<nsh::window_ref, rei::error> {
+        auto made = rei_nsh_node{};
+        return detail::call(rei_nsh_current_window, &made).transform([&] -> nsh::window_ref {
+            return nsh::window_ref{detail::from_handle{}, made};
+        });
+    }
+
+    [[nodiscard]] inline auto pixel_ratio() -> std::expected<float, rei::error> {
+        auto ratio = 0.0F;
+        return detail::call(rei_nsh_pixel_ratio, &ratio).transform([&] -> float { return ratio; });
+    }
 } // namespace rei::nsh

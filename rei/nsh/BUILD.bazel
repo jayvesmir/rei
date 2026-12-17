@@ -171,8 +171,11 @@ cc_library(
         "menu.hpp",
         "navigation.hpp",
         "nsh.hpp",
+        "pixels.hpp",
         "signal.hpp",
+        "steady_image.hpp",
         "styled.hpp",
+        "surface.hpp",
         "task.hpp",
         "window.hpp",
     ],
@@ -231,6 +234,8 @@ cc_library(
             "-lgio-2.0",
             "-lgobject-2.0",
             "-lglib-2.0",
+            "-lwayland-client",
+            "-lxcb",
         ],
         ":auto_macos": APPKIT_FRAMEWORKS,
         ":appkit": APPKIT_FRAMEWORKS,
@@ -259,6 +264,31 @@ cc_library(
         "//conditions:default": True,
     }),
 
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "vk",
+    include_prefix = "nsh",
+
+    srcs = ["vk.cpp"],
+
+    hdrs = ["vk.hpp"],
+
+    deps = [
+        ":nsh",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/gpu:vk_error",
+        "@volk",
+        "@vulkan_headers",
+    ],
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )

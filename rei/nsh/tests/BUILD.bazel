@@ -25,6 +25,7 @@ cc_test(
 
     srcs = [
         "app.cpp",
+        "surface_view.cpp",
         "tasks.cpp",
         "windows.cpp",
     ],
@@ -33,6 +34,7 @@ cc_test(
         "//rei/core:error",
         "//rei/nsh",
         "//rei/nsh:testing",
+        "//rei/nsh:vk",
         "@googletest//:gtest_main",
     ],
 
@@ -62,6 +64,7 @@ cc_test(
         "global.cpp",
         "headless.cpp",
         "lists.cpp",
+        "pixels.cpp",
         "signal.cpp",
         "style.cpp",
         "styled.cpp",

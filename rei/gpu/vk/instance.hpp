@@ -68,7 +68,8 @@ namespace rei::gpu::vk {
         explicit surface(std::shared_ptr<surface::state> state) noexcept;
 
       public:
-        static auto adopt(const vk::instance& instance, VkSurfaceKHR handle) -> vk::surface;
+        static auto adopt(const vk::instance& instance, VkSurfaceKHR handle,
+                          std::shared_ptr<const void> owner = {}) -> vk::surface;
         static auto headless(const vk::instance& instance) -> std::expected<vk::surface, rei::error>;
 
         [[nodiscard]] auto handle() const noexcept -> VkSurfaceKHR;
