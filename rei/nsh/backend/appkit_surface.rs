@@ -205,5 +205,7 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
 }
 
 pub fn register(components: &Components) {
-    components.register(surfaces::component_name, Rc::new(host));
+    for name in [surfaces::component_name, surfaces::under_component_name] {
+        components.register(name, Rc::new(host));
+    }
 }
