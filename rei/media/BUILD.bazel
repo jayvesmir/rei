@@ -233,6 +233,31 @@ cc_library(
 )
 
 cc_library(
+    name = "aac",
+    include_prefix = "media",
+
+    srcs = [
+        "audio/aac_decoder.cpp",
+        "audio/aac_tables.cpp",
+        "audio/aac_tables.hpp",
+        "audio/aac_transform.cpp",
+        "audio/aac_transform.hpp",
+    ],
+
+    hdrs = ["audio/aac.hpp"],
+
+    deps = [
+        ":audio_detail",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "mp3",
     include_prefix = "media",
 
