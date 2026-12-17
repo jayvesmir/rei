@@ -3071,86 +3071,519 @@ namespace rei::media {
                                    light,
                                    mastering,
                                }),
+                .sound = std::nullopt,
+                .frame_bytes = 0,
+                .name = {},
+                .language = std::nullopt,
+                .enabled = true,
+                .group = 0,
             };
         }
 
-        auto movie_box(const written_track& track, std::uint64_t movie_duration, std::uint64_t media_duration,
-                       std::span<const edit> edits, std::initializer_list<std::span<const std::byte>> tables,
-                       std::span<const std::byte> extension) -> std::vector<std::byte> {
-            const auto movie_width = movie_duration > widest_field ? 8uz : 4uz;
-            const auto movie_version = movie_width == 8 ? version_1 : 0;
-            const auto append_matrix = [](std::vector<std::byte>& into,
-                                          const std::array<std::int32_t, 4>& signs) -> void {
-                for (const auto sign : {
-                         signs[0],
-                         signs[1],
-                         std::int32_t{},
-                         signs[2],
-                         signs[3],
-                         std::int32_t{},
-                         std::int32_t{},
-                         std::int32_t{},
-                     }) {
-                    detail::append_big_endian(
-                        into,
-                        static_cast<std::uint64_t>(std::int64_t{sign} * static_cast<std::int64_t>(unity)), 4);
+        auto in_track(const rei::error& error, std::size_t track, std::size_t count) -> rei::error {
+            if (count == 1) {
+                return error;
+            }
+
+            return rei::error{error.code(), std::format("in track {}, {}", track, error.detail())};
+        }
+
+        auto descriptor_of(std::uint64_t tag, std::initializer_list<std::span<const std::byte>> parts)
+            -> std::vector<std::byte> {
+            auto length = std::uint64_t{};
+            for (const auto part : parts) {
+                length += part.size();
+            }
+
+            auto groups = 1uz;
+            while ((length >> (7 * groups)) != 0) {
+                groups++;
+            }
+
+            auto bytes = std::vector<std::byte>{};
+            detail::append_big_endian(bytes, tag, 1);
+            for (auto group = groups; group > 0; group--) {
+                const auto more = group > 1 ? std::uint64_t{0x80} : std::uint64_t{};
+                detail::append_big_endian(bytes, ((length >> (7 * (group - 1))) & 0x7f) | more, 1);
+            }
+            for (const auto part : parts) {
+                bytes.append_range(part);
+            }
+
+            return bytes;
+        }
+
+        auto esds_of(std::uint64_t object, std::span<const std::byte> specific, std::uint64_t number)
+            -> std::vector<std::byte> {
+            auto stream = std::vector<std::byte>{};
+            detail::append_big_endian(stream, number, 2);
+            detail::append_big_endian(stream, 0, 1);
+
+            auto config = std::vector<std::byte>{};
+            detail::append_big_endian(config, object, 1);
+            detail::append_big_endian(config, audio_stream_type, 1);
+            config.resize(config.size() + 11);
+
+            auto sync_layer = std::vector<std::byte>{};
+            detail::append_big_endian(sync_layer, predefined_sl, 1);
+
+            const auto decoder = descriptor_of(
+                4, {config, specific.empty() ? std::vector<std::byte>{} : descriptor_of(5, {specific})});
+            return boxed("esds",
+                         {no_flags, descriptor_of(3, {stream, decoder, descriptor_of(6, {sync_layer})})});
+        }
+
+        auto chnl_of(const media::channel_layout& layout) -> std::vector<std::byte> {
+            if (layout.speakers == 0 || std::cmp_not_equal(std::popcount(layout.speakers), layout.count)) {
+                return {};
+            }
+
+            auto positions = std::vector<std::byte>{};
+            detail::append_big_endian(positions, 1, 1);
+            detail::append_big_endian(positions, 0, 1);
+            for (auto bit = 0U; bit < 32; bit++) {
+                const auto speaker = std::uint32_t{1} << bit;
+                if ((layout.speakers & speaker) == 0) {
+                    continue;
                 }
-                detail::append_big_endian(into, unity_corner, 4);
+
+                const auto position = std::ranges::find(speaker_positions, speaker);
+                if (position == speaker_positions.end()) {
+                    return {};
+                }
+
+                detail::append_big_endian(
+                    positions, static_cast<std::uint64_t>(position - speaker_positions.begin()), 1);
+            }
+
+            return boxed("chnl", {no_flags, positions});
+        }
+
+        auto sound_description(std::string_view type, std::uint64_t channels, std::uint32_t rate,
+                               std::span<const std::byte> children) -> std::vector<std::byte> {
+            const auto wide = rate > widest_rate;
+            auto shown = rate;
+            while (shown > widest_rate) {
+                shown >>= 1;
+            }
+
+            auto fields = std::vector<std::byte>(6);
+            detail::append_big_endian(fields, 1, 2);
+            detail::append_big_endian(fields, wide ? 1 : 0, 2);
+            fields.resize(fields.size() + 6);
+            detail::append_big_endian(fields, channels, 2);
+            detail::append_big_endian(fields, entry_sample_size, 2);
+            fields.resize(fields.size() + 4);
+            detail::append_big_endian(fields, std::uint64_t{shown} << 16, 4);
+
+            auto srat = std::vector<std::byte>{};
+            if (wide) {
+                auto exact = std::vector<std::byte>{};
+                detail::append_big_endian(exact, rate, 4);
+                srat = boxed("srat", {no_flags, exact});
+            }
+
+            return boxed(type, {fields, srat, children});
+        }
+
+        auto sound_track_of(const media::audio_stream& stream, std::uint64_t number)
+            -> std::expected<written_track, rei::error> {
+            const auto rate = stream.sound.rate;
+            const auto channels = stream.sound.channels.count;
+            const auto& base = stream.time_base;
+            if (rate == 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    "the stream's rate is 0 samples a second",
+                });
+            }
+            if (base.numerator != 1 || base.denominator != rate) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the stream's time base is {}/{}, and a sound stream counts its samples, 1/{}",
+                        base.numerator, base.denominator, rate),
+                });
+            }
+            if (channels == 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    "the stream has 0 channels",
+                });
+            }
+            if (channels > most_channels) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the stream has {} channels, more than the {} an MP4 sample entry holds",
+                                channels, most_channels),
+                });
+            }
+            if (stream.config.size() > largest_record) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the stream's config is {} bytes, more than the {} rei writes into an MP4 "
+                                "sample entry",
+                                stream.config.size(), largest_record),
+                });
+            }
+
+            const auto pcm = detail::pcm_kind_of(stream.codec);
+            if (pcm && pcm->bytes == 1) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "the stream's codec is {}, and MP4's ipcm holds signed samples of 16, 24 or 32 "
+                        "bits",
+                        stream.codec),
+                });
+            }
+
+            const auto kind = std::ranges::find_if(written_sounds, [&](const written_codec& item) -> bool {
+                if (pcm) {
+                    return item.entry == (pcm->floating ? "fpcm" : "ipcm");
+                }
+
+                return item.codec == stream.codec;
+            });
+            if (kind == written_sounds.end()) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "the stream's codec is \"{}\", rei writes aac, mp3, mp2, mp1, opus, flac, ac3, "
+                        "eac3, alac and PCM into MP4",
+                        detail::printable(std::as_bytes(std::span{stream.codec}))),
+                });
+            }
+
+            const auto config = std::span<const std::byte>{stream.config};
+            auto children = std::vector<std::byte>{};
+            auto shown = std::uint64_t{channels};
+            auto frame_bytes = std::uint64_t{};
+            if (kind->entry == "mp4a") {
+                if (kind->codec == "aac" && config.size() < 2) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format(
+                            "the aac stream's config is {} bytes, shorter than an AudioSpecificConfig",
+                            config.size()),
+                    });
+                }
+
+                auto object = mpeg4_audio;
+                if (kind->codec != "aac") {
+                    object = rate >= mpeg1_lowest_rate ? mpeg1_audio : mpeg2_audio;
+                }
+
+                children =
+                    esds_of(object, kind->codec == "aac" ? config : std::span<const std::byte>{}, number);
+            } else if (kind->codec == "opus") {
+                const auto head = detail::read_opus_head(config);
+                if (!head) {
+                    return std::unexpected(head.error());
+                }
+                if (head->family == demixing_family) {
+                    return std::unexpected(rei::error{
+                        media::error_code::not_supported,
+                        "the opus stream's channel mapping family is 3, and a dOps box has no room for its "
+                        "demixing matrix",
+                    });
+                }
+                if (rate != opus_rate) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format(
+                            "the opus stream's rate is {}, and Opus in MP4 counts 48000 samples a second",
+                            rate),
+                    });
+                }
+
+                auto dops = std::vector<std::byte>{};
+                detail::append_big_endian(dops, 0, 1);
+                detail::append_big_endian(dops, head->channels, 1);
+                detail::append_big_endian(dops, head->pre_skip, 2);
+                detail::append_big_endian(dops, head->input_rate, 4);
+                detail::append_big_endian(dops, static_cast<std::uint16_t>(head->gain), 2);
+                detail::append_big_endian(dops, head->family, 1);
+                if (head->family != 0) {
+                    detail::append_big_endian(dops, head->streams, 1);
+                    detail::append_big_endian(dops, head->coupled, 1);
+                    for (const auto channel : std::span{head->mapping}.first(head->channels)) {
+                        detail::append_big_endian(dops, channel, 1);
+                    }
+                }
+
+                children = boxed("dOps", {dops});
+                shown = head->channels;
+            } else if (kind->codec == "flac") {
+                if (const auto info = detail::read_flac_info(config); !info) {
+                    return std::unexpected(info.error());
+                }
+
+                auto header = std::vector<std::byte>{};
+                detail::append_big_endian(header, last_streaminfo, 4);
+                children = boxed("dfLa", {no_flags, header, config.first(streaminfo_length)});
+            } else if (kind->codec == "ac3" && config.size() != dac3_length) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the ac3 stream's config is {} bytes, and a dac3 box holds {}", config.size(),
+                                dac3_length),
+                });
+            } else if (kind->codec == "eac3" && config.size() < dec3_length) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the eac3 stream's config is {} bytes, shorter than the {} of a dec3 box with "
+                        "one substream",
+                        config.size(), dec3_length),
+                });
+            } else if (kind->codec == "ac3" || kind->codec == "eac3") {
+                children = boxed(kind->record, {config});
+            } else if (kind->codec == "alac") {
+                if (config.size() < alac_length) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("the alac stream's config is {} bytes, shorter than the {} of an "
+                                    "ALACSpecificConfig",
+                                    config.size(), alac_length),
+                    });
+                }
+
+                children = boxed("alac", {no_flags, config});
+            } else {
+                auto format = std::vector<std::byte>{};
+                detail::append_big_endian(format, pcm->big ? 0 : 1, 1);
+                detail::append_big_endian(format, std::uint64_t{pcm->bytes} * 8, 1);
+                children = chnl_of(stream.sound.channels);
+                children.append_range(boxed("pcmC", {no_flags, format}));
+                frame_bytes = std::uint64_t{pcm->bytes} * channels;
+            }
+
+            return written_track{
+                .kind = *kind,
+                .base = base,
+                .timescale = rate,
+                .unit = 1,
+                .width = 0,
+                .height = 0,
+                .turn = turns.front().first,
+                .entry = sound_description(kind->entry, shown, rate, children),
+                .sound = stream,
+                .frame_bytes = frame_bytes,
+                .name = {},
+                .language = std::nullopt,
+                .enabled = true,
+                .group = 0,
             };
+        }
 
-            auto mvhd = std::vector<std::byte>{};
-            detail::append_big_endian(mvhd, movie_version, 4);
-            mvhd.resize(mvhd.size() + (movie_width * 2));
-            detail::append_big_endian(mvhd, track.timescale, 4);
-            detail::append_big_endian(mvhd, movie_duration, movie_width);
-            detail::append_big_endian(mvhd, unity, 4);
-            detail::append_big_endian(mvhd, unity_volume, 2);
-            mvhd.resize(mvhd.size() + 10);
-            append_matrix(mvhd, turns.front().first);
-            mvhd.resize(mvhd.size() + 24);
-            detail::append_big_endian(mvhd, 2, 4);
+        auto tracks_of(std::span<const media::track_info> tracks)
+            -> std::expected<std::vector<written_track>, rei::error> {
+            if (tracks.empty()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    "an MP4 file needs a track, and none was given",
+                });
+            }
 
+            const auto pictures = static_cast<std::size_t>(
+                std::ranges::count_if(tracks, [](const media::track_info& info) -> bool {
+                    return std::holds_alternative<media::video_stream>(info.stream);
+                }));
+            auto written = std::vector<written_track>{};
+            for (auto i = 0uz; i < tracks.size(); i++) {
+                const auto& info = tracks[i];
+                const auto picture = std::holds_alternative<media::video_stream>(info.stream);
+                auto made = picture ? track_of(std::get<media::video_stream>(info.stream))
+                                    : sound_track_of(std::get<media::audio_stream>(info.stream), i + 1);
+                if (!made) {
+                    return std::unexpected(in_track(made.error(), i, tracks.size()));
+                }
+                if (info.name.contains('\0')) {
+                    return std::unexpected(in_track(
+                        rei::error{
+                            media::error_code::invalid_argument,
+                            "the track's name holds a NUL byte, which ends an MP4 handler's name",
+                        },
+                        i, tracks.size()));
+                }
+                if (info.name.size() > largest_record) {
+                    return std::unexpected(in_track(
+                        rei::error{
+                            media::error_code::limit_exceeded,
+                            std::format(
+                                "the track's name is {} bytes, more than the {} rei writes into an MP4 "
+                                "handler box",
+                                info.name.size(), largest_record),
+                        },
+                        i, tracks.size()));
+                }
+
+                const auto tag_letter = [](char letter) -> bool {
+                    return (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') ||
+                           (letter >= '0' && letter <= '9') || letter == '-';
+                };
+                if (info.language && (info.language->empty() || info.language->size() > largest_tag ||
+                                      !std::ranges::all_of(*info.language, tag_letter))) {
+                    return std::unexpected(in_track(
+                        rei::error{
+                            media::error_code::invalid_argument,
+                            std::format(
+                                "the track's language \"{}\" isn't a tag of up to {} letters, digits and "
+                                "hyphens",
+                                detail::printable(std::as_bytes(std::span{*info.language})), largest_tag),
+                        },
+                        i, tracks.size()));
+                }
+
+                const auto alike = picture ? pictures : tracks.size() - pictures;
+                made->name = info.name;
+                made->language = info.language;
+                made->enabled = info.preferred;
+                if (alike > 1) {
+                    made->group = picture ? 1 : 2;
+                }
+
+                written.push_back(*std::move(made));
+            }
+
+            return written;
+        }
+
+        auto brands_of(std::span<const written_track> tracks) -> const written_codec& {
+            const auto picture = std::ranges::find_if(
+                tracks, [](const written_track& track) -> bool { return !track.sound.has_value(); });
+            return picture == tracks.end() ? tracks.front().kind : picture->kind;
+        }
+
+        auto described(written_track& track, std::size_t index, const media::stream& stream) -> void {
+            if (!track.sound || track.sound->codec != "flac" ||
+                !std::holds_alternative<media::audio_stream>(stream)) {
+                return;
+            }
+
+            const auto& given = std::get<media::audio_stream>(stream);
+            if (given.codec != track.sound->codec || given.sound != track.sound->sound ||
+                given.time_base.denominator != track.sound->time_base.denominator) {
+                return;
+            }
+
+            auto final = sound_track_of(given, index + 1);
+            if (final && final->entry.size() == track.entry.size()) {
+                track.entry = std::move(final->entry);
+                track.sound = given;
+            }
+        }
+
+        auto append_matrix(std::vector<std::byte>& into, const std::array<std::int32_t, 4>& signs) -> void {
+            for (const auto sign : {
+                     signs[0],
+                     signs[1],
+                     std::int32_t{},
+                     signs[2],
+                     signs[3],
+                     std::int32_t{},
+                     std::int32_t{},
+                     std::int32_t{},
+                 }) {
+                detail::append_big_endian(
+                    into, static_cast<std::uint64_t>(std::int64_t{sign} * static_cast<std::int64_t>(unity)),
+                    4);
+            }
+            detail::append_big_endian(into, unity_corner, 4);
+        }
+
+        auto in_movie(const written_track& track, std::uint64_t movie_scale, std::uint64_t duration)
+            -> std::uint64_t {
+            return static_cast<std::uint64_t>(detail::scale(static_cast<std::int64_t>(duration), movie_scale,
+                                                            track.timescale, detail::rounding::nearest));
+        }
+
+        auto movie_scale_of(std::span<const written_track> tracks) -> std::uint64_t {
+            const auto largest = std::ranges::max(tracks | std::views::transform(&written_track::timescale));
+            auto common = std::uint64_t{1};
+            for (const auto& track : tracks) {
+                common = common / std::gcd(common, track.timescale) * track.timescale;
+                if (common > widest_field) {
+                    return largest;
+                }
+            }
+
+            return common;
+        }
+
+        auto trak_box(const written_track& track, std::uint64_t number, std::uint64_t movie_scale,
+                      const trak_parts& parts) -> std::vector<std::byte> {
+            const auto duration = in_movie(track, movie_scale, parts.presentation);
+            const auto width = duration > widest_field ? 8uz : 4uz;
             auto tkhd = std::vector<std::byte>{};
-            detail::append_big_endian(tkhd, movie_version | track_in_movie, 4);
-            tkhd.resize(tkhd.size() + (movie_width * 2));
-            detail::append_big_endian(tkhd, 1, 4);
+            detail::append_big_endian(
+                tkhd, (width == 8 ? version_1 : 0) | track_in_movie | (track.enabled ? track_enabled : 0), 4);
+            tkhd.resize(tkhd.size() + (width * 2));
+            detail::append_big_endian(tkhd, number, 4);
             detail::append_big_endian(tkhd, 0, 4);
-            detail::append_big_endian(tkhd, movie_duration, movie_width);
-            tkhd.resize(tkhd.size() + 16);
+            detail::append_big_endian(tkhd, duration, width);
+            tkhd.resize(tkhd.size() + 10);
+            detail::append_big_endian(tkhd, track.group, 2);
+            detail::append_big_endian(tkhd, track.sound ? unity_volume : 0, 2);
+            tkhd.resize(tkhd.size() + 2);
             append_matrix(tkhd, track.turn);
             detail::append_big_endian(tkhd, std::uint64_t{track.width} << 16, 4);
             detail::append_big_endian(tkhd, std::uint64_t{track.height} << 16, 4);
 
-            const auto edit_wide = std::ranges::any_of(edits, [](const edit& entry) -> bool {
-                return entry.duration > widest_field || (entry.start && *entry.start > latest_offset);
+            const auto edit_wide = std::ranges::any_of(parts.edits, [&](const edit& entry) -> bool {
+                return in_movie(track, movie_scale, entry.duration) > widest_field ||
+                       (entry.start && *entry.start > latest_offset);
             });
             const auto edit_width = edit_wide ? 8uz : 4uz;
             auto elst = std::vector<std::byte>{};
             detail::append_big_endian(elst, edit_width == 8 ? version_1 : 0, 4);
-            detail::append_big_endian(elst, edits.size(), 4);
-            for (const auto& entry : edits) {
-                detail::append_big_endian(elst, entry.duration, edit_width);
+            detail::append_big_endian(elst, parts.edits.size(), 4);
+            for (const auto& entry : parts.edits) {
+                detail::append_big_endian(elst, in_movie(track, movie_scale, entry.duration), edit_width);
                 detail::append_big_endian(
                     elst, entry.start ? *entry.start : std::numeric_limits<std::uint64_t>::max(), edit_width);
                 detail::append_big_endian(elst, unity, 4);
             }
 
-            const auto media_width = media_duration > widest_field ? 8uz : 4uz;
+            auto language = undetermined_language;
+            auto elng = std::vector<std::byte>{};
+            if (track.language) {
+                const auto& tag = *track.language;
+                const auto lower = [](char letter) -> bool { return letter >= 'a' && letter <= 'z'; };
+                if (tag.size() == 3 && std::ranges::all_of(tag, lower)) {
+                    language = 0;
+                    for (const auto letter : tag) {
+                        language = (language << 5) | static_cast<std::uint64_t>(letter - 0x60);
+                    }
+                } else {
+                    elng = boxed("elng", {no_flags, std::as_bytes(std::span{tag}), terminator});
+                }
+            }
+
+            const auto media_width = parts.media_duration > widest_field ? 8uz : 4uz;
             auto mdhd = std::vector<std::byte>{};
             detail::append_big_endian(mdhd, media_width == 8 ? version_1 : 0, 4);
             mdhd.resize(mdhd.size() + (media_width * 2));
             detail::append_big_endian(mdhd, track.timescale, 4);
-            detail::append_big_endian(mdhd, media_duration, media_width);
-            detail::append_big_endian(mdhd, undetermined_language, 2);
+            detail::append_big_endian(mdhd, parts.media_duration, media_width);
+            detail::append_big_endian(mdhd, language, 2);
             detail::append_big_endian(mdhd, 0, 2);
 
             auto hdlr = std::vector<std::byte>(8);
-            hdlr.append_range(std::as_bytes(std::span{std::string_view{"vide"}}));
-            hdlr.resize(hdlr.size() + 13);
+            hdlr.append_range(std::as_bytes(std::span{std::string_view{track.sound ? "soun" : "vide"}}));
+            hdlr.resize(hdlr.size() + 12);
+            hdlr.append_range(std::as_bytes(std::span{track.name}));
+            hdlr.append_range(terminator);
 
-            auto vmhd = std::vector<std::byte>{};
-            detail::append_big_endian(vmhd, 1, 4);
-            vmhd.resize(vmhd.size() + 8);
+            auto header = std::vector<std::byte>{};
+            if (track.sound) {
+                header = boxed("smhd", {no_flags, no_flags});
+            } else {
+                auto vmhd = std::vector<std::byte>{};
+                detail::append_big_endian(vmhd, 1, 4);
+                vmhd.resize(vmhd.size() + 8);
+                header = boxed("vmhd", {vmhd});
+            }
 
             auto url = std::vector<std::byte>{};
             detail::append_big_endian(url, 1, 4);
@@ -3159,31 +3592,75 @@ namespace rei::media {
             detail::append_big_endian(dref, 1, 4);
 
             auto stsd = std::vector<std::byte>{};
-            detail::append_big_endian(stsd, 0, 4);
+            detail::append_big_endian(
+                stsd, track.sound && track.sound->sound.rate > widest_rate ? version_1 : 0, 4);
             detail::append_big_endian(stsd, 1, 4);
 
-            auto stbl = boxed("stsd", {stsd, track.entry});
-            for (const auto table : tables) {
-                stbl.append_range(table);
-            }
-
-            const auto minf = boxed("minf", {
-                                                boxed("vmhd", {vmhd}),
-                                                boxed("dinf", {boxed("dref", {dref, boxed("url ", {url})})}),
-                                                boxed("stbl", {stbl}),
-                                            });
-            const auto trak = boxed(
-                "trak", {
-                            boxed("tkhd", {tkhd}),
-                            edits.empty() ? std::vector<std::byte>{} : boxed("edts", {boxed("elst", {elst})}),
-                            boxed("mdia", {boxed("mdhd", {mdhd}), boxed("hdlr", {hdlr}), minf}),
-                        });
-            return boxed("moov", {boxed("mvhd", {mvhd}), trak, extension});
+            const auto minf =
+                boxed("minf", {
+                                  header,
+                                  boxed("dinf", {boxed("dref", {dref, boxed("url ", {url})})}),
+                                  boxed("stbl", {boxed("stsd", {stsd, track.entry}), parts.tables}),
+                              });
+            return boxed(
+                "trak",
+                {
+                    boxed("tkhd", {tkhd}),
+                    parts.edits.empty() ? std::vector<std::byte>{} : boxed("edts", {boxed("elst", {elst})}),
+                    boxed("mdia", {boxed("mdhd", {mdhd}), boxed("hdlr", {hdlr}), elng, minf}),
+                });
         }
 
-        auto plain_movie(const written_track& track, std::span<const written_sample> samples,
+        auto movie_box(std::uint64_t movie_scale, std::uint64_t duration,
+                       std::span<const std::vector<std::byte>> traks, std::span<const std::byte> extension)
+            -> std::vector<std::byte> {
+            const auto width = duration > widest_field ? 8uz : 4uz;
+            auto mvhd = std::vector<std::byte>{};
+            detail::append_big_endian(mvhd, width == 8 ? version_1 : 0, 4);
+            mvhd.resize(mvhd.size() + (width * 2));
+            detail::append_big_endian(mvhd, movie_scale, 4);
+            detail::append_big_endian(mvhd, duration, width);
+            detail::append_big_endian(mvhd, unity, 4);
+            detail::append_big_endian(mvhd, unity_volume, 2);
+            mvhd.resize(mvhd.size() + 10);
+            append_matrix(mvhd, turns.front().first);
+            mvhd.resize(mvhd.size() + 24);
+            detail::append_big_endian(mvhd, traks.size() + 1, 4);
+
+            auto body = boxed("mvhd", {mvhd});
+            for (const auto& trak : traks) {
+                body.append_range(trak);
+            }
+            body.append_range(extension);
+            return boxed("moov", {body});
+        }
+
+        auto chunk_runs(std::span<const chunk> chunks) -> std::vector<std::byte> {
+            auto runs = chunks | std::views::chunk_by([](const chunk& left, const chunk& right) -> bool {
+                            return left.count == right.count;
+                        });
+            auto stsc = std::vector<std::byte>{};
+            detail::append_big_endian(stsc, 0, 4);
+            detail::append_big_endian(stsc, static_cast<std::uint64_t>(std::ranges::distance(runs)), 4);
+            auto first_chunk = 1uz;
+            for (const auto run : runs) {
+                detail::append_big_endian(stsc, first_chunk, 4);
+                detail::append_big_endian(stsc, run.front().count, 4);
+                detail::append_big_endian(stsc, 1, 4);
+                first_chunk += std::ranges::size(run);
+            }
+
+            return boxed("stsc", {stsc});
+        }
+
+        auto chunk_table(std::span<const chunk> chunks) -> std::vector<std::byte> {
+            return detail::chunk_offsets(chunks | std::views::transform(&chunk::offset) |
+                                         std::ranges::to<std::vector>());
+        }
+
+        auto video_parts(const written_track& track, std::span<const written_sample> samples,
                          std::optional<media::ticks> last_duration, std::span<const chunk> chunks)
-            -> std::expected<std::vector<std::byte>, rei::error> {
+            -> std::expected<trak_parts, rei::error> {
             const auto unit = track.unit;
             if (samples.size() == 1 && !last_duration) {
                 return std::unexpected(rei::error{
@@ -3301,20 +3778,6 @@ namespace rei::media {
                 stss.append_range(keys);
             }
 
-            auto runs = chunks | std::views::chunk_by([](const chunk& left, const chunk& right) -> bool {
-                            return left.count == right.count;
-                        });
-            auto stsc = std::vector<std::byte>{};
-            detail::append_big_endian(stsc, 0, 4);
-            detail::append_big_endian(stsc, static_cast<std::uint64_t>(std::ranges::distance(runs)), 4);
-            auto first_chunk = 1uz;
-            for (const auto run : runs) {
-                detail::append_big_endian(stsc, first_chunk, 4);
-                detail::append_big_endian(stsc, run.front().count, 4);
-                detail::append_big_endian(stsc, 1, 4);
-                first_chunk += std::ranges::size(run);
-            }
-
             auto stsz = std::vector<std::byte>{};
             detail::append_big_endian(stsz, 0, 8);
             detail::append_big_endian(stsz, samples.size(), 4);
@@ -3322,18 +3785,182 @@ namespace rei::media {
 
             const auto composed =
                 std::ranges::any_of(offsets, [](std::uint64_t offset) -> bool { return offset != 0; });
-            auto moov =
-                movie_box(track, movie_duration, media_duration, edits,
-                          {
-                              boxed("stts", {run_table(deltas)}),
-                              stss.empty() ? std::vector<std::byte>{} : boxed("stss", {stss}),
-                              composed ? boxed("ctts", {run_table(offsets)}) : std::vector<std::byte>{},
-                              boxed("stsc", {stsc}),
-                              boxed("stsz", {stsz}),
-                              detail::chunk_offsets(chunks | std::views::transform(&chunk::offset) |
-                                                    std::ranges::to<std::vector>()),
-                          },
-                          {});
+            auto tables = boxed("stts", {run_table(deltas)});
+            tables.append_range(stss.empty() ? std::vector<std::byte>{} : boxed("stss", {stss}));
+            tables.append_range(composed ? boxed("ctts", {run_table(offsets)}) : std::vector<std::byte>{});
+            tables.append_range(chunk_runs(chunks));
+            tables.append_range(boxed("stsz", {stsz}));
+            tables.append_range(chunk_table(chunks));
+            return trak_parts{
+                .tables = std::move(tables),
+                .edits = std::move(edits),
+                .media_duration = media_duration,
+                .presentation = movie_duration,
+            };
+        }
+
+        auto roll_tables(std::span<const std::uint64_t> lengths, std::uint64_t preroll)
+            -> std::vector<std::byte> {
+            if (preroll == 0) {
+                return {};
+            }
+
+            auto distances = std::vector<std::uint64_t>(lengths.size());
+            auto start = 0uz;
+            auto covered = std::uint64_t{};
+            for (auto i = 1uz; i < lengths.size(); i++) {
+                covered += lengths[i - 1];
+                while (start + 1 < i && covered - lengths[start] >= preroll) {
+                    covered -= lengths[start];
+                    start++;
+                }
+                if (covered >= preroll && i - start <= farthest_roll) {
+                    distances[i] = i - start;
+                }
+            }
+
+            auto rolls = std::vector<std::uint64_t>{};
+            auto members = std::vector<std::byte>{};
+            auto runs = distances | std::views::chunk_by(std::ranges::equal_to{});
+            for (const auto run : runs) {
+                auto group = std::uint64_t{};
+                if (run.front() != 0) {
+                    auto known = std::ranges::find(rolls, run.front());
+                    if (known == rolls.end()) {
+                        rolls.push_back(run.front());
+                        known = std::prev(rolls.end());
+                    }
+
+                    group = static_cast<std::uint64_t>(known - rolls.begin()) + 1;
+                }
+
+                detail::append_big_endian(members, std::ranges::size(run), 4);
+                detail::append_big_endian(members, group, 4);
+            }
+            if (rolls.empty()) {
+                return {};
+            }
+
+            auto descriptions = std::vector<std::byte>{};
+            detail::append_big_endian(descriptions, version_1, 4);
+            descriptions.append_range(std::as_bytes(std::span{std::string_view{"roll"}}));
+            detail::append_big_endian(descriptions, 2, 4);
+            detail::append_big_endian(descriptions, rolls.size(), 4);
+            for (const auto roll : rolls) {
+                detail::append_big_endian(descriptions, (std::uint64_t{1} << 16) - roll, 2);
+            }
+
+            auto grouping = std::vector<std::byte>{};
+            detail::append_big_endian(grouping, 0, 4);
+            grouping.append_range(std::as_bytes(std::span{std::string_view{"roll"}}));
+            detail::append_big_endian(grouping, static_cast<std::uint64_t>(std::ranges::distance(runs)), 4);
+            grouping.append_range(members);
+
+            auto tables = boxed("sgpd", {descriptions});
+            tables.append_range(boxed("sbgp", {grouping}));
+            return tables;
+        }
+
+        auto sound_parts(const stored_track& stored) -> std::expected<trak_parts, rei::error> {
+            const auto& track = stored.track;
+            auto stts = std::vector<std::byte>{};
+            auto stsz = std::vector<std::byte>{};
+            auto groups = std::vector<std::byte>{};
+            auto media_duration = std::uint64_t{};
+            if (track.frame_bytes != 0) {
+                detail::append_big_endian(stts, 0, 4);
+                detail::append_big_endian(stts, stored.frames == 0 ? 0 : 1, 4);
+                if (stored.frames != 0) {
+                    detail::append_big_endian(stts, stored.frames, 4);
+                    detail::append_big_endian(stts, 1, 4);
+                }
+
+                detail::append_big_endian(stsz, 0, 4);
+                detail::append_big_endian(stsz, track.frame_bytes, 4);
+                detail::append_big_endian(stsz, stored.frames, 4);
+                media_duration = stored.frames;
+            } else {
+                const auto& samples = stored.samples;
+                auto deltas = std::vector<std::uint64_t>{};
+                detail::append_big_endian(stsz, 0, 8);
+                detail::append_big_endian(stsz, samples.size(), 4);
+                for (auto i = 0uz; i < samples.size(); i++) {
+                    deltas.push_back(i + 1 < samples.size()
+                                         ? static_cast<std::uint64_t>(samples[i + 1].time - samples[i].time)
+                                         : static_cast<std::uint64_t>(stored.length));
+                    media_duration += deltas.back();
+                    detail::append_big_endian(stsz, samples[i].size, 4);
+                }
+
+                stts = run_table(deltas);
+                if (track.kind.codec == "aac" || track.kind.codec == "opus") {
+                    groups =
+                        roll_tables(deltas, static_cast<std::uint64_t>(detail::preroll_of(*track.sound)));
+                }
+            }
+
+            auto edits = std::vector<edit>{};
+            auto presentation = std::uint64_t{};
+            if (!stored.samples.empty() || stored.frames != 0) {
+                const auto first = stored.first;
+                const auto start = std::max(first, media::ticks{});
+                if (stored.end <= start) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("the track's packets end at {} samples, before any of them is heard",
+                                    stored.end),
+                    });
+                }
+
+                const auto end = static_cast<std::uint64_t>(stored.end);
+                if (first < 0) {
+                    edits.push_back(
+                        {.duration = end, .start = std::uint64_t{} - static_cast<std::uint64_t>(first)});
+                } else if (first > 0) {
+                    edits.push_back({.duration = static_cast<std::uint64_t>(first), .start = std::nullopt});
+                    edits.push_back({.duration = end - static_cast<std::uint64_t>(first), .start = 0});
+                } else if (end != media_duration) {
+                    edits.push_back({.duration = end, .start = 0});
+                }
+
+                presentation = end;
+            }
+
+            auto tables = boxed("stts", {stts});
+            tables.append_range(chunk_runs(stored.chunks));
+            tables.append_range(boxed("stsz", {stsz}));
+            tables.append_range(chunk_table(stored.chunks));
+            tables.append_range(groups);
+            return trak_parts{
+                .tables = std::move(tables),
+                .edits = std::move(edits),
+                .media_duration = media_duration,
+                .presentation = presentation,
+            };
+        }
+
+        auto plain_movie(std::span<const stored_track> tracks)
+            -> std::expected<std::vector<std::byte>, rei::error> {
+            const auto written =
+                tracks | std::views::transform(&stored_track::track) | std::ranges::to<std::vector>();
+            const auto movie_scale = movie_scale_of(written);
+            auto traks = std::vector<std::vector<std::byte>>{};
+            auto duration = std::uint64_t{};
+            for (auto i = 0uz; i < tracks.size(); i++) {
+                const auto& stored = tracks[i];
+                const auto& track = stored.track;
+                const auto parts =
+                    track.sound ? sound_parts(stored)
+                                : video_parts(track, stored.samples, stored.last_duration, stored.chunks);
+                if (!parts) {
+                    return std::unexpected(in_track(parts.error(), i, tracks.size()));
+                }
+
+                traks.push_back(trak_box(track, i + 1, movie_scale, *parts));
+                duration = std::max(duration, in_movie(track, movie_scale, parts->presentation));
+            }
+
+            auto moov = movie_box(movie_scale, duration, traks, {});
             if (moov.size() - 8 > largest_moov) {
                 return std::unexpected(rei::error{
                     media::error_code::limit_exceeded,
@@ -3343,6 +3970,275 @@ namespace rei::media {
             }
 
             return moov;
+        }
+
+        auto check_picture(const stored_track& stored, const media::packet& packet)
+            -> std::expected<std::optional<media::ticks>, rei::error> {
+            if (packet.time < 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the packet's time is {} ticks, before the stream's start, where an MP4 edit "
+                                "list would "
+                                "hide it",
+                                packet.time),
+                });
+            }
+            if (packet.duration) {
+                const auto length = *packet.duration;
+                if (length < 0) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("the packet's duration is {} ticks", length),
+                    });
+                }
+                if (length > std::numeric_limits<media::ticks>::max() - packet.time ||
+                    stored.track.base.to_duration(packet.time + length) == std::chrono::nanoseconds::max()) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("the packet ends {} + {} ticks into the stream, past the 292 years rei's "
+                                    "times hold",
+                                    packet.time, length),
+                    });
+                }
+                if (std::cmp_greater(length, widest_field / stored.track.unit)) {
+                    return std::unexpected(rei::error{
+                        media::error_code::limit_exceeded,
+                        std::format(
+                            "the packet lasts {} ticks, more than the {} an MP4 sample's duration holds",
+                            length, widest_field / stored.track.unit),
+                    });
+                }
+            } else if (stored.track.base.to_duration(packet.time) == std::chrono::nanoseconds::max()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the packet starts {} ticks into the stream, past the 292 years rei's times hold",
+                        packet.time),
+                });
+            }
+
+            auto decode_time = packet.decode_time;
+            if (!decode_time && stored.track.kind.codec == "av1") {
+                decode_time = packet.time;
+            }
+            if (!stored.samples.empty() &&
+                stored.samples.back().decode_time.has_value() != decode_time.has_value()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    decode_time
+                        ? std::format(
+                              "the packet decodes at {} ticks, but the packets before it have no decode "
+                              "time, "
+                              "and the writer derives the decode times of a stream whose packets give none",
+                              *decode_time)
+                        : std::format(
+                              "the packet at time {} has no decode time, but the packets before it have one, "
+                              "and the writer takes the decode times of a stream whose packets give them",
+                              packet.time),
+                });
+            }
+
+            if (decode_time) {
+                const auto decode = *decode_time;
+                if (decode > packet.time) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("the packet's time of {} ticks is before its decode time of {}",
+                                    packet.time, decode),
+                    });
+                }
+
+                const auto shown_after =
+                    static_cast<std::uint64_t>(packet.time) - static_cast<std::uint64_t>(decode);
+                if (stored.track.kind.codec == "av1" && shown_after != 0) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format(
+                            "the av1 packet's time of {} ticks isn't its decode time of {}, and AV1 in "
+                            "MP4 has no composition offsets",
+                            packet.time, decode),
+                    });
+                }
+                if (shown_after > latest_offset / stored.track.unit) {
+                    return std::unexpected(rei::error{
+                        media::error_code::limit_exceeded,
+                        std::format(
+                            "the packet is shown {} ticks after it is decoded, more than the {} an MP4 "
+                            "composition offset holds",
+                            shown_after, latest_offset / stored.track.unit),
+                    });
+                }
+
+                if (!stored.samples.empty()) {
+                    const auto before = *stored.samples.back().decode_time;
+                    if (decode < before) {
+                        return std::unexpected(rei::error{
+                            media::error_code::invalid_argument,
+                            packet.decode_time
+                                ? std::format(
+                                      "the packet decodes at {} ticks, before the packet before it at {}",
+                                      decode, before)
+                                : std::format(
+                                      "the av1 packet's time of {} ticks is before the time of the packet "
+                                      "before it, {}, and AV1 in MP4 has no composition offsets",
+                                      decode, before),
+                        });
+                    }
+
+                    const auto after =
+                        static_cast<std::uint64_t>(decode) - static_cast<std::uint64_t>(before);
+                    if (after > widest_field / stored.track.unit) {
+                        return std::unexpected(rei::error{
+                            media::error_code::limit_exceeded,
+                            std::format("the packet decodes {} ticks after the packet before it, more than "
+                                        "the {} an MP4 "
+                                        "sample's duration holds",
+                                        after, widest_field / stored.track.unit),
+                        });
+                    }
+                }
+            }
+
+            if (packet.data.size() > widest_field) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the packet holds {} bytes, more than the {} an MP4 sample holds",
+                                packet.data.size(), widest_field),
+                });
+            }
+
+            return decode_time;
+        }
+
+        auto check_sound(const stored_track& stored, const media::packet& packet)
+            -> std::expected<sound_packet, rei::error> {
+            const auto& track = stored.track;
+            const auto starts = track.base.to_duration(packet.time);
+            if (starts == std::chrono::nanoseconds::max() || starts == std::chrono::nanoseconds::min()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the packet starts {} ticks into the stream, past the 292 years rei's times hold",
+                        packet.time),
+                });
+            }
+            if (packet.data.size() > widest_field) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format("the packet holds {} bytes, more than the {} an MP4 sample holds",
+                                packet.data.size(), widest_field),
+                });
+            }
+
+            auto frames = std::uint64_t{1};
+            auto length = detail::packet_length(*track.sound, packet.data);
+            if (track.frame_bytes != 0) {
+                if (packet.data.empty() || packet.data.size() % track.frame_bytes != 0) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format(
+                            "the packet holds {} bytes, not a whole number of {}-byte frames, one or more",
+                            packet.data.size(), track.frame_bytes),
+                    });
+                }
+
+                frames = packet.data.size() / track.frame_bytes;
+                length = static_cast<media::ticks>(frames);
+            }
+
+            const auto heard = packet.duration ? packet.duration : length;
+            if (!heard) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the packet has no duration, and rei can't tell how long a {} packet is",
+                                track.sound->codec),
+                });
+            }
+            if (*heard < 0) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the packet's duration is {} ticks", *heard),
+                });
+            }
+
+            const auto full = length.value_or(*heard);
+            if (*heard > full) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the packet lasts {} samples, more than the {} it decodes to", *heard, full),
+                });
+            }
+            if (track.frame_bytes == 0 && std::cmp_greater(full, widest_field)) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format(
+                        "the packet decodes to {} samples, more than the {} an MP4 sample's duration holds",
+                        full, widest_field),
+                });
+            }
+            if ((packet.time > 0 && *heard > std::numeric_limits<media::ticks>::max() - packet.time) ||
+                track.base.to_duration(packet.time + *heard) == std::chrono::nanoseconds::max()) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format(
+                        "the packet ends {} + {} ticks into the stream, past the 292 years rei's times hold",
+                        packet.time, *heard),
+                });
+            }
+
+            if (!stored.samples.empty() || stored.frames != 0) {
+                const auto before = stored.last_time;
+                if (stored.cut) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format(
+                            "the packet before it, at {} samples, is heard for less than it decodes to, "
+                            "and MP4 cuts a track's last packet only",
+                            before),
+                    });
+                }
+                if (packet.time < before) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format("the packet starts at {} samples, before the packet before it at {}",
+                                    packet.time, before),
+                    });
+                }
+                if (track.frame_bytes != 0 && packet.time != stored.end) {
+                    return std::unexpected(rei::error{
+                        media::error_code::invalid_argument,
+                        std::format(
+                            "the packet starts at {} samples, where the PCM packet before it ends at {}, and "
+                            "MP4 holds PCM frames back to back",
+                            packet.time, stored.end),
+                    });
+                }
+
+                const auto apart = packet.time - before;
+                if (std::cmp_greater(apart, widest_field)) {
+                    return std::unexpected(rei::error{
+                        media::error_code::limit_exceeded,
+                        std::format(
+                            "the packet starts {} samples after the sample before it, more than the {} an "
+                            "MP4 sample's duration holds",
+                            apart, widest_field),
+                    });
+                }
+            }
+            if (track.frame_bytes != 0 && frames > widest_field - stored.frames) {
+                return std::unexpected(rei::error{
+                    media::error_code::limit_exceeded,
+                    std::format(
+                        "the track holds {} PCM frames already, and an MP4 sample table counts {} at most",
+                        stored.frames, widest_field),
+                });
+            }
+
+            return sound_packet{
+                .length = full,
+                .heard = *heard,
+                .frames = frames,
+            };
         }
 
         struct fragmented_track {
@@ -3373,15 +4269,22 @@ namespace rei::media {
                     detail::append_big_endian(trex, 1, 4);
                     detail::append_big_endian(trex, 1, 4);
                     trex.resize(trex.size() + 12);
+                    auto tables = boxed("stts", {run_table({})});
+                    tables.append_range(boxed("stsc", {run_table({})}));
+                    tables.append_range(boxed("stsz", {std::vector<std::byte>(12)}));
+                    tables.append_range(boxed("stco", {run_table({})}));
+                    const auto traks = std::vector<std::vector<std::byte>>{
+                        trak_box(track, 1, track.timescale,
+                                 {
+                                     .tables = std::move(tables),
+                                     .edits = std::move(edits),
+                                     .media_duration = 0,
+                                     .presentation = 0,
+                                 }),
+                    };
                     bytes = head;
-                    bytes.append_range(movie_box(track, 0, 0, edits,
-                                                 {
-                                                     boxed("stts", {run_table({})}),
-                                                     boxed("stsc", {run_table({})}),
-                                                     boxed("stsz", {std::vector<std::byte>(12)}),
-                                                     boxed("stco", {run_table({})}),
-                                                 },
-                                                 boxed("mvex", {boxed("trex", {trex})})));
+                    bytes.append_range(
+                        movie_box(track.timescale, 0, traks, boxed("mvex", {boxed("trex", {trex})})));
                 }
 
                 auto fragment = std::optional<placed_fragment>{};
@@ -3954,11 +4857,11 @@ namespace rei::media {
 
     struct mp4::writer::state {
         media::file_sink sink;
-        written_track track;
+        std::vector<stored_track> tracks;
         std::uint64_t data;
         std::uint64_t end;
-        std::vector<written_sample> samples;
-        std::optional<media::ticks> last_duration;
+        std::optional<std::size_t> current;
+        std::size_t indexed;
         bool closed;
     };
 
@@ -3967,141 +4870,46 @@ namespace rei::media {
     auto mp4::writer::operator=(writer&& other) noexcept -> writer& = default;
     mp4::writer::~writer() = default;
 
-    auto mp4::writer::write(const media::packet& packet, std::size_t) -> std::expected<void, rei::error> {
+    auto mp4::writer::write(const media::packet& packet, std::size_t track)
+        -> std::expected<void, rei::error> {
         auto& current = *m_state;
         if (current.closed) {
             return std::unexpected(
                 rei::error{media::error_code::invalid_argument, "the MP4 writer is closed"});
         }
-        if (packet.time < 0) {
+        if (track >= current.tracks.size()) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_argument,
-                std::format(
-                    "the packet's time is {} ticks, before the stream's start, where an MP4 edit list would "
-                    "hide it",
-                    packet.time),
-            });
-        }
-        if (packet.duration) {
-            const auto length = *packet.duration;
-            if (length < 0) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_argument,
-                    std::format("the packet's duration is {} ticks", length),
-                });
-            }
-            if (length > std::numeric_limits<media::ticks>::max() - packet.time ||
-                current.track.base.to_duration(packet.time + length) == std::chrono::nanoseconds::max()) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_argument,
-                    std::format(
-                        "the packet ends {} + {} ticks into the stream, past the 292 years rei's times hold",
-                        packet.time, length),
-                });
-            }
-            if (std::cmp_greater(length, widest_field / current.track.unit)) {
-                return std::unexpected(rei::error{
-                    media::error_code::limit_exceeded,
-                    std::format("the packet lasts {} ticks, more than the {} an MP4 sample's duration holds",
-                                length, widest_field / current.track.unit),
-                });
-            }
-        } else if (current.track.base.to_duration(packet.time) == std::chrono::nanoseconds::max()) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                std::format("the packet starts {} ticks into the stream, past the 292 years rei's times hold",
-                            packet.time),
+                std::format("the packet is for track {}, and the file has {}", track, current.tracks.size()),
             });
         }
 
-        auto decode_time = packet.decode_time;
-        if (!decode_time && current.track.kind.codec == "av1") {
-            decode_time = packet.time;
+        auto& stored = current.tracks[track];
+        const auto pcm = stored.track.frame_bytes != 0;
+        const auto fresh = current.current != track;
+        const auto opening = stored.samples.empty() && stored.frames == 0;
+        const auto adds = pcm ? std::size_t{fresh} : 1uz;
+        auto sound = std::optional<sound_packet>{};
+        auto decode_time = std::optional<media::ticks>{};
+        if (stored.track.sound) {
+            auto checked = check_sound(stored, packet);
+            if (!checked) {
+                return std::unexpected(in_track(checked.error(), track, current.tracks.size()));
+            }
+
+            sound = *checked;
+        } else {
+            auto checked = check_picture(stored, packet);
+            if (!checked) {
+                return std::unexpected(in_track(checked.error(), track, current.tracks.size()));
+            }
+
+            decode_time = *checked;
         }
-        if (!current.samples.empty() &&
-            current.samples.back().decode_time.has_value() != decode_time.has_value()) {
-            return std::unexpected(rei::error{
-                media::error_code::invalid_argument,
-                decode_time
-                    ? std::format(
-                          "the packet decodes at {} ticks, but the packets before it have no decode time, "
-                          "and the writer derives the decode times of a stream whose packets give none",
-                          *decode_time)
-                    : std::format(
-                          "the packet at time {} has no decode time, but the packets before it have one, "
-                          "and the writer takes the decode times of a stream whose packets give them",
-                          packet.time),
-            });
-        }
-
-        if (decode_time) {
-            const auto decode = *decode_time;
-            if (decode > packet.time) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_argument,
-                    std::format("the packet's time of {} ticks is before its decode time of {}", packet.time,
-                                decode),
-                });
-            }
-
-            const auto shown_after =
-                static_cast<std::uint64_t>(packet.time) - static_cast<std::uint64_t>(decode);
-            if (current.track.kind.codec == "av1" && shown_after != 0) {
-                return std::unexpected(rei::error{
-                    media::error_code::invalid_argument,
-                    std::format("the av1 packet's time of {} ticks isn't its decode time of {}, and AV1 in "
-                                "MP4 has no composition offsets",
-                                packet.time, decode),
-                });
-            }
-            if (shown_after > latest_offset / current.track.unit) {
-                return std::unexpected(rei::error{
-                    media::error_code::limit_exceeded,
-                    std::format("the packet is shown {} ticks after it is decoded, more than the {} an MP4 "
-                                "composition offset holds",
-                                shown_after, latest_offset / current.track.unit),
-                });
-            }
-
-            if (!current.samples.empty()) {
-                const auto before = *current.samples.back().decode_time;
-                if (decode < before) {
-                    return std::unexpected(rei::error{
-                        media::error_code::invalid_argument,
-                        packet.decode_time
-                            ? std::format("the packet decodes at {} ticks, before the packet before it at {}",
-                                          decode, before)
-                            : std::format(
-                                  "the av1 packet's time of {} ticks is before the time of the packet "
-                                  "before it, {}, and AV1 in MP4 has no composition offsets",
-                                  decode, before),
-                    });
-                }
-
-                const auto after = static_cast<std::uint64_t>(decode) - static_cast<std::uint64_t>(before);
-                if (after > widest_field / current.track.unit) {
-                    return std::unexpected(rei::error{
-                        media::error_code::limit_exceeded,
-                        std::format(
-                            "the packet decodes {} ticks after the packet before it, more than the {} an MP4 "
-                            "sample's duration holds",
-                            after, widest_field / current.track.unit),
-                    });
-                }
-            }
-        }
-
-        if (packet.data.size() > widest_field) {
+        if (current.indexed + adds > most_samples) {
             return std::unexpected(rei::error{
                 media::error_code::limit_exceeded,
-                std::format("the packet holds {} bytes, more than the {} an MP4 sample holds",
-                            packet.data.size(), widest_field),
-            });
-        }
-        if (current.samples.size() == most_samples) {
-            return std::unexpected(rei::error{
-                media::error_code::limit_exceeded,
-                std::format("the track holds {} samples already, as many as rei reads", most_samples),
+                std::format("the file holds {} samples already, as many as rei reads", current.indexed),
             });
         }
 
@@ -4109,15 +4917,51 @@ namespace rei::media {
             return written;
         }
 
-        current.samples.push_back({
-            .decode_time = decode_time,
-            .time = packet.time,
-            .size = static_cast<std::uint32_t>(packet.data.size()),
-            .key = packet.key,
-        });
-        current.last_duration = packet.duration;
+        const auto count = sound ? sound->frames : 1;
+        if (fresh) {
+            stored.chunks.push_back({.offset = current.end, .count = count});
+        } else {
+            stored.chunks.back().count += count;
+        }
+
+        if (!sound) {
+            stored.samples.push_back({
+                .decode_time = decode_time,
+                .time = packet.time,
+                .size = static_cast<std::uint32_t>(packet.data.size()),
+                .key = packet.key,
+            });
+            stored.last_duration = packet.duration;
+        } else if (!pcm) {
+            stored.samples.push_back({
+                .decode_time = std::nullopt,
+                .time = packet.time,
+                .size = static_cast<std::uint32_t>(packet.data.size()),
+                .key = true,
+            });
+        }
+        if (sound && opening) {
+            stored.first = packet.time;
+        }
+        if (sound) {
+            stored.last_time = packet.time;
+            stored.length = sound->length;
+            stored.end = packet.time + sound->heard;
+            stored.frames += pcm ? sound->frames : 0;
+            stored.cut = sound->heard < sound->length;
+        }
+
+        current.current = track;
+        current.indexed += adds;
         current.end += packet.data.size();
         return {};
+    }
+
+    auto mp4::writer::describe(std::size_t track, const media::stream& stream) -> void {
+        auto& current = *m_state;
+        if (track < current.tracks.size()) {
+            described(current.tracks[track].track, track, stream);
+        }
     }
 
     auto mp4::writer::close() -> std::expected<void, rei::error> {
@@ -4128,11 +4972,7 @@ namespace rei::media {
         }
 
         current.closed = true;
-        const auto chunks =
-            current.samples.empty()
-                ? std::vector<chunk>{}
-                : std::vector<chunk>{{.offset = current.data, .count = current.samples.size()}};
-        const auto moov = plain_movie(current.track, current.samples, current.last_duration, chunks);
+        const auto moov = plain_movie(current.tracks);
         if (!moov) {
             return std::unexpected(moov.error());
         }
@@ -4146,24 +4986,40 @@ namespace rei::media {
 
     auto mp4::create(media::file_sink sink, std::span<const media::track_info> tracks)
         -> std::expected<mp4::writer, rei::error> {
-        auto track = only_video(tracks).and_then(track_of);
-        if (!track) {
-            return std::unexpected(track.error());
-        }
-
-        auto head = file_type(major_brand, track->kind.brands);
-        head.append_range(detail::mdat_front(std::nullopt));
-        if (auto written = sink.write(0, head); !written) {
+        auto written = tracks_of(tracks);
+        if (!written) {
             return std::unexpected(written.error());
         }
 
+        auto head = file_type(major_brand, brands_of(*written).brands);
+        head.append_range(detail::mdat_front(std::nullopt));
+        if (auto put = sink.write(0, head); !put) {
+            return std::unexpected(put.error());
+        }
+
+        auto stored = *std::move(written) | std::views::as_rvalue |
+                      std::views::transform([](written_track&& track) -> stored_track {
+                          return {
+                              .track = std::move(track),
+                              .samples = {},
+                              .chunks = {},
+                              .last_duration = std::nullopt,
+                              .first = 0,
+                              .last_time = 0,
+                              .length = 0,
+                              .end = 0,
+                              .frames = 0,
+                              .cut = false,
+                          };
+                      }) |
+                      std::ranges::to<std::vector>();
         auto state = std::make_unique<mp4::writer::state>(mp4::writer::state{
             .sink = std::move(sink),
-            .track = *std::move(track),
+            .tracks = std::move(stored),
             .data = head.size(),
             .end = head.size(),
-            .samples = {},
-            .last_duration = std::nullopt,
+            .current = std::nullopt,
+            .indexed = 0,
             .closed = false,
         });
         return mp4::writer{std::move(state)};
@@ -4306,7 +5162,21 @@ namespace rei::media {
                                 return {.offset = fragment.data, .count = fragment.count};
                             }) |
                             std::ranges::to<std::vector>();
-        const auto moov = plain_movie(fragments.track, current.samples, fragments.last_duration, chunks);
+        const auto stored = std::vector<stored_track>{
+            {
+                .track = fragments.track,
+                .samples = current.samples,
+                .chunks = chunks,
+                .last_duration = fragments.last_duration,
+                .first = 0,
+                .last_time = 0,
+                .length = 0,
+                .end = 0,
+                .frames = 0,
+                .cut = false,
+            },
+        };
+        const auto moov = plain_movie(stored);
         if (!moov) {
             return std::unexpected(moov.error());
         }
