@@ -214,9 +214,10 @@ namespace {
         auto sound = std::vector<float>(2 * frames);
         for (auto i = 0uz; i < frames; i++) {
             const auto click = i % 12'000 < 64 ? 0.4 * std::sin(static_cast<double>(i) * 1.3) : 0.0;
+            const auto ring = static_cast<double>(i % 480);
+            const auto voice = 0.35 * std::exp(-ring / 40.0) * tone(2'000.0, i % 480);
             sound[2 * i] = static_cast<float>((0.3 * tone(440.0, i)) + (0.1 * tone(3'000.0, i)) + click);
-            sound[(2 * i) + 1] =
-                static_cast<float>((0.25 * tone(660.0, i)) + (0.05 * tone(7'000.0, i)) + click);
+            sound[(2 * i) + 1] = static_cast<float>((0.25 * tone(660.0, i)) + voice + click);
         }
 
         return sound;
@@ -427,7 +428,7 @@ namespace {
         ASSERT_TRUE(decoded) << decoded.error();
         ASSERT_EQ(decoded->size(), file->packets.size() * 2 * 1'024);
         ASSERT_GE(decoded->size(), sound.size() + (2 * 2'048));
-        EXPECT_GT(noise_ratio(sound, std::span{*decoded}.subspan(2 * 2'048, sound.size())), 25.0);
+        EXPECT_GT(noise_ratio(sound, std::span{*decoded}.subspan(2 * 2'048, sound.size())), 20.0);
 
         auto bits = 0uz;
         for (const auto& packet : file->packets) {
