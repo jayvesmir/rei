@@ -1010,6 +1010,8 @@ auto rei_nsh_window_on_open_change(rei_nsh_sink failure, rei_nsh_window* window,
     -> std::int32_t;
 auto rei_nsh_window_on_close_press(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn listener)
     -> std::int32_t;
+auto rei_nsh_window_transparent(rei_nsh_sink failure, rei_nsh_window* window, bool transparent)
+    -> std::int32_t;
 auto rei_nsh_window_content(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn builder) -> std::int32_t;
 auto rei_nsh_window_element(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_window* window)
     -> std::int32_t;
