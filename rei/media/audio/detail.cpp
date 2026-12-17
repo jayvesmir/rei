@@ -32,6 +32,14 @@ namespace rei::media {
         constexpr auto ac3_block = media::ticks{256};
         constexpr auto mp3_preroll_frames = 10;
 
+        constexpr auto plain_format_length = 16uz;
+        constexpr auto extensible_format_length = 40uz;
+        constexpr auto integer_tag = std::uint64_t{0x1};
+        constexpr auto float_tag = std::uint64_t{0x3};
+        constexpr auto extensible_tag = std::uint64_t{0xfffe};
+        constexpr auto guid_tail =
+            std::to_array<std::uint8_t>({0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71});
+
         constexpr auto mp3_rates = std::to_array<std::uint32_t>({44'100, 48'000, 32'000});
 
         constexpr auto mp3_bitrate_tables = std::to_array<std::array<std::uint16_t, 15>>({
@@ -285,12 +293,8 @@ namespace rei::media {
 
     auto detail::read_wave_format(std::span<const std::byte> body, bool big, std::string_view where)
         -> std::expected<detail::wave_format, rei::error> {
-        constexpr auto plain_length = 16uz;
         constexpr auto extension_at = 18uz;
-        constexpr auto extensible_length = 40uz;
         constexpr auto speaker_bits = std::uint32_t{0x3'ffff};
-        constexpr auto guid_tail =
-            std::to_array<std::uint8_t>({0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71});
         const auto field = [&](std::size_t offset, std::size_t length) -> std::uint64_t {
             auto value = std::uint64_t{};
             for (auto i = 0uz; i < length; i++) {
@@ -300,7 +304,7 @@ namespace rei::media {
 
             return value;
         };
-        if (body.size() < plain_length) {
+        if (body.size() < plain_format_length) {
             return std::unexpected(rei::error{
                 media::error_code::invalid_data,
                 std::format("the {} has {} bytes, fewer than 16", where, body.size()),
@@ -314,8 +318,8 @@ namespace rei::media {
         const auto bits = field(14, 2);
         auto valid = bits;
         auto layout = detail::named_layout(channels);
-        if (tag == 0xfffe) {
-            if (body.size() < extensible_length) {
+        if (tag == extensible_tag) {
+            if (body.size() < extensible_format_length) {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_data,
                     std::format("the extensible {} has {} bytes, fewer than 40", where, body.size()),
@@ -359,11 +363,11 @@ namespace rei::media {
                                             std::min<std::size_t>(field(16, 2), body.size() - extension_at))
                              : std::span<const std::byte>{},
         };
-        if (tag != 0x1 && tag != 0x3) {
+        if (tag != integer_tag && tag != float_tag) {
             return format;
         }
 
-        const auto floating = tag == 0x3;
+        const auto floating = tag == float_tag;
         const auto width = block / channels;
         format.codec =
             detail::pcm_codec(static_cast<std::uint32_t>(width * 8), floating, big, floating || width > 1);
@@ -377,6 +381,37 @@ namespace rei::media {
         }
 
         format.depth = static_cast<std::uint8_t>(valid > 0 && valid <= bits ? valid : bits);
+        return format;
+    }
+
+    auto detail::write_wave_format(const detail::pcm_kind& kind, const media::sound_info& sound,
+                                   std::uint64_t valid_bits) -> std::vector<std::byte> {
+        const auto channels = sound.channels.count;
+        const auto block = std::uint64_t{channels} * kind.bytes;
+        const auto bits = std::uint64_t{kind.bytes} * 8;
+        const auto extensible = channels > 2 || (!kind.floating && bits > 16) || valid_bits != bits ||
+                                sound.channels.speakers != detail::named_layout(channels).speakers;
+        const auto tag = kind.floating ? float_tag : integer_tag;
+
+        auto format = std::vector<std::byte>{};
+        detail::append_little_endian(format, extensible ? extensible_tag : tag, 2);
+        detail::append_little_endian(format, channels, 2);
+        detail::append_little_endian(format, sound.rate, 4);
+        detail::append_little_endian(format, sound.rate * block, 4);
+        detail::append_little_endian(format, block, 2);
+        detail::append_little_endian(format, bits, 2);
+        if (extensible) {
+            detail::append_little_endian(format, extensible_format_length - plain_format_length - 2, 2);
+            detail::append_little_endian(format, valid_bits, 2);
+            detail::append_little_endian(format, sound.channels.speakers, 4);
+            detail::append_little_endian(format, tag, 4);
+            detail::append_little_endian(format, 0, 2);
+            detail::append_little_endian(format, 0x10, 2);
+            format.append_range(std::as_bytes(std::span{guid_tail}));
+        } else if (kind.floating) {
+            detail::append_little_endian(format, 0, 2);
+        }
+
         return format;
     }
 

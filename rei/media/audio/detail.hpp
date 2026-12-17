@@ -127,6 +127,8 @@ namespace rei::media::detail {
         -> std::optional<std::string_view>;
     [[nodiscard]] auto read_wave_format(std::span<const std::byte> body, bool big, std::string_view where)
         -> std::expected<detail::wave_format, rei::error>;
+    [[nodiscard]] auto write_wave_format(const detail::pcm_kind& kind, const media::sound_info& sound,
+                                         std::uint64_t valid_bits) -> std::vector<std::byte>;
 
     [[nodiscard]] auto read_aac_config(std::span<const std::byte> config)
         -> std::expected<detail::aac_config, rei::error>;

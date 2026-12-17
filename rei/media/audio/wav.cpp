@@ -27,15 +27,9 @@ namespace rei::media {
         constexpr auto header_length = 12uz;
         constexpr auto chunk_header_length = 8uz;
         constexpr auto ds64_length = 28uz;
-        constexpr auto plain_format_length = 16uz;
         constexpr auto extensible_format_length = 40uz;
-        constexpr auto integer_tag = std::uint64_t{0x1};
-        constexpr auto float_tag = std::uint64_t{0x3};
-        constexpr auto extensible_tag = std::uint64_t{0xfffe};
         constexpr auto longest_packet = std::uint64_t{1'024};
         constexpr auto largest_packet = std::uint64_t{1} << 20;
-        constexpr auto guid_tail =
-            std::to_array<std::uint8_t>({0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71});
 
         auto number(std::span<const std::byte> bytes, bool big) noexcept -> std::uint64_t {
             return big ? detail::big_endian(bytes) : detail::little_endian(bytes);
@@ -379,28 +373,7 @@ namespace rei::media {
             });
         }
 
-        const auto extensible = channels > 2 || (!kind->floating && bits > 16) || valid != bits ||
-                                sound.channels.speakers != detail::named_layout(channels).speakers;
-        const auto tag = kind->floating ? float_tag : integer_tag;
-        auto format = std::vector<std::byte>{};
-        detail::append_little_endian(format, extensible ? extensible_tag : tag, 2);
-        detail::append_little_endian(format, channels, 2);
-        detail::append_little_endian(format, sound.rate, 4);
-        detail::append_little_endian(format, sound.rate * block, 4);
-        detail::append_little_endian(format, block, 2);
-        detail::append_little_endian(format, bits, 2);
-        if (extensible) {
-            detail::append_little_endian(format, extensible_format_length - plain_format_length - 2, 2);
-            detail::append_little_endian(format, valid, 2);
-            detail::append_little_endian(format, sound.channels.speakers, 4);
-            detail::append_little_endian(format, tag, 4);
-            detail::append_little_endian(format, 0, 2);
-            detail::append_little_endian(format, 0x10, 2);
-            format.append_range(std::as_bytes(std::span{guid_tail}));
-        } else if (kind->floating) {
-            detail::append_little_endian(format, 0, 2);
-        }
-
+        const auto format = detail::write_wave_format(*kind, sound, valid);
         auto header = std::vector<std::byte>{};
         append(header, "RIFF");
         detail::append_little_endian(header, unknown_size, 4);
