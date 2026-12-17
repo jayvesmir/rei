@@ -427,7 +427,7 @@ namespace rei::media {
     struct mp3::reader::state {
         std::shared_ptr<const mp3::file::state> file;
         std::size_t position{};
-        std::optional<std::size_t> reported;
+        std::optional<std::size_t> reported{};
         bool reported_cut{};
     };
 

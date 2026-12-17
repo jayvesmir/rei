@@ -617,8 +617,8 @@ namespace rei::media {
     struct mp3::decoder::state {
         std::uint32_t rate;
         std::uint32_t channels;
-        std::vector<std::byte> reservoir;
-        std::vector<std::byte> main;
+        std::vector<std::byte> reservoir{};
+        std::vector<std::byte> main{};
         std::array<history, 2> past{};
         std::array<scalefactors, 2> factors{};
         std::array<spectrum, 2> spectra{};

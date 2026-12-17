@@ -14,7 +14,7 @@
 
 namespace rei::media {
     struct mp3 {
-        std::uint32_t bitrate{192'000};
+        std::optional<std::uint32_t> bitrate;
 
         class decoder {
           private:
@@ -34,6 +34,30 @@ namespace rei::media {
             auto decode(std::span<const std::byte> data, std::vector<float>& into)
                 -> std::expected<void, rei::error>;
             auto reset() noexcept -> void;
+        };
+
+        class encoder {
+          private:
+            struct state;
+
+            std::unique_ptr<encoder::state> m_state;
+
+            explicit encoder(std::unique_ptr<encoder::state> state) noexcept;
+
+          public:
+            static constexpr auto whole_blocks = true;
+
+            static auto make(const media::sound_info& info, const mp3& settings)
+                -> std::expected<encoder, rei::error>;
+
+            encoder(encoder&& other) noexcept;
+            auto operator=(encoder&& other) noexcept -> encoder&;
+            ~encoder();
+
+            [[nodiscard]] auto stream() const noexcept -> const media::audio_stream&;
+            [[nodiscard]] auto block() const noexcept -> media::ticks;
+            auto encode(std::span<const float> block, std::vector<std::byte>& into)
+                -> std::expected<void, rei::error>;
         };
 
         class file;
