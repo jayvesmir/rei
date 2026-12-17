@@ -2588,6 +2588,7 @@ namespace rei::media {
 
             auto codec_id = std::string_view{};
             auto depth = stream.depth;
+            auto record = std::vector<std::byte>{};
             if (const auto kind = detail::pcm_kind_of(stream.codec)) {
                 if (kind->floating && kind->big) {
                     return refused(
@@ -2605,6 +2606,19 @@ namespace rei::media {
                     codec_id = "A_PCM/FLOAT/IEEE";
                 }
                 depth = static_cast<std::uint8_t>(kind->bytes * 8);
+
+                const auto& channels = stream.sound.channels;
+                if (channels.speakers != detail::named_layout(channels.count).speakers) {
+                    if (kind->big) {
+                        return refused(media::error_code::not_supported,
+                                       std::format("Matroska names the speakers of little-endian samples "
+                                                   "only, and {} has {} channels with speakers 0x{:x}",
+                                                   codec, channels.count, channels.speakers));
+                    }
+
+                    codec_id = acm_id;
+                    record = detail::write_wave_format(*kind, stream.sound, stream.depth.value_or(*depth));
+                }
             } else if (const auto known = std::ranges::find(sound_codecs, stream.codec, &codec_entry::codec);
                        known != sound_codecs.end()) {
                 codec_id = known->id;
@@ -2615,7 +2629,6 @@ namespace rei::media {
                                 codec));
             }
 
-            auto record = std::vector<std::byte>{};
             auto streaminfo = std::optional<std::size_t>{};
             auto sampled = static_cast<double>(rate);
             auto output = std::optional<double>{};
