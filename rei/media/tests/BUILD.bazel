@@ -105,6 +105,7 @@ cc_test(
         "//rei/media:error",
         "//rei/media:image_core",
         "//rei/media:opus",
+        "//rei/media:pcm",
         "//rei/media:tracks",
         "@googletest//:gtest_main",
     ],

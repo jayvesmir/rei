@@ -7,8 +7,10 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -19,6 +21,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/media/audio/core.hpp"
+#include "rei/media/audio/pcm.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/tracks.hpp"
@@ -265,6 +268,7 @@ namespace rei::media::tests {
         static_assert(media::sound_decoder<decoder> &&
                       media::sound_encoder<media::basic_audio_encoder<whole_raw>>);
         static_assert(std::copyable<media::sound> && std::movable<audio>);
+        static_assert(media::encoding_audio_codec<media::pcm> && !media::pcm::encoder::whole_blocks);
 
         constexpr auto mono_8k = media::sound_info{.rate = 8'000, .channels = media::mono};
         constexpr auto stereo_44k = media::sound_info{.rate = 44'100, .channels = media::stereo};
@@ -281,9 +285,10 @@ namespace rei::media::tests {
             return values;
         }
 
-        auto tape_of(const media::sound_info& info, const std::vector<recorded>& packets)
-            -> std::vector<std::byte> {
+        auto tape_of(const media::sound_info& info, const std::vector<recorded>& packets,
+                     media::ticks duration = -1) -> std::vector<std::byte> {
             auto bytes = elsewhere::tape::header_of(info.rate, info.channels, 0);
+            std::memcpy(bytes.data() + 16, &duration, sizeof(duration));
             for (const auto& packet : packets) {
                 const auto fields = std::array{
                     packet.time,
@@ -316,6 +321,95 @@ namespace rei::media::tests {
                     return values;
                 }
             }
+        }
+
+        auto pcm_encoder(media::pcm_format format) -> media::pcm::encoder {
+            auto made = media::pcm::encoder::make(mono_8k, {.format = format});
+            EXPECT_TRUE(made) << made.error();
+            return *std::move(made);
+        }
+
+        auto pcm_decoder(const media::pcm::encoder& encoder) -> media::pcm::decoder {
+            auto made = media::pcm::decoder::make(encoder.stream());
+            EXPECT_TRUE(made) << made.error();
+            return *std::move(made);
+        }
+
+        TEST(media_pcm, writes_every_format_clamped_and_rounded_to_nearest_and_reads_it_back) {
+            const auto values = std::vector<float>{
+                0.5f, -1.0f, 1.0f, -1.5f, 3.0f / 65'536, std::numeric_limits<float>::quiet_NaN()};
+            const auto expected = std::to_array<std::pair<media::pcm_format, std::vector<std::uint8_t>>>({
+                {media::pcm_format::u8, {0xc0, 0x00, 0xff, 0x00, 0x80, 0x80}},
+                {media::pcm_format::s16le,
+                 {0x00, 0x40, 0x00, 0x80, 0xff, 0x7f, 0x00, 0x80, 0x02, 0x00, 0x00, 0x00}},
+                {media::pcm_format::s24be,
+                 {0x40, 0, 0, 0x80, 0, 0, 0x7f, 0xff, 0xff, 0x80, 0, 0, 0x00, 0x01, 0x80, 0, 0, 0}},
+                {media::pcm_format::s32le, {0, 0, 0, 0x40, 0, 0,    0,    0x80, 0xff, 0xff, 0xff, 0x7f,
+                                            0, 0, 0, 0x80, 0, 0x80, 0x01, 0,    0,    0,    0,    0}},
+            });
+            for (const auto& [format, bytes] : expected) {
+                auto encoder = pcm_encoder(format);
+                auto encoded = std::vector<std::byte>{};
+                ASSERT_TRUE(encoder.encode(values, encoded));
+                EXPECT_TRUE(std::ranges::equal(encoded, std::as_bytes(std::span{bytes})))
+                    << encoder.stream().codec;
+            }
+
+            auto floats = pcm_encoder(media::pcm_format::f32be);
+            auto encoded = std::vector<std::byte>{};
+            ASSERT_TRUE(floats.encode(std::span{values}.first(5), encoded));
+            const auto big = std::to_array<std::uint8_t>(
+                {0x3f, 0, 0, 0, 0xbf, 0x80, 0, 0, 0x3f, 0x80, 0, 0, 0xbf, 0xc0, 0, 0, 0x38, 0x40, 0, 0});
+            EXPECT_TRUE(std::ranges::equal(encoded, std::as_bytes(std::span{big})));
+
+            auto decoded = std::vector<float>{};
+            ASSERT_TRUE(pcm_decoder(floats).decode(encoded, decoded));
+            EXPECT_TRUE(std::ranges::equal(decoded, std::span{values}.first(5)));
+            EXPECT_EQ(floats.stream().depth, 32);
+            EXPECT_EQ(floats.block(), 1'024);
+        }
+
+        TEST(media_pcm, keeps_every_integer_sample_up_to_24_bits_exact_in_both_directions) {
+            auto random = std::mt19937{7};
+            for (const auto format : {media::pcm_format::u8, media::pcm_format::s8, media::pcm_format::s16be,
+                                      media::pcm_format::s24le, media::pcm_format::f32le}) {
+                auto encoder = pcm_encoder(format);
+                auto decoder = pcm_decoder(encoder);
+                auto bytes = std::vector<std::byte>(3 * 4'096);
+                std::ranges::generate(bytes, [&] -> std::byte { return static_cast<std::byte>(random()); });
+                if (format == media::pcm_format::f32le) {
+                    for (auto i = 3uz; i < bytes.size(); i += 4) {
+                        bytes[i] &= std::byte{0x3f};
+                    }
+                }
+
+                auto decoded = std::vector<float>{};
+                auto encoded = std::vector<std::byte>{};
+                ASSERT_TRUE(decoder.decode(bytes, decoded));
+                ASSERT_TRUE(encoder.encode(decoded, encoded));
+                EXPECT_EQ(encoded, bytes) << encoder.stream().codec;
+
+                auto again = std::vector<float>{};
+                ASSERT_TRUE(decoder.decode(encoded, again));
+                EXPECT_EQ(again, decoded) << encoder.stream().codec;
+            }
+        }
+
+        TEST(media_pcm, refuses_partial_samples_and_names_it_doesnt_have) {
+            auto stream = media::audio_stream{.codec = "pcm_s16le", .config = {}, .sound = stereo_44k};
+            auto decoder = media::pcm::decoder::make(stream);
+            ASSERT_TRUE(decoder) << decoder.error();
+
+            auto into = std::vector<float>{};
+            EXPECT_TRUE(has_error(decoder->decode(std::vector<std::byte>(6), into),
+                                  media::error_code::invalid_data, "6 bytes"));
+            EXPECT_TRUE(decoder->decode(std::vector<std::byte>(8), into));
+            EXPECT_EQ(into.size(), 4uz);
+
+            stream.codec = "pcm_s20le";
+            EXPECT_TRUE(
+                has_error(media::pcm::decoder::make(stream), media::error_code::not_supported, "pcm_s20le"));
+            EXPECT_FALSE(media::pcm::matches(stream));
         }
 
         TEST(media_audio_decoder, cuts_warm_up_before_zero_and_padding_past_the_duration_but_nothing_else) {
@@ -439,7 +533,7 @@ namespace rei::media::tests {
             }
         }
 
-        TEST(media_audio, refuses_partial_samples_and_a_gap_it_wont_fill_then_ends) {
+        TEST(media_audio, refuses_partial_samples_long_jumps_past_the_end_and_long_silence_in_whole_reads) {
             const auto stereo = media::sound_info{.rate = 8'000, .channels = media::stereo};
             auto source = opened(tape_of(stereo, {{.time = 0, .values = {1, 2}}}));
             auto three = std::array<float, 3>{};
@@ -451,6 +545,25 @@ namespace rei::media::tests {
             EXPECT_TRUE(has_error(jumping.read(buffer), media::error_code::invalid_data, "600 s"));
             EXPECT_EQ(jumping.read(buffer).value_or(9), 1);
             EXPECT_EQ(jumping.read(buffer).value_or(9), 0);
+
+            const auto late = media::ticks{8'000 * 601};
+            const auto within =
+                tape_of(mono_8k, {{.time = 0, .values = {1}}, {.time = late, .values = {2}}}, late + 1);
+            auto filled = opened(within);
+            const auto read = everything(filled, 8'192);
+            ASSERT_EQ(read.size(), static_cast<std::size_t>(late + 1));
+            EXPECT_EQ(read.front(), 1);
+            EXPECT_EQ(read.back(), 2);
+            EXPECT_EQ(std::ranges::count(read, 0.0f), late - 1);
+
+            EXPECT_TRUE(has_error(media::sound::decode<demuxer, decoder>(within),
+                                  media::error_code::limit_exceeded, "600 s"));
+            const auto loaded = media::sound::decode<demuxer, decoder>(
+                tape_of(mono_8k, {{.time = 3, .values = {1, 2}}, {.time = 9, .values = {3}}}));
+            ASSERT_TRUE(loaded) << loaded.error();
+            EXPECT_EQ(loaded->time(), 0);
+            EXPECT_TRUE(
+                std::ranges::equal(loaded->samples().data, std::vector<float>{0, 0, 0, 1, 2, 0, 0, 0, 0, 3}));
         }
 
         TEST(media_audio, seeks_to_any_sample_with_the_samples_a_read_from_the_start_gives) {
