@@ -804,6 +804,14 @@ namespace rei::media {
         return {.count = channels, .speakers = channels < speakers.size() ? speakers[channels] : 0};
     }
 
+    auto detail::alac_layout(std::uint32_t channels) noexcept -> media::channel_layout {
+        constexpr auto speakers =
+            std::to_array<std::uint32_t>({0, 0x4, 0x3, 0x7, 0x107, 0x37, 0x3f, 0x70f, 0x6cf});
+        return channels < speakers.size()
+                   ? media::channel_layout{.count = channels, .speakers = speakers[channels]}
+                   : detail::named_layout(channels);
+    }
+
     auto detail::aac_layout(std::uint32_t configuration) noexcept -> std::optional<media::channel_layout> {
         switch (configuration) {
         case 1:

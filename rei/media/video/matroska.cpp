@@ -984,14 +984,6 @@ namespace rei::media {
             return static_cast<std::uint32_t>(channels);
         }
 
-        auto alac_layout(std::uint32_t channels) noexcept -> media::channel_layout {
-            constexpr auto speakers =
-                std::to_array<std::uint32_t>({0, 0x4, 0x3, 0x7, 0x107, 0x37, 0x3f, 0x70f, 0x6cf});
-            return channels < speakers.size()
-                       ? media::channel_layout{.count = channels, .speakers = speakers[channels]}
-                       : detail::named_layout(channels);
-        }
-
         auto picture_codec_of(std::span<const std::byte> codec_id) -> std::optional<std::string_view> {
             const auto kind = std::ranges::find_if(
                 codecs, [&](const codec_entry& known) -> bool { return is_text(codec_id, known.id); });
@@ -1279,7 +1271,7 @@ namespace rei::media {
                 }
 
                 stream.config = record | std::ranges::to<std::vector>();
-                stream.sound = {.rate = rate, .channels = alac_layout(channels)};
+                stream.sound = {.rate = rate, .channels = detail::alac_layout(channels)};
                 stream.depth = std::to_integer<std::uint8_t>(record[alac_depth_offset]);
             } else if (codec == "pcm") {
                 const auto kind = std::ranges::find_if(pcm_ids, [&](const pcm_entry& known) -> bool {

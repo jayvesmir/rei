@@ -1867,6 +1867,9 @@ namespace rei::media {
                 stream.depth = std::to_integer<std::uint8_t>(config[5]);
                 channels = std::to_integer<std::uint32_t>(config[9]);
                 rate = detail::big_endian<std::uint32_t>(config, 20);
+                if (channels > 0) {
+                    layout = detail::alac_layout(channels);
+                }
             } else if (std::ranges::contains(pcm_entries, type)) {
                 const auto format = pcm_format(entry, bits, channels, flags, inner);
                 if (!format) {
@@ -1933,9 +1936,11 @@ namespace rei::media {
                 name = name.subspan(1, std::min(std::to_integer<std::size_t>(name[0]), name.size() - 1));
             }
 
-            return std::ranges::subrange(name.begin(), std::ranges::find(name, std::byte{})) |
-                   std::views::transform([](std::byte value) -> char { return static_cast<char>(value); }) |
-                   std::ranges::to<std::string>();
+            auto text =
+                std::ranges::subrange(name.begin(), std::ranges::find(name, std::byte{})) |
+                std::views::transform([](std::byte value) -> char { return static_cast<char>(value); }) |
+                std::ranges::to<std::string>();
+            return std::ranges::contains(names_of_programs, text) ? std::string{} : std::move(text);
         }
 
         auto language_of(std::span<const box> mdia, const box& mdhd) -> std::optional<std::string> {
@@ -2910,6 +2915,7 @@ namespace rei::media {
 
             return parsed;
         }
+
         auto boxed(std::string_view type, std::initializer_list<std::span<const std::byte>> parts)
             -> std::vector<std::byte> {
             auto size = std::uint64_t{8};
@@ -3170,8 +3176,9 @@ namespace rei::media {
             return boxed("chnl", {no_flags, positions});
         }
 
-        auto sound_description(std::string_view type, std::uint64_t channels, std::uint32_t rate,
-                               std::span<const std::byte> children) -> std::vector<std::byte> {
+        auto sound_description(std::string_view type, std::uint64_t channels, std::uint64_t sample_size,
+                               std::uint32_t rate, std::span<const std::byte> children)
+            -> std::vector<std::byte> {
             const auto wide = rate > widest_rate;
             auto shown = rate;
             while (shown > widest_rate) {
@@ -3183,7 +3190,7 @@ namespace rei::media {
             detail::append_big_endian(fields, wide ? 1 : 0, 2);
             fields.resize(fields.size() + 6);
             detail::append_big_endian(fields, channels, 2);
-            detail::append_big_endian(fields, entry_sample_size, 2);
+            detail::append_big_endian(fields, sample_size, 2);
             fields.resize(fields.size() + 4);
             detail::append_big_endian(fields, std::uint64_t{shown} << 16, 4);
 
@@ -3269,6 +3276,7 @@ namespace rei::media {
             const auto config = std::span<const std::byte>{stream.config};
             auto children = std::vector<std::byte>{};
             auto shown = std::uint64_t{channels};
+            auto sample_size = entry_sample_size;
             auto frame_bytes = std::uint64_t{};
             if (kind->entry == "mp4a") {
                 if (kind->codec == "aac" && config.size() < 2) {
@@ -3326,10 +3334,12 @@ namespace rei::media {
                 children = boxed("dOps", {dops});
                 shown = head->channels;
             } else if (kind->codec == "flac") {
-                if (const auto info = detail::read_flac_info(config); !info) {
+                const auto info = detail::read_flac_info(config);
+                if (!info) {
                     return std::unexpected(info.error());
                 }
 
+                sample_size = info->depth;
                 auto header = std::vector<std::byte>{};
                 detail::append_big_endian(header, last_streaminfo, 4);
                 children = boxed("dfLa", {no_flags, header, config.first(streaminfo_length)});
@@ -3379,7 +3389,7 @@ namespace rei::media {
                 .width = 0,
                 .height = 0,
                 .turn = turns.front().first,
-                .entry = sound_description(kind->entry, shown, rate, children),
+                .entry = sound_description(kind->entry, shown, sample_size, rate, children),
                 .sound = stream,
                 .frame_bytes = frame_bytes,
                 .name = {},

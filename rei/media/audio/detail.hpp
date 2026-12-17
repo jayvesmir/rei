@@ -154,6 +154,7 @@ namespace rei::media::detail {
         -> std::span<const std::uint16_t, 15>;
 
     [[nodiscard]] auto named_layout(std::uint32_t channels) noexcept -> media::channel_layout;
+    [[nodiscard]] auto alac_layout(std::uint32_t channels) noexcept -> media::channel_layout;
     [[nodiscard]] auto aac_layout(std::uint32_t configuration) noexcept
         -> std::optional<media::channel_layout>;
 
