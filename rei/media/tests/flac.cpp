@@ -1,16 +1,21 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <ios>
+#include <limits>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -30,6 +35,7 @@ namespace rei::media::tests {
     namespace {
         static_assert(media::audio_codec<media::flac>);
         static_assert(media::readable_container<media::flac>);
+        static_assert(media::encoding_audio_codec<media::flac>);
 
         struct read_back {
             std::vector<media::packet> packets;
@@ -113,6 +119,38 @@ namespace rei::media::tests {
             }
 
             return back;
+        }
+
+        auto encoded(media::flac::encoder& encoder, std::span<const float> sound)
+            -> std::vector<std::vector<std::byte>> {
+            const auto channels = encoder.stream().sound.channels.count;
+            const auto block = static_cast<std::size_t>(encoder.block()) * channels;
+            auto packets = std::vector<std::vector<std::byte>>{};
+            for (auto start = 0uz; start < sound.size(); start += block) {
+                auto& packet = packets.emplace_back();
+                const auto result =
+                    encoder.encode(sound.subspan(start, std::min(block, sound.size() - start)), packet);
+                EXPECT_TRUE(result) << result.error();
+            }
+
+            encoder.finish();
+            return packets;
+        }
+
+        auto timed(std::span<const std::vector<std::byte>> frames, media::ticks block, media::ticks length)
+            -> std::vector<media::packet> {
+            auto packets = std::vector<media::packet>{};
+            for (auto i = 0uz; i < frames.size(); i++) {
+                const auto time = static_cast<media::ticks>(i) * block;
+                packets.push_back({
+                    .data = frames[i],
+                    .time = time,
+                    .duration = std::min(block, length - time),
+                    .key = true,
+                });
+            }
+
+            return packets;
         }
 
         auto decoded(const media::flac::file& file) -> std::vector<float> {
@@ -350,6 +388,333 @@ namespace rei::media::tests {
                 EXPECT_EQ((*packet)->data, frames[static_cast<std::size_t>(held - starts.begin())]) << target;
             }
         }
+    }
+
+    TEST(media_flac, encodes_at_every_level_what_decodes_exactly_and_finishes_the_streaminfo) {
+        auto smallest = std::optional<std::size_t>{};
+        auto largest = std::optional<std::size_t>{};
+        for (const auto& [channels, depth, level] :
+             std::to_array<std::tuple<std::uint32_t, std::uint8_t, std::uint8_t>>({
+                 {2, 16, 0},
+                 {2, 16, 1},
+                 {2, 16, 2},
+                 {2, 16, 3},
+                 {2, 16, 4},
+                 {2, 16, 5},
+                 {2, 16, 6},
+                 {2, 16, 7},
+                 {2, 16, 8},
+                 {6, 24, 5},
+                 {1, 8, 2},
+                 {2, 20, 8},
+                 {3, 12, 4},
+             })) {
+            const auto length = (3 * 4'096) + 100;
+            const auto scale = static_cast<float>(1 << (depth - 1));
+            auto noise = std::uint32_t{12'345};
+            auto sound = std::vector<float>(length * channels);
+            for (auto i = 0uz; i < length; i++) {
+                for (auto channel = 0uz; channel < channels; channel++) {
+                    noise = (noise * 1'103'515'245) + 12'345;
+                    const auto tone = std::sin(static_cast<float>(i) * (0.01F + (0.003F * channel))) * 0.7F;
+                    const auto hiss = static_cast<float>(noise >> 20) / 4'096.0F * 0.01F;
+                    sound[(i * channels) + channel] = std::round((tone + hiss) * scale) / scale;
+                }
+            }
+
+            const auto info = media::sound_info{.rate = 44'100, .channels = detail::named_layout(channels)};
+            auto encoder = media::flac::encoder::make(info, media::flac{.level = level, .depth = depth});
+            ASSERT_TRUE(encoder) << encoder.error();
+            const auto before = encoder->stream();
+            const auto packets = encoded(*encoder, sound);
+
+            auto decoder = media::flac::decoder::make(before);
+            ASSERT_TRUE(decoder) << decoder.error();
+            auto heard = std::vector<float>{};
+            auto block = std::vector<float>{};
+            for (const auto& packet : packets) {
+                ASSERT_TRUE(decoder->decode(packet, block));
+                heard.append_range(block);
+            }
+            EXPECT_EQ(heard, sound) << channels << " channels at level " << int{level};
+
+            const auto after = detail::read_flac_info(encoder->stream().config);
+            ASSERT_TRUE(after) << after.error();
+            const auto sizes = packets | std::views::transform(&std::vector<std::byte>::size);
+            EXPECT_EQ(after->samples, length);
+            EXPECT_EQ(encoder->stream().duration, length);
+            EXPECT_EQ(after->smallest_frame, std::ranges::min(sizes));
+            EXPECT_EQ(after->largest_frame, std::ranges::max(sizes));
+            EXPECT_EQ(after->smallest_block, encoder->block());
+
+            auto hash = detail::md5{};
+            auto integers = sound | std::views::transform([&](float value) -> std::int64_t {
+                                return static_cast<std::int64_t>(value * scale);
+                            }) |
+                            std::ranges::to<std::vector>();
+            auto planar = std::vector<std::int64_t>(integers.size());
+            for (auto i = 0uz; i < integers.size(); i++) {
+                planar[((i % channels) * length) + (i / channels)] = integers[i];
+            }
+            auto scratch = std::vector<std::byte>{};
+            detail::hash_flac_samples(hash, planar, length, channels, depth, scratch);
+            EXPECT_EQ(after->md5, hash.finish());
+
+            if (channels == 2 && depth == 16) {
+                const auto total = std::accumulate(sizes.begin(), sizes.end(), 0uz);
+                smallest = std::min(smallest.value_or(total), total);
+                largest = std::max(largest.value_or(total), total);
+                if (level == 8) {
+                    EXPECT_EQ(total, smallest);
+                }
+            }
+        }
+
+        EXPECT_LT(*smallest, *largest);
+    }
+
+    TEST(media_flac, rounds_samples_to_its_depth_and_clamps_them_taking_nan_for_silence) {
+        const auto infinity = std::numeric_limits<float>::infinity();
+        const auto sound = std::to_array<float>({
+            0.25F,
+            1.4F / 32'768,
+            1.6F / 32'768,
+            -1.4F / 32'768,
+            1.5F,
+            -3.0F,
+            std::numeric_limits<float>::quiet_NaN(),
+            infinity,
+            -infinity,
+            -1.0F,
+            0.99999F,
+        });
+        const auto expected = std::to_array<float>({
+            8'192,
+            1,
+            2,
+            -1,
+            32'767,
+            -32'768,
+            0,
+            32'767,
+            -32'768,
+            -32'768,
+            32'767,
+        });
+
+        auto encoder =
+            media::flac::encoder::make({.rate = 8'000, .channels = media::mono}, media::flac{.depth = 16});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto packets = encoded(*encoder, sound);
+        auto decoder = media::flac::decoder::make(encoder->stream());
+        ASSERT_TRUE(decoder) << decoder.error();
+        auto heard = std::vector<float>{};
+        ASSERT_EQ(packets.size(), 1);
+        ASSERT_TRUE(decoder->decode(packets[0], heard));
+        EXPECT_EQ(heard, expected | std::views::transform([](float value) -> float {
+                             return value / 32'768;
+                         }) | std::ranges::to<std::vector>());
+    }
+
+    TEST(media_flac, refuses_settings_layouts_and_blocks_flac_cant_hold_by_name) {
+        const auto make = [](std::uint32_t rate, media::channel_layout channels,
+                             media::flac settings) -> std::expected<media::flac::encoder, rei::error> {
+            return media::flac::encoder::make({.rate = rate, .channels = channels}, settings);
+        };
+        EXPECT_TRUE(has_error(make(48'000, media::stereo, {.level = 9}), media::error_code::invalid_argument,
+                              "levels 0 to 8, and 9"));
+        EXPECT_TRUE(has_error(make(48'000, media::stereo, {.depth = 32}), media::error_code::invalid_argument,
+                              "8, 12, 16, 20 or 24 bits, and 32"));
+        EXPECT_TRUE(has_error(make(0, media::stereo, {}), media::error_code::not_supported, "at 0 Hz"));
+        EXPECT_TRUE(
+            has_error(make(1 << 20, media::stereo, {}), media::error_code::not_supported, "1048575 Hz"));
+        EXPECT_TRUE(has_error(make(48'000, {.count = 9, .speakers = 0}, {}), media::error_code::not_supported,
+                              "1 to 8 channels, and this sound has 9"));
+        EXPECT_TRUE(has_error(make(48'000, {.count = 2, .speakers = 0x600}, {}),
+                              media::error_code::not_supported, "speakers 0x3, not as 0x600"));
+
+        auto encoder = make(48'000, media::stereo, {.level = 0});
+        ASSERT_TRUE(encoder) << encoder.error();
+        EXPECT_EQ(encoder->block(), 1'152);
+        auto packet = std::vector<std::byte>{};
+        const auto sound = std::vector<float>(2 * 1'153, 0.1F);
+        for (const auto count : {0uz, 3uz, 2uz * 1'153}) {
+            EXPECT_TRUE(has_error(encoder->encode(std::span{sound}.first(count), packet),
+                                  media::error_code::invalid_argument, "1 to 1152 samples of 2 channels"));
+        }
+        EXPECT_TRUE(encoder->encode(std::span{sound}.first(2 * 1'000), packet));
+        EXPECT_TRUE(has_error(encoder->encode(std::span{sound}.first(2 * 1'152), packet),
+                              media::error_code::invalid_argument, "after a shorter one"));
+        encoder->finish();
+        EXPECT_TRUE(has_error(encoder->encode(std::span{sound}.first(2), packet),
+                              media::error_code::invalid_argument, "finished"));
+    }
+
+    TEST(media_flac, writes_through_the_sound_writer_what_the_sound_reader_gives_back_sample_for_sample) {
+        using writer = media::basic_audio_writer<media::basic_muxer<media::flac>,
+                                                 media::basic_audio_encoder<media::flac>>;
+        using reader =
+            media::basic_audio<media::basic_demuxer<media::flac>, media::basic_audio_decoder<media::flac>>;
+
+        const auto info = media::sound_info{.rate = 22'050, .channels = media::stereo};
+        const auto length = 10'000uz;
+        auto sound = std::vector<float>(length * 2);
+        for (auto i = 0uz; i < sound.size(); i++) {
+            sound[i] = std::round(std::sin(static_cast<float>(i) * 0.003F) * 20'000.0F) / 32'768.0F;
+        }
+
+        const auto path = scratch() / "flac_written.flac";
+        auto output = writer::create(path, info, {.level = 8, .depth = 16});
+        ASSERT_TRUE(output) << output.error();
+        ASSERT_TRUE(output->write({.info = info, .data = sound}));
+        ASSERT_TRUE(output->close());
+
+        auto source = media::file_source::open(path);
+        ASSERT_TRUE(source) << source.error();
+        const auto file = media::flac::open(*std::move(source));
+        ASSERT_TRUE(file) << file.error();
+        const auto written = detail::read_flac_info(stream_of(*file).config);
+        EXPECT_EQ(stream_of(*file).duration, length);
+        EXPECT_EQ(written->samples, length);
+        EXPECT_NE(written->md5, decltype(written->md5){});
+        EXPECT_GT(written->smallest_frame, 0);
+
+        auto heard = reader::open(path);
+        ASSERT_TRUE(heard) << heard.error();
+        auto back = std::vector<float>(sound.size() + 2);
+        const auto count = heard->read(back);
+        ASSERT_TRUE(count) << count.error();
+        back.resize(*count);
+        EXPECT_EQ(back, sound);
+    }
+
+    TEST(media_flac,
+         copies_frames_as_they_are_renumbers_a_copy_from_the_middle_and_leaves_an_unclosed_file_playable) {
+        const auto length = (20 * 1'152) + 300;
+        auto sound = std::vector<float>(length);
+        for (auto i = 0uz; i < sound.size(); i++) {
+            sound[i] = std::round(std::sin(static_cast<float>(i) * 0.01F) * 9'000.0F) / 32'768.0F;
+        }
+        auto encoder = media::flac::encoder::make({.rate = 8'000, .channels = media::mono},
+                                                  media::flac{.level = 0, .depth = 16});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto packets = timed(encoded(*encoder, sound), encoder->block(), length);
+        const auto& stream = encoder->stream();
+
+        const auto copied = [&](std::string_view name, std::span<const media::packet> taken,
+                                bool closed) -> std::filesystem::path {
+            const auto path = scratch() / name;
+            auto muxer = media::basic_muxer<media::flac>::create(path, stream);
+            EXPECT_TRUE(muxer) << muxer.error();
+            for (const auto& packet : taken) {
+                EXPECT_TRUE(muxer->write(packet));
+            }
+            if (closed) {
+                EXPECT_TRUE(muxer->finish(0, stream));
+                EXPECT_TRUE(muxer->close());
+            }
+
+            return path;
+        };
+        const auto reread =
+            [](const std::filesystem::path& path) -> std::pair<read_back, media::audio_stream> {
+            auto source = media::file_source::open(path);
+            EXPECT_TRUE(source) << source.error();
+            const auto file = media::flac::open(*std::move(source));
+            EXPECT_TRUE(file) << file.error();
+            auto reader = file->track(0);
+            return {read_all(*reader), stream_of(*file)};
+        };
+
+        const auto [whole, whole_stream] = reread(copied("flac_whole.flac", packets, true));
+        ASSERT_EQ(whole.packets.size(), packets.size());
+        for (auto i = 0uz; i < packets.size(); i++) {
+            EXPECT_EQ(whole.packets[i].data, packets[i].data);
+            EXPECT_EQ(whole.packets[i].time, packets[i].time);
+        }
+        EXPECT_EQ(whole_stream.config, stream.config);
+
+        const auto [middle, middle_stream] =
+            reread(copied("flac_middle.flac", std::span{packets}.subspan(5), true));
+        ASSERT_EQ(middle.packets.size(), packets.size() - 5);
+        const auto middle_info = detail::read_flac_info(middle_stream.config);
+        EXPECT_EQ(middle_info->samples, length - (5 * 1'152));
+        EXPECT_EQ(middle_info->md5, decltype(middle_info->md5){});
+        auto decoder = media::flac::decoder::make(stream);
+        auto copy = std::vector<float>{};
+        auto original = std::vector<float>{};
+        for (auto i = 0uz; i < middle.packets.size(); i++) {
+            const auto header = detail::read_flac_header(middle.packets[i].data);
+            ASSERT_TRUE(header);
+            EXPECT_EQ(header->number, i);
+            EXPECT_EQ(middle.packets[i].time, static_cast<media::ticks>(i) * 1'152);
+            ASSERT_TRUE(decoder->decode(middle.packets[i].data, copy));
+            ASSERT_TRUE(decoder->decode(packets[i + 5].data, original));
+            EXPECT_EQ(copy, original);
+        }
+
+        const auto [open, open_stream] = reread(copied("flac_open.flac", std::span{packets}.first(3), false));
+        EXPECT_EQ(open.packets.size(), 3);
+        EXPECT_TRUE(open.errors.empty());
+        EXPECT_EQ(open_stream.duration, std::nullopt);
+    }
+
+    TEST(media_flac, refuses_tracks_and_packets_a_flac_file_cant_hold_by_name) {
+        const auto sink = [] -> media::file_sink {
+            auto made = media::file_sink::create(scratch() / "flac_refused.flac");
+            EXPECT_TRUE(made) << made.error();
+            return *std::move(made);
+        };
+        auto encoder = media::flac::encoder::make({.rate = 8'000, .channels = media::stereo},
+                                                  media::flac{.level = 0, .depth = 16});
+        ASSERT_TRUE(encoder) << encoder.error();
+        const auto sound = std::vector<float>(2 * 3'000, 0.25F);
+        const auto packets = timed(encoded(*encoder, sound), encoder->block(), 3'000);
+
+        auto opus = encoder->stream();
+        opus.codec = "opus";
+        const auto two = std::array{
+            media::track_info{.stream = encoder->stream()},
+            media::track_info{.stream = encoder->stream()},
+        };
+        EXPECT_TRUE(
+            has_error(media::flac::create(sink(), two), media::error_code::not_supported, "one sound track"));
+        EXPECT_TRUE(has_error(media::flac::create(sink(), std::array{media::track_info{.stream = opus}}),
+                              media::error_code::not_supported, "not opus"));
+
+        auto mono = encoder->stream();
+        mono.config =
+            media::flac::encoder::make({.rate = 8'000, .channels = media::mono}, {})->stream().config;
+        mono.sound.channels = media::mono;
+        auto writer = media::flac::create(sink(), std::array{media::track_info{.stream = encoder->stream()}});
+        ASSERT_TRUE(writer) << writer.error();
+        EXPECT_TRUE(has_error(writer->write(packets[0], 1), media::error_code::invalid_argument, "track 1"));
+        auto damaged = packets[0];
+        damaged.data[damaged.data.size() - 3] ^= std::byte{1};
+        EXPECT_TRUE(
+            has_error(writer->write(damaged, 0), media::error_code::invalid_argument, "whole FLAC frame"));
+        auto cut = packets[0];
+        cut.duration = 1'000;
+        EXPECT_TRUE(has_error(writer->write(cut, 0), media::error_code::not_supported, "can't end a frame"));
+
+        EXPECT_TRUE(writer->write(packets[0], 0));
+        auto late = packets[1];
+        late.time++;
+        EXPECT_TRUE(
+            has_error(writer->write(late, 0), media::error_code::invalid_argument, "no gaps or overlaps"));
+        EXPECT_TRUE(writer->write(packets[1], 0));
+        EXPECT_TRUE(writer->write(packets[2], 0));
+        auto after_last = packets[0];
+        after_last.time = 3'000;
+        EXPECT_TRUE(has_error(writer->write(after_last, 0), media::error_code::invalid_argument,
+                              "only the last may be shorter"));
+        EXPECT_TRUE(writer->close());
+        EXPECT_TRUE(has_error(writer->write(packets[1], 0), media::error_code::invalid_argument, "closed"));
+
+        auto other = media::flac::create(sink(), std::array{media::track_info{.stream = mono}});
+        ASSERT_TRUE(other) << other.error();
+        EXPECT_TRUE(has_error(other->write(packets[0], 0), media::error_code::invalid_argument,
+                              "2 channels at 8000 Hz and 16 bits, the stream 1"));
     }
 
     TEST(media_flac, refuses_what_isnt_a_flac_file_by_name) {
