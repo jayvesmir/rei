@@ -34,106 +34,93 @@ namespace rei::media {
         constexpr auto kernel_density = 4'096.0;
         constexpr auto deepest_route = 4;
 
-        constexpr auto front_left = std::uint32_t{0x1};
-        constexpr auto front_right = std::uint32_t{0x2};
-        constexpr auto front_center = std::uint32_t{0x4};
-        constexpr auto low_frequency = std::uint32_t{0x8};
-        constexpr auto back_left = std::uint32_t{0x10};
-        constexpr auto back_right = std::uint32_t{0x20};
-        constexpr auto front_left_of_center = std::uint32_t{0x40};
-        constexpr auto front_right_of_center = std::uint32_t{0x80};
-        constexpr auto back_center = std::uint32_t{0x100};
-        constexpr auto side_left = std::uint32_t{0x200};
-        constexpr auto side_right = std::uint32_t{0x400};
-        constexpr auto top_center = std::uint32_t{0x800};
-        constexpr auto top_front_left = std::uint32_t{0x1000};
-        constexpr auto top_front_center = std::uint32_t{0x2000};
-        constexpr auto top_front_right = std::uint32_t{0x4000};
-        constexpr auto top_back_left = std::uint32_t{0x8000};
-        constexpr auto top_back_center = std::uint32_t{0x10000};
-        constexpr auto top_back_right = std::uint32_t{0x20000};
-
         constexpr auto half_power = std::numbers::sqrt2_v<float> / 2;
 
         struct route {
-            std::uint32_t speaker;
+            std::uint32_t position;
             float gain;
         };
 
-        auto routes(std::uint32_t speaker, std::uint32_t outputs, bool mono) -> std::vector<route> {
+        auto routes(std::uint32_t position, std::uint32_t outputs, bool mono) -> std::vector<route> {
             const auto has = [&](std::uint32_t wanted) -> bool { return (outputs & wanted) == wanted; };
 
-            switch (speaker) {
-            case front_left:
-            case front_right:
-                return {{.speaker = front_center, .gain = 0.5f}};
-            case front_center: {
+            switch (position) {
+            case speaker::front_left:
+            case speaker::front_right:
+                return {{.position = speaker::front_center, .gain = 0.5f}};
+            case speaker::front_center: {
                 const auto gain = mono ? 1.0f : half_power;
-                return {{.speaker = front_left, .gain = gain}, {.speaker = front_right, .gain = gain}};
+                return {{.position = speaker::front_left, .gain = gain},
+                        {.position = speaker::front_right, .gain = gain}};
             }
-            case back_left:
-                return has(side_left) ? std::vector<route>{{.speaker = side_left, .gain = 1.0f}}
-                                      : std::vector<route>{{.speaker = front_left, .gain = half_power}};
-            case back_right:
-                return has(side_right) ? std::vector<route>{{.speaker = side_right, .gain = 1.0f}}
-                                       : std::vector<route>{{.speaker = front_right, .gain = half_power}};
-            case side_left:
-                return has(back_left) ? std::vector<route>{{.speaker = back_left, .gain = 1.0f}}
-                                      : std::vector<route>{{.speaker = front_left, .gain = half_power}};
-            case side_right:
-                return has(back_right) ? std::vector<route>{{.speaker = back_right, .gain = 1.0f}}
-                                       : std::vector<route>{{.speaker = front_right, .gain = half_power}};
-            case front_left_of_center:
-                if (has(front_left | front_center)) {
+            case speaker::back_left:
+                return has(speaker::side_left)
+                           ? std::vector<route>{{.position = speaker::side_left, .gain = 1.0f}}
+                           : std::vector<route>{{.position = speaker::front_left, .gain = half_power}};
+            case speaker::back_right:
+                return has(speaker::side_right)
+                           ? std::vector<route>{{.position = speaker::side_right, .gain = 1.0f}}
+                           : std::vector<route>{{.position = speaker::front_right, .gain = half_power}};
+            case speaker::side_left:
+                return has(speaker::back_left)
+                           ? std::vector<route>{{.position = speaker::back_left, .gain = 1.0f}}
+                           : std::vector<route>{{.position = speaker::front_left, .gain = half_power}};
+            case speaker::side_right:
+                return has(speaker::back_right)
+                           ? std::vector<route>{{.position = speaker::back_right, .gain = 1.0f}}
+                           : std::vector<route>{{.position = speaker::front_right, .gain = half_power}};
+            case speaker::front_left_of_center:
+                if (has(speaker::front_left | speaker::front_center)) {
                     return {
-                        {.speaker = front_left, .gain = half_power},
-                        {.speaker = front_center, .gain = half_power},
+                        {.position = speaker::front_left, .gain = half_power},
+                        {.position = speaker::front_center, .gain = half_power},
                     };
                 }
 
-                return {{.speaker = front_left, .gain = 1.0f}};
-            case front_right_of_center:
-                if (has(front_right | front_center)) {
+                return {{.position = speaker::front_left, .gain = 1.0f}};
+            case speaker::front_right_of_center:
+                if (has(speaker::front_right | speaker::front_center)) {
                     return {
-                        {.speaker = front_right, .gain = half_power},
-                        {.speaker = front_center, .gain = half_power},
+                        {.position = speaker::front_right, .gain = half_power},
+                        {.position = speaker::front_center, .gain = half_power},
                     };
                 }
 
-                return {{.speaker = front_right, .gain = 1.0f}};
-            case back_center:
-                if (has(back_left | back_right)) {
+                return {{.position = speaker::front_right, .gain = 1.0f}};
+            case speaker::back_center:
+                if (has(speaker::back_left | speaker::back_right)) {
                     return {
-                        {.speaker = back_left, .gain = half_power},
-                        {.speaker = back_right, .gain = half_power},
+                        {.position = speaker::back_left, .gain = half_power},
+                        {.position = speaker::back_right, .gain = half_power},
                     };
                 }
-                if (has(side_left | side_right)) {
+                if (has(speaker::side_left | speaker::side_right)) {
                     return {
-                        {.speaker = side_left, .gain = half_power},
-                        {.speaker = side_right, .gain = half_power},
+                        {.position = speaker::side_left, .gain = half_power},
+                        {.position = speaker::side_right, .gain = half_power},
                     };
                 }
 
-                return {{.speaker = front_left, .gain = 0.5f}, {.speaker = front_right, .gain = 0.5f}};
-            case low_frequency:
+                return {{.position = speaker::front_left, .gain = 0.5f},
+                        {.position = speaker::front_right, .gain = 0.5f}};
+            case speaker::low_frequency:
                 return {};
-            case top_center:
-            case top_front_center:
+            case speaker::top_center:
+            case speaker::top_front_center:
                 return {
-                    {.speaker = front_center, .gain = half_power},
+                    {.position = speaker::front_center, .gain = half_power},
                 };
-            case top_front_left:
-                return {{.speaker = front_left, .gain = half_power}};
-            case top_front_right:
-                return {{.speaker = front_right, .gain = half_power}};
-            case top_back_left:
-                return {{.speaker = back_left, .gain = half_power}};
-            case top_back_center:
-                return {{.speaker = back_center, .gain = half_power}};
-            case top_back_right:
+            case speaker::top_front_left:
+                return {{.position = speaker::front_left, .gain = half_power}};
+            case speaker::top_front_right:
+                return {{.position = speaker::front_right, .gain = half_power}};
+            case speaker::top_back_left:
+                return {{.position = speaker::back_left, .gain = half_power}};
+            case speaker::top_back_center:
+                return {{.position = speaker::back_center, .gain = half_power}};
+            case speaker::top_back_right:
                 return {
-                    {.speaker = back_right, .gain = half_power},
+                    {.position = speaker::back_right, .gain = half_power},
                 };
             default:
                 return {};
@@ -141,10 +128,10 @@ namespace rei::media {
         }
 
         auto place(std::vector<float>& mix, const media::channel_layout& from,
-                   const media::channel_layout& into, std::size_t input, std::uint32_t speaker, float gain,
+                   const media::channel_layout& into, std::size_t input, std::uint32_t position, float gain,
                    std::int32_t depth) -> void {
-            if ((into.speakers & speaker) != 0) {
-                const auto output = static_cast<std::size_t>(std::popcount(into.speakers & (speaker - 1)));
+            if ((into.speakers & position) != 0) {
+                const auto output = static_cast<std::size_t>(std::popcount(into.speakers & (position - 1)));
                 mix[(output * from.count) + input] += gain;
                 return;
             }
@@ -152,8 +139,8 @@ namespace rei::media {
                 return;
             }
 
-            for (const auto& next : routes(speaker, into.speakers, from == media::mono)) {
-                place(mix, from, into, input, next.speaker, gain * next.gain, depth + 1);
+            for (const auto& next : routes(position, into.speakers, from == media::mono)) {
+                place(mix, from, into, input, next.position, gain * next.gain, depth + 1);
             }
         }
 
@@ -161,9 +148,9 @@ namespace rei::media {
             -> std::vector<float> {
             auto mix = std::vector<float>(std::size_t{from.count} * into.count);
             auto input = 0uz;
-            for (auto speaker = std::uint32_t{1}; speaker != 0; speaker <<= 1) {
-                if ((from.speakers & speaker) != 0) {
-                    place(mix, from, into, input, speaker, 1.0f, 0);
+            for (auto position = std::uint32_t{1}; position != 0; position <<= 1) {
+                if ((from.speakers & position) != 0) {
+                    place(mix, from, into, input, position, 1.0f, 0);
                     input++;
                 }
             }

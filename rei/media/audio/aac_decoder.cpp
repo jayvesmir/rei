@@ -42,18 +42,6 @@ namespace rei::media {
         constexpr auto largest_position = 255;
         constexpr auto output_scale = 32'768.0;
 
-        constexpr auto front_left = 0x1U;
-        constexpr auto front_right = 0x2U;
-        constexpr auto front_center = 0x4U;
-        constexpr auto low_frequency = 0x8U;
-        constexpr auto back_left = 0x10U;
-        constexpr auto back_right = 0x20U;
-        constexpr auto front_left_center = 0x40U;
-        constexpr auto front_right_center = 0x80U;
-        constexpr auto back_center = 0x100U;
-        constexpr auto side_left = 0x200U;
-        constexpr auto side_right = 0x400U;
-
         struct huffman_entry {
             std::int16_t symbol;
             std::uint8_t length;
@@ -283,34 +271,34 @@ namespace rei::media {
         }
 
         auto configured_program(std::uint32_t configuration) -> std::optional<program> {
-            constexpr auto center =
-                detail::aac_channel_element{.kind = element::single, .tag = 0, .speakers = {front_center, 0}};
+            constexpr auto center = detail::aac_channel_element{
+                .kind = element::single, .tag = 0, .speakers = {speaker::front_center, 0}};
             constexpr auto front = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {front_left, front_right},
+                .speakers = {speaker::front_left, speaker::front_right},
             };
             constexpr auto inner = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {front_left_center, front_right_center},
+                .speakers = {speaker::front_left_of_center, speaker::front_right_of_center},
             };
             constexpr auto back = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {back_left, back_right},
+                .speakers = {speaker::back_left, speaker::back_right},
             };
             constexpr auto side = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {side_left, side_right},
+                .speakers = {speaker::side_left, speaker::side_right},
             };
-            constexpr auto rear =
-                detail::aac_channel_element{.kind = element::single, .tag = 0, .speakers = {back_center, 0}};
+            constexpr auto rear = detail::aac_channel_element{
+                .kind = element::single, .tag = 0, .speakers = {speaker::back_center, 0}};
             constexpr auto effects = detail::aac_channel_element{
                 .kind = element::effects,
                 .tag = 0,
-                .speakers = {low_frequency, 0},
+                .speakers = {speaker::low_frequency, 0},
             };
 
             auto elements = std::vector<detail::aac_channel_element>{};

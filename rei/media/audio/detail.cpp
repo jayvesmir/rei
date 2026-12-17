@@ -164,23 +164,6 @@ namespace rei::media {
             return media::ticks{detail::fast_bit_reader{config}.bits(32)};
         }
 
-        constexpr auto front_left = 0x1U;
-        constexpr auto front_right = 0x2U;
-        constexpr auto front_center = 0x4U;
-        constexpr auto low_frequency = 0x8U;
-        constexpr auto back_left = 0x10U;
-        constexpr auto back_right = 0x20U;
-        constexpr auto front_left_center = 0x40U;
-        constexpr auto front_right_center = 0x80U;
-        constexpr auto back_center = 0x100U;
-        constexpr auto side_left = 0x200U;
-        constexpr auto side_right = 0x400U;
-        constexpr auto top_front_left = 0x1000U;
-        constexpr auto top_front_center = 0x2000U;
-        constexpr auto top_front_right = 0x4000U;
-        constexpr auto top_back_left = 0x8000U;
-        constexpr auto top_back_center = 0x10000U;
-        constexpr auto top_back_right = 0x20000U;
         constexpr auto aac_height_sync = 0xacU;
         constexpr auto level_height = 0U;
         constexpr auto above_height = 1U;
@@ -207,7 +190,7 @@ namespace rei::media {
         auto name_front(std::span<aac_channel_element> front) -> void {
             auto first_pair = 0uz;
             if (!front.empty() && front[0].kind == aac_element::single) {
-                front[0].speakers[0] = front_center;
+                front[0].speakers[0] = speaker::front_center;
                 first_pair = 1;
             }
 
@@ -218,14 +201,15 @@ namespace rei::media {
                 }
 
                 const auto outer = i + 1 == front.size();
-                front[i].speakers = outer ? std::array{front_left, front_right}
-                                          : std::array{front_left_center, front_right_center};
+                front[i].speakers =
+                    outer ? std::array{speaker::front_left, speaker::front_right}
+                          : std::array{speaker::front_left_of_center, speaker::front_right_of_center};
             }
         }
 
         auto name_side(std::span<aac_channel_element> side) -> void {
             if (side.size() == 1 && side[0].kind == aac_element::pair) {
-                side[0].speakers = {side_left, side_right};
+                side[0].speakers = {speaker::side_left, speaker::side_right};
             }
         }
 
@@ -235,10 +219,10 @@ namespace rei::media {
             for (auto i = 0uz; i < back.size(); i++) {
                 if (back[i].kind == aac_element::pair && back_pairs <= 2) {
                     const auto outer = back_pairs == 2 && pair++ == 0;
-                    back[i].speakers =
-                        outer ? std::array{side_left, side_right} : std::array{back_left, back_right};
+                    back[i].speakers = outer ? std::array{speaker::side_left, speaker::side_right}
+                                             : std::array{speaker::back_left, speaker::back_right};
                 } else if (back[i].kind == aac_element::single && i + 1 == back.size()) {
-                    back[i].speakers = {back_center, 0};
+                    back[i].speakers = {speaker::back_center, 0};
                 }
             }
         }
@@ -484,7 +468,7 @@ namespace rei::media {
             low.push_back({
                 .kind = aac_element::effects,
                 .tag = static_cast<std::uint8_t>(bits.bits(4)),
-                .speakers = {i == 0 ? low_frequency : 0, 0},
+                .speakers = {i == 0 ? speaker::low_frequency : 0, 0},
             });
         }
 
@@ -517,11 +501,12 @@ namespace rei::media {
         }
 
         const auto all_heights = std::span{heights};
-        name_at_heights(front, all_heights.first(fronts), name_front,
-                        overhead{top_front_center, top_front_left, top_front_right});
+        name_at_heights(
+            front, all_heights.first(fronts), name_front,
+            overhead{speaker::top_front_center, speaker::top_front_left, speaker::top_front_right});
         name_at_heights(side, all_heights.subspan(fronts, sides), name_side, std::nullopt);
         name_at_heights(back, all_heights.last(backs), name_back,
-                        overhead{top_back_center, top_back_left, top_back_right});
+                        overhead{speaker::top_back_center, speaker::top_back_left, speaker::top_back_right});
 
         auto elements = std::vector<aac_channel_element>{};
         elements.append_range(front);

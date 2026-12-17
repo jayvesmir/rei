@@ -67,14 +67,35 @@ namespace rei::media {
         std::optional<media::content_light_level> light_level{};
     };
 
+    namespace speaker {
+        inline constexpr auto front_left = std::uint32_t{0x1};
+        inline constexpr auto front_right = std::uint32_t{0x2};
+        inline constexpr auto front_center = std::uint32_t{0x4};
+        inline constexpr auto low_frequency = std::uint32_t{0x8};
+        inline constexpr auto back_left = std::uint32_t{0x10};
+        inline constexpr auto back_right = std::uint32_t{0x20};
+        inline constexpr auto front_left_of_center = std::uint32_t{0x40};
+        inline constexpr auto front_right_of_center = std::uint32_t{0x80};
+        inline constexpr auto back_center = std::uint32_t{0x100};
+        inline constexpr auto side_left = std::uint32_t{0x200};
+        inline constexpr auto side_right = std::uint32_t{0x400};
+        inline constexpr auto top_center = std::uint32_t{0x800};
+        inline constexpr auto top_front_left = std::uint32_t{0x1000};
+        inline constexpr auto top_front_center = std::uint32_t{0x2000};
+        inline constexpr auto top_front_right = std::uint32_t{0x4000};
+        inline constexpr auto top_back_left = std::uint32_t{0x8000};
+        inline constexpr auto top_back_center = std::uint32_t{0x10000};
+        inline constexpr auto top_back_right = std::uint32_t{0x20000};
+    } // namespace speaker
+
     struct channel_layout {
         std::uint32_t count{2};
-        std::uint32_t speakers{0x3};
+        std::uint32_t speakers{speaker::front_left | speaker::front_right};
 
         auto operator==(const channel_layout& other) const noexcept -> bool = default;
     };
 
-    inline constexpr auto mono = media::channel_layout{.count = 1, .speakers = 0x4};
+    inline constexpr auto mono = media::channel_layout{.count = 1, .speakers = speaker::front_center};
     inline constexpr auto stereo = media::channel_layout{};
     inline constexpr auto surround_5_1 = media::channel_layout{.count = 6, .speakers = 0x3f};
     inline constexpr auto surround_7_1 = media::channel_layout{.count = 8, .speakers = 0x63f};

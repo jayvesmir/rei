@@ -83,17 +83,6 @@ namespace rei::media {
         constexpr auto longest_fill = 269uz;
         constexpr auto loudest = 10'000.0f;
 
-        constexpr auto front_left = 0x1U;
-        constexpr auto front_right = 0x2U;
-        constexpr auto front_center = 0x4U;
-        constexpr auto low_frequency = 0x8U;
-        constexpr auto back_left = 0x10U;
-        constexpr auto back_right = 0x20U;
-        constexpr auto front_left_center = 0x40U;
-        constexpr auto front_right_center = 0x80U;
-        constexpr auto back_center = 0x100U;
-        constexpr auto side_left = 0x200U;
-        constexpr auto side_right = 0x400U;
         constexpr auto placeable = 0x7ffU;
 
         struct element_plan {
@@ -308,10 +297,10 @@ namespace rei::media {
 
             const auto has = [&](std::uint32_t speaker) -> bool { return (speakers & speaker) != 0; };
             for (const auto [left, right] : {
-                     std::array{front_left, front_right},
-                     std::array{front_left_center, front_right_center},
-                     std::array{side_left, side_right},
-                     std::array{back_left, back_right},
+                     std::array{speaker::front_left, speaker::front_right},
+                     std::array{speaker::front_left_of_center, speaker::front_right_of_center},
+                     std::array{speaker::side_left, speaker::side_right},
+                     std::array{speaker::back_left, speaker::back_right},
                  }) {
                 if (has(left) != has(right)) {
                     return std::unexpected(rei::error{
@@ -322,7 +311,7 @@ namespace rei::media {
                     });
                 }
             }
-            if (has(front_left_center) && !has(front_left)) {
+            if (has(speaker::front_left_of_center) && !has(speaker::front_left)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format("AAC can't place front center left and right without front "
@@ -348,30 +337,30 @@ namespace rei::media {
                 pairs++;
             };
 
-            if (has(front_center)) {
-                single(front_center);
+            if (has(speaker::front_center)) {
+                single(speaker::front_center);
             }
-            if (has(front_left_center)) {
-                pair(front_left_center, front_right_center);
+            if (has(speaker::front_left_of_center)) {
+                pair(speaker::front_left_of_center, speaker::front_right_of_center);
             }
-            if (has(front_left)) {
-                pair(front_left, front_right);
+            if (has(speaker::front_left)) {
+                pair(speaker::front_left, speaker::front_right);
             }
             plan.placed[0] = plan.elements.size();
-            if (has(side_left)) {
-                pair(side_left, side_right);
+            if (has(speaker::side_left)) {
+                pair(speaker::side_left, speaker::side_right);
             }
             plan.placed[1] = plan.elements.size() - plan.placed[0];
-            if (has(back_left)) {
-                pair(back_left, back_right);
+            if (has(speaker::back_left)) {
+                pair(speaker::back_left, speaker::back_right);
             }
-            if (has(back_center)) {
-                single(back_center);
+            if (has(speaker::back_center)) {
+                single(speaker::back_center);
             }
             plan.placed[2] = plan.elements.size() - plan.placed[0] - plan.placed[1];
-            if (has(low_frequency)) {
+            if (has(speaker::low_frequency)) {
                 plan.elements.push_back(
-                    {.kind = element::effects, .tag = 0, .inputs = {input(low_frequency), 0}});
+                    {.kind = element::effects, .tag = 0, .inputs = {input(speaker::low_frequency), 0}});
             }
 
             for (const auto configuration : {1U, 2U, 3U, 4U, 5U, 6U, 11U, 12U}) {
