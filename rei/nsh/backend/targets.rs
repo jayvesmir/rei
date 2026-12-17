@@ -10,6 +10,14 @@ pub enum target_kind {
     metal = 3,
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq)]
+#[allow(dead_code)]
+pub enum layer {
+    over_content = 0,
+    under_content = 1,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct target {

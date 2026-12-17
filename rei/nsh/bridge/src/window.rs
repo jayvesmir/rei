@@ -169,6 +169,21 @@ pub unsafe extern "C" fn rei_nsh_window_close_on_press(
 /// # Safety
 /// `made` is null or a live window.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_window_transparent(
+    failure: sink,
+    made: *mut window_box,
+    transparent: bool,
+) -> i32 {
+    guard(failure, || {
+        let mut attributes = WindowAttributes::default();
+        attributes.transparent = Some(transparent);
+        change(made, "no window", |built| Ok(built.attributes(attributes)))
+    })
+}
+
+/// # Safety
+/// `made` is null or a live window.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_window_default_size(
     failure: sink,
     made: *mut window_box,

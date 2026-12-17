@@ -890,9 +890,15 @@ struct rei_nsh_extent {
     std::uint32_t height;
 };
 
+enum class rei_nsh_surface_layer : std::int32_t {
+    over_content,
+    under_content,
+};
+
 struct rei_nsh_surface;
 
-auto rei_nsh_surface_view(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_surface_view(rei_nsh_sink failure, rei_nsh_element** out, rei_nsh_fn listener,
+                          rei_nsh_surface_layer layer) -> std::int32_t;
 auto rei_nsh_surface_clone(const rei_nsh_surface* surface) -> rei_nsh_surface*;
 auto rei_nsh_surface_free(rei_nsh_surface* surface) -> void;
 auto rei_nsh_surface_extent(const rei_nsh_surface* surface) -> rei_nsh_extent;
@@ -1004,6 +1010,8 @@ auto rei_nsh_window_open(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_p
 auto rei_nsh_window_parent(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_str name) -> std::int32_t;
 auto rei_nsh_window_modal(rei_nsh_sink failure, rei_nsh_window* window, bool modal) -> std::int32_t;
 auto rei_nsh_window_close_on_press(rei_nsh_sink failure, rei_nsh_window* window, bool close) -> std::int32_t;
+auto rei_nsh_window_transparent(rei_nsh_sink failure, rei_nsh_window* window, bool transparent)
+    -> std::int32_t;
 auto rei_nsh_window_default_size(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_size size)
     -> std::int32_t;
 auto rei_nsh_window_on_open_change(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn listener)

@@ -112,6 +112,7 @@ pub struct native {
     m_connection: Connection,
     m_surface: WlSurface,
     m_viewport: WpViewport,
+    m_under: bool,
     m_shown: Mutex<Option<shown>>,
 }
 
@@ -122,7 +123,7 @@ struct shown {
 }
 
 impl native {
-    pub fn make(display: &WaylandDisplay) -> Result<Self, String> {
+    pub fn make(display: &WaylandDisplay, under: bool) -> Result<Self, String> {
         with_globals(display, |made| {
             let handle = made.m_queue.handle();
             let surface = made.m_compositor.create_surface(&handle, ());
@@ -138,6 +139,7 @@ impl native {
                 m_connection: made.m_connection.clone(),
                 m_surface: surface,
                 m_viewport: viewport,
+                m_under: under,
                 m_shown: Mutex::new(None),
             })
         })
@@ -186,6 +188,10 @@ impl native {
                     (),
                 );
                 subsurface.set_desync();
+                if self.m_under {
+                    subsurface.place_below(&parent);
+                }
+
                 shown {
                     m_subsurface: subsurface,
                     m_parent: parent.clone(),

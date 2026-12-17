@@ -71,6 +71,11 @@ namespace rei::nsh {
             return std::forward<Self>(self);
         }
 
+        template <typename Self> auto transparent(this Self&& self, bool transparent) -> Self {
+            self.m_window.set(rei_nsh_window_transparent, transparent);
+            return std::forward<Self>(self);
+        }
+
         template <typename Self> auto default_size(this Self&& self, nsh::size size) -> Self {
             self.m_window.set(rei_nsh_window_default_size, size);
             return std::forward<Self>(self);

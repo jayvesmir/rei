@@ -387,6 +387,7 @@ namespace rei::nsh::tests {
                                 .id("main")
                                 .default_size({.width = 400.0F, .height = 300.0F})
                                 .close_on_press(false)
+                                .transparent(true)
                                 .on_close_press([&close_presses] -> void { close_presses++; })
                                 .content(controlled))
                     .window(nsh::window()

@@ -7,9 +7,11 @@ use std::sync::{
 use nsh_core::JsonValue;
 
 use crate::native;
-use crate::targets::target;
+use crate::targets::{layer, target};
 
 pub const component_name: &str = "rei/surface";
+
+pub const under_component_name: &str = "rei/surface/under";
 
 pub const event_name: &str = "surface";
 
@@ -94,6 +96,9 @@ pub fn take_surface(id: u64) -> Option<Arc<surface>> {
         .remove(&id)
 }
 
-pub fn surface_name() -> Result<&'static str, String> {
-    Ok(component_name)
+pub fn surface_name(placed: layer) -> Result<&'static str, String> {
+    Ok(match placed {
+        layer::over_content => component_name,
+        layer::under_content => under_component_name,
+    })
 }

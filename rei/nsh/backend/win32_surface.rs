@@ -4,22 +4,28 @@ use std::sync::{Arc, Mutex, Once};
 
 use nsh_core::JsonValue;
 use nsh_platform_windows::windows::Win32::Foundation::{
-    HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
+use nsh_platform_windows::windows::Win32::Graphics::DirectComposition::{
+    IDCompositionDesktopDevice, IDCompositionVisual2, IDCompositionVisual3,
+};
+use nsh_platform_windows::windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use nsh_platform_windows::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use nsh_platform_windows::windows::Win32::System::Threading::GetCurrentThreadId;
 use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect,
     GetWindowLongPtrW, GetWindowThreadProcessId, HTTRANSPARENT, IsIconic, IsWindowVisible,
-    PostMessageW, RegisterClassExW, SW_HIDE, SetParent, SetWindowLongPtrW, ShowWindow,
-    WINDOW_EX_STYLE, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
-    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_POPUP,
+    LWA_ALPHA, PostMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WINDOW_EX_STYLE, WM_APP, WM_ERASEBKGND, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT,
+    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use nsh_platform_windows::windows::core::{PCWSTR, w};
-use nsh_platform_windows::{ComponentContext, Components, NativeComponent};
+use nsh_platform_windows::windows::core::{Interface, PCWSTR, Result as com_result, w};
+use nsh_platform_windows::{ComponentContext, Components, NativeComponent, Placement};
 
 use crate::surfaces::{self, surface};
-use crate::targets::{target, target_kind};
+use crate::targets::{layer, target, target_kind};
 
 const class_name: PCWSTR = w!("rei.nsh.surface");
 
@@ -88,7 +94,7 @@ impl native {
         HWND(self.m_window as *mut _)
     }
 
-    pub fn make() -> Result<Self, String> {
+    pub fn make(under: bool) -> Result<Self, String> {
         let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }
             .map_err(|failed| failed.to_string())?
             .into();
@@ -103,9 +109,14 @@ impl native {
             unsafe { RegisterClassExW(&class) };
         });
 
+        let styles = if under {
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        } else {
+            WINDOW_EX_STYLE::default()
+        };
         let window = unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
+                styles,
                 class_name,
                 None,
                 WS_POPUP | WS_CLIPSIBLINGS,
@@ -124,10 +135,26 @@ impl native {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(window.0 as usize);
 
-        Ok(native {
+        let made = native {
             m_window: window.0 as usize,
             m_instance: instance.0 as usize,
-        })
+        };
+        if under {
+            let cloaked = 1i32;
+            unsafe {
+                SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA).and_then(|()| {
+                    DwmSetWindowAttribute(
+                        window,
+                        DWMWA_CLOAK,
+                        (&raw const cloaked).cast(),
+                        size_of::<i32>() as u32,
+                    )
+                })
+            }
+            .map_err(|failed| format!("keeping the surface's window off the screen: {failed}"))?;
+        }
+
+        Ok(made)
     }
 
     pub fn target(&self) -> target {
@@ -189,15 +216,105 @@ impl Drop for native {
     }
 }
 
+struct stacked {
+    m_outer: IDCompositionVisual2,
+    m_inner: IDCompositionVisual2,
+}
+
+impl stacked {
+    fn _make(device: &IDCompositionDesktopDevice, window: HWND) -> com_result<Self> {
+        unsafe {
+            let outer = device.CreateVisual()?;
+            let inner = device.CreateVisual()?;
+            inner.SetContent(&device.CreateSurfaceFromHwnd(window)?)?;
+            outer.AddVisual(&inner, true, None)?;
+            Ok(stacked {
+                m_outer: outer,
+                m_inner: inner,
+            })
+        }
+    }
+
+    fn _place(&self, at: &Placement) {
+        unsafe {
+            let _ = self.m_inner.SetTransform2(&at.matrix);
+            let _ = self.m_outer.SetClip2(&at.clip);
+            if let Ok(faded) = self.m_outer.cast::<IDCompositionVisual3>() {
+                let _ = faded.SetOpacity2(at.alpha.clamp(0.0, 1.0));
+            }
+        }
+    }
+}
+
 struct hosted {
     m_shared: Option<Arc<surface>>,
+    m_context: ComponentContext,
+    m_under: bool,
+    m_stacked: Option<stacked>,
 }
 
 impl NativeComponent for hosted {
     fn window(&self) -> Option<HWND> {
         self.m_shared
             .as_ref()
+            .filter(|_| !self.m_under)
             .map(|shared| shared.native()._window())
+    }
+
+    fn composed(&self) -> bool {
+        self.m_under && self.m_shared.is_some()
+    }
+
+    fn visual(&mut self, device: &IDCompositionDesktopDevice) -> Option<IDCompositionVisual2> {
+        let window = self.m_shared.as_ref()?.native()._window();
+        match stacked::_make(device, window) {
+            Ok(made) => {
+                let outer = made.m_outer.clone();
+                self.m_stacked = Some(made);
+                Some(outer)
+            }
+            Err(failed) => {
+                self.m_context.emit(
+                    surfaces::event_name,
+                    surfaces::failure(&format!(
+                        "composing the surface's window under the content: {failed}"
+                    )),
+                );
+                None
+            }
+        }
+    }
+
+    fn placed(&mut self, at: Option<Placement>) {
+        let (Some(shared), Some(made)) = (&self.m_shared, &self.m_stacked) else {
+            return;
+        };
+
+        let window = shared.native()._window();
+        let Some(at) = at else {
+            let _ = unsafe { ShowWindow(window, SW_HIDE) };
+            return;
+        };
+        made._place(&at);
+        let size = (
+            u32::try_from(at.size.0).unwrap_or(0),
+            u32::try_from(at.size.1).unwrap_or(0),
+        );
+        if shared.native().extent() == size {
+            return;
+        }
+
+        let _ = unsafe {
+            SetWindowPos(
+                window,
+                None,
+                0,
+                0,
+                at.size.0,
+                at.size.1,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            )
+        };
     }
 
     fn set_prop(&mut self, _: &str, _: Option<&JsonValue>) {}
@@ -216,28 +333,40 @@ impl Drop for hosted {
     }
 }
 
-fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
-    let made = match native::make() {
-        Ok(made) => made,
+fn host(context: ComponentContext, placed: layer) -> Box<dyn NativeComponent> {
+    let under = placed == layer::under_content;
+    let shared = match native::make(under) {
+        Ok(made) => Some(Arc::new(surface::new(made))),
         Err(text) => {
             context.emit(surfaces::event_name, surfaces::failure(&text));
-            return Box::new(hosted { m_shared: None });
+            None
         }
     };
 
-    let shared = Arc::new(surface::new(made));
-    hosts
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(
-            shared.native()._window().0 as usize,
-            (shared.clone(), context),
-        );
+    if let Some(shared) = &shared {
+        hosts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                shared.native()._window().0 as usize,
+                (shared.clone(), context.clone()),
+            );
+    }
     Box::new(hosted {
-        m_shared: Some(shared),
+        m_shared: shared,
+        m_context: context,
+        m_under: under,
+        m_stacked: None,
     })
 }
 
 pub fn register(components: &Components) {
-    components.register(surfaces::component_name, Rc::new(host));
+    components.register(
+        surfaces::component_name,
+        Rc::new(|context| host(context, layer::over_content)),
+    );
+    components.register(
+        surfaces::under_component_name,
+        Rc::new(|context| host(context, layer::under_content)),
+    );
 }

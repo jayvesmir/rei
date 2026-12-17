@@ -4,10 +4,14 @@ use std::sync::Mutex;
 
 use x11rb::connection::Connection;
 use x11rb::cookie::VoidCookie;
-use x11rb::errors::ConnectionError;
+use x11rb::errors::{ConnectionError, ReplyError};
+use x11rb::protocol::Event;
+use x11rb::protocol::composite::{self, ConnectionExt as _};
+use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    ClipOrdering, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, WindowClass,
+    ClipOrdering, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, ImageFormat, ImageOrder,
+    WindowClass,
 };
 use x11rb::xcb_ffi::XCBConnection;
 
@@ -18,6 +22,7 @@ pub struct native {
     m_connection: XCBConnection,
     m_window: u32,
     m_root: u32,
+    m_under: bool,
     m_shown: Mutex<Option<shown>>,
 }
 
@@ -35,11 +40,14 @@ fn checked(
         .map_err(|text| format!("{what}: {text}"))
 }
 
+fn connect(display_name: &str) -> Result<(XCBConnection, usize), String> {
+    let name = CString::new(display_name).map_err(|wrong| wrong.to_string())?;
+    XCBConnection::connect(Some(&name)).map_err(|wrong| format!("connecting to X: {wrong}"))
+}
+
 impl native {
-    pub fn make(display_name: &str) -> Result<Self, String> {
-        let name = CString::new(display_name).map_err(|wrong| wrong.to_string())?;
-        let (connection, screen) = XCBConnection::connect(Some(&name))
-            .map_err(|wrong| format!("connecting to X: {wrong}"))?;
+    pub fn make(display_name: &str, under: bool) -> Result<Self, String> {
+        let (connection, screen) = connect(display_name)?;
         let root = connection
             .setup()
             .roots
@@ -79,13 +87,29 @@ impl native {
             ),
             "emptying the X window's input shape",
         )?;
+        if under {
+            connection
+                .composite_query_version(0, 4)
+                .map_err(|wrong| wrong.to_string())
+                .and_then(|asked| asked.reply().map_err(|wrong| wrong.to_string()))
+                .map_err(|text| format!("asking X for Composite: {text}"))?;
+            checked(
+                connection.composite_redirect_window(window, composite::Redirect::AUTOMATIC),
+                "giving the X window storage of its own",
+            )?;
+        }
 
         Ok(native {
             m_connection: connection,
             m_window: window,
             m_root: root,
+            m_under: under,
             m_shown: Mutex::new(None),
         })
+    }
+
+    pub fn window(&self) -> u32 {
+        self.m_window
     }
 
     pub fn target(&self) -> target {
@@ -124,9 +148,15 @@ impl native {
         }
 
         let (width, height) = at.pixels();
+        let scaled = |points: i32| (f64::from(points) * at.scale).round() as i32;
+        let (x, y) = if self.m_under {
+            (-(width as i32), -(height as i32))
+        } else {
+            (scaled(at.x), scaled(at.y))
+        };
         let geometry = ConfigureWindowAux::new()
-            .x((f64::from(at.x) * at.scale).round() as i32)
-            .y((f64::from(at.y) * at.scale).round() as i32)
+            .x(x)
+            .y(y)
             .width(width)
             .height(height);
         self.m_connection
@@ -162,6 +192,105 @@ impl Drop for native {
     fn drop(&mut self) {
         let _ = self.hide();
         let _ = self.m_connection.destroy_window(self.m_window);
+        let _ = self.m_connection.flush();
+    }
+}
+
+pub struct frame {
+    pub data: Vec<u8>,
+    pub alpha: bool,
+}
+
+pub struct frames {
+    m_connection: XCBConnection,
+    m_window: u32,
+    m_damage: u32,
+}
+
+impl frames {
+    pub fn watch(display_name: &str, window: u32) -> Result<Self, String> {
+        let (connection, _) = connect(display_name)?;
+        connection
+            .damage_query_version(1, 1)
+            .map_err(|wrong| wrong.to_string())
+            .and_then(|asked| asked.reply().map_err(|wrong| wrong.to_string()))
+            .map_err(|text| format!("asking X for DAMAGE: {text}"))?;
+        let made = connection
+            .generate_id()
+            .map_err(|wrong| format!("an X damage id: {wrong}"))?;
+        checked(
+            connection.damage_create(made, window, damage::ReportLevel::NON_EMPTY),
+            "watching the X window's frames",
+        )?;
+
+        Ok(frames {
+            m_connection: connection,
+            m_window: window,
+            m_damage: made,
+        })
+    }
+
+    pub fn changed(&self) -> Result<bool, String> {
+        let mut seen = false;
+        while let Some(event) = self
+            .m_connection
+            .poll_for_event()
+            .map_err(|wrong| format!("reading X events: {wrong}"))?
+        {
+            seen |= matches!(event, Event::DamageNotify(_));
+        }
+        Ok(seen)
+    }
+
+    pub fn take(&self, (width, height): (u32, u32)) -> Result<Option<frame>, String> {
+        let failed = |wrong: ConnectionError| format!("reading the X window's frame: {wrong}");
+        self.m_connection
+            .damage_subtract(self.m_damage, x11rb::NONE, x11rb::NONE)
+            .map_err(failed)?;
+        let asked = self
+            .m_connection
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                self.m_window,
+                0,
+                0,
+                width as u16,
+                height as u16,
+                !0,
+            )
+            .map_err(failed)?;
+        let shot = match asked.reply() {
+            Ok(shot) => shot,
+            Err(ReplyError::X11Error(_)) => return Ok(None),
+            Err(ReplyError::ConnectionError(wrong)) => return Err(failed(wrong)),
+        };
+
+        let setup = self.m_connection.setup();
+        let packed = setup
+            .pixmap_formats
+            .iter()
+            .any(|format| format.depth == shot.depth && format.bits_per_pixel == 32);
+        if !packed
+            || setup.image_byte_order != ImageOrder::LSB_FIRST
+            || !matches!(shot.depth, 24 | 32)
+            || shot.data.len() < width as usize * height as usize * 4
+        {
+            return Err(format!(
+                "an X window of depth {} cannot be shown under the window's content",
+                shot.depth
+            ));
+        }
+
+        Ok(Some(frame {
+            data: shot.data,
+            alpha: shot.depth == 32,
+        }))
+    }
+}
+
+impl Drop for frames {
+    fn drop(&mut self) {
+        let _ = self.m_connection.damage_destroy(self.m_damage);
         let _ = self.m_connection.flush();
     }
 }

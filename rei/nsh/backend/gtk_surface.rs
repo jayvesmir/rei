@@ -9,7 +9,7 @@ use nsh_platform_linux::gtk4::{self, gdk, glib, graphene, prelude::*};
 use nsh_platform_linux::{ComponentContext, Components, NativeComponent};
 
 use crate::surfaces::{self, surface};
-use crate::targets::target;
+use crate::targets::{layer, target};
 use crate::{wayland, x11};
 
 pub enum native {
@@ -69,12 +69,86 @@ impl placement {
     }
 }
 
+struct mirror {
+    m_frames: x11::frames,
+    m_shared: Arc<surface>,
+    m_context: ComponentContext,
+}
+
+impl mirror {
+    fn _show(&self, picture: &gtk4::Picture) -> Result<(), String> {
+        let (width, height) = self.m_shared.extent();
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let Some(taken) = self.m_frames.take((width, height))? else {
+            return Ok(());
+        };
+
+        let format = if taken.alpha {
+            gdk::MemoryFormat::B8g8r8a8Premultiplied
+        } else {
+            gdk::MemoryFormat::B8g8r8x8
+        };
+        let texture = gdk::MemoryTexture::new(
+            width as i32,
+            height as i32,
+            format,
+            &glib::Bytes::from_owned(taken.data),
+            width as usize * 4,
+        );
+        picture.set_paintable(Some(&texture));
+        Ok(())
+    }
+
+    fn _tick(&self, picture: &gtk4::Picture) -> glib::ControlFlow {
+        let shown = match self.m_frames.changed() {
+            Ok(true) => self._show(picture),
+            seen => seen.map(|_| ()),
+        };
+        match shown {
+            Ok(()) => glib::ControlFlow::Continue,
+            Err(text) => {
+                self.m_context
+                    .emit(surfaces::event_name, surfaces::failure(&text));
+                glib::ControlFlow::Break
+            }
+        }
+    }
+
+    fn start(
+        holder: &gtk4::Box,
+        shared: &Arc<surface>,
+        context: &ComponentContext,
+    ) -> Result<(), String> {
+        let native::x11(made) = shared.native() else {
+            return Ok(());
+        };
+        let kept = mirror {
+            m_frames: x11::frames::watch(&holder.display().name(), made.window())?,
+            m_shared: shared.clone(),
+            m_context: context.clone(),
+        };
+
+        let picture = gtk4::Picture::new();
+        picture.set_can_shrink(true);
+        picture.set_content_fit(gtk4::ContentFit::Fill);
+        picture.set_hexpand(true);
+        picture.set_vexpand(true);
+        picture.set_can_target(false);
+        picture.add_tick_callback(move |picture, _| kept._tick(picture));
+        holder.append(&picture);
+        Ok(())
+    }
+}
+
 struct watch {
     m_shared: Arc<surface>,
     m_context: ComponentContext,
     m_shown: Cell<Option<placement>>,
     m_failed: Cell<bool>,
     m_followed: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
+    m_under: bool,
 }
 
 impl watch {
@@ -101,6 +175,16 @@ impl watch {
             return;
         };
         if self.m_shown.get() == Some(at) {
+            return;
+        }
+        if self.m_under
+            && matches!(self.m_shared.native(), native::wayland(_))
+            && !holder.has_css_class("nsh-transparent")
+        {
+            self.hide();
+            self._fail(
+                "a surface under the window's content needs a transparent window on Wayland",
+            );
             return;
         }
 
@@ -212,13 +296,13 @@ impl Drop for hosted {
     }
 }
 
-fn native_for(widget: &gtk4::Widget) -> Result<native, String> {
+fn native_for(widget: &gtk4::Widget, under: bool) -> Result<native, String> {
     let display = widget.display();
     if let Some(wayland) = display.downcast_ref::<WaylandDisplay>() {
-        return wayland::native::make(wayland).map(native::wayland);
+        return wayland::native::make(wayland, under).map(native::wayland);
     }
     if display.is::<X11Display>() {
-        return x11::native::make(&display.name()).map(native::x11);
+        return x11::native::make(&display.name(), under).map(native::x11);
     }
 
     Err(format!(
@@ -227,12 +311,21 @@ fn native_for(widget: &gtk4::Widget) -> Result<native, String> {
     ))
 }
 
-fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
-    let widget: gtk4::Widget = gtk4::Box::new(gtk4::Orientation::Vertical, 0).upcast();
+fn host(context: ComponentContext, placed: layer) -> Box<dyn NativeComponent> {
+    let holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let widget: gtk4::Widget = holder.clone().upcast();
     widget.set_can_target(false);
 
-    let made = match native_for(&widget) {
-        Ok(made) => made,
+    let under = placed == layer::under_content;
+    let made = native_for(&widget, under).and_then(|made| {
+        let shared = Arc::new(surface::new(made));
+        if under {
+            mirror::start(&holder, &shared, &context)?;
+        }
+        Ok(shared)
+    });
+    let shared = match made {
+        Ok(shared) => shared,
         Err(text) => {
             context.emit(surfaces::event_name, surfaces::failure(&text));
             return Box::new(hosted {
@@ -244,11 +337,12 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
     };
 
     let kept = Rc::new(watch {
-        m_shared: Arc::new(surface::new(made)),
+        m_shared: shared,
         m_context: context,
         m_shown: Cell::new(None),
         m_failed: Cell::new(false),
         m_followed: RefCell::new(Vec::new()),
+        m_under: under,
     });
     let mapped = {
         let weak = Rc::downgrade(&kept);
@@ -276,5 +370,12 @@ fn host(context: ComponentContext) -> Box<dyn NativeComponent> {
 }
 
 pub fn register(components: &Components) {
-    components.register(surfaces::component_name, Rc::new(host));
+    components.register(
+        surfaces::component_name,
+        Rc::new(|context| host(context, layer::over_content)),
+    );
+    components.register(
+        surfaces::under_component_name,
+        Rc::new(|context| host(context, layer::under_content)),
+    );
 }

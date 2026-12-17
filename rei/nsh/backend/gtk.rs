@@ -7,12 +7,13 @@ mod wayland;
 mod x11;
 
 use nsh_core::element::Root;
+use nsh_platform_linux::gtk4::gdk;
 use nsh_platform_linux::{AppOptions, AppSource, gtk4, run_app, set_components};
 
 use gtk_surface::native;
 
 pub use surfaces::{surface, surface_name, take_surface};
-pub use targets::{target, target_kind};
+pub use targets::{layer, target, target_kind};
 
 pub enum refusal {
     no_backend(String),
@@ -24,6 +25,24 @@ pub struct launch {
     pub title: Option<String>,
     pub app_id: Option<String>,
     pub size: Option<(i32, i32)>,
+}
+
+const transparent_rule: &str = "window.nsh-transparent, window.nsh-transparent .nsh-light, \
+     window.nsh-transparent .nsh-dark { background: none; }";
+
+fn clear_transparent_windows() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(transparent_rule);
+    // nsh 0.8.1 adds its theme's background after its transparent rule, at the same priority.
+    gtk4::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+    );
 }
 
 pub fn run(root: Root, given: launch) -> Result<(), refusal> {
@@ -51,6 +70,7 @@ pub fn run(root: Root, given: launch) -> Result<(), refusal> {
     }
 
     gtk4::init().map_err(|_| refusal::platform("GTK cannot open a display".to_owned()))?;
+    clear_transparent_windows();
     set_components(gtk_surface::register);
     let ended = run_app(AppSource::Rust(root), options);
     if ended != gtk4::glib::ExitCode::SUCCESS {

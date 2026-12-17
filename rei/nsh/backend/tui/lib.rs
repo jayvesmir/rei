@@ -19,7 +19,7 @@ use ratatui_core::{
 use ratatui_crossterm::CrosstermBackend;
 
 pub use surfaceless::{surface, surface_name, take_surface};
-pub use targets::{target, target_kind};
+pub use targets::{layer, target, target_kind};
 
 pub enum refusal {
     #[allow(dead_code)]
