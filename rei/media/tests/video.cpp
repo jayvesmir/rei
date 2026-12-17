@@ -2195,22 +2195,24 @@ namespace rei::media::tests {
         };
 
         const auto path = scratch() / "clusters.mkv";
-        ASSERT_TRUE(muxed(path, stream,
-                          made({
-                              {0, true},
-                              {1, false},
-                              {3, false},
-                              {1998, false},
-                              {2000, false},
-                              {2100, true},
-                              {2050, false},
-                              {90000, false},
-                              {24464, false},
-                              {24462, false},
-                              {24463, false},
-                          }))
-                        .close());
-        EXPECT_EQ(clusters(contents(path)), (std::vector<media::ticks>{0, 1000, 1050, 45000, 12231}));
+        auto writer = muxed(path, stream,
+                            made({
+                                {0, true},
+                                {1, false},
+                                {3, false},
+                                {1998, false},
+                                {2000, false},
+                                {2100, true},
+                                {2050, false},
+                                {90000, false},
+                                {24464, false},
+                            }));
+        EXPECT_TRUE(has_error(writer.write(made({{24462, false}}).front()),
+                              media::error_code::invalid_argument,
+                              "lies 32769 ms before the start of its Cluster"));
+        ASSERT_TRUE(writer.write(made({{24463, false}}).front()));
+        ASSERT_TRUE(writer.close());
+        EXPECT_EQ(clusters(contents(path)), (std::vector<media::ticks>{0, 1000, 1050, 45000}));
 
         auto opened = video_of<both>(path);
         ASSERT_TRUE(opened) << opened.error();
@@ -2224,7 +2226,6 @@ namespace rei::media::tests {
                                                  {1025, std::nullopt, std::nullopt, false},
                                                  {45000, std::nullopt, std::nullopt, false},
                                                  {12232, std::nullopt, std::nullopt, false},
-                                                 {12231, std::nullopt, std::nullopt, false},
                                                  {12232, std::nullopt, std::nullopt, false},
                                              }));
 

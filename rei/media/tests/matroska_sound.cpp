@@ -212,6 +212,145 @@ namespace rei::media::tests {
         auto sound_of(const media::matroska::file& file, std::size_t track) -> const media::audio_stream& {
             return std::get<media::audio_stream>(file.tracks()[track].stream);
         }
+
+        using muxer = media::basic_muxer<media::matroska>;
+        using packet_fields =
+            std::tuple<std::vector<std::byte>, media::ticks, std::optional<media::ticks>, bool>;
+
+        auto fields(std::span<const media::packet> packets) -> std::vector<packet_fields> {
+            return packets | std::views::transform([](const media::packet& packet) -> packet_fields {
+                       return {packet.data, packet.time, packet.duration, packet.key};
+                   }) |
+                   std::ranges::to<std::vector>();
+        }
+
+        auto everything(const demuxer& file, std::size_t track) -> std::vector<media::packet> {
+            if (std::holds_alternative<media::audio_stream>(file.tracks()[track].stream)) {
+                auto reader = file.audio(track);
+                EXPECT_TRUE(reader) << reader.error();
+                return reader ? drained(*reader) : std::vector<media::packet>{};
+            }
+
+            auto reader = file.video(track);
+            EXPECT_TRUE(reader) << reader.error();
+            return reader ? drained(*reader) : std::vector<media::packet>{};
+        }
+
+        auto contents(const std::filesystem::path& path) -> std::vector<std::byte> {
+            auto input = std::ifstream{path, std::ios::binary};
+            const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{input}, {}};
+            return std::as_bytes(std::span{bytes}) | std::ranges::to<std::vector>();
+        }
+
+        auto value_of(std::span<const std::byte> bytes) -> std::uint64_t {
+            auto value = std::uint64_t{};
+            for (const auto byte : bytes) {
+                value = (value << 8) | std::to_integer<std::uint64_t>(byte);
+            }
+
+            return value;
+        }
+
+        auto children(std::span<const std::byte> bytes)
+            -> std::vector<std::pair<std::uint32_t, std::span<const std::byte>>> {
+            auto found = std::vector<std::pair<std::uint32_t, std::span<const std::byte>>>{};
+            while (bytes.size() >= 2) {
+                const auto id_length =
+                    static_cast<std::size_t>(std::countl_zero(std::to_integer<std::uint8_t>(bytes[0]))) + 1;
+                const auto size_length = static_cast<std::size_t>(std::countl_zero(
+                                             std::to_integer<std::uint8_t>(bytes[id_length]))) +
+                                         1;
+                const auto start = id_length + size_length;
+                const auto size = value_of(bytes.subspan(id_length, size_length)) &
+                                  ((std::uint64_t{1} << (7 * size_length)) - 1);
+                const auto length = std::min<std::uint64_t>(size, bytes.size() - start);
+                found.emplace_back(static_cast<std::uint32_t>(value_of(bytes.first(id_length))),
+                                   bytes.subspan(start, static_cast<std::size_t>(length)));
+                bytes = bytes.subspan(start + static_cast<std::size_t>(length));
+            }
+
+            return found;
+        }
+
+        struct block_view {
+            std::uint64_t track;
+            media::ticks time;
+
+            auto operator==(const block_view& other) const -> bool = default;
+        };
+
+        struct file_view {
+            std::vector<media::ticks> clusters;
+            std::vector<block_view> openers;
+            std::vector<std::uint64_t> cued;
+        };
+
+        auto view_of(std::span<const std::byte> file) -> file_view {
+            auto seen = file_view{};
+            for (const auto& [identity, segment] : children(file)) {
+                if (identity != mkv::segment) {
+                    continue;
+                }
+
+                for (const auto& [kind, element] : children(segment)) {
+                    if (kind == mkv::cluster) {
+                        auto time = media::ticks{};
+                        auto first = std::optional<block_view>{};
+                        for (auto [inner, data] : children(element)) {
+                            if (inner == mkv::timestamp) {
+                                time = static_cast<media::ticks>(value_of(data));
+                            }
+                            if (inner == mkv::block_group) {
+                                data = children(data).front().second;
+                            }
+                            if (!first && (inner == mkv::simple_block || inner == mkv::block_group)) {
+                                first = block_view{
+                                    .track = std::to_integer<std::uint64_t>(data[0]) & 0x7f,
+                                    .time = time + static_cast<std::int16_t>(value_of(data.subspan(1, 2))),
+                                };
+                            }
+                        }
+                        seen.clusters.push_back(time);
+                        seen.openers.push_back(first.value_or(block_view{}));
+                    }
+                    if (kind == mkv::cues) {
+                        for (const auto& [point_id, point] : children(element)) {
+                            for (const auto& [part_id, part] : children(point)) {
+                                if (part_id == mkv::cue_track_positions) {
+                                    seen.cued.push_back(value_of(children(part).front().second));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return seen;
+        }
+
+        auto opus_stream(std::uint16_t pre_skip) -> media::audio_stream {
+            return {
+                .codec = "opus",
+                .config = media::detail::write_opus_head({.channels = 1, .pre_skip = pre_skip}),
+                .sound = {.rate = 48'000, .channels = media::mono},
+                .time_base = {.numerator = 1, .denominator = 48'000},
+                .priming = pre_skip,
+                .preroll = 3'840,
+            };
+        }
+
+        auto opus_packets(media::ticks first, std::size_t count) -> std::vector<media::packet> {
+            return std::views::iota(0uz, count) |
+                   std::views::transform([&](std::size_t index) -> media::packet {
+                       return {
+                           .data = mkv::opus(0xf8, 2),
+                           .time = first + (static_cast<media::ticks>(index) * 960),
+                           .duration = 960,
+                           .key = true,
+                       };
+                   }) |
+                   std::ranges::to<std::vector>();
+        }
     } // namespace
 
     TEST(media_matroska_sound,
@@ -287,8 +426,12 @@ namespace rei::media::tests {
             .channels = 6,
             .depth = 24,
         });
-        const auto alac = mkv::joined({mkv::field(4096, 4), mkv::field(0x0010280a0e02, 6),
-                                       std::vector<std::byte>(10), mkv::field(44'100, 4)});
+        const auto alac = mkv::joined({
+            mkv::field(4096, 4),
+            mkv::field(0x0010280a0e02, 6),
+            std::vector<std::byte>(10),
+            mkv::field(44'100, 4),
+        });
         const auto vorbis = mkv::joined({mkv::field(0x021e00, 3), std::vector<std::byte>(30)});
         struct expected_stream {
             std::string_view codec_id;
@@ -819,5 +962,193 @@ namespace rei::media::tests {
             EXPECT_TRUE(std::ranges::equal(timings(packets) | std::views::take(packets.size() - cut),
                                            timings(laced) | std::views::take(laced.size() - cut)));
         }
+    }
+
+    TEST(media_matroska_sound,
+         copies_every_codec_through_the_writer_with_the_same_packets_alone_and_beside_a_picture) {
+        const auto source = demuxer::open(sound_fixture("matroska_ffmpeg.mkv"));
+        ASSERT_TRUE(source) << source.error();
+
+        const auto copied = [&](std::string_view name, std::span<const std::size_t> chosen) -> void {
+            SCOPED_TRACE(name);
+            const auto infos = chosen | std::views::transform([&](std::size_t track) -> media::track_info {
+                                   return source->tracks()[track];
+                               }) |
+                               std::ranges::to<std::vector>();
+            const auto path = scratch() / name;
+            auto writer = muxer::create(path, infos);
+            ASSERT_TRUE(writer) << writer.error();
+
+            auto given = std::vector<std::vector<media::packet>>{};
+            for (auto i = 0uz; i < chosen.size(); i++) {
+                given.push_back(everything(*source, chosen[i]));
+                for (const auto& packet : given.back()) {
+                    ASSERT_TRUE(writer->write(packet, i));
+                }
+                ASSERT_TRUE(writer->finish(i));
+            }
+            ASSERT_TRUE(writer->close());
+
+            const auto copy = demuxer::open(path);
+            ASSERT_TRUE(copy) << copy.error();
+            for (auto i = 0uz; i < chosen.size(); i++) {
+                const auto& was = infos[i];
+                const auto& read_back = copy->tracks()[i];
+                EXPECT_EQ(fields(everything(*copy, i)), fields(given[i])) << i;
+                EXPECT_EQ(std::tie(read_back.name, read_back.language, read_back.preferred),
+                          std::tie(was.name, was.language, was.preferred));
+                if (const auto* sound = std::get_if<media::audio_stream>(&was.stream)) {
+                    const auto& read = std::get<media::audio_stream>(read_back.stream);
+                    EXPECT_EQ(
+                        std::tie(read.codec, read.config, read.sound, read.depth, read.priming, read.preroll),
+                        std::tie(sound->codec, sound->config, sound->sound, sound->depth, sound->priming,
+                                 sound->preroll));
+                }
+            }
+        };
+
+        const auto all = std::views::iota(0uz, source->tracks().size()) | std::ranges::to<std::vector>();
+        copied("beside.mkv", all);
+        for (const auto track : std::span{all}.subspan(1)) {
+            copied(std::format("alone_{}.mka", track), std::array{track});
+        }
+    }
+
+    TEST(media_matroska_sound,
+         opens_each_cluster_with_the_sound_heard_at_its_key_frame_and_cues_only_the_picture) {
+        const auto picture = media::video_stream{
+            .codec = "av1",
+            .config = mkv::field(0x81000c00, 4),
+            .frames = {.width = 64, .height = 48},
+            .time_base = {.numerator = 1, .denominator = 1'000},
+        };
+        const auto frames = std::views::iota(0, 15) | std::views::transform([](int index) -> media::packet {
+                                return {
+                                    .data = mkv::field(0x0a0b, 2),
+                                    .time = index * 40,
+                                    .duration = 40,
+                                    .key = index % 5 == 0,
+                                };
+                            }) |
+                            std::ranges::to<std::vector>();
+        auto sound = opus_packets(-312, 31);
+        sound.back().duration = 600;
+
+        const auto path = scratch() / "opened.mkv";
+        auto writer = muxer::create(path, std::array{
+                                              media::track_info{.stream = picture},
+                                              media::track_info{.stream = opus_stream(312)},
+                                          });
+        ASSERT_TRUE(writer) << writer.error();
+        for (auto i = 0uz; i < sound.size(); i++) {
+            if (i < frames.size()) {
+                ASSERT_TRUE(writer->write(frames[i], 0));
+            }
+            ASSERT_TRUE(writer->write(sound[i], 1));
+        }
+        ASSERT_TRUE(writer->close());
+
+        const auto seen = view_of(contents(path));
+        EXPECT_EQ(seen.clusters, (std::vector<media::ticks>{0, 200, 400}));
+        EXPECT_EQ(seen.openers,
+                  (std::vector<block_view>{
+                      {.track = 2, .time = 0}, {.track = 2, .time = 200}, {.track = 2, .time = 400}}));
+        EXPECT_EQ(seen.cued, (std::vector<std::uint64_t>{1, 1, 1}));
+
+        const auto copy = demuxer::open(path);
+        ASSERT_TRUE(copy) << copy.error();
+        EXPECT_EQ(fields(everything(*copy, 0)), fields(frames));
+        EXPECT_EQ(fields(everything(*copy, 1)), fields(sound));
+    }
+
+    TEST(media_matroska_sound,
+         opens_a_cluster_each_second_of_sound_alone_cues_it_and_refuses_a_packet_too_late) {
+        const auto path = scratch() / "seconds.mka";
+        auto writer = muxer::create(path, media::audio_stream{opus_stream(312)});
+        ASSERT_TRUE(writer) << writer.error();
+        for (const auto& packet : opus_packets(-312, 150)) {
+            ASSERT_TRUE(writer->write(packet));
+        }
+        ASSERT_TRUE(writer->write(opus_packets(48'000 * 40, 1).front()));
+        EXPECT_TRUE(has_error(writer->write(opus_packets(48'000 * 5, 1).front()),
+                              media::error_code::invalid_argument,
+                              "lies 35000 ms before the start of its Cluster"));
+        ASSERT_TRUE(writer->close());
+
+        const auto bytes = contents(path);
+        const auto seen = view_of(bytes);
+        EXPECT_EQ(seen.clusters, (std::vector<media::ticks>{0, 1'000, 2'000, 40'007}));
+        EXPECT_EQ(seen.cued, (std::vector<std::uint64_t>{1, 1, 1, 1}));
+
+        auto reader = opened(bytes).track(0);
+        ASSERT_TRUE(reader) << reader.error();
+        ASSERT_TRUE(reader->seek((48'000 * 2) + 5'000));
+        EXPECT_EQ(reader->read()->value().time, 100'488);
+    }
+
+    TEST(media_matroska_sound, refuses_what_matroska_cant_hold_and_writes_the_final_streaminfo_at_close) {
+        const auto source = demuxer::open(sound_fixture("matroska_ffmpeg.mkv"));
+        ASSERT_TRUE(source) << source.error();
+
+        const auto refused = [](const media::audio_stream& stream, media::error_code code,
+                                std::string_view mentioned) -> void {
+            EXPECT_TRUE(has_error(muxer::create(scratch() / "refused.mka", stream), code, mentioned))
+                << mentioned;
+        };
+        const auto pcm = [](std::string codec) -> media::audio_stream {
+            return {.codec = std::move(codec), .time_base = {.numerator = 1, .denominator = 48'000}};
+        };
+        refused(pcm("pcm_s8"), media::error_code::not_supported,
+                "Matroska holds 8-bit samples unsigned only, not pcm_s8");
+        refused(pcm("pcm_f64be"), media::error_code::not_supported,
+                "Matroska holds floating-point samples little-endian only, not pcm_f64be");
+        refused(pcm("speex"), media::error_code::not_supported,
+                "the sound stream's codec is \"speex\", which rei doesn't write into Matroska");
+        refused(
+            media::audio_stream{.codec = "pcm_s16le", .time_base = {.numerator = 1, .denominator = 1'000}},
+            media::error_code::invalid_argument,
+            "the pcm_s16le stream's time base is 1/1000, rei writes sound timed in its samples, 1/48000");
+        auto skipped = opus_stream(312);
+        skipped.priming = 0;
+        refused(skipped, media::error_code::invalid_argument,
+                "the opus stream's warm-up is 0 samples, but its OpusHead's pre-skip is 312");
+        EXPECT_TRUE(has_error(muxer::create(scratch() / "refused.mka", std::span<const media::track_info>{}),
+                              media::error_code::invalid_argument, "at least one track"));
+
+        auto opus = muxer::create(scratch() / "unwritten.mka", media::audio_stream{opus_stream(312)});
+        ASSERT_TRUE(opus) << opus.error();
+        auto longer = opus_packets(0, 1).front();
+        longer.duration = 961;
+        EXPECT_TRUE(has_error(opus->write(longer), media::error_code::invalid_argument,
+                              "the opus packet's duration is 961 samples, longer than its frame of 960"));
+        EXPECT_TRUE(has_error(opus->write(opus_packets(-313, 1).front()), media::error_code::invalid_argument,
+                              "the opus packet's time is -313 samples, before its warm-up of 312 begins"));
+        auto vorbis = muxer::create(scratch() / "unwritten.mka", source->tracks()[9].stream);
+        ASSERT_TRUE(vorbis) << vorbis.error();
+        EXPECT_TRUE(has_error(vorbis->write({.data = mkv::field(0, 1), .key = true}),
+                              media::error_code::invalid_argument,
+                              "the vorbis packet has no duration, and rei can't tell how long its frame is"));
+
+        const auto& flac = std::get<media::audio_stream>(source->tracks()[3].stream);
+        auto unknown = flac;
+        auto info = media::detail::read_flac_info(flac.config);
+        ASSERT_TRUE(info) << info.error();
+        info->samples = 0;
+        info->md5 = {};
+        unknown.config = media::detail::write_flac_info(*info);
+        ASSERT_NE(unknown.config, flac.config);
+
+        const auto path = scratch() / "described.mka";
+        auto described = muxer::create(path, unknown);
+        ASSERT_TRUE(described) << described.error();
+        for (const auto& packet : everything(*source, 3)) {
+            ASSERT_TRUE(described->write(packet));
+        }
+        ASSERT_TRUE(described->finish(0, flac));
+        ASSERT_TRUE(described->close());
+
+        const auto copy = demuxer::open(path);
+        ASSERT_TRUE(copy) << copy.error();
+        EXPECT_EQ(std::get<media::audio_stream>(copy->tracks()[0].stream).config, flac.config);
     }
 } // namespace rei::media::tests
