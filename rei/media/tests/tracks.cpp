@@ -243,6 +243,7 @@ namespace rei::media::tests {
     TEST(media_tracks, knows_how_long_a_packet_is_without_decoding_it) {
         const auto aac = bytes_of({0x11, 0x90});
         const auto high_efficiency = bytes_of({0x2b, 0x11, 0x88, 0x00});
+        const auto alac = bytes_of({0x00, 0x00, 0x10, 0x00});
         const auto short_frames = bytes_of({0x11, 0x94});
 
         struct expectation {
@@ -265,6 +266,9 @@ namespace rei::media::tests {
             {sound_of("mp3", 44'100), bytes_of({0xff, 0xfb, 0x90, 0x64}), 1'152},
             {sound_of("mp3", 22'050), bytes_of({0xff, 0xf3, 0x80, 0x64}), 576},
             {sound_of("ac3", 48'000), bytes_of({0x0b, 0x77, 0, 0, 0, 0}), 1'536},
+            {sound_of("mp2", 48'000), bytes_of({0xff, 0xfd, 0xa4, 0x04}), 1'152},
+            {sound_of("alac", 48'000, alac), bytes_of({0x20, 0x00, 0x00, 0x00}), 4'096},
+            {sound_of("alac", 48'000, alac), bytes_of({0x20, 0x00, 0x10, 0x00, 0x00, 0x03, 0x20, 0x00}), 400},
             {sound_of("vorbis", 48'000), bytes_of({0}), std::nullopt},
         });
         for (auto i = 0uz; i < expected.size(); i++) {
