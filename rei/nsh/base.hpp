@@ -125,12 +125,16 @@ namespace rei::nsh {
             auto window_control(this Self&& self, nsh::window_control control) -> Self = delete;
             template <typename Self>
             auto window_resize(this Self&& self, nsh::resize_edge edge) -> Self = delete;
-
-            template <typename Self, nsh::reactive<std::string_view> Label>
-            auto accessibility_label(this Self&& self, Label label) -> Self {
-                self.template _bind<std::string_view>(rei_nsh_accessibility_label, std::move(label));
-                return std::forward<Self>(self);
-            }
+            template <typename Self, typename Accessible>
+            auto accessible(this Self&& self, Accessible accessible) -> Self = delete;
+            template <typename Self, typename Hint>
+            auto accessibility_hint(this Self&& self, Hint hint) -> Self = delete;
+            template <typename Self, typename Role>
+            auto accessibility_role(this Self&& self, Role role) -> Self = delete;
+            template <typename Self, typename State>
+            auto accessibility_state(this Self&& self, State state) -> Self = delete;
+            template <typename Self, typename Hidden>
+            auto accessibility_hidden(this Self&& self, Hidden hidden) -> Self = delete;
         };
     } // namespace detail
 
@@ -138,12 +142,6 @@ namespace rei::nsh {
       private:
       public:
         button() : detail::control(detail::make<detail::element_box>(rei_nsh_button)) {}
-
-        template <typename Self, nsh::reactive<bool> Disabled>
-        auto disabled(this Self&& self, Disabled disabled) -> Self {
-            self.template _bind<bool>(rei_nsh_disabled, std::move(disabled));
-            return std::forward<Self>(self);
-        }
 
         template <typename Self, nsh::reactive<bool> Selected>
         auto selected(this Self&& self, Selected selected) -> Self {
@@ -203,12 +201,6 @@ namespace rei::nsh {
             return std::forward<Self>(self);
         }
 
-        template <typename Self, nsh::reactive<bool> Disabled>
-        auto disabled(this Self&& self, Disabled disabled) -> Self {
-            self.template _bind<bool>(rei_nsh_disabled, std::move(disabled));
-            return std::forward<Self>(self);
-        }
-
         template <typename Self, nsh::reactive<std::string_view> Classes>
         auto track_class(this Self&& self, Classes classes) -> Self {
             self.template _bind<std::string_view>(rei_nsh_track_class, std::move(classes));
@@ -263,12 +255,6 @@ namespace rei::nsh {
         template <typename Self, nsh::reactive<bool> Indeterminate>
         auto indeterminate(this Self&& self, Indeterminate indeterminate) -> Self {
             self.template _bind<bool>(rei_nsh_indeterminate, std::move(indeterminate));
-            return std::forward<Self>(self);
-        }
-
-        template <typename Self, nsh::reactive<bool> Disabled>
-        auto disabled(this Self&& self, Disabled disabled) -> Self {
-            self.template _bind<bool>(rei_nsh_disabled, std::move(disabled));
             return std::forward<Self>(self);
         }
 
@@ -387,12 +373,6 @@ namespace rei::nsh {
             return std::forward<Self>(self);
         }
 
-        template <typename Self, nsh::reactive<bool> Disabled>
-        auto disabled(this Self&& self, Disabled disabled) -> Self {
-            self.template _bind<bool>(rei_nsh_disabled, std::move(disabled));
-            return std::forward<Self>(self);
-        }
-
         template <typename Self, nsh::reactive<std::string_view> Label>
         auto start_accessibility_label(this Self&& self, Label label) -> Self {
             self.template _bind<std::string_view>(rei_nsh_slider_start_accessibility_label, std::move(label));
@@ -475,6 +455,9 @@ namespace rei::nsh {
       private:
       public:
         progress() : detail::control(detail::make<detail::element_box>(rei_nsh_progress)) {}
+
+        template <typename Self, typename Disabled>
+        auto disabled(this Self&& self, Disabled disabled) -> Self = delete;
 
         template <typename Self, nsh::reactive<float> Value>
         auto value(this Self&& self, Value value) -> Self {

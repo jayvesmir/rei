@@ -59,6 +59,27 @@ namespace rei::nsh {
     using windows_material = rei_nsh_windows_material;
     using window_control = rei_nsh_window_control;
     using resize_edge = rei_nsh_resize_edge;
+    using tristate = rei_nsh_tristate;
+    using accessibility_current = rei_nsh_accessibility_current;
+    using accessibility_role = rei_nsh_accessibility_role;
+
+    struct accessibility_state {
+        bool selected = false;
+        std::optional<nsh::tristate> checked = std::nullopt;
+        bool busy = false;
+        std::optional<bool> expanded = std::nullopt;
+        std::optional<nsh::tristate> pressed = std::nullopt;
+        std::optional<nsh::accessibility_current> current = std::nullopt;
+        bool has_popup = false;
+        bool invalid = false;
+    };
+
+    struct accessibility_value {
+        std::optional<float> min = std::nullopt;
+        std::optional<float> max = std::nullopt;
+        std::optional<float> now = std::nullopt;
+        std::optional<std::string> text = std::nullopt;
+    };
 
     struct key_event {
         std::string key;
@@ -250,6 +271,29 @@ namespace rei::nsh {
 
         template <typename T> auto option_kind_of(const std::optional<T>& given) -> rei_nsh_option_kind {
             return given ? rei_nsh_option_kind::given : rei_nsh_option_kind::absent;
+        }
+
+        template <typename Produce> auto accessibility_value_read(Produce produce) -> rei_nsh_fn {
+            return detail::closure(
+                [produce = std::move(produce)](void* out) mutable -> std::expected<void, rei::error> {
+                    return detail::attempt(produce).transform(
+                        [out](const std::optional<nsh::accessibility_value>& current) -> void {
+                            const auto given = current.value_or(nsh::accessibility_value{});
+                            const auto text = given.text ? std::string_view{*given.text} : std::string_view{};
+                            const auto crossed = rei_nsh_accessibility_value{
+                                .kind = detail::option_kind_of(current),
+                                .min_kind = detail::option_kind_of(given.min),
+                                .min = given.min.value_or(0.0F),
+                                .max_kind = detail::option_kind_of(given.max),
+                                .max = given.max.value_or(0.0F),
+                                .now_kind = detail::option_kind_of(given.now),
+                                .now = given.now.value_or(0.0F),
+                                .text_kind = detail::option_kind_of(given.text),
+                                .text = rei_nsh_str{.data = text.data(), .size = text.size()},
+                            };
+                            rei_nsh_accessibility_value_put(out, &crossed);
+                        });
+                });
         }
 
         template <typename T, nsh::reactive<T> Value> auto prop(Value value) -> rei_nsh_prop {
@@ -795,6 +839,114 @@ namespace rei::nsh {
                         .backdrop = given.value_or(nsh::windows_material::blur),
                     };
                 });
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto test_id(this Self&& self, std::string_view name) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_test_id, into,
+                                    rei_nsh_str{.data = name.data(), .size = name.size()});
+            });
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Disabled>
+        auto disabled(this Self&& self, Disabled disabled) -> Self {
+            self.template _bind<bool>(rei_nsh_disabled, std::move(disabled));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Focusable>
+        auto focusable(this Self&& self, Focusable focusable) -> Self {
+            self.template _bind<bool>(rei_nsh_focusable, std::move(focusable));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto tooltip(this Self&& self, nsh::element tip) -> Self {
+            self._adopt(rei_nsh_tooltip, std::move(tip));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<std::string_view> Label>
+        auto accessibility_label(this Self&& self, Label label) -> Self {
+            self.template _bind<std::string_view>(rei_nsh_accessibility_label, std::move(label));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<std::string_view> Description>
+        auto accessibility_description(this Self&& self, Description description) -> Self {
+            self.template _bind<std::string_view>(rei_nsh_accessibility_description, std::move(description));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<std::optional<nsh::accessibility_value>> Value>
+        auto accessibility_value(this Self&& self, Value value) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                if constexpr (std::invocable<Value&>) {
+                    return detail::call(rei_nsh_accessibility_value_of, into,
+                                        rei_nsh_prop{
+                                            .kind = rei_nsh_prop_kind::bound,
+                                            .read = detail::accessibility_value_read(std::move(value)),
+                                        });
+                } else {
+                    return detail::call(
+                        rei_nsh_accessibility_value_of, into,
+                        rei_nsh_prop{
+                            .kind = rei_nsh_prop_kind::fixed,
+                            .read = detail::accessibility_value_read(
+                                [fixed = std::optional<nsh::accessibility_value>{std::move(value)}]
+                                -> const std::optional<nsh::accessibility_value>& { return fixed; }),
+                        });
+                }
+            });
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Accessible>
+        auto accessible(this Self&& self, Accessible accessible) -> Self {
+            self.template _bind<bool>(rei_nsh_accessible, std::move(accessible));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<std::string_view> Hint>
+        auto accessibility_hint(this Self&& self, Hint hint) -> Self {
+            self.template _bind<std::string_view>(rei_nsh_accessibility_hint, std::move(hint));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<nsh::accessibility_role> Role>
+        auto accessibility_role(this Self&& self, Role role) -> Self {
+            self.template _bind<nsh::accessibility_role>(rei_nsh_accessibility_role_of, std::move(role));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<nsh::accessibility_state> State>
+        auto accessibility_state(this Self&& self, State state) -> Self {
+            self.template _bind_through<nsh::accessibility_state>(
+                rei_nsh_accessibility_state_of, std::move(state),
+                [](const nsh::accessibility_state& given) -> rei_nsh_accessibility_state {
+                    return rei_nsh_accessibility_state{
+                        .disabled = false,
+                        .selected = given.selected,
+                        .busy = given.busy,
+                        .has_popup = given.has_popup,
+                        .invalid = given.invalid,
+                        .checked_kind = detail::option_kind_of(given.checked),
+                        .checked = given.checked.value_or(nsh::tristate::off),
+                        .expanded_kind = detail::option_kind_of(given.expanded),
+                        .expanded = given.expanded.value_or(false),
+                        .pressed_kind = detail::option_kind_of(given.pressed),
+                        .pressed = given.pressed.value_or(nsh::tristate::off),
+                        .current_kind = detail::option_kind_of(given.current),
+                        .current = given.current.value_or(nsh::accessibility_current::item),
+                    };
+                });
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Hidden>
+        auto accessibility_hidden(this Self&& self, Hidden hidden) -> Self {
+            self.template _bind<bool>(rei_nsh_accessibility_hidden, std::move(hidden));
             return std::forward<Self>(self);
         }
 

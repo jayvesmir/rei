@@ -853,12 +853,97 @@ struct rei_nsh_rendered_thumb {
     rei_nsh_element** out;
 };
 
+enum class rei_nsh_tristate : std::int32_t {
+    off,
+    on,
+    mixed,
+};
+
+enum class rei_nsh_accessibility_current : std::int32_t {
+    item,
+    page,
+    step,
+    location,
+    date,
+    time,
+};
+
 struct rei_nsh_accessibility_state {
     bool disabled;
     bool selected;
     bool busy;
     bool has_popup;
     bool invalid;
+    rei_nsh_option_kind checked_kind;
+    rei_nsh_tristate checked;
+    rei_nsh_option_kind expanded_kind;
+    bool expanded;
+    rei_nsh_option_kind pressed_kind;
+    rei_nsh_tristate pressed;
+    rei_nsh_option_kind current_kind;
+    rei_nsh_accessibility_current current;
+};
+
+enum class rei_nsh_accessibility_role : std::int32_t {
+    none,
+    button,
+    link,
+    search,
+    textbox,
+    image,
+    image_button,
+    keyboard_key,
+    text,
+    adjustable,
+    header,
+    summary,
+    alert,
+    checkbox,
+    combobox,
+    menu,
+    menubar,
+    menuitem,
+    progressbar,
+    radio,
+    radiogroup,
+    scrollbar,
+    spinbutton,
+    switch_,
+    tab,
+    tablist,
+    timer,
+    toolbar,
+    list,
+    grid,
+    table,
+    row,
+    cell,
+    column_header,
+    row_group,
+    listbox,
+    option,
+    group,
+    region,
+    navigation,
+    tree,
+    tree_item,
+    menu_item_checkbox,
+    menu_item_radio,
+    dialog,
+    alert_dialog,
+    tab_panel,
+};
+
+struct rei_nsh_accessibility_value {
+    rei_nsh_option_kind kind;
+    rei_nsh_option_kind min_kind;
+    float min;
+    rei_nsh_option_kind max_kind;
+    float max;
+    rei_nsh_option_kind now_kind;
+    float now;
+    rei_nsh_option_kind text_kind;
+    rei_nsh_str text;
 };
 
 enum class rei_nsh_touch_action_kind : std::int32_t {
@@ -959,6 +1044,25 @@ auto rei_nsh_claim_touches(rei_nsh_sink failure, rei_nsh_element* element, rei_n
     -> std::int32_t;
 auto rei_nsh_keep_touches(rei_nsh_sink failure, rei_nsh_element* element, bool keep) -> std::int32_t;
 auto rei_nsh_hit_slop(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop insets) -> std::int32_t;
+auto rei_nsh_test_id(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str name) -> std::int32_t;
+auto rei_nsh_focusable(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop focusable)
+    -> std::int32_t;
+auto rei_nsh_tooltip(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* tip) -> std::int32_t;
+auto rei_nsh_accessibility_description(rei_nsh_sink failure, rei_nsh_element* element,
+                                       rei_nsh_prop description) -> std::int32_t;
+auto rei_nsh_accessibility_value_put(void* out, const rei_nsh_accessibility_value* given) -> void;
+auto rei_nsh_accessibility_value_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop value)
+    -> std::int32_t;
+auto rei_nsh_accessible(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop accessible)
+    -> std::int32_t;
+auto rei_nsh_accessibility_hint(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop hint)
+    -> std::int32_t;
+auto rei_nsh_accessibility_role_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop role)
+    -> std::int32_t;
+auto rei_nsh_accessibility_state_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop state)
+    -> std::int32_t;
+auto rei_nsh_accessibility_hidden(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop hidden)
+    -> std::int32_t;
 auto rei_nsh_backdrop_macos(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop backdrop)
     -> std::int32_t;
 auto rei_nsh_backdrop_windows(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop backdrop)
