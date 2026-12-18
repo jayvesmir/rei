@@ -37,6 +37,10 @@ namespace rei::nsh::testing {
         float text_size;
         nsh::edge_insets hit_slop;
         std::optional<nsh::selection> selection;
+        std::vector<nsh::filter> filters;
+        std::vector<nsh::filter> backdrop_filters;
+        std::optional<nsh::macos_backdrop> macos_backdrop;
+        std::optional<nsh::windows_material> windows_backdrop;
         std::optional<std::string> parent;
         std::vector<std::string> children;
     };
@@ -47,7 +51,19 @@ namespace rei::nsh::testing {
         std::vector<std::string> buttons;
     };
 
-    using accessibility_state = rei_nsh_accessibility_state;
+    struct accessibility_state : nsh::accessibility_state {
+        bool disabled = false;
+    };
+
+    struct accessibility_node {
+        std::optional<nsh::accessibility_role> role;
+        std::optional<std::string> label;
+        std::string name;
+        std::optional<std::string> value;
+        std::optional<std::string> description;
+    };
+
+    using environment = rei_nsh_environment;
 
     struct touch_down {
         std::string target;
@@ -165,6 +181,82 @@ namespace rei::nsh::testing {
                 .transform([&] -> std::vector<std::string> { return std::move(ids); });
         }
 
+        [[nodiscard]] auto window_attributes(std::string_view name)
+            -> std::expected<nsh::window_attributes, rei::error> {
+            auto set = nsh::window_attributes{};
+            auto read = [&](void* seen) -> void {
+                const auto& given = *static_cast<const rei_nsh_window_attributes*>(seen);
+                auto toggled = [](rei_nsh_toggle toggle) -> std::optional<bool> {
+                    if (toggle == rei_nsh_toggle::unset) {
+                        return std::nullopt;
+                    }
+
+                    return toggle == rei_nsh_toggle::on;
+                };
+                auto optional = [](rei_nsh_option_kind kind, auto value) -> std::optional<decltype(value)> {
+                    if (kind == rei_nsh_option_kind::absent) {
+                        return std::nullopt;
+                    }
+
+                    return value;
+                };
+                auto nullable = [](rei_nsh_attribute_kind kind,
+                                   auto value) -> std::optional<std::optional<decltype(value)>> {
+                    switch (kind) {
+                    case rei_nsh_attribute_kind::unset:
+                        return std::nullopt;
+                    case rei_nsh_attribute_kind::cleared:
+                        return std::optional<decltype(value)>{};
+                    case rei_nsh_attribute_kind::given:
+                        return std::optional{value};
+                    }
+                    std::unreachable();
+                };
+
+                set = nsh::window_attributes{
+                    .title = optional(given.title_kind, std::string{given.title.data, given.title.size}),
+                    .title_bar = optional(
+                        given.title_bar_kind,
+                        nsh::title_bar{
+                            .style = given.title_bar_style,
+                            .height = optional(given.title_bar_height_kind, given.title_bar_height),
+                            .controls_offset = optional(given.controls_offset_kind, given.controls_offset),
+                        }),
+                    .frame = optional(given.frame_kind, given.frame),
+                    .min_size = nullable(given.min_size_kind, given.min_size),
+                    .max_size = nullable(given.max_size_kind, given.max_size),
+                    .aspect_ratio = nullable(given.aspect_ratio_kind, given.aspect_ratio),
+                    .size_to_content = optional(given.size_to_content_kind, given.size_to_content),
+                    .resizable = toggled(given.resizable),
+                    .movable = toggled(given.movable),
+                    .minimizable = toggled(given.minimizable),
+                    .maximizable = toggled(given.maximizable),
+                    .closable = toggled(given.closable),
+                    .focusable = toggled(given.focusable),
+                    .activate = toggled(given.activate),
+                    .close_on_press = toggled(given.close_on_press),
+                    .close_on_escape = toggled(given.close_on_escape),
+                    .close_on_blur = toggled(given.close_on_blur),
+                    .level = optional(given.level_kind, given.level),
+                    .taskbar = toggled(given.taskbar),
+                    .workspaces = optional(given.workspaces_kind, given.workspaces),
+                    .transparent = toggled(given.transparent),
+                    .backdrop = optional(given.backdrop_kind, given.backdrop),
+                    .shadow = toggled(given.shadow),
+                    .progress =
+                        nullable(given.progress_kind,
+                                 nsh::window_progress{
+                                     .value = optional(given.progress_value_kind, given.progress_value),
+                                     .state = given.progress_state,
+                                 }),
+                };
+            };
+            return _step(detail::call(rei_nsh_headless_window_attributes, m_app.get(),
+                                      rei_nsh_str{.data = name.data(), .size = name.size()},
+                                      detail::borrow(read)))
+                .transform([&] -> nsh::window_attributes { return std::move(set); });
+        }
+
         [[nodiscard]] auto press_window_close(std::string_view name) -> std::expected<void, rei::error> {
             return _step(detail::call(rei_nsh_headless_press_window_close, m_app.get(),
                                       rei_nsh_str{.data = name.data(), .size = name.size()}));
@@ -263,15 +355,33 @@ namespace rei::nsh::testing {
             auto each_step = [&](void* step) -> void {
                 steps.push_back(*static_cast<const testing::transform_step*>(step));
             };
+            auto filters = std::vector<nsh::filter>{};
+            auto each_filter = [&](void* seen) -> void {
+                filters.push_back(*static_cast<const nsh::filter*>(seen));
+            };
+            auto backdrop_filters = std::vector<nsh::filter>{};
+            auto each_backdrop_filter = [&](void* seen) -> void {
+                backdrop_filters.push_back(*static_cast<const nsh::filter*>(seen));
+            };
             auto parent = std::vector<std::string>{};
             auto children = std::vector<std::string>{};
             return _step(detail::call(rei_nsh_headless_drawn, m_app.get(),
                                       rei_nsh_str{.data = selector.data(), .size = selector.size()}, &look,
-                                      detail::borrow(each_step), _listing(parent), _listing(children)))
+                                      detail::borrow(each_step), detail::borrow(each_filter),
+                                      detail::borrow(each_backdrop_filter), _listing(parent),
+                                      _listing(children)))
                 .transform([&] -> testing::drawn_view {
                     auto selection = std::optional<nsh::selection>{};
                     if (look.selection_kind == rei_nsh_option_kind::given) {
                         selection = nsh::selection{.start = look.selection_start, .end = look.selection_end};
+                    }
+                    auto macos = std::optional<nsh::macos_backdrop>{};
+                    if (look.macos_backdrop.kind == rei_nsh_option_kind::given) {
+                        macos = look.macos_backdrop.backdrop;
+                    }
+                    auto windows = std::optional<nsh::windows_material>{};
+                    if (look.windows_backdrop.kind == rei_nsh_option_kind::given) {
+                        windows = look.windows_backdrop.backdrop;
                     }
                     auto outer = std::optional<std::string>{};
                     if (!parent.empty()) {
@@ -296,6 +406,10 @@ namespace rei::nsh::testing {
                                 .left = look.hit_slop_left,
                             },
                         .selection = selection,
+                        .filters = std::move(filters),
+                        .backdrop_filters = std::move(backdrop_filters),
+                        .macos_backdrop = macos,
+                        .windows_backdrop = windows,
                         .parent = std::move(outer),
                         .children = std::move(children),
                     };
@@ -410,10 +524,73 @@ namespace rei::nsh::testing {
 
         [[nodiscard]] auto accessibility_state(std::string_view selector)
             -> std::expected<testing::accessibility_state, rei::error> {
-            auto read = testing::accessibility_state{};
+            auto read = rei_nsh_accessibility_state{};
             return _step(detail::call(rei_nsh_headless_accessibility_state, m_app.get(),
                                       rei_nsh_str{.data = selector.data(), .size = selector.size()}, &read))
-                .transform([&] -> testing::accessibility_state { return read; });
+                .transform([&] -> testing::accessibility_state {
+                    auto seen = testing::accessibility_state{};
+                    seen.disabled = read.disabled;
+                    seen.selected = read.selected;
+                    seen.busy = read.busy;
+                    seen.has_popup = read.has_popup;
+                    seen.invalid = read.invalid;
+                    if (read.checked_kind == rei_nsh_option_kind::given) {
+                        seen.checked = read.checked;
+                    }
+                    if (read.expanded_kind == rei_nsh_option_kind::given) {
+                        seen.expanded = read.expanded;
+                    }
+                    if (read.pressed_kind == rei_nsh_option_kind::given) {
+                        seen.pressed = read.pressed;
+                    }
+                    if (read.current_kind == rei_nsh_option_kind::given) {
+                        seen.current = read.current;
+                    }
+
+                    return seen;
+                });
+        }
+
+        [[nodiscard]] auto accessibility(std::string_view selector)
+            -> std::expected<testing::accessibility_node, rei::error> {
+            auto read = rei_nsh_accessibility_node{};
+            auto seen = testing::accessibility_node{};
+            auto sink = rei_nsh_accessibility_sink{
+                .into = &seen,
+                .write = [](void* into, rei_nsh_accessibility_text field, rei_nsh_str text) noexcept -> void {
+                    auto& filled = *static_cast<testing::accessibility_node*>(into);
+                    auto written = std::string{text.data, text.size};
+                    switch (field) {
+                    case rei_nsh_accessibility_text::label:
+                        filled.label = std::move(written);
+                        break;
+                    case rei_nsh_accessibility_text::name:
+                        filled.name = std::move(written);
+                        break;
+                    case rei_nsh_accessibility_text::value:
+                        filled.value = std::move(written);
+                        break;
+                    case rei_nsh_accessibility_text::description:
+                        filled.description = std::move(written);
+                        break;
+                    }
+                },
+            };
+            return _step(detail::call(rei_nsh_headless_accessibility, m_app.get(),
+                                      rei_nsh_str{.data = selector.data(), .size = selector.size()}, &read,
+                                      sink))
+                .transform([&] -> testing::accessibility_node {
+                    if (read.role_kind == rei_nsh_option_kind::given) {
+                        seen.role = read.role;
+                    }
+
+                    return std::move(seen);
+                });
+        }
+
+        [[nodiscard]] auto set_environment(testing::environment environment)
+            -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_set_environment, m_app.get(), environment));
         }
     };
 

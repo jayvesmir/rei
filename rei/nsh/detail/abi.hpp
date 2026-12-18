@@ -390,6 +390,8 @@ struct rei_nsh_drawn_look {
     rei_nsh_option_kind selection_kind;
     std::uint32_t selection_start;
     std::uint32_t selection_end;
+    rei_nsh_macos_backdrop_option macos_backdrop;
+    rei_nsh_windows_backdrop_option windows_backdrop;
 };
 
 struct rei_nsh_text_list {
@@ -946,6 +948,30 @@ struct rei_nsh_accessibility_value {
     rei_nsh_str text;
 };
 
+struct rei_nsh_accessibility_node {
+    rei_nsh_option_kind role_kind;
+    rei_nsh_accessibility_role role;
+};
+
+enum class rei_nsh_accessibility_text : std::int32_t {
+    label,
+    name,
+    value,
+    description,
+};
+
+struct rei_nsh_accessibility_sink {
+    void* into;
+    void (*write)(void* into, rei_nsh_accessibility_text field, rei_nsh_str text) noexcept;
+};
+
+struct rei_nsh_environment {
+    bool dark = false;
+    bool reduce_motion = false;
+    bool screen_reader = false;
+    float font_scale = 1.0F;
+};
+
 enum class rei_nsh_color_scheme : std::int32_t {
     system,
     light,
@@ -1392,6 +1418,8 @@ auto rei_nsh_headless_run_for(rei_nsh_sink failure, rei_nsh_headless* app, std::
     -> std::int32_t;
 auto rei_nsh_headless_window_ids(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_text_list ids)
     -> std::int32_t;
+auto rei_nsh_headless_window_attributes(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str name,
+                                        rei_nsh_borrowed seen) -> std::int32_t;
 auto rei_nsh_headless_press_window_close(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str name)
     -> std::int32_t;
 auto rei_nsh_headless_pending_dialog(rei_nsh_sink failure, rei_nsh_headless* app, bool* shown,
@@ -1412,7 +1440,8 @@ auto rei_nsh_headless_shows(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh
 auto rei_nsh_headless_layout(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                              rei_nsh_bounds* out) -> std::int32_t;
 auto rei_nsh_headless_drawn(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
-                            rei_nsh_drawn_look* look, rei_nsh_borrowed transform, rei_nsh_text_list parent,
+                            rei_nsh_drawn_look* look, rei_nsh_borrowed transform, rei_nsh_borrowed filters,
+                            rei_nsh_borrowed backdrop_filters, rei_nsh_text_list parent,
                             rei_nsh_text_list children) -> std::int32_t;
 auto rei_nsh_headless_type_text(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                                 rei_nsh_str text) -> std::int32_t;
@@ -1440,6 +1469,11 @@ auto rei_nsh_headless_drop_files(rei_nsh_sink failure, rei_nsh_headless* app, re
                                  const rei_nsh_str* uris, std::size_t count) -> std::int32_t;
 auto rei_nsh_headless_touch(rei_nsh_sink failure, rei_nsh_headless* app,
                             const rei_nsh_touch_pointer* pointers, std::size_t count) -> std::int32_t;
+auto rei_nsh_headless_accessibility(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                                    rei_nsh_accessibility_node* out, rei_nsh_accessibility_sink texts)
+    -> std::int32_t;
+auto rei_nsh_headless_set_environment(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_environment given)
+    -> std::int32_t;
 auto rei_nsh_headless_accessibility_state(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                                           rei_nsh_accessibility_state* out) -> std::int32_t;
 auto rei_nsh_headless_free(rei_nsh_headless* app) -> void;
