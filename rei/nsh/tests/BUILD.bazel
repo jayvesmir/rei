@@ -58,9 +58,11 @@ cc_test(
     size = "small",
 
     srcs = [
+        "accessible.cpp",
         "animated.cpp",
         "controls.cpp",
         "effects.cpp",
+        "environment.cpp",
         "flow.cpp",
         "global.cpp",
         "headless.cpp",
