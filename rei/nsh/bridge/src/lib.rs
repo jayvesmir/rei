@@ -1,6 +1,7 @@
 #![allow(non_camel_case_types, non_upper_case_globals)]
 
 mod abi;
+mod accessible;
 mod animated;
 mod app;
 mod base;
