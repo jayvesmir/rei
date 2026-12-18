@@ -60,6 +60,7 @@ cc_test(
     srcs = [
         "animated.cpp",
         "controls.cpp",
+        "effects.cpp",
         "flow.cpp",
         "global.cpp",
         "headless.cpp",
