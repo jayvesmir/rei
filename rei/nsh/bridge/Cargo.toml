@@ -25,6 +25,7 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
 gdk4-x11 = "0.11"
+gtk4 = { version = "0.11", features = ["v4_22"] }
 nsh-platform-linux = { version = "=0.8.1", default-features = false, features = ["svg"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
