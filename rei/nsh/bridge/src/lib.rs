@@ -9,6 +9,7 @@ mod base;
 mod drawn;
 mod effects;
 mod element;
+mod environment;
 mod events;
 mod flow;
 #[cfg(not(target_arch = "wasm32"))]
