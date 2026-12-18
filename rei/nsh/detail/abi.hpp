@@ -305,6 +305,27 @@ struct rei_nsh_transform_step {
     float value;
 };
 
+enum class rei_nsh_filter_kind : std::int32_t {
+    blur,
+    brightness,
+    contrast,
+    grayscale,
+    hue_rotate,
+    invert,
+    opacity,
+    saturate,
+    sepia,
+    drop_shadow,
+};
+
+struct rei_nsh_filter {
+    rei_nsh_filter_kind kind;
+    float amount;
+    float offset_x = 0.0F;
+    float offset_y = 0.0F;
+    std::uint32_t color = 0U;
+};
+
 struct rei_nsh_drawn_look {
     float opacity;
     std::uint32_t background;
