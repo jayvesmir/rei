@@ -6,21 +6,24 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use nsh_core::desktop::{DesktopCommand, WindowAttributes};
 use nsh_core::geometry::{DevicePixels, Point, Points, Size};
-use nsh_core::platform::Os;
+use nsh_core::platform::{ColorScheme, Os};
 use nsh_core::time::Clock;
-use nsh_core::{EventKind, EventPayload};
+use nsh_core::{Command, EventKind, EventPayload, NodeId};
 use nsh_engine::EngineConfig;
 use nsh_testing::{
     DialogAnswer, DragOptions, Headless, SCREEN_TEXT_LIMIT, TouchAction, TouchPointer, screen_texts,
 };
 
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status, string_view};
+use crate::accessible::{accessibility_state, role_index};
 use crate::app::{option_kind, text_option};
 use crate::drawn::{drawing, drawn_look, drawn_record};
 use crate::element::{bounds, closure_props, point, root_closure};
 use crate::journal::{class_record, install, unknown_classes};
 use crate::pixels::pixel_size;
+use crate::window::window_attributes;
 
 #[cfg(target_os = "macos")]
 const host: Os = Os::MacOs;
@@ -287,9 +290,10 @@ pub unsafe extern "C" fn rei_nsh_headless_layout(
 
 /// # Safety
 /// `selector` views `size` readable bytes, `look` is writable, `transform` takes a pointer to a
-/// `transform_step` and must not unwind, and `parent` and `children` add into storage that lives
-/// during the call. Called from outside nsh's callbacks, `app` is null or a live app that nothing
-/// else uses during the call; called from inside one, `app` is not read.
+/// `transform_step`, `filters` and `backdrop_filters` take a pointer to a `filter`, none of the
+/// three unwinds, and `parent` and `children` add into storage that lives during the call. Called
+/// from outside nsh's callbacks, `app` is null or a live app that nothing else uses during the
+/// call; called from inside one, `app` is not read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_headless_drawn(
     failure: sink,
@@ -297,6 +301,8 @@ pub unsafe extern "C" fn rei_nsh_headless_drawn(
     selector: string_view,
     look: *mut drawn_look,
     transform: borrowed,
+    filters: borrowed,
+    backdrop_filters: borrowed,
     parent: text_list,
     children: text_list,
 ) -> i32 {
@@ -317,14 +323,19 @@ pub unsafe extern "C" fn rei_nsh_headless_drawn(
                 parents.get(outer).copied()
             })
             .collect::<Vec<_>>();
-            let (seen, steps) = record
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .drawn(id, &around);
+            let mut record = record.lock().unwrap_or_else(PoisonError::into_inner);
+            let (seen, steps) = record.drawn(id, &around);
+            let (own, behind) = record.filters(id);
 
             unsafe { look.write(seen) };
             for mut step in steps {
                 unsafe { transform.call((&raw mut step).cast()) };
+            }
+            for mut each in own {
+                unsafe { filters.call((&raw mut each).cast()) };
+            }
+            for mut each in behind {
+                unsafe { backdrop_filters.call((&raw mut each).cast()) };
             }
             if let Some(outer) = around.first() {
                 let named = format!("view:{outer}");
@@ -678,15 +689,6 @@ pub unsafe extern "C" fn rei_nsh_headless_touch(
     })
 }
 
-#[repr(C)]
-pub struct accessibility_state {
-    pub disabled: bool,
-    pub selected: bool,
-    pub busy: bool,
-    pub has_popup: bool,
-    pub invalid: bool,
-}
-
 /// # Safety
 /// `selector` views `size` readable bytes and `out` is writable. Called from outside nsh's
 /// callbacks, `app` is null or a live app that nothing else uses during the call; called from
@@ -707,16 +709,109 @@ pub unsafe extern "C" fn rei_nsh_headless_accessibility_state(
                 .accessibility_state(&selector)
                 .map_err(|text| (status::step, text))?;
 
+            unsafe { out.write(state.into()) };
+            Ok(())
+        })
+    })
+}
+
+#[repr(C)]
+pub struct accessibility_node {
+    pub role_kind: option_kind,
+    pub role: i32,
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+pub enum accessibility_text {
+    label = 0,
+    name = 1,
+    value = 2,
+    description = 3,
+}
+
+#[repr(C)]
+pub struct accessibility_sink {
+    pub into: *mut c_void,
+    pub write: unsafe extern "C" fn(*mut c_void, accessibility_text, string_view),
+}
+
+/// # Safety
+/// `selector` views `size` readable bytes, `out` is writable and `texts` writes into storage that
+/// lives during the call. Called from outside nsh's callbacks, `app` is null or a live app that
+/// nothing else uses during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_accessibility(
+    failure: sink,
+    app: *mut headless_app,
+    selector: string_view,
+    out: *mut accessibility_node,
+    texts: accessibility_sink,
+) -> i32 {
+    let selector = unsafe { selector.read() };
+
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            let node = run
+                .screen()
+                .accessibility(Some(&selector))
+                .map_err(|text| (status::step, text))?
+                .ok_or_else(|| (status::step, format!("no view matches `{selector}`")))?;
+
+            let write = |field: accessibility_text, text: &str| unsafe {
+                (texts.write)(texts.into, field, string_view::from(text));
+            };
+            write(accessibility_text::name, &node.name);
+            if let Some(label) = &node.label {
+                write(accessibility_text::label, label);
+            }
+            if let Some(value) = &node.value {
+                write(accessibility_text::value, value);
+            }
+            if let Some(description) = &node.description {
+                write(accessibility_text::description, description);
+            }
+
             unsafe {
-                out.write(accessibility_state {
-                    disabled: state.disabled,
-                    selected: state.selected,
-                    busy: state.busy,
-                    has_popup: state.has_popup,
-                    invalid: state.invalid,
+                out.write(accessibility_node {
+                    role_kind: option_kind::of(&node.role),
+                    role: role_index(node.role.unwrap_or_default()),
                 })
             };
             Ok(())
+        })
+    })
+}
+
+#[repr(C)]
+pub struct environment {
+    pub dark: bool,
+    pub reduce_motion: bool,
+    pub screen_reader: bool,
+    pub font_scale: f32,
+}
+
+/// # Safety
+/// Called from outside nsh's callbacks, `app` is null or a live app that nothing else uses during
+/// the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_set_environment(
+    failure: sink,
+    app: *mut headless_app,
+    given: environment,
+) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.set_environment("setEnvironment", |environment| {
+                environment.color_scheme = match given.dark {
+                    true => ColorScheme::Dark,
+                    false => ColorScheme::Light,
+                };
+                environment.reduce_motion = given.reduce_motion;
+                environment.screen_reader = given.screen_reader;
+                environment.font_scale = given.font_scale;
+            })
+            .map_err(|text| (status::step, text))
         })
     })
 }
@@ -784,6 +879,47 @@ pub unsafe extern "C" fn rei_nsh_headless_press_window_close(
         unsafe { driver(app) }?.step(|run| {
             run.press_window_close(&id)
                 .map_err(|text| (status::step, text))
+        })
+    })
+}
+
+/// # Safety
+/// As `rei_nsh_headless_window_ids`, `id` views `size` readable bytes, and `seen` takes a pointer
+/// to a `window_attributes` whose title is readable during that call, and does not unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_window_attributes(
+    failure: sink,
+    app: *mut headless_app,
+    id: string_view,
+    seen: borrowed,
+) -> i32 {
+    let id = unsafe { id.read() };
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.catch_up();
+
+            let mut found: Option<(NodeId, WindowAttributes)> = None;
+            for (node, command) in run.screen().commands() {
+                let Command::Desktop(desktop) = command else {
+                    continue;
+                };
+
+                match (&**desktop, &mut found) {
+                    (DesktopCommand::OpenWindow(open), _) if open.options.id == id => {
+                        found = Some((*node, open.options.attributes.clone()));
+                    }
+                    (DesktopCommand::SetAttributes(changed), Some((root, set))) if root == node => {
+                        set.merge(changed);
+                    }
+                    _ => {}
+                }
+            }
+
+            let (_, set) =
+                found.ok_or_else(|| (status::step, format!("no window {id:?} was opened")))?;
+            let mut shown = window_attributes::viewing(&set);
+            unsafe { seen.call((&raw mut shown).cast()) };
+            Ok(())
         })
     })
 }
