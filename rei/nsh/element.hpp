@@ -57,6 +57,8 @@ namespace rei::nsh {
     using macos_backdrop_state = rei_nsh_macos_backdrop_state;
     using macos_backdrop = rei_nsh_macos_backdrop;
     using windows_material = rei_nsh_windows_material;
+    using window_control = rei_nsh_window_control;
+    using resize_edge = rei_nsh_resize_edge;
 
     struct key_event {
         std::string key;
@@ -793,6 +795,26 @@ namespace rei::nsh {
                         .backdrop = given.value_or(nsh::windows_material::blur),
                     };
                 });
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<bool> Drags>
+        auto window_drag(this Self&& self, Drags drags) -> Self {
+            self.template _bind<bool>(rei_nsh_window_drag, std::move(drags));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto window_control(this Self&& self, nsh::window_control control) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_window_control_of, into, control);
+            });
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self> auto window_resize(this Self&& self, nsh::resize_edge edge) -> Self {
+            self._apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                return detail::call(rei_nsh_window_resize, into, edge);
+            });
             return std::forward<Self>(self);
         }
 

@@ -119,6 +119,12 @@ namespace rei::nsh {
             auto macos_backdrop(this Self&& self, Backdrop backdrop) -> Self = delete;
             template <typename Self, typename Backdrop>
             auto windows_backdrop(this Self&& self, Backdrop backdrop) -> Self = delete;
+            template <typename Self, typename Drags>
+            auto window_drag(this Self&& self, Drags drags) -> Self = delete;
+            template <typename Self>
+            auto window_control(this Self&& self, nsh::window_control control) -> Self = delete;
+            template <typename Self>
+            auto window_resize(this Self&& self, nsh::resize_edge edge) -> Self = delete;
 
             template <typename Self, nsh::reactive<std::string_view> Label>
             auto accessibility_label(this Self&& self, Label label) -> Self {

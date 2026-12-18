@@ -558,6 +558,23 @@ struct rei_nsh_window_attributes {
     rei_nsh_progress_state progress_state;
 };
 
+enum class rei_nsh_window_control : std::int32_t {
+    minimize,
+    maximize,
+    close,
+};
+
+enum class rei_nsh_resize_edge : std::int32_t {
+    top,
+    bottom,
+    left,
+    right,
+    top_left,
+    top_right,
+    bottom_left,
+    bottom_right,
+};
+
 struct rei_nsh_pixels;
 
 struct rei_nsh_pixel_bytes {
@@ -1213,6 +1230,11 @@ auto rei_nsh_window_ref_close(rei_nsh_sink failure, rei_nsh_node window) -> std:
 auto rei_nsh_window_ref_set(rei_nsh_sink failure, rei_nsh_node window, const rei_nsh_window_attributes* given)
     -> std::int32_t;
 auto rei_nsh_window_ref_title_bar(rei_nsh_sink failure, rei_nsh_node window, rei_nsh_edge_insets* out)
+    -> std::int32_t;
+auto rei_nsh_window_drag(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop drags) -> std::int32_t;
+auto rei_nsh_window_control_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_window_control control)
+    -> std::int32_t;
+auto rei_nsh_window_resize(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_resize_edge edge)
     -> std::int32_t;
 auto rei_nsh_pixel_ratio(rei_nsh_sink failure, float* out) -> std::int32_t;
 
