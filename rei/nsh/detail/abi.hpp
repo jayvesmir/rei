@@ -326,6 +326,54 @@ struct rei_nsh_filter {
     std::uint32_t color = 0U;
 };
 
+enum class rei_nsh_macos_material : std::int32_t {
+    titlebar,
+    selection,
+    menu,
+    popover,
+    sidebar,
+    header_view,
+    sheet,
+    window_background,
+    hud_window,
+    full_screen_ui,
+    tool_tip,
+    content_background,
+    under_window_background,
+    under_page_background,
+};
+
+enum class rei_nsh_macos_blending : std::int32_t {
+    within_window,
+    behind_window,
+};
+
+enum class rei_nsh_macos_backdrop_state : std::int32_t {
+    follows_window,
+    active,
+    inactive,
+};
+
+struct rei_nsh_macos_backdrop {
+    rei_nsh_macos_material material = rei_nsh_macos_material::popover;
+    rei_nsh_macos_blending blending = rei_nsh_macos_blending::within_window;
+    rei_nsh_macos_backdrop_state state = rei_nsh_macos_backdrop_state::active;
+};
+
+struct rei_nsh_macos_backdrop_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_macos_backdrop backdrop;
+};
+
+enum class rei_nsh_windows_material : std::int32_t {
+    blur,
+};
+
+struct rei_nsh_windows_backdrop_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_windows_material backdrop;
+};
+
 struct rei_nsh_drawn_look {
     float opacity;
     std::uint32_t background;
@@ -794,6 +842,10 @@ auto rei_nsh_claim_touches(rei_nsh_sink failure, rei_nsh_element* element, rei_n
     -> std::int32_t;
 auto rei_nsh_keep_touches(rei_nsh_sink failure, rei_nsh_element* element, bool keep) -> std::int32_t;
 auto rei_nsh_hit_slop(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop insets) -> std::int32_t;
+auto rei_nsh_backdrop_macos(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop backdrop)
+    -> std::int32_t;
+auto rei_nsh_backdrop_windows(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop backdrop)
+    -> std::int32_t;
 auto rei_nsh_tw(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str classes) -> std::int32_t;
 auto rei_nsh_tw_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn classes) -> std::int32_t;
 auto rei_nsh_style(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str key, rei_nsh_style_value value)

@@ -52,6 +52,11 @@ namespace rei::nsh {
     using claim_phase = rei_nsh_claim_phase;
     using touch_claim = rei_nsh_touch_claim;
     using edge_insets = rei_nsh_edge_insets;
+    using macos_material = rei_nsh_macos_material;
+    using macos_blending = rei_nsh_macos_blending;
+    using macos_backdrop_state = rei_nsh_macos_backdrop_state;
+    using macos_backdrop = rei_nsh_macos_backdrop;
+    using windows_material = rei_nsh_windows_material;
 
     struct key_event {
         std::string key;
@@ -239,6 +244,10 @@ namespace rei::nsh {
                         });
                     });
             }
+        }
+
+        template <typename T> auto option_kind_of(const std::optional<T>& given) -> rei_nsh_option_kind {
+            return given ? rei_nsh_option_kind::given : rei_nsh_option_kind::absent;
         }
 
         template <typename T, nsh::reactive<T> Value> auto prop(Value value) -> rei_nsh_prop {
@@ -537,6 +546,26 @@ namespace rei::nsh {
             });
         }
 
+        template <typename T, typename Value, typename Cross>
+        auto _bind_through(detail::operation<rei_nsh_element*, rei_nsh_prop> bind, Value value, Cross cross)
+            -> void {
+            using crossed = std::invoke_result_t<Cross&, const T&>;
+
+            _apply([&](rei_nsh_element* into) -> std::expected<void, rei::error> {
+                if constexpr (std::invocable<Value&>) {
+                    return detail::call(
+                        bind, into,
+                        detail::prop<crossed>(
+                            [value = std::move(value), cross] mutable -> std::expected<crossed, rei::error> {
+                                return detail::attempt(value).transform(cross);
+                            }));
+                } else {
+                    return detail::call(bind, into,
+                                        detail::prop<crossed>(cross(static_cast<T>(std::move(value)))));
+                }
+            });
+        }
+
         auto _adopt(detail::operation<rei_nsh_element*, rei_nsh_element*> adopt, nsh::element kid) -> void;
 
         template <typename Listener> auto _respond(rei_nsh_responder_phase phase, Listener listener) -> void {
@@ -738,6 +767,32 @@ namespace rei::nsh {
         template <typename Self, nsh::reactive<nsh::edge_insets> Insets>
         auto hit_slop(this Self&& self, Insets insets) -> Self {
             self.template _bind<nsh::edge_insets>(rei_nsh_hit_slop, std::move(insets));
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<std::optional<nsh::macos_backdrop>> Backdrop>
+        auto macos_backdrop(this Self&& self, Backdrop backdrop) -> Self {
+            self.template _bind_through<std::optional<nsh::macos_backdrop>>(
+                rei_nsh_backdrop_macos, std::move(backdrop),
+                [](const std::optional<nsh::macos_backdrop>& given) -> rei_nsh_macos_backdrop_option {
+                    return rei_nsh_macos_backdrop_option{
+                        .kind = detail::option_kind_of(given),
+                        .backdrop = given.value_or(nsh::macos_backdrop{}),
+                    };
+                });
+            return std::forward<Self>(self);
+        }
+
+        template <typename Self, nsh::reactive<std::optional<nsh::windows_material>> Backdrop>
+        auto windows_backdrop(this Self&& self, Backdrop backdrop) -> Self {
+            self.template _bind_through<std::optional<nsh::windows_material>>(
+                rei_nsh_backdrop_windows, std::move(backdrop),
+                [](const std::optional<nsh::windows_material>& given) -> rei_nsh_windows_backdrop_option {
+                    return rei_nsh_windows_backdrop_option{
+                        .kind = detail::option_kind_of(given),
+                        .backdrop = given.value_or(nsh::windows_material::blur),
+                    };
+                });
             return std::forward<Self>(self);
         }
 

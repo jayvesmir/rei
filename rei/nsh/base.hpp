@@ -115,6 +115,10 @@ namespace rei::nsh {
             template <typename Self> auto keep_touches(this Self&& self, bool keep) -> Self = delete;
             template <typename Self, typename Insets>
             auto hit_slop(this Self&& self, Insets insets) -> Self = delete;
+            template <typename Self, typename Backdrop>
+            auto macos_backdrop(this Self&& self, Backdrop backdrop) -> Self = delete;
+            template <typename Self, typename Backdrop>
+            auto windows_backdrop(this Self&& self, Backdrop backdrop) -> Self = delete;
 
             template <typename Self, nsh::reactive<std::string_view> Label>
             auto accessibility_label(this Self&& self, Label label) -> Self {
