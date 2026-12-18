@@ -1,16 +1,20 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <iterator>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/nsh/detail/abi.hpp"
@@ -119,6 +123,83 @@ namespace rei::nsh {
                           (byte(channel(4.0F)) << 8U) | byte(std::clamp(alpha, 0.0F, 1.0F))};
     }
 
+    using filter_kind = rei_nsh_filter_kind;
+    using filter = rei_nsh_filter;
+
+    [[nodiscard]] constexpr auto blur(nsh::absolute_length radius) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::blur, .amount = radius.points()};
+    }
+
+    [[nodiscard]] constexpr auto brightness(float amount) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::brightness, .amount = amount};
+    }
+
+    [[nodiscard]] constexpr auto contrast(float amount) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::contrast, .amount = amount};
+    }
+
+    [[nodiscard]] constexpr auto grayscale(float amount) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::grayscale, .amount = amount};
+    }
+
+    [[nodiscard]] constexpr auto hue_rotate(float degrees) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::hue_rotate, .amount = degrees};
+    }
+
+    [[nodiscard]] constexpr auto invert(float amount) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::invert, .amount = amount};
+    }
+
+    [[nodiscard]] constexpr auto opacity(float amount) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::opacity, .amount = amount};
+    }
+
+    [[nodiscard]] constexpr auto saturate(float amount) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::saturate, .amount = amount};
+    }
+
+    [[nodiscard]] constexpr auto sepia(float amount) -> nsh::filter {
+        return nsh::filter{.kind = nsh::filter_kind::sepia, .amount = amount};
+    }
+
+    [[nodiscard]] constexpr auto drop_shadow(nsh::absolute_length offset_x, nsh::absolute_length offset_y,
+                                             nsh::absolute_length blur, nsh::color color) -> nsh::filter {
+        return nsh::filter{
+            .kind = nsh::filter_kind::drop_shadow,
+            .amount = blur.points(),
+            .offset_x = offset_x.points(),
+            .offset_y = offset_y.points(),
+            .color = color.packed(),
+        };
+    }
+
+    enum class blend_mode : std::uint8_t {
+        normal,
+        multiply,
+        screen,
+        overlay,
+        darken,
+        lighten,
+        color_dodge,
+        color_burn,
+        hard_light,
+        soft_light,
+        difference,
+        exclusion,
+        hue,
+        saturation,
+        color,
+        luminosity,
+        plus_darker,
+        plus_lighter,
+    };
+
+    enum class glass_effect : std::uint8_t {
+        none,
+        regular,
+        clear,
+    };
+
     namespace detail {
         using shown_style = std::variant<float, std::string>;
 
@@ -137,6 +218,110 @@ namespace rei::nsh {
 
         inline auto shown(nsh::color given) -> std::string {
             return std::format("#{:08x}", given.packed());
+        }
+
+        inline auto shown(std::span<const nsh::filter> list) -> std::string {
+            if (list.empty()) {
+                return "none";
+            }
+
+            auto text = std::string{};
+            auto out = std::back_inserter(text);
+            for (const auto& each : list) {
+                if (!text.empty()) {
+                    text += ' ';
+                }
+
+                switch (each.kind) {
+                case nsh::filter_kind::blur:
+                    std::format_to(out, "blur({}px)", each.amount);
+                    break;
+                case nsh::filter_kind::brightness:
+                    std::format_to(out, "brightness({})", each.amount);
+                    break;
+                case nsh::filter_kind::contrast:
+                    std::format_to(out, "contrast({})", each.amount);
+                    break;
+                case nsh::filter_kind::grayscale:
+                    std::format_to(out, "grayscale({})", each.amount);
+                    break;
+                case nsh::filter_kind::hue_rotate:
+                    std::format_to(out, "hue-rotate({}deg)", each.amount);
+                    break;
+                case nsh::filter_kind::invert:
+                    std::format_to(out, "invert({})", each.amount);
+                    break;
+                case nsh::filter_kind::opacity:
+                    std::format_to(out, "opacity({})", each.amount);
+                    break;
+                case nsh::filter_kind::saturate:
+                    std::format_to(out, "saturate({})", each.amount);
+                    break;
+                case nsh::filter_kind::sepia:
+                    std::format_to(out, "sepia({})", each.amount);
+                    break;
+                case nsh::filter_kind::drop_shadow:
+                    std::format_to(out, "drop-shadow({}px {}px {}px #{:08x})", each.offset_x, each.offset_y,
+                                   each.amount, each.color);
+                    break;
+                }
+            }
+
+            return text;
+        }
+
+        constexpr auto shown(nsh::blend_mode given) -> std::string_view {
+            switch (given) {
+            case nsh::blend_mode::normal:
+                return "normal";
+            case nsh::blend_mode::multiply:
+                return "multiply";
+            case nsh::blend_mode::screen:
+                return "screen";
+            case nsh::blend_mode::overlay:
+                return "overlay";
+            case nsh::blend_mode::darken:
+                return "darken";
+            case nsh::blend_mode::lighten:
+                return "lighten";
+            case nsh::blend_mode::color_dodge:
+                return "color-dodge";
+            case nsh::blend_mode::color_burn:
+                return "color-burn";
+            case nsh::blend_mode::hard_light:
+                return "hard-light";
+            case nsh::blend_mode::soft_light:
+                return "soft-light";
+            case nsh::blend_mode::difference:
+                return "difference";
+            case nsh::blend_mode::exclusion:
+                return "exclusion";
+            case nsh::blend_mode::hue:
+                return "hue";
+            case nsh::blend_mode::saturation:
+                return "saturation";
+            case nsh::blend_mode::color:
+                return "color";
+            case nsh::blend_mode::luminosity:
+                return "luminosity";
+            case nsh::blend_mode::plus_darker:
+                return "plus-darker";
+            case nsh::blend_mode::plus_lighter:
+                return "plus-lighter";
+            }
+            std::unreachable();
+        }
+
+        constexpr auto shown(nsh::glass_effect given) -> std::string_view {
+            switch (given) {
+            case nsh::glass_effect::none:
+                return "none";
+            case nsh::glass_effect::regular:
+                return "regular";
+            case nsh::glass_effect::clear:
+                return "clear";
+            }
+            std::unreachable();
         }
 
         inline auto number_of(float given) -> float {
@@ -227,6 +412,35 @@ namespace rei::nsh {
                             return detail::attempt(value).transform(
                                 [](const nsh::color& now) -> std::string { return detail::shown(now); });
                         });
+                }
+            }
+
+            template <typename T, typename Self, typename Value>
+            static auto _named(Self&& self, std::string_view key, Value value) -> Self {
+                if constexpr (std::convertible_to<Value, T>) {
+                    return std::forward<Self>(self).style(key, detail::shown(static_cast<T>(value)));
+                } else {
+                    return std::forward<Self>(self).style(
+                        key,
+                        [value = std::move(value)] mutable -> std::expected<std::string_view, rei::error> {
+                            return detail::attempt(value).transform(
+                                [](const T& now) -> std::string_view { return detail::shown(now); });
+                        });
+                }
+            }
+
+            template <typename Self, typename Value>
+            static auto _filtered(Self&& self, std::string_view key, Value value) -> Self {
+                if constexpr (std::invocable<Value&>) {
+                    return std::forward<Self>(self).style(
+                        key, [value = std::move(value)] mutable -> std::expected<std::string, rei::error> {
+                            return detail::attempt(value).transform(
+                                [](const std::vector<nsh::filter>& now) -> std::string {
+                                    return detail::shown(now);
+                                });
+                        });
+                } else {
+                    return std::forward<Self>(self).style(key, std::string_view{detail::shown(value)});
                 }
             }
 
@@ -554,6 +768,45 @@ namespace rei::nsh {
             auto text_size(this Self&& self, Value value) -> Self {
                 return typed_styles::_measured<nsh::definite_length>(std::forward<Self>(self), "fontSize",
                                                                      std::move(value));
+            }
+
+            template <typename Self, std::convertible_to<nsh::filter>... Filters>
+            auto filter(this Self&& self, Filters... filters) -> Self {
+                return typed_styles::_filtered(std::forward<Self>(self), "filter",
+                                               std::array<nsh::filter, sizeof...(Filters)>{filters...});
+            }
+
+            template <typename Self, nsh::yields<std::vector<nsh::filter>> Value>
+            auto filter(this Self&& self, Value value) -> Self {
+                return typed_styles::_filtered(std::forward<Self>(self), "filter", std::move(value));
+            }
+
+            template <typename Self, std::convertible_to<nsh::filter>... Filters>
+            auto backdrop_filter(this Self&& self, Filters... filters) -> Self {
+                return typed_styles::_filtered(std::forward<Self>(self), "backdropFilter",
+                                               std::array<nsh::filter, sizeof...(Filters)>{filters...});
+            }
+
+            template <typename Self, nsh::yields<std::vector<nsh::filter>> Value>
+            auto backdrop_filter(this Self&& self, Value value) -> Self {
+                return typed_styles::_filtered(std::forward<Self>(self), "backdropFilter", std::move(value));
+            }
+
+            template <typename Self, nsh::reactive<nsh::blend_mode> Value>
+            auto mix_blend_mode(this Self&& self, Value value) -> Self {
+                return typed_styles::_named<nsh::blend_mode>(std::forward<Self>(self), "mixBlendMode",
+                                                             std::move(value));
+            }
+
+            template <typename Self, nsh::reactive<nsh::glass_effect> Value>
+            auto glass_effect(this Self&& self, Value value) -> Self {
+                return typed_styles::_named<nsh::glass_effect>(std::forward<Self>(self), "glassEffect",
+                                                               std::move(value));
+            }
+
+            template <typename Self, nsh::reactive<nsh::color> Value>
+            auto glass_tint_color(this Self&& self, Value value) -> Self {
+                return typed_styles::_colored(std::forward<Self>(self), "glassTintColor", std::move(value));
             }
         };
     } // namespace detail

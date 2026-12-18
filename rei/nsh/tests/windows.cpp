@@ -79,6 +79,16 @@ namespace rei::nsh::tests {
     })>);
     static_assert(!nsh::detail::declares_windows<decltype([] -> nsh::view { return {}; })>);
 
+    template <typename Kind>
+    concept takes_window_chrome = requires(Kind made) {
+        std::move(made).window_drag(true);
+        std::move(made).window_control(nsh::window_control::close);
+        std::move(made).window_resize(nsh::resize_edge::bottom_right);
+    };
+
+    static_assert(takes_window_chrome<nsh::view> && takes_window_chrome<nsh::text> &&
+                  !takes_window_chrome<nsh::button> && !takes_window_chrome<nsh::progress>);
+
     TEST(nsh_windows, a_root_declares_its_windows_and_the_app_menu_opens_one) {
         auto baseline = held_page::alive.load();
         auto changes = std::vector<nsh::open_change>{};
@@ -474,5 +484,188 @@ namespace rei::nsh::tests {
         ASSERT_TRUE(after_close);
         ASSERT_FALSE(*after_close);
         EXPECT_EQ(after_close->error().code(), nsh::error_code::disposed);
+    }
+
+    TEST(nsh_windows, attributes_reach_a_window_from_its_declaration_a_binding_and_its_ref) {
+        auto title_bar = std::optional<std::expected<nsh::edge_insets, rei::error>>{};
+
+        auto app = nsh::testing::headless::start([&] -> nsh::windows {
+            auto working = nsh::signal{false};
+
+            return nsh::windows()
+                .window(
+                    nsh::window()
+                        .id("palette")
+                        .attributes({
+                            .title = "Palette",
+                            .title_bar =
+                                nsh::title_bar{
+                                    .style = nsh::title_bar_style::hidden,
+                                    .height = 44.0F,
+                                    .controls_offset = nsh::point{.x = 12.0F, .y = 14.0F},
+                                },
+                            .frame = nsh::window_frame::none,
+                            .min_size = nsh::size{.width = 200.0F, .height = 100.0F},
+                            .max_size = nsh::size{.width = 800.0F, .height = 600.0F},
+                            .aspect_ratio = 1.5F,
+                            .size_to_content = nsh::size_to_content::width,
+                            .resizable = false,
+                            .movable = true,
+                            .minimizable = false,
+                            .maximizable = true,
+                            .closable = false,
+                            .focusable = true,
+                            .activate = false,
+                            .close_on_press = true,
+                            .close_on_escape = false,
+                            .close_on_blur = true,
+                            .level = nsh::window_level::above_dock,
+                            .taskbar = false,
+                            .workspaces = nsh::workspaces::all,
+                            .transparent = true,
+                            .backdrop = nsh::window_backdrop::hud,
+                            .shadow = false,
+                        })
+                        .attributes([=] -> std::expected<nsh::window_attributes, rei::error> {
+                            return working.get().transform([](bool now) -> nsh::window_attributes {
+                                if (!now) {
+                                    return {.progress = std::optional<nsh::window_progress>{}};
+                                }
+
+                                return {
+                                    .progress = nsh::window_progress{.value = 0.25F,
+                                                                     .state = nsh::progress_state::paused},
+                                };
+                            });
+                        })
+                        .content([&, working] -> std::expected<nsh::view, rei::error> {
+                            return nsh::current_window().transform([&](nsh::window_ref window) -> nsh::view {
+                                return nsh::view()
+                                    .child(tests::pressable(
+                                        "work",
+                                        [=] -> std::expected<void, rei::error> { return working.set(true); }))
+                                    .child(tests::pressable("change",
+                                                            [&, window] -> std::expected<void, rei::error> {
+                                                                title_bar = window.title_bar();
+                                                                return window.set({
+                                                                    .title = "Renamed",
+                                                                    .max_size = std::optional<nsh::size>{},
+                                                                    .closable = true,
+                                                                    .level = nsh::window_level::floating,
+                                                                });
+                                                            }));
+                            });
+                        }))
+                .window(nsh::window()
+                            .id("glass")
+                            .backdrop(nsh::window_backdrop::sidebar)
+                            .content([] -> nsh::text { return nsh::text("glass content"); }));
+        });
+        ASSERT_TRUE(app) << app.error();
+        auto step = app->first_render();
+        ASSERT_TRUE(step) << step.error();
+
+        auto declared = app->window_attributes("palette");
+        ASSERT_TRUE(declared) << declared.error();
+        EXPECT_EQ(declared->title, "Palette");
+        ASSERT_TRUE(declared->title_bar);
+        EXPECT_EQ(declared->title_bar->style, nsh::title_bar_style::hidden);
+        EXPECT_EQ(declared->title_bar->height, 44.0F);
+        ASSERT_TRUE(declared->title_bar->controls_offset);
+        EXPECT_EQ(declared->title_bar->controls_offset->x, 12.0F);
+        EXPECT_EQ(declared->title_bar->controls_offset->y, 14.0F);
+        EXPECT_EQ(declared->frame, nsh::window_frame::none);
+        ASSERT_TRUE(declared->min_size && *declared->min_size);
+        EXPECT_EQ((*declared->min_size)->width, 200.0F);
+        EXPECT_EQ((*declared->min_size)->height, 100.0F);
+        ASSERT_TRUE(declared->max_size && *declared->max_size);
+        EXPECT_EQ((*declared->max_size)->width, 800.0F);
+        EXPECT_EQ((*declared->max_size)->height, 600.0F);
+        EXPECT_EQ(declared->aspect_ratio, std::optional{std::optional{1.5F}});
+        EXPECT_EQ(declared->size_to_content, nsh::size_to_content::width);
+        EXPECT_EQ(declared->resizable, false);
+        EXPECT_EQ(declared->movable, true);
+        EXPECT_EQ(declared->minimizable, false);
+        EXPECT_EQ(declared->maximizable, true);
+        EXPECT_EQ(declared->closable, false);
+        EXPECT_EQ(declared->focusable, true);
+        EXPECT_EQ(declared->activate, false);
+        EXPECT_EQ(declared->close_on_press, true);
+        EXPECT_EQ(declared->close_on_escape, false);
+        EXPECT_EQ(declared->close_on_blur, true);
+        EXPECT_EQ(declared->level, nsh::window_level::above_dock);
+        EXPECT_EQ(declared->taskbar, false);
+        EXPECT_EQ(declared->workspaces, nsh::workspaces::all);
+        EXPECT_EQ(declared->transparent, true);
+        EXPECT_EQ(declared->backdrop, nsh::window_backdrop::hud);
+        EXPECT_EQ(declared->shadow, false);
+        ASSERT_TRUE(declared->progress);
+        EXPECT_FALSE(*declared->progress);
+
+        auto glass = app->window_attributes("glass");
+        ASSERT_TRUE(glass) << glass.error();
+        EXPECT_EQ(glass->backdrop, nsh::window_backdrop::sidebar);
+        EXPECT_EQ(glass->title, "");
+        EXPECT_EQ(glass->closable, true);
+        ASSERT_TRUE(glass->max_size);
+        EXPECT_FALSE(*glass->max_size);
+        EXPECT_EQ(glass->level, nsh::window_level::normal);
+
+        step = app->press("work");
+        ASSERT_TRUE(step) << step.error();
+        auto bound = app->window_attributes("palette");
+        ASSERT_TRUE(bound) << bound.error();
+        ASSERT_TRUE(bound->progress && *bound->progress);
+        EXPECT_EQ((*bound->progress)->value, 0.25F);
+        EXPECT_EQ((*bound->progress)->state, nsh::progress_state::paused);
+        EXPECT_EQ(bound->backdrop, nsh::window_backdrop::hud);
+
+        step = app->press_window_close("palette");
+        ASSERT_FALSE(step);
+        EXPECT_NE(step.error().detail().find("closable"), std::string::npos) << step.error();
+
+        step = app->press("change");
+        ASSERT_TRUE(step) << step.error();
+        ASSERT_TRUE(title_bar);
+        EXPECT_TRUE(*title_bar) << title_bar->error();
+        auto changed = app->window_attributes("palette");
+        ASSERT_TRUE(changed) << changed.error();
+        EXPECT_EQ(changed->title, "Renamed");
+        ASSERT_TRUE(changed->max_size);
+        EXPECT_FALSE(*changed->max_size);
+        EXPECT_EQ(changed->closable, true);
+        EXPECT_EQ(changed->level, nsh::window_level::floating);
+        EXPECT_EQ(changed->aspect_ratio, std::optional{std::optional{1.5F}});
+        EXPECT_EQ(changed->shadow, false);
+
+        step = app->press_window_close("palette");
+        ASSERT_TRUE(step) << step.error();
+        auto ids = app->window_ids();
+        ASSERT_TRUE(ids) << ids.error();
+        EXPECT_EQ(*ids, std::vector<std::string>{"glass"});
+
+        auto missing = app->window_attributes("nowhere");
+        ASSERT_FALSE(missing);
+        EXPECT_EQ(missing.error().code(), nsh::error_code::step);
+    }
+
+    TEST(nsh_windows, views_take_the_window_chrome_roles) {
+        auto chrome = std::optional<std::optional<rei::error>>{};
+        auto app = nsh::testing::headless::start([&] -> nsh::view {
+            auto bar = nsh::view()
+                           .window_drag(true)
+                           .child(nsh::view().window_control(nsh::window_control::close))
+                           .child(nsh::view().window_resize(nsh::resize_edge::bottom_right))
+                           .child(nsh::text("title").window_drag([] -> bool { return false; }));
+            chrome = bar.error();
+            return bar;
+        });
+        ASSERT_TRUE(app) << app.error();
+        auto step = app->first_render();
+        ASSERT_TRUE(step) << step.error();
+        ASSERT_TRUE(chrome);
+        EXPECT_FALSE(*chrome) << **chrome;
+        step = app->shows("title");
+        EXPECT_TRUE(step) << step.error();
     }
 } // namespace rei::nsh::tests

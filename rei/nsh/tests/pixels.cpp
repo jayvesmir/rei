@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -133,6 +134,66 @@ namespace rei::nsh::tests {
         step = app->load_image(kids->at(1), {.width = 8, .height = 2});
         ASSERT_TRUE(step) << step.error();
         EXPECT_EQ(heard, (std::vector<std::pair<std::int32_t, std::int32_t>>{{8, 2}}));
+    }
+
+    TEST(nsh_pixels, a_steady_image_hands_its_filter_to_both_of_its_pictures) {
+        auto app = nsh::testing::headless::start([] -> nsh::view {
+            auto strong = nsh::signal{false};
+
+            return nsh::view()
+                .child(nsh::text("fixed"))
+                .child(nsh::steady_image("red.png").tw("w-8 h-8").filter(nsh::blur(nsh::px(6.0F)),
+                                                                         nsh::grayscale(1.0F)))
+                .child(nsh::steady_image("red.png")
+                           .filter([=] -> std::expected<std::vector<nsh::filter>, rei::error> {
+                               return strong.get().transform([](bool now) -> std::vector<nsh::filter> {
+                                   return {nsh::blur(nsh::px(now ? 20.0F : 2.0F))};
+                               });
+                           })
+                           .tw("w-8 h-8"))
+                .child(tests::pressable("strengthen",
+                                        [=] -> std::expected<void, rei::error> { return strong.set(true); }));
+        });
+        ASSERT_TRUE(app) << app.error();
+        auto step = app->first_render();
+        ASSERT_TRUE(step) << step.error();
+
+        auto caption = app->drawn("fixed");
+        ASSERT_TRUE(caption && caption->parent) << (caption ? "no parent" : caption.error().detail());
+        auto outer = tests::children_of(*app, *caption->parent);
+        ASSERT_TRUE(outer && outer->size() == 4uz);
+        auto filters_of = [&](std::size_t steady) -> std::vector<std::vector<nsh::filter>> {
+            auto found = std::vector<std::vector<nsh::filter>>{};
+            auto frame = app->drawn(outer->at(steady));
+            auto inner = tests::children_of(*app, outer->at(steady));
+            if (!frame || !inner || inner->size() != 1uz) {
+                return found;
+            }
+
+            found.push_back(frame->filters);
+            auto images = tests::children_of(*app, inner->front());
+            for (const auto& image : images.value_or(std::vector<std::string>{})) {
+                auto seen = app->drawn(image);
+                found.push_back(seen ? seen->filters : std::vector<nsh::filter>{});
+            }
+
+            return found;
+        };
+        auto same = [](const nsh::filter& left, const nsh::filter& right) -> bool {
+            return left.kind == right.kind && left.amount == right.amount;
+        };
+        auto shows = [&](std::size_t steady, std::vector<nsh::filter> wanted) -> bool {
+            auto found = filters_of(steady);
+            return found.size() == 3uz && found.at(0).empty() &&
+                   std::ranges::equal(found.at(1), wanted, same) &&
+                   std::ranges::equal(found.at(2), wanted, same);
+        };
+
+        EXPECT_TRUE(shows(1uz, {nsh::blur(nsh::px(6.0F)), nsh::grayscale(1.0F)}));
+        EXPECT_TRUE(shows(2uz, {nsh::blur(nsh::px(2.0F))}));
+        step = app->press("strengthen");
+        ASSERT_TRUE(step) << step.error();
+        EXPECT_TRUE(shows(2uz, {nsh::blur(nsh::px(20.0F))}));
     }
 
     TEST(nsh_pixels, a_steady_image_shows_only_loaded_pictures_and_goes_on_to_the_newest) {

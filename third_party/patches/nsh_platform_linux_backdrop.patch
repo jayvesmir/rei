@@ -1,0 +1,87 @@
+diff -u a/src/decor.rs b/src/decor.rs
+--- a/src/decor.rs
++++ b/src/decor.rs
+@@ -962,14 +962,46 @@
+ /// Pushes the view's filters around everything it draws; returns how many
+ /// pushes to pop.
+ pub(crate) fn push_filters(snapshot: &gtk::Snapshot, state: &ViewState) -> usize {
+-    let mut pushes = 0;
++    match &state.style.effects {
++        Some(effects) => push_filter_list(snapshot, &effects.filters),
++        None => 0,
++    }
++}
++
++pub(crate) fn has_backdrop(state: &ViewState) -> bool {
++    state
++        .style
++        .effects
++        .as_deref()
++        .is_some_and(|e| !e.backdrop_filters.is_empty())
++}
++
++pub(crate) fn draw_backdrop(snapshot: &gtk::Snapshot, state: &ViewState) {
+     let Some(effects) = &state.style.effects else {
+-        return pushes;
++        return;
+     };
++    let (w, h) = (state.frame.size.width.0, state.frame.size.height.0);
++    if effects.backdrop_filters.is_empty() || w <= 0.0 || h <= 0.0 {
++        return;
++    }
++    let reach = nsh_core::blur_radius(&effects.backdrop_filters).0.max(0.0) * 3.0;
++    push_clip(snapshot, state);
++    let pushes = push_filter_list(snapshot, &effects.backdrop_filters);
++    snapshot.append_paste(
++        &graphene::Rect::new(-reach, -reach, w + 2.0 * reach, h + 2.0 * reach),
++        0,
++    );
++    for _ in 0..pushes {
++        snapshot.pop();
++    }
++    snapshot.pop();
++}
++
++fn push_filter_list(snapshot: &gtk::Snapshot, f: &[Filter]) -> usize {
++    let mut pushes = 0;
+     // CSS applies the first filter first: it is the innermost push, so
+     // the list is pushed from its end. Neighboring color filters make one
+     // matrix.
+-    let f = &effects.filters[..];
+     let mut end = f.len();
+     while end > 0 {
+         if f[end - 1].color_matrix().is_some() {
+diff -u a/src/view.rs b/src/view.rs
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -452,6 +452,10 @@
+             if opacity <= 0.0 {
+                 return;
+             }
++            let backdrop = crate::decor::has_backdrop(&state);
++            if backdrop {
++                snapshot.push_copy();
++            }
+             if opacity < 1.0 {
+                 snapshot.push_opacity(opacity as f64);
+             }
+@@ -476,6 +480,9 @@
+                 self.damage.set((phase, false));
+             }
+             state.draw_overhang(snapshot, phase);
++            if backdrop {
++                crate::decor::draw_backdrop(snapshot, &state);
++            }
+             let soft = crate::decor::soft_shadows(obj.upcast_ref(), &state);
+             crate::decor::draw_background(snapshot, &state, soft, obj.upcast_ref());
+             let clip = state.clips();
+@@ -551,6 +558,9 @@
+             if opacity < 1.0 {
+                 snapshot.pop();
+             }
++            if backdrop {
++                snapshot.pop();
++            }
+         }
+     }
+ 

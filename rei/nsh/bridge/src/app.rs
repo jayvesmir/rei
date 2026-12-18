@@ -30,11 +30,25 @@ pub enum log_kind {
 }
 
 #[repr(i32)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 #[allow(dead_code)]
 pub enum option_kind {
+    #[default]
     absent = 0,
     given = 1,
+}
+
+impl option_kind {
+    pub fn of<T>(held: &Option<T>) -> Self {
+        match held {
+            Some(_) => Self::given,
+            None => Self::absent,
+        }
+    }
+
+    pub fn then<T>(self, value: T) -> Option<T> {
+        matches!(self, Self::given).then_some(value)
+    }
 }
 
 #[repr(C)]

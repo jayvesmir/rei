@@ -305,6 +305,75 @@ struct rei_nsh_transform_step {
     float value;
 };
 
+enum class rei_nsh_filter_kind : std::int32_t {
+    blur,
+    brightness,
+    contrast,
+    grayscale,
+    hue_rotate,
+    invert,
+    opacity,
+    saturate,
+    sepia,
+    drop_shadow,
+};
+
+struct rei_nsh_filter {
+    rei_nsh_filter_kind kind;
+    float amount;
+    float offset_x = 0.0F;
+    float offset_y = 0.0F;
+    std::uint32_t color = 0U;
+};
+
+enum class rei_nsh_macos_material : std::int32_t {
+    titlebar,
+    selection,
+    menu,
+    popover,
+    sidebar,
+    header_view,
+    sheet,
+    window_background,
+    hud_window,
+    full_screen_ui,
+    tool_tip,
+    content_background,
+    under_window_background,
+    under_page_background,
+};
+
+enum class rei_nsh_macos_blending : std::int32_t {
+    within_window,
+    behind_window,
+};
+
+enum class rei_nsh_macos_backdrop_state : std::int32_t {
+    follows_window,
+    active,
+    inactive,
+};
+
+struct rei_nsh_macos_backdrop {
+    rei_nsh_macos_material material = rei_nsh_macos_material::popover;
+    rei_nsh_macos_blending blending = rei_nsh_macos_blending::within_window;
+    rei_nsh_macos_backdrop_state state = rei_nsh_macos_backdrop_state::active;
+};
+
+struct rei_nsh_macos_backdrop_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_macos_backdrop backdrop;
+};
+
+enum class rei_nsh_windows_material : std::int32_t {
+    blur,
+};
+
+struct rei_nsh_windows_backdrop_option {
+    rei_nsh_option_kind kind;
+    rei_nsh_windows_material backdrop;
+};
+
 struct rei_nsh_drawn_look {
     float opacity;
     std::uint32_t background;
@@ -321,6 +390,8 @@ struct rei_nsh_drawn_look {
     rei_nsh_option_kind selection_kind;
     std::uint32_t selection_start;
     std::uint32_t selection_end;
+    rei_nsh_macos_backdrop_option macos_backdrop;
+    rei_nsh_windows_backdrop_option windows_backdrop;
 };
 
 struct rei_nsh_text_list {
@@ -387,6 +458,123 @@ struct rei_nsh_window_state {
 struct rei_nsh_window_state_option {
     rei_nsh_option_kind kind;
     rei_nsh_window_state state;
+};
+
+enum class rei_nsh_toggle : std::int32_t {
+    unset,
+    off,
+    on,
+};
+
+enum class rei_nsh_attribute_kind : std::int32_t {
+    unset,
+    cleared,
+    given,
+};
+
+enum class rei_nsh_title_bar_style : std::int32_t {
+    system,
+    hidden,
+};
+
+enum class rei_nsh_window_frame : std::int32_t {
+    system,
+    none,
+};
+
+enum class rei_nsh_size_to_content : std::int32_t {
+    off,
+    both,
+    width,
+    height,
+};
+
+enum class rei_nsh_window_level : std::int32_t {
+    normal,
+    floating,
+    above_dock,
+    desktop_icon,
+};
+
+enum class rei_nsh_workspaces : std::int32_t {
+    current,
+    all,
+};
+
+enum class rei_nsh_window_backdrop : std::int32_t {
+    none,
+    window,
+    sidebar,
+    popover,
+    hud,
+};
+
+enum class rei_nsh_progress_state : std::int32_t {
+    normal,
+    indeterminate,
+    paused,
+    error,
+};
+
+struct rei_nsh_window_attributes {
+    rei_nsh_option_kind title_kind;
+    rei_nsh_str title;
+    rei_nsh_option_kind title_bar_kind;
+    rei_nsh_title_bar_style title_bar_style;
+    rei_nsh_option_kind title_bar_height_kind;
+    float title_bar_height;
+    rei_nsh_option_kind controls_offset_kind;
+    rei_nsh_point controls_offset;
+    rei_nsh_option_kind frame_kind;
+    rei_nsh_window_frame frame;
+    rei_nsh_attribute_kind min_size_kind;
+    rei_nsh_size min_size;
+    rei_nsh_attribute_kind max_size_kind;
+    rei_nsh_size max_size;
+    rei_nsh_attribute_kind aspect_ratio_kind;
+    float aspect_ratio;
+    rei_nsh_option_kind size_to_content_kind;
+    rei_nsh_size_to_content size_to_content;
+    rei_nsh_toggle resizable;
+    rei_nsh_toggle movable;
+    rei_nsh_toggle minimizable;
+    rei_nsh_toggle maximizable;
+    rei_nsh_toggle closable;
+    rei_nsh_toggle focusable;
+    rei_nsh_toggle activate;
+    rei_nsh_toggle close_on_press;
+    rei_nsh_toggle close_on_escape;
+    rei_nsh_toggle close_on_blur;
+    rei_nsh_option_kind level_kind;
+    rei_nsh_window_level level;
+    rei_nsh_toggle taskbar;
+    rei_nsh_option_kind workspaces_kind;
+    rei_nsh_workspaces workspaces;
+    rei_nsh_toggle transparent;
+    rei_nsh_option_kind backdrop_kind;
+    rei_nsh_window_backdrop backdrop;
+    rei_nsh_toggle shadow;
+    rei_nsh_attribute_kind progress_kind;
+    rei_nsh_option_kind progress_value_kind;
+    float progress_value;
+    rei_nsh_progress_state progress_state;
+};
+
+enum class rei_nsh_window_control : std::int32_t {
+    minimize,
+    maximize,
+    close,
+};
+
+enum class rei_nsh_resize_edge : std::int32_t {
+    top,
+    bottom,
+    left,
+    right,
+    top_left,
+    top_right,
+    bottom_left,
+    bottom_right,
 };
 
 struct rei_nsh_pixels;
@@ -667,12 +855,127 @@ struct rei_nsh_rendered_thumb {
     rei_nsh_element** out;
 };
 
+enum class rei_nsh_tristate : std::int32_t {
+    off,
+    on,
+    mixed,
+};
+
+enum class rei_nsh_accessibility_current : std::int32_t {
+    item,
+    page,
+    step,
+    location,
+    date,
+    time,
+};
+
 struct rei_nsh_accessibility_state {
     bool disabled;
     bool selected;
     bool busy;
     bool has_popup;
     bool invalid;
+    rei_nsh_option_kind checked_kind;
+    rei_nsh_tristate checked;
+    rei_nsh_option_kind expanded_kind;
+    bool expanded;
+    rei_nsh_option_kind pressed_kind;
+    rei_nsh_tristate pressed;
+    rei_nsh_option_kind current_kind;
+    rei_nsh_accessibility_current current;
+};
+
+enum class rei_nsh_accessibility_role : std::int32_t {
+    none,
+    button,
+    link,
+    search,
+    textbox,
+    image,
+    image_button,
+    keyboard_key,
+    text,
+    adjustable,
+    header,
+    summary,
+    alert,
+    checkbox,
+    combobox,
+    menu,
+    menubar,
+    menuitem,
+    progressbar,
+    radio,
+    radiogroup,
+    scrollbar,
+    spinbutton,
+    switch_,
+    tab,
+    tablist,
+    timer,
+    toolbar,
+    list,
+    grid,
+    table,
+    row,
+    cell,
+    column_header,
+    row_group,
+    listbox,
+    option,
+    group,
+    region,
+    navigation,
+    tree,
+    tree_item,
+    menu_item_checkbox,
+    menu_item_radio,
+    dialog,
+    alert_dialog,
+    tab_panel,
+};
+
+struct rei_nsh_accessibility_value {
+    rei_nsh_option_kind kind;
+    rei_nsh_option_kind min_kind;
+    float min;
+    rei_nsh_option_kind max_kind;
+    float max;
+    rei_nsh_option_kind now_kind;
+    float now;
+    rei_nsh_option_kind text_kind;
+    rei_nsh_str text;
+};
+
+struct rei_nsh_accessibility_node {
+    rei_nsh_option_kind role_kind;
+    rei_nsh_accessibility_role role;
+};
+
+enum class rei_nsh_accessibility_text : std::int32_t {
+    label,
+    name,
+    value,
+    description,
+};
+
+struct rei_nsh_accessibility_sink {
+    void* into;
+    void (*write)(void* into, rei_nsh_accessibility_text field, rei_nsh_str text) noexcept;
+};
+
+struct rei_nsh_environment {
+    bool dark = false;
+    bool reduce_motion = false;
+    bool screen_reader = false;
+    float font_scale = 1.0F;
+};
+
+enum class rei_nsh_color_scheme : std::int32_t {
+    system,
+    light,
+    dark,
 };
 
 enum class rei_nsh_touch_action_kind : std::int32_t {
@@ -773,6 +1076,29 @@ auto rei_nsh_claim_touches(rei_nsh_sink failure, rei_nsh_element* element, rei_n
     -> std::int32_t;
 auto rei_nsh_keep_touches(rei_nsh_sink failure, rei_nsh_element* element, bool keep) -> std::int32_t;
 auto rei_nsh_hit_slop(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop insets) -> std::int32_t;
+auto rei_nsh_test_id(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str name) -> std::int32_t;
+auto rei_nsh_focusable(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop focusable)
+    -> std::int32_t;
+auto rei_nsh_tooltip(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_element* tip) -> std::int32_t;
+auto rei_nsh_accessibility_description(rei_nsh_sink failure, rei_nsh_element* element,
+                                       rei_nsh_prop description) -> std::int32_t;
+auto rei_nsh_accessibility_value_put(void* out, const rei_nsh_accessibility_value* given) -> void;
+auto rei_nsh_accessibility_value_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop value)
+    -> std::int32_t;
+auto rei_nsh_accessible(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop accessible)
+    -> std::int32_t;
+auto rei_nsh_accessibility_hint(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop hint)
+    -> std::int32_t;
+auto rei_nsh_accessibility_role_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop role)
+    -> std::int32_t;
+auto rei_nsh_accessibility_state_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop state)
+    -> std::int32_t;
+auto rei_nsh_accessibility_hidden(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop hidden)
+    -> std::int32_t;
+auto rei_nsh_backdrop_macos(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop backdrop)
+    -> std::int32_t;
+auto rei_nsh_backdrop_windows(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop backdrop)
+    -> std::int32_t;
 auto rei_nsh_tw(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str classes) -> std::int32_t;
 auto rei_nsh_tw_bound(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_fn classes) -> std::int32_t;
 auto rei_nsh_style(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_str key, rei_nsh_style_value value)
@@ -1009,9 +1335,9 @@ auto rei_nsh_window_title(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_
 auto rei_nsh_window_open(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_prop open) -> std::int32_t;
 auto rei_nsh_window_parent(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_str name) -> std::int32_t;
 auto rei_nsh_window_modal(rei_nsh_sink failure, rei_nsh_window* window, bool modal) -> std::int32_t;
-auto rei_nsh_window_close_on_press(rei_nsh_sink failure, rei_nsh_window* window, bool close) -> std::int32_t;
-auto rei_nsh_window_transparent(rei_nsh_sink failure, rei_nsh_window* window, bool transparent)
+auto rei_nsh_window_set_attributes(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_prop attributes)
     -> std::int32_t;
+auto rei_nsh_window_attributes_put(void* out, const rei_nsh_window_attributes* given) -> void;
 auto rei_nsh_window_default_size(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_size size)
     -> std::int32_t;
 auto rei_nsh_window_on_open_change(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn listener)
@@ -1037,7 +1363,22 @@ auto rei_nsh_window_ref_show(rei_nsh_sink failure, rei_nsh_node window) -> std::
 auto rei_nsh_window_ref_hide(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
 auto rei_nsh_window_ref_focus(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
 auto rei_nsh_window_ref_close(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_window_ref_set(rei_nsh_sink failure, rei_nsh_node window, const rei_nsh_window_attributes* given)
+    -> std::int32_t;
+auto rei_nsh_window_ref_title_bar(rei_nsh_sink failure, rei_nsh_node window, rei_nsh_edge_insets* out)
+    -> std::int32_t;
+auto rei_nsh_window_drag(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_prop drags) -> std::int32_t;
+auto rei_nsh_window_control_of(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_window_control control)
+    -> std::int32_t;
+auto rei_nsh_window_resize(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_resize_edge edge)
+    -> std::int32_t;
 auto rei_nsh_pixel_ratio(rei_nsh_sink failure, float* out) -> std::int32_t;
+auto rei_nsh_dark(rei_nsh_sink failure, bool* out) -> std::int32_t;
+auto rei_nsh_reduce_motion(rei_nsh_sink failure, bool* out) -> std::int32_t;
+auto rei_nsh_screen_reader(rei_nsh_sink failure, bool* out) -> std::int32_t;
+auto rei_nsh_font_scale(rei_nsh_sink failure, float* out) -> std::int32_t;
+auto rei_nsh_set_color_scheme(rei_nsh_sink failure, rei_nsh_color_scheme scheme) -> std::int32_t;
+auto rei_nsh_set_tokens(rei_nsh_sink failure, rei_nsh_str theme) -> std::int32_t;
 
 auto rei_nsh_menu_item_new(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_str label) -> std::int32_t;
 auto rei_nsh_menu_separator(rei_nsh_sink failure, rei_nsh_menu_item** out) -> std::int32_t;
@@ -1077,6 +1418,8 @@ auto rei_nsh_headless_run_for(rei_nsh_sink failure, rei_nsh_headless* app, std::
     -> std::int32_t;
 auto rei_nsh_headless_window_ids(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_text_list ids)
     -> std::int32_t;
+auto rei_nsh_headless_window_attributes(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str name,
+                                        rei_nsh_borrowed seen) -> std::int32_t;
 auto rei_nsh_headless_press_window_close(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str name)
     -> std::int32_t;
 auto rei_nsh_headless_pending_dialog(rei_nsh_sink failure, rei_nsh_headless* app, bool* shown,
@@ -1097,7 +1440,8 @@ auto rei_nsh_headless_shows(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh
 auto rei_nsh_headless_layout(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                              rei_nsh_bounds* out) -> std::int32_t;
 auto rei_nsh_headless_drawn(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
-                            rei_nsh_drawn_look* look, rei_nsh_borrowed transform, rei_nsh_text_list parent,
+                            rei_nsh_drawn_look* look, rei_nsh_borrowed transform, rei_nsh_borrowed filters,
+                            rei_nsh_borrowed backdrop_filters, rei_nsh_text_list parent,
                             rei_nsh_text_list children) -> std::int32_t;
 auto rei_nsh_headless_type_text(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                                 rei_nsh_str text) -> std::int32_t;
@@ -1125,6 +1469,11 @@ auto rei_nsh_headless_drop_files(rei_nsh_sink failure, rei_nsh_headless* app, re
                                  const rei_nsh_str* uris, std::size_t count) -> std::int32_t;
 auto rei_nsh_headless_touch(rei_nsh_sink failure, rei_nsh_headless* app,
                             const rei_nsh_touch_pointer* pointers, std::size_t count) -> std::int32_t;
+auto rei_nsh_headless_accessibility(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
+                                    rei_nsh_accessibility_node* out, rei_nsh_accessibility_sink texts)
+    -> std::int32_t;
+auto rei_nsh_headless_set_environment(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_environment given)
+    -> std::int32_t;
 auto rei_nsh_headless_accessibility_state(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                                           rei_nsh_accessibility_state* out) -> std::int32_t;
 auto rei_nsh_headless_free(rei_nsh_headless* app) -> void;

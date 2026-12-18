@@ -85,6 +85,14 @@ crate.annotation(
     additive_build_file_content = 'filegroup(name = "page_script", srcs = ["web/nsh.js"])',
     extra_aliased_targets = {"nsh-platform-web-page-script": "page_script"},
 )
+
+# nsh's GTK backend draws no backdrop filter. The patch draws it with the copy and paste nodes of GTK 4.22.
+crate.annotation(
+    crate = "nsh-platform-linux",
+    repositories = ["rei_nsh_crates"],
+    patches = ["//third_party/patches:nsh_platform_linux_backdrop.patch"],
+    patch_args = ["-p1"],
+)
 use_repo(crate, "rei_nsh_crates")
 
 # Unicode data for IDNA in core::url.

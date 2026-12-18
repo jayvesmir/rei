@@ -5,10 +5,11 @@ use std::{
 
 use nsh_core::animation::Animator;
 use nsh_core::time::{Clock, Instant};
-use nsh_core::{Command, EdgeInsets, MountBatch, MountItem, NodeId, TransformKind};
+use nsh_core::{Command, EdgeInsets, Filter, MountBatch, MountItem, NodeId, TransformKind};
 
 use crate::animated::transform_kind;
 use crate::app::option_kind;
+use crate::effects::{macos_backdrop_option, windows_backdrop_option};
 
 #[repr(C)]
 pub struct transform_step {
@@ -38,6 +39,70 @@ impl From<TransformKind> for transform_kind {
     }
 }
 
+#[repr(i32)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub enum filter_kind {
+    blur = 0,
+    brightness = 1,
+    contrast = 2,
+    grayscale = 3,
+    hue_rotate = 4,
+    invert = 5,
+    opacity = 6,
+    saturate = 7,
+    sepia = 8,
+    drop_shadow = 9,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct filter {
+    pub kind: filter_kind,
+    pub amount: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub color: u32,
+}
+
+impl From<&Filter> for filter {
+    fn from(given: &Filter) -> Self {
+        let (kind, amount) = match *given {
+            Filter::Blur(radius) => (filter_kind::blur, radius.0),
+            Filter::Brightness(amount) => (filter_kind::brightness, amount),
+            Filter::Contrast(amount) => (filter_kind::contrast, amount),
+            Filter::Grayscale(amount) => (filter_kind::grayscale, amount),
+            Filter::HueRotate(angle) => (filter_kind::hue_rotate, angle.0.to_degrees()),
+            Filter::Invert(amount) => (filter_kind::invert, amount),
+            Filter::Opacity(amount) => (filter_kind::opacity, amount),
+            Filter::Saturate(amount) => (filter_kind::saturate, amount),
+            Filter::Sepia(amount) => (filter_kind::sepia, amount),
+            Filter::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color,
+            } => {
+                return Self {
+                    kind: filter_kind::drop_shadow,
+                    amount: blur.0,
+                    offset_x: offset_x.0,
+                    offset_y: offset_y.0,
+                    color: color.0,
+                };
+            }
+        };
+
+        Self {
+            kind,
+            amount,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            color: 0,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct drawn_look {
@@ -56,6 +121,8 @@ pub struct drawn_look {
     pub selection_kind: option_kind,
     pub selection_start: u32,
     pub selection_end: u32,
+    pub macos_backdrop: macos_backdrop_option,
+    pub windows_backdrop: windows_backdrop_option,
 }
 
 impl Default for drawn_look {
@@ -76,6 +143,8 @@ impl Default for drawn_look {
             selection_kind: option_kind::absent,
             selection_start: 0,
             selection_end: 0,
+            macos_backdrop: macos_backdrop_option::default(),
+            windows_backdrop: windows_backdrop_option::default(),
         }
     }
 }
@@ -83,6 +152,8 @@ impl Default for drawn_look {
 struct styled {
     pub look: drawn_look,
     pub transform: Vec<(TransformKind, f32)>,
+    pub filters: Vec<filter>,
+    pub backdrop_filters: Vec<filter>,
 }
 
 pub struct drawing {
@@ -148,9 +219,22 @@ impl drawing {
                         border_width: style.borders.widths.top.0,
                         border_color: style.borders.colors[0].0,
                         radius: style.border_radius.0,
+                        macos_backdrop: style.macos_backdrop.as_ref().into(),
+                        windows_backdrop: style.windows_backdrop.as_ref().into(),
                         ..drawn_look::default()
                     };
-                    self.m_styles.insert(*id, styled { look, transform });
+                    let effects = style.effects.as_deref();
+                    let listed = |list: &[Filter]| list.iter().map(filter::from).collect();
+                    self.m_styles.insert(
+                        *id,
+                        styled {
+                            look,
+                            transform,
+                            filters: effects.map_or_else(Vec::new, |seen| listed(&seen.filters)),
+                            backdrop_filters: effects
+                                .map_or_else(Vec::new, |seen| listed(&seen.backdrop_filters)),
+                        },
+                    );
                 }
                 MountItem::Text { id, text, .. } => {
                     if let Some(first) = text.spans.first() {
@@ -195,6 +279,13 @@ impl drawing {
             })
             .collect();
         (look, steps)
+    }
+
+    pub fn filters(&self, id: NodeId) -> (Vec<filter>, Vec<filter>) {
+        match self.m_styles.get(&id) {
+            Some(found) => (found.filters.clone(), found.backdrop_filters.clone()),
+            None => (Vec::new(), Vec::new()),
+        }
     }
 
     fn _applied(&mut self, id: NodeId) -> (drawn_look, Vec<(TransformKind, f32)>) {

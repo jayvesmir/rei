@@ -7,10 +7,12 @@ use nsh_core::element::{
     Component, ComponentBuilder, IntoProp, Prop, Reactive, SharedString, Style,
 };
 use nsh_core::geometry::Axis;
+use nsh_core::prelude::{Accessible, Interactive};
 
 use crate::abi::{closure, guard, prop, read_value, sink, status};
 use crate::element::{
-    el, el_box, empty, hand_out, handed_over, hear, hear_nothing, or_empty, read_text, refused,
+    el, el_box, empty, hand_out, handed_over, hear, hear_nothing, interactive, or_empty, read_text,
+    refused,
 };
 use crate::reactive::engine_thread;
 use crate::style::styles_box;
@@ -152,7 +154,7 @@ pub unsafe extern "C" fn rei_nsh_disabled(
             el::switch(made) => Ok(el::switch(made.disabled(value))),
             el::checkbox(made) => Ok(el::checkbox(made.disabled(value))),
             el::slider(made) => Ok(el::slider(made.disabled(value))),
-            _ => Err(refused("disabled")),
+            other => interactive!(other, "disabled", |made| made.disabled(value)),
         })
     })
 }
@@ -175,7 +177,8 @@ pub unsafe extern "C" fn rei_nsh_accessibility_label(
             el::checkbox(made) => Ok(el::checkbox(made.accessibility_label(value))),
             el::slider(made) => Ok(el::slider(made.accessibility_label(value))),
             el::progress(made) => Ok(el::progress(made.accessibility_label(value))),
-            _ => Err(refused("accessibility_label")),
+            other => interactive!(other, "accessibility_label", |made| made
+                .optional_label(value)),
         })
     })
 }

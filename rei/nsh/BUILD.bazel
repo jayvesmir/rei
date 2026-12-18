@@ -165,6 +165,7 @@ cc_library(
         "detail/built.hpp",
         "dialog.hpp",
         "element.hpp",
+        "environment.hpp",
         "error_code.hpp",
         "flow.hpp",
         "main.hpp",
