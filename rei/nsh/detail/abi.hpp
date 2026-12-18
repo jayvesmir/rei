@@ -458,6 +458,106 @@ struct rei_nsh_window_state_option {
     rei_nsh_window_state state;
 };
 
+enum class rei_nsh_toggle : std::int32_t {
+    unset,
+    off,
+    on,
+};
+
+enum class rei_nsh_attribute_kind : std::int32_t {
+    unset,
+    cleared,
+    given,
+};
+
+enum class rei_nsh_title_bar_style : std::int32_t {
+    system,
+    hidden,
+};
+
+enum class rei_nsh_window_frame : std::int32_t {
+    system,
+    none,
+};
+
+enum class rei_nsh_size_to_content : std::int32_t {
+    off,
+    both,
+    width,
+    height,
+};
+
+enum class rei_nsh_window_level : std::int32_t {
+    normal,
+    floating,
+    above_dock,
+    desktop_icon,
+};
+
+enum class rei_nsh_workspaces : std::int32_t {
+    current,
+    all,
+};
+
+enum class rei_nsh_window_backdrop : std::int32_t {
+    none,
+    window,
+    sidebar,
+    popover,
+    hud,
+};
+
+enum class rei_nsh_progress_state : std::int32_t {
+    normal,
+    indeterminate,
+    paused,
+    error,
+};
+
+struct rei_nsh_window_attributes {
+    rei_nsh_option_kind title_kind;
+    rei_nsh_str title;
+    rei_nsh_option_kind title_bar_kind;
+    rei_nsh_title_bar_style title_bar_style;
+    rei_nsh_option_kind title_bar_height_kind;
+    float title_bar_height;
+    rei_nsh_option_kind controls_offset_kind;
+    rei_nsh_point controls_offset;
+    rei_nsh_option_kind frame_kind;
+    rei_nsh_window_frame frame;
+    rei_nsh_attribute_kind min_size_kind;
+    rei_nsh_size min_size;
+    rei_nsh_attribute_kind max_size_kind;
+    rei_nsh_size max_size;
+    rei_nsh_attribute_kind aspect_ratio_kind;
+    float aspect_ratio;
+    rei_nsh_option_kind size_to_content_kind;
+    rei_nsh_size_to_content size_to_content;
+    rei_nsh_toggle resizable;
+    rei_nsh_toggle movable;
+    rei_nsh_toggle minimizable;
+    rei_nsh_toggle maximizable;
+    rei_nsh_toggle closable;
+    rei_nsh_toggle focusable;
+    rei_nsh_toggle activate;
+    rei_nsh_toggle close_on_press;
+    rei_nsh_toggle close_on_escape;
+    rei_nsh_toggle close_on_blur;
+    rei_nsh_option_kind level_kind;
+    rei_nsh_window_level level;
+    rei_nsh_toggle taskbar;
+    rei_nsh_option_kind workspaces_kind;
+    rei_nsh_workspaces workspaces;
+    rei_nsh_toggle transparent;
+    rei_nsh_option_kind backdrop_kind;
+    rei_nsh_window_backdrop backdrop;
+    rei_nsh_toggle shadow;
+    rei_nsh_attribute_kind progress_kind;
+    rei_nsh_option_kind progress_value_kind;
+    float progress_value;
+    rei_nsh_progress_state progress_state;
+};
+
 struct rei_nsh_pixels;
 
 struct rei_nsh_pixel_bytes {
@@ -1082,9 +1182,9 @@ auto rei_nsh_window_title(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_
 auto rei_nsh_window_open(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_prop open) -> std::int32_t;
 auto rei_nsh_window_parent(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_str name) -> std::int32_t;
 auto rei_nsh_window_modal(rei_nsh_sink failure, rei_nsh_window* window, bool modal) -> std::int32_t;
-auto rei_nsh_window_close_on_press(rei_nsh_sink failure, rei_nsh_window* window, bool close) -> std::int32_t;
-auto rei_nsh_window_transparent(rei_nsh_sink failure, rei_nsh_window* window, bool transparent)
+auto rei_nsh_window_set_attributes(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_prop attributes)
     -> std::int32_t;
+auto rei_nsh_window_attributes_put(void* out, const rei_nsh_window_attributes* given) -> void;
 auto rei_nsh_window_default_size(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_size size)
     -> std::int32_t;
 auto rei_nsh_window_on_open_change(rei_nsh_sink failure, rei_nsh_window* window, rei_nsh_fn listener)
@@ -1110,6 +1210,10 @@ auto rei_nsh_window_ref_show(rei_nsh_sink failure, rei_nsh_node window) -> std::
 auto rei_nsh_window_ref_hide(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
 auto rei_nsh_window_ref_focus(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
 auto rei_nsh_window_ref_close(rei_nsh_sink failure, rei_nsh_node window) -> std::int32_t;
+auto rei_nsh_window_ref_set(rei_nsh_sink failure, rei_nsh_node window, const rei_nsh_window_attributes* given)
+    -> std::int32_t;
+auto rei_nsh_window_ref_title_bar(rei_nsh_sink failure, rei_nsh_node window, rei_nsh_edge_insets* out)
+    -> std::int32_t;
 auto rei_nsh_pixel_ratio(rei_nsh_sink failure, float* out) -> std::int32_t;
 
 auto rei_nsh_menu_item_new(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_str label) -> std::int32_t;
