@@ -946,6 +946,12 @@ struct rei_nsh_accessibility_value {
     rei_nsh_str text;
 };
 
+enum class rei_nsh_color_scheme : std::int32_t {
+    system,
+    light,
+    dark,
+};
+
 enum class rei_nsh_touch_action_kind : std::int32_t {
     down,
     move,
@@ -1341,6 +1347,12 @@ auto rei_nsh_window_control_of(rei_nsh_sink failure, rei_nsh_element* element, r
 auto rei_nsh_window_resize(rei_nsh_sink failure, rei_nsh_element* element, rei_nsh_resize_edge edge)
     -> std::int32_t;
 auto rei_nsh_pixel_ratio(rei_nsh_sink failure, float* out) -> std::int32_t;
+auto rei_nsh_dark(rei_nsh_sink failure, bool* out) -> std::int32_t;
+auto rei_nsh_reduce_motion(rei_nsh_sink failure, bool* out) -> std::int32_t;
+auto rei_nsh_screen_reader(rei_nsh_sink failure, bool* out) -> std::int32_t;
+auto rei_nsh_font_scale(rei_nsh_sink failure, float* out) -> std::int32_t;
+auto rei_nsh_set_color_scheme(rei_nsh_sink failure, rei_nsh_color_scheme scheme) -> std::int32_t;
+auto rei_nsh_set_tokens(rei_nsh_sink failure, rei_nsh_str theme) -> std::int32_t;
 
 auto rei_nsh_menu_item_new(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_str label) -> std::int32_t;
 auto rei_nsh_menu_separator(rei_nsh_sink failure, rei_nsh_menu_item** out) -> std::int32_t;

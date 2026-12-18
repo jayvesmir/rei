@@ -5,6 +5,7 @@
 #include "rei/nsh/base.hpp"
 #include "rei/nsh/dialog.hpp"
 #include "rei/nsh/element.hpp"
+#include "rei/nsh/environment.hpp"
 #include "rei/nsh/error_code.hpp"
 #include "rei/nsh/flow.hpp"
 #include "rei/nsh/menu.hpp"
