@@ -222,3 +222,29 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "apple_picture",
+    size = "medium",
+
+    srcs = [
+        "apple.cpp",
+        "support.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/media:apple_picture",
+        "//rei/media:apple_pixels",
+        "//rei/media:error",
+        "//rei/media:tracks",
+        "//rei/media:vk_picture",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)

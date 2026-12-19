@@ -709,6 +709,53 @@ cc_library(
 )
 
 cc_library(
+    name = "apple_pixels",
+    include_prefix = "media",
+
+    srcs = ["backend/apple/pixel_buffer.cpp"],
+
+    hdrs = ["backend/apple/pixel_buffer.hpp"],
+
+    deps = [
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    linkopts = [
+        "-Wl,-framework,CoreFoundation",
+        "-Wl,-framework,CoreMedia",
+        "-Wl,-framework,CoreVideo",
+        "-Wl,-framework,VideoToolbox",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "apple_picture",
+    include_prefix = "media",
+
+    srcs = ["backend/apple/picture.cpp"],
+
+    hdrs = ["backend/apple/picture.hpp"],
+
+    deps = [
+        ":apple_pixels",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "audio",
     include_prefix = "media",
 
