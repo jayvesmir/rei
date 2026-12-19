@@ -80,6 +80,23 @@ namespace rei::media::vk {
 
             return {};
         }
+
+        auto input_of(const gpu::vk::device& device, const vk::video_encoder_options& options,
+                      std::string_view name) -> std::expected<detail::input_picture, rei::error> {
+            auto image = detail::planes_image(
+                device, options.format, options.width, options.height,
+                gpu::vk::image_usage::storage | gpu::vk::image_usage::transfer_src, name);
+            if (!image) {
+                return std::unexpected(rei::error{
+                    media::error_code::not_supported,
+                    std::format(
+                        "rei converts a picture into a two-plane image for VideoToolbox to encode, and {}",
+                        image.error().detail()),
+                });
+            }
+
+            return detail::input_picture::make(*std::move(image), name);
+        }
     } // namespace
 
     template <media::video_codec CodecType> struct basic_video_encoder<CodecType>::state {
@@ -90,7 +107,7 @@ namespace rei::media::vk {
         typename CodecType::encoder front;
         apple::encode_session session;
         detail::picture_pass pass;
-        std::optional<detail::input_picture> input;
+        detail::input_picture input;
         std::vector<gpu::vk::image> pixels;
         std::optional<std::uint32_t> since_key;
 
@@ -178,11 +195,16 @@ namespace rei::media::vk {
     template <media::video_codec CodecType> basic_video_encoder<CodecType>::~basic_video_encoder() = default;
 
     template <media::video_codec CodecType>
-    auto basic_video_encoder<CodecType>::supports([[maybe_unused]] const gpu::vk::device& device,
+    auto basic_video_encoder<CodecType>::supports(const gpu::vk::device& device,
                                                   const vk::video_encoder_options& options,
                                                   const CodecType& settings)
         -> std::expected<void, rei::error> {
-        return shape_of(options, settings);
+        if (auto shaped = shape_of(options, settings); !shaped) {
+            return shaped;
+        }
+
+        return input_of(device, options, CodecType::name())
+            .transform([](const detail::input_picture&) -> void {});
     }
 
     template <media::video_codec CodecType>
@@ -202,6 +224,11 @@ namespace rei::media::vk {
             });
         } else {
             const auto name = options.name.empty() ? std::string{CodecType::name()} : options.name;
+            auto input = input_of(device, options, std::format("{} input", name));
+            if (!input) {
+                return std::unexpected(std::move(input).error());
+            }
+
             const auto divisor = std::gcd(options.rate.numerator, options.rate.denominator);
             const auto tick = media::time_base{
                 .numerator = options.rate.denominator / divisor,
@@ -297,7 +324,7 @@ namespace rei::media::vk {
                     .front = *std::move(front),
                     .session = *std::move(session),
                     .pass = *std::move(pass),
-                    .input = std::nullopt,
+                    .input = *std::move(input),
                     .pixels = {},
                     .since_key = std::nullopt,
                 }),
@@ -328,24 +355,9 @@ namespace rei::media::vk {
             });
         }
 
-        if (!self.input) {
-            auto image =
-                detail::planes_image(self.device, self.front.stream().frames.format, self.width, self.height,
-                                     gpu::vk::image_usage::storage | gpu::vk::image_usage::transfer_src,
-                                     std::format("{} input", self.name));
-            if (!image) {
-                return std::unexpected(std::move(image).error());
-            }
-            auto input = detail::input_picture::make(*std::move(image), std::format("{} input", self.name));
-            if (!input) {
-                return std::unexpected(std::move(input).error());
-            }
-            self.input = *std::move(input);
-        }
-
         const auto graphics = self.device.queue();
         auto commands = graphics.record(std::format("picture {}", self.name));
-        if (auto recorded = self.pass.record(commands, picture, *self.input); !recorded) {
+        if (auto recorded = self.pass.record(commands, picture, self.input); !recorded) {
             return std::unexpected(std::move(recorded).error());
         }
         const auto converted = graphics.submit(std::move(commands));
@@ -353,7 +365,7 @@ namespace rei::media::vk {
             return std::unexpected(converted.error());
         }
 
-        return self.converted(self.input->image, *converted, options.key);
+        return self.converted(self.input.image, *converted, options.key);
     }
 
     template <media::video_codec CodecType>
