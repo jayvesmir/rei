@@ -244,6 +244,10 @@ namespace rei {
             auto image = detail::planes_image(
                 device(), format, 64, 32, gpu::vk::image_usage::storage | gpu::vk::image_usage::transfer_src,
                 "input");
+            if (has_error(image, gpu::vk::error_code::invalid_argument, "images with this usage")) {
+                GTEST_SKIP() << "the device has no two-plane images that a pass writes";
+            }
+
             ASSERT_TRUE(image) << image.error();
             const auto input = detail::input_picture::make(*std::move(image), "input");
             ASSERT_TRUE(input) << input.error();

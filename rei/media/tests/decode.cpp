@@ -1026,9 +1026,9 @@ namespace rei::media::tests {
         const auto plain = gpu::vk::device::make(instance(), {.name = "plain"});
         ASSERT_TRUE(plain) << plain.error();
 #if defined(__APPLE__)
-        EXPECT_TRUE(media::vk::video_decoder::supports(*plain, stream))
+        EXPECT_EQ(media::vk::video_decoder::supports(*plain, stream).has_value(), decodes("av1"))
             << "VideoToolbox needs no video decode queue";
-        EXPECT_TRUE(media::vk::video_decoder::make(*plain, stream));
+        EXPECT_EQ(media::vk::video_decoder::make(*plain, stream).has_value(), decodes("av1"));
 #else
         EXPECT_TRUE(has_error(media::vk::video_decoder::supports(*plain, stream),
                               media::error_code::not_supported, "was made without a video decode queue"));

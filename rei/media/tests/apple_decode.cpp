@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include <VideoToolbox/VideoToolbox.h>
+
 #include "gtest/gtest.h"
 
 #include "rei/crypto/hash.hpp"
@@ -21,6 +23,10 @@
 
 namespace rei::media::tests {
     namespace {
+        auto has_decoder(std::string_view codec) -> bool {
+            return codec != "av1" || VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) != 0;
+        }
+
         auto sum_of(const apple::pixel_buffer& buffer) -> std::string {
             const auto wide = buffer.format() != media::frame_format::nv12;
             const auto width = std::size_t{buffer.width()};
@@ -81,6 +87,10 @@ namespace rei::media::tests {
         for (const std::string_view name : {"av1_8bit", "av1_10bit", "h264_bframes", "h265_10bit"}) {
             SCOPED_TRACE(name);
             const auto [stream, packets] = read_clip(std::string{name} + ".mp4");
+            if (!has_decoder(stream.codec)) {
+                continue;
+            }
+
             auto session = apple::decode_session::make(stream);
             ASSERT_TRUE(session) << session.error();
 
@@ -102,17 +112,19 @@ namespace rei::media::tests {
     }
 
     TEST(apple_decode, a_session_made_for_a_key_packet_decodes_by_the_sequence_the_packet_carries) {
-        const auto deeper = read_clip("av1_10bit.mp4");
-        auto bare = deeper.video;
-        bare.config.clear();
-        auto renewed = apple::decode_session::make(bare, deeper.packets.front());
-        ASSERT_TRUE(renewed) << renewed.error();
-        const auto expected = expected_checksums("av1_10bit");
-        for (auto i = 0uz; i < 4; i++) {
-            const auto buffer = renewed->decode(deeper.packets[i]);
-            ASSERT_TRUE(buffer) << buffer.error();
-            ASSERT_TRUE(*buffer);
-            EXPECT_EQ(sum_of(**buffer), expected[i]) << "frame " << i;
+        if (has_decoder("av1")) {
+            const auto deeper = read_clip("av1_10bit.mp4");
+            auto bare = deeper.video;
+            bare.config.clear();
+            auto renewed = apple::decode_session::make(bare, deeper.packets.front());
+            ASSERT_TRUE(renewed) << renewed.error();
+            const auto expected = expected_checksums("av1_10bit");
+            for (auto i = 0uz; i < 4; i++) {
+                const auto buffer = renewed->decode(deeper.packets[i]);
+                ASSERT_TRUE(buffer) << buffer.error();
+                ASSERT_TRUE(*buffer);
+                EXPECT_EQ(sum_of(**buffer), expected[i]) << "frame " << i;
+            }
         }
 
         const auto [stream, packets] = read_clip("h264_bframes.mp4");

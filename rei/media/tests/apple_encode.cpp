@@ -86,6 +86,10 @@ namespace rei {
         }
 
         TEST(apple_encode, h264_pictures_come_back_as_length_prefixed_packets_at_their_times) {
+            if (!media::apple::encode_session::check("h264", 320, 128)) {
+                GTEST_SKIP() << "this Mac has no hardware H.264 encoder";
+            }
+
             const auto settings = media::apple::encode_settings{
                 .codec = "h264",
                 .width = 320,
@@ -152,6 +156,10 @@ namespace rei {
         }
 
         TEST(apple_encode, reordered_pictures_decode_two_ticks_before_videotoolbox_says) {
+            if (!media::apple::encode_session::check("h264", 320, 128)) {
+                GTEST_SKIP() << "this Mac has no hardware H.264 encoder";
+            }
+
             const auto settings = media::apple::encode_settings{
                 .codec = "h264",
                 .width = 320,
@@ -208,6 +216,10 @@ namespace rei {
         }
 
         TEST(apple_encode, ten_bit_hevc_keeps_its_colour_and_records_out_of_the_parameter_sets) {
+            if (!media::apple::encode_session::check("h265", 384, 128)) {
+                GTEST_SKIP() << "this Mac has no hardware H.265 encoder";
+            }
+
             const auto settings = media::apple::encode_settings{
                 .codec = "h265",
                 .width = 384,
@@ -265,7 +277,10 @@ namespace rei {
         }
 
         TEST(apple_encode, what_a_session_refuses) {
-            EXPECT_TRUE(media::apple::encode_session::check("h264", 320, 128));
+            if (!media::apple::encode_session::check("h264", 320, 128)) {
+                GTEST_SKIP() << "this Mac has no hardware H.264 encoder";
+            }
+
             EXPECT_TRUE(has_error(media::apple::encode_session::check("av1", 320, 128),
                                   media::error_code::not_supported, "no hardware av1 encoder"));
             EXPECT_TRUE(has_error(media::apple::encode_session::check("h264", 4112, 2160),
