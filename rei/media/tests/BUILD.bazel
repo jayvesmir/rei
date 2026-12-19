@@ -248,3 +248,42 @@ cc_test(
     cxxopts = CXXOPTS,
     target_compatible_with = ["@platforms//os:macos"],
 )
+
+cc_test(
+    name = "apple_decode",
+    size = "medium",
+
+    srcs = [
+        "apple_decode.cpp",
+        "clips.hpp",
+        "support.hpp",
+    ],
+
+    data = [
+        "@video_clips//:av1_8bit.mp4",
+        "@video_clips//:clips",
+    ],
+
+    env = {
+        "REI_MEDIA_VIDEO_FIXTURES": "$(rootpath @video_clips//:av1_8bit.mp4)",
+    },
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:hash",
+        "//rei/media:apple_decode",
+        "//rei/media:apple_pixels",
+        "//rei/media:error",
+        "//rei/media:image_core",
+        "//rei/media:matroska",
+        "//rei/media:mp4",
+        "//rei/media:tracks",
+        "//rei/media:video_core",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
