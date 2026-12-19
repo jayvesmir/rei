@@ -100,6 +100,8 @@ crate.annotation(
 #   shortcut.
 # - It draws a backdrop filter as a system material: the material's own blur radius and tint, and none of
 #   the list's color filters.
+# - A navigation screen's background is a gray of its own in the dark, and keeps its color when the
+#   appearance changes.
 crate.annotation(
     crate = "nsh-platform-macos",
     repositories = ["rei_nsh_crates"],
@@ -107,6 +109,7 @@ crate.annotation(
         "//third_party/patches:nsh_platform_macos_tokens.patch",
         "//third_party/patches:nsh_platform_macos_menu_shortcuts.patch",
         "//third_party/patches:nsh_platform_macos_backdrop.patch",
+        "//third_party/patches:nsh_platform_macos_navigation.patch",
     ],
     patch_args = ["-p1"],
 )

@@ -1,0 +1,49 @@
+diff -u a/src/navigation.rs b/src/navigation.rs
+--- a/src/navigation.rs
++++ b/src/navigation.rs
+@@ -78,11 +78,11 @@
+ /// that its shadow is not seen at the bottom edge.
+ const SHADOW_ROOM: f32 = 48.0;
+ 
+-/// The window's color (AppKit's), under a screen's content, so a screen
+-/// moving over another hides it.
++/// The window's color (the surface's background, `system::follow_background`),
++/// under a screen's content, so a screen moving over another hides it.
+ fn window_color(dark: bool) -> Color {
+     if dark {
+-        Color::rgba(30, 30, 30, 255)
++        Color::rgba(10, 10, 10, 255)
+     } else {
+         Color::rgba(255, 255, 255, 255)
+     }
+@@ -1848,6 +1848,14 @@
+     };
+     for id in nav.order.clone() {
+         nav.size_modal(surface, id);
++    }
++}
++
++/// The surface's environment changed: the screens' backgrounds follow the
++/// scheme now, not at the next batch.
++pub(crate) fn environment_applied(surface: &Surface) {
++    if let Ok(mut nav) = surface.nav.try_borrow_mut() {
++        nav.follow_appearance(surface);
+     }
+ }
+ 
+diff -u a/src/system.rs b/src/system.rs
+--- a/src/system.rs
++++ b/src/system.rs
+@@ -505,9 +505,11 @@
+     flag("CGSSessionScreenIsLocked") == Some(true) || flag("kCGSSessionOnConsoleKey") == Some(false)
+ }
+ 
+-/// The surface's environment changed: its background follows the scheme.
++/// The surface's environment changed: its background follows the scheme,
++/// and its navigation screens' do.
+ pub(crate) fn environment_applied(surface: &Surface) {
+     follow_background(surface);
++    crate::navigation::environment_applied(surface);
+ }
+ 
+ /// Sets the surface's background (see the module doc), if it changed. A
