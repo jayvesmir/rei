@@ -98,12 +98,15 @@ crate.annotation(
 # - It warns that it ignores the theme tokens, which every app sends as it starts.
 # - It gives the items nsh adds to an app's own menu bar (Quit, Hide, the Edit and Window menus) no
 #   shortcut.
+# - It draws a backdrop filter as a system material: the material's own blur radius and tint, and none of
+#   the list's color filters.
 crate.annotation(
     crate = "nsh-platform-macos",
     repositories = ["rei_nsh_crates"],
     patches = [
         "//third_party/patches:nsh_platform_macos_tokens.patch",
         "//third_party/patches:nsh_platform_macos_menu_shortcuts.patch",
+        "//third_party/patches:nsh_platform_macos_backdrop.patch",
     ],
     patch_args = ["-p1"],
 )
