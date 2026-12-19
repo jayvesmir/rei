@@ -102,6 +102,7 @@ crate.annotation(
 #   the list's color filters.
 # - A navigation screen's background is a gray of its own in the dark, and keeps its color when the
 #   appearance changes.
+# - A window that moves to a display of another scale keeps reporting the old pixel ratio.
 crate.annotation(
     crate = "nsh-platform-macos",
     repositories = ["rei_nsh_crates"],
@@ -110,6 +111,7 @@ crate.annotation(
         "//third_party/patches:nsh_platform_macos_menu_shortcuts.patch",
         "//third_party/patches:nsh_platform_macos_backdrop.patch",
         "//third_party/patches:nsh_platform_macos_navigation.patch",
+        "//third_party/patches:nsh_platform_macos_pixel_ratio.patch",
     ],
     patch_args = ["-p1"],
 )
