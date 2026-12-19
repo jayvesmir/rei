@@ -764,6 +764,36 @@ cc_library(
 )
 
 cc_library(
+    name = "apple_encode",
+    include_prefix = "media",
+
+    srcs = ["backend/apple/encode.cpp"],
+
+    hdrs = ["backend/apple/encode.hpp"],
+
+    deps = [
+        ":apple_pixels",
+        ":bytes",
+        ":error",
+        ":image_core",
+        ":tracks",
+        ":video_detail",
+        "//rei/core:error",
+    ],
+
+    linkopts = [
+        "-Wl,-framework,CoreFoundation",
+        "-Wl,-framework,CoreMedia",
+        "-Wl,-framework,CoreVideo",
+        "-Wl,-framework,VideoToolbox",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "apple_picture",
     include_prefix = "media",
 
