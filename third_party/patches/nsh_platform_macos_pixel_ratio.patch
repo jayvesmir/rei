@@ -1,0 +1,33 @@
+diff -u a/src/system.rs b/src/system.rs
+--- a/src/system.rs
++++ b/src/system.rs
+@@ -197,6 +197,12 @@
+     update(surface);
+ }
+ 
++/// A window of the app's own changed (its screen's scale): the environment
++/// has the primary window's pixel ratio.
++pub(crate) fn own_window_changed(surface: &Rc<Surface>) {
++    update(surface);
++}
++
+ /// The root view's effective appearance changed (the system's, the
+ /// window's).
+ pub(crate) fn appearance_changed(surface: &Rc<Surface>) {
+diff -u a/src/view.rs b/src/view.rs
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -1568,6 +1568,13 @@
+             }
+             if let Some(surface) = self.surface() {
+                 crate::system::window_changed(&surface);
++                return;
++            }
++            // The root of a window of the app's own: the environment's pixel
++            // ratio is the primary window's.
++            let own = self.ivars().window.borrow().upgrade();
++            if let Some(surface) = own {
++                crate::system::own_window_changed(&surface);
+             }
+         }
+     }

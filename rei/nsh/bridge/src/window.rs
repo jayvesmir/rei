@@ -8,7 +8,7 @@ use nsh_core::desktop::{
 use nsh_core::element::desktop::{OpenChange, Window, WindowRef, window};
 use nsh_core::geometry::{Percentage, Points, point as point_of, px, size as size_of};
 use nsh_core::prelude::{
-    AnyElement, Interactive, IntoElement, cleanup, pixel_ratio, use_context, when,
+    AnyElement, Interactive, IntoElement, cleanup, pixel_ratio, untracked, use_context, when,
 };
 
 use crate::abi::{change, closure, failure, guard, prop, read_value, sink, status, string_view};
@@ -771,9 +771,17 @@ pub unsafe extern "C" fn rei_nsh_window_ref_resize(
 ) -> i32 {
     guard(failure, || {
         request(window, |found| {
+            let (around_width, around_height) =
+                untracked(|| found.state()).map_or((0.0, 0.0), |seen| {
+                    let (frame, content) = (seen.bounds.size, seen.content_bounds.size);
+                    (
+                        frame.width.0 - content.width.0,
+                        frame.height.0 - content.height.0,
+                    )
+                });
             found.set_bounds(WindowFrame {
-                width: Some(Points(given.width)),
-                height: Some(Points(given.height)),
+                width: Some(Points(given.width + around_width)),
+                height: Some(Points(given.height + around_height)),
                 ..WindowFrame::default()
             })
         })

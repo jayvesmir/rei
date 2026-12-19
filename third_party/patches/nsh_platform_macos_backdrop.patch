@@ -1,0 +1,452 @@
+diff -u a/src/visual.rs b/src/visual.rs
+--- a/src/visual.rs
++++ b/src/visual.rs
+@@ -1,11 +1,12 @@
+ //! Effects beyond classic view styles, as Core Animation layers of a view:
+ //! layered and inset box shadows, gradient backgrounds, outlines, a
+ //! brightness veil, `mixBlendMode` and a backdrop (an `NSVisualEffectView`
+-//! blurring what the window shows behind the view: Core Animation's
++//! filtering what the window shows behind the view: Core Animation's
+ //! `backgroundFilters` do nothing in AppKit windows): its material from
+-//! `macos={{ backdrop }}`, or core's popover material; or, for
+-//! `glassEffect` on macOS 26 and later, an `NSGlassEffectView` (tinted by
+-//! `glassTintColor`), both looked up at run time.
++//! `macos={{ backdrop }}`, or `backdropFilter`'s own blur and color
++//! filters with no material ([`PlainBlur`]); or, for `glassEffect` on
++//! macOS 26 and later, an `NSGlassEffectView` (tinted by
++//! `glassTintColor`), looked up at run time.
+ //!
+ //! CSS draws a box shadow only outside the box. Under an opaque background
+ //! (a fill layer, or a gradient, which draw above them) outer shadow layers
+@@ -18,7 +19,7 @@
+ //! rounded bounds for the same reason, masked only for differing corners.
+ //! In-process renderings (`shot`) do not show unmasked outer shadows.
+ 
+-use std::cell::Cell;
++use std::cell::{Cell, RefCell};
+ 
+ use nsh_core::{
+     BlendMode, BorderStyle, BoxShadow, ClipInset, Color, CornerRadii, Filter, GlassEffect,
+@@ -27,7 +28,7 @@
+     geometry::{Points, px},
+ };
+ use objc2::{
+-    DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
++    DefinedClass as _, Encode, Encoding, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+     rc::{Allocated, Retained},
+     runtime::{AnyClass, AnyObject},
+ };
+@@ -39,7 +40,7 @@
+ use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
+ use objc2_core_graphics::CGMutablePath;
+ use objc2_foundation::{
+-    NSArray, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSString, ns_string,
++    NSArray, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSString, NSValue, ns_string,
+ };
+ use objc2_quartz_core::{
+     CAGradientLayer, CALayer, CAShapeLayer, kCAFillRuleEvenOdd, kCAGradientLayerAxial,
+@@ -124,10 +125,10 @@
+ enum BackdropKind {
+     /// `NSGlassEffectView`, where AppKit has it (macOS 26 and later).
+     Glass,
+-    /// `NSVisualEffectView`: an explicit macOS material, or a blur the
+-    /// material tints.
++    /// `NSVisualEffectView`: an explicit macOS material.
+     Material,
+-    /// `PlainBlur`: a masked `backdropFilter` blur at its own radius.
++    /// `PlainBlur`: `backdropFilter`'s blur at its own radius and its
++    /// color filters.
+     Plain,
+ }
+ 
+@@ -157,10 +158,10 @@
+ }
+ 
+ define_class!(
+-    /// A masked `backdropFilter`: what a progressive blur stacks. AppKit's
+-    /// materials blur by a radius of their own and tint, so layers of them
+-    /// differ in nothing but darken what is behind; this view's backdrop
+-    /// layer blurs by the view's radius and draws nothing else, as CSS.
++    /// A `backdropFilter`. AppKit's materials blur by a radius of their own
++    /// and tint by the appearance, so a list's radius and its color filters
++    /// would change nothing; this view's backdrop layer blurs by the list's
++    /// radius, applies its color filters and draws nothing else, as CSS.
+     ///
+     /// AppKit gives no way to say that, so it edits the layers the material
+     /// is made of, each time AppKit may have made them again, through
+@@ -168,7 +169,7 @@
+     /// not what this expects the view stays the plain material.
+     #[unsafe(super(NSVisualEffectView, NSView))]
+     #[thread_kind = MainThreadOnly]
+-    #[ivars = Cell<f32>]
++    #[ivars = Plain]
+     #[name = "NshPlainBlur"]
+     struct PlainBlur;
+ 
+@@ -210,26 +211,67 @@
+     }
+ );
+ 
++/// What a [`PlainBlur`] draws.
++#[derive(Default)]
++struct Plain {
++    radius: Cell<f32>,
++    matrix: Cell<Option<[f32; 20]>>,
++    /// `matrix` as the filter after the blur, made once for each matrix.
++    color: RefCell<Option<Retained<AnyObject>>>,
++}
++
+ impl PlainBlur {
+-    fn new(frame: CGRect, radius: f32, mtm: MainThreadMarker) -> Retained<Self> {
+-        let this = Self::alloc(mtm).set_ivars(Cell::new(radius));
++    fn new(frame: CGRect, mtm: MainThreadMarker) -> Retained<Self> {
++        let this = Self::alloc(mtm).set_ivars(Plain::default());
+         // SAFETY: NSView's `initWithFrame:`, on an allocated view.
+         unsafe { msg_send![super(this), initWithFrame: frame] }
+     }
+ 
+-    /// Blurs by `radius` from now on.
+-    fn set_radius(&self, radius: f32) {
+-        self.ivars().set(radius);
++    /// Blurs by `radius` and colors by `matrix` from now on.
++    fn set(&self, radius: f32, matrix: Option<[f32; 20]>) {
++        let plain = self.ivars();
++        plain.radius.set(radius);
++        if plain.matrix.replace(matrix) != matrix {
++            *plain.color.borrow_mut() = matrix.as_ref().and_then(color_filter);
++        }
+         self.strip();
+     }
+ 
+     fn strip(&self) {
+         if let Some(layer) = self.layer() {
+-            strip_material(&layer, self.ivars().get());
++            let plain = self.ivars();
++            strip_material(&layer, plain.radius.get(), plain.color.borrow().as_ref());
+         }
+     }
+ }
+ 
++/// Core Animation's `CAColorMatrix`: the rows of a 4×5 color matrix.
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct ColorMatrix([f32; 20]);
++
++// SAFETY: the layout and encoding of `CAColorMatrix`, twenty floats.
++unsafe impl Encode for ColorMatrix {
++    const ENCODING: Encoding = Encoding::Struct("CAColorMatrix", &[const { Encoding::Float }; 20]);
++}
++
++/// The `CAFilter` that applies `matrix` (row major, offsets in 0..1), as the
++/// materials' own filters are: the class is looked up at run time, and
++/// without it the colors stay as they are.
++fn color_filter(matrix: &[f32; 20]) -> Option<Retained<AnyObject>> {
++    let class = AnyClass::get(c"CAFilter")?;
++    // SAFETY: `CAFilter`'s factory takes a filter's type name and answers a
++    // filter or nil; the filter takes its matrix by key-value coding.
++    unsafe {
++        let filter: Option<Retained<AnyObject>> =
++            msg_send![class, filterWithType: ns_string!("colorMatrix")];
++        let filter = filter?;
++        let value = NSValue::new(ColorMatrix(*matrix));
++        let _: () = msg_send![&*filter, setValue: &*value, forKey: ns_string!("inputColorMatrix")];
++        Some(filter)
++    }
++}
++
+ define_class!(
+     /// An `NSVisualEffectView` — a native material, or the blur it tints —
+     /// that never takes input: the app's views above it take the event (the
+@@ -281,9 +323,10 @@
+     }
+ }
+ 
+-/// Leaves of a material's layers nothing but the blur of `radius`: the
+-/// backdrop layer's Gaussian blur alone, its fill and tints hidden.
+-fn strip_material(layer: &CALayer, radius: f32) {
++/// Leaves of a material's layers nothing but the blur of `radius` and the
++/// `color` filter after it: the backdrop layer's Gaussian blur, its fill
++/// and tints hidden.
++fn strip_material(layer: &CALayer, radius: f32, color: Option<&Retained<AnyObject>>) {
+     // SAFETY: reading the sublayers on the main thread, which is all this does.
+     let Some(subs) = (unsafe { layer.sublayers() }) else {
+         return;
+@@ -297,7 +340,7 @@
+         if backdrop {
+             let gaussian = ns_string!("gaussianBlur");
+             // A backdrop layer's `filters` are `CAFilter`s, which have a name.
+-            let kept: Vec<Retained<AnyObject>> = sub
++            let mut kept: Vec<Retained<AnyObject>> = sub
+                 .filters()
+                 .map(|f| f.to_vec())
+                 .unwrap_or_default()
+@@ -311,6 +354,7 @@
+             if kept.is_empty() {
+                 continue;
+             }
++            kept.extend(color.cloned());
+             // SAFETY: those filters, back on their layer, then their radius
+             // by the key path Core Animation documents for named filters.
+             unsafe {
+@@ -321,9 +365,14 @@
+                     setValue: &*value,
+                     forKeyPath: ns_string!("filters.gaussianBlur.inputRadius")
+                 ];
++                // A material samples what is behind it at an eighth of its
++                // size, which its own wide blur hides: a narrow blur, or a
++                // color filter alone, takes more of the pixels.
++                let scale = NSNumber::new_f32((2.0 / radius.max(f32::EPSILON)).clamp(0.125, 1.0));
++                let _: () = msg_send![&*sub, setValue: &*scale, forKey: ns_string!("scale")];
+             }
+         } else if unsafe { sub.sublayers() }.is_some_and(|l| l.count() > 0) {
+-            strip_material(&sub, radius);
++            strip_material(&sub, radius, color);
+         } else {
+             sub.setHidden(true);
+         }
+@@ -347,29 +396,34 @@
+ }
+ 
+ /// Whether `style` draws something behind the view: an explicit macOS
+-/// backdrop, glass where AppKit has it, or a `backdropFilter` blur.
++/// backdrop, glass where AppKit has it, or a `backdropFilter`.
+ pub(crate) fn has_backdrop(style: &ViewStyle) -> bool {
+     style.macos_backdrop.is_some()
+         || (style.glass_effect != GlassEffect::None && glass_class().is_some())
+-        || style.effects.as_ref().is_some_and(|e| {
+-            e.backdrop_filters
+-                .iter()
+-                .any(|f| matches!(*f, Filter::Blur(r) if r.0 > 0.0))
+-        })
++        || style
++            .effects
++            .as_ref()
++            .is_some_and(|e| filters_behind(&e.backdrop_filters))
+ }
+ 
++/// Whether a `backdropFilter` list changes what is behind its view: a blur
++/// or a color filter.
++fn filters_behind(filters: &[Filter]) -> bool {
++    nsh_core::blur_radius(filters).0 > 0.0 || nsh_core::compose_color_matrices(filters).is_some()
++}
++
+ /// What draws a view's backdrop: `macos={{ backdrop }}` wins (an
+ /// `NSVisualEffectView` of that material, blending and state, with or
+-/// without a blur filter), then glass where AppKit has it (macOS 26), then
+-/// the `backdropFilter` blur (a [`PlainBlur`] when a mask is over it).
++/// without a filter), then glass where AppKit has it (macOS 26), then the
++/// `backdropFilter` (a [`PlainBlur`]), when the list is `filtered`
++/// ([`filters_behind`]).
+ ///
+ /// `glass_available` says whether this Mac has `NSGlassEffectView`: the
+-/// class is looked up at run time, so an older macOS keeps the blur, as
++/// class is looked up at run time, so an older macOS keeps the filter, as
+ /// before.
+ fn backdrop_kind(
+     style: &ViewStyle,
+-    radius: f32,
+-    masked: bool,
++    filtered: bool,
+     glass_available: bool,
+ ) -> Option<BackdropKind> {
+     if style.macos_backdrop.is_some() {
+@@ -378,14 +432,7 @@
+     if style.glass_effect != GlassEffect::None && glass_available {
+         return Some(BackdropKind::Glass);
+     }
+-    if radius > 0.0 {
+-        return Some(if masked {
+-            BackdropKind::Plain
+-        } else {
+-            BackdropKind::Material
+-        });
+-    }
+-    None
++    filtered.then_some(BackdropKind::Plain)
+ }
+ 
+ /// An `NSVisualEffectMaterial` for a material of `macos={{ backdrop }}`.
+@@ -635,17 +682,8 @@
+                 .product::<f32>()
+         });
+         self.set_veil(layer, brightness, local, radii);
+-        let blur = effects.map_or(0.0, |e| {
+-            e.backdrop_filters
+-                .iter()
+-                .map(|f| match *f {
+-                    Filter::Blur(r) => r.0,
+-                    _ => 0.0,
+-                })
+-                .sum::<f32>()
+-        });
+-        let masked = effects.is_some_and(|e| !e.mask_images.is_empty());
+-        self.set_backdrop(view, style, blur, masked, local, radii, heading);
++        let behind = effects.map_or(&[][..], |e| &e.backdrop_filters[..]);
++        self.set_backdrop(view, style, behind, local, radii, heading);
+         // Last: the masks cover everything above, the backdrop's view
+         // included.
+         self.set_masks(
+@@ -1013,26 +1051,24 @@
+     /// Draws what the view asked behind it below everything the view draws
+     /// (the view's background moves to a fill layer above it: `decor`):
+     /// `macos={{ backdrop }}`'s material on an `NSVisualEffectView`, glass
+-    /// where AppKit has it (macOS 26), or the `backdropFilter` blur (AppKit
+-    /// chooses its radius, not `radius`; a masked blur is a [`PlainBlur`]).
++    /// where AppKit has it (macOS 26), or the `backdropFilter` list `behind`
++    /// (a [`PlainBlur`]).
+     ///
+     /// The view is reused while the kind of backdrop stays the same, so a
+     /// material, blending, state, glass style or tint that changes is
+     /// written to it (only changes are), and switching between glass, a
+     /// material and a blur drops the old native view instead of leaving it
+     /// stale behind the new one.
+-    #[allow(clippy::too_many_arguments)]
+     fn set_backdrop(
+         &mut self,
+         view: &NshView,
+         style: &ViewStyle,
+-        radius: f32,
+-        masked: bool,
++        behind: &[Filter],
+         local: CGRect,
+         radii: CornerRadii,
+         heading: Option<CGSize>,
+     ) {
+-        let kind = backdrop_kind(style, radius, masked, glass_class().is_some());
++        let kind = backdrop_kind(style, filters_behind(behind), glass_class().is_some());
+         if self.backdrop.as_ref().is_some_and(|b| Some(b.kind) != kind) {
+             self.backdrop = None;
+         }
+@@ -1042,7 +1078,7 @@
+         if self.backdrop.is_none() {
+             // Where AppKit has the glass class, its factory answers
+             // (`backdrop_kind` asked).
+-            let Some(backdrop) = new_backdrop(kind, style, radius, view, local) else {
++            let Some(backdrop) = new_backdrop(kind, style, view, local) else {
+                 return;
+             };
+             self.backdrop = Some(backdrop);
+@@ -1056,7 +1092,10 @@
+         match kind {
+             BackdropKind::Plain => {
+                 if let Some(blur) = b.view.downcast_ref::<PlainBlur>() {
+-                    blur.set_radius(radius);
++                    blur.set(
++                        nsh_core::blur_radius(behind).0,
++                        nsh_core::compose_color_matrices(behind),
++                    );
+                 }
+             }
+             BackdropKind::Material => {
+@@ -1134,7 +1173,6 @@
+ fn new_backdrop(
+     kind: BackdropKind,
+     style: &ViewStyle,
+-    radius: f32,
+     view: &NshView,
+     local: CGRect,
+ ) -> Option<Backdrop> {
+@@ -1158,7 +1196,7 @@
+         }
+         BackdropKind::Plain => {
+             let material = MacOsBackdrop::default();
+-            let v = PlainBlur::new(local, radius, view.mtm());
++            let v = PlainBlur::new(local, view.mtm());
+             v.setBlendingMode(visual_effect_blending(material.blending));
+             v.setState(visual_effect_state(material.state));
+             v.setMaterial(visual_effect_material(material.material));
+@@ -1535,24 +1573,20 @@
+         );
+     }
+ 
+-    /// `macos={{ backdrop }}` wins over glass and the blur; glass wins over
+-    /// the blur; without either, the blur is an AppKit material, or a
+-    /// radius-exact [`PlainBlur`] under a mask. Glass before macOS 26 leaves
+-    /// the blur (and draws nothing of its own without one).
++    /// `macos={{ backdrop }}` wins over glass and the filter; glass wins over
++    /// the filter; without either, the filter is a [`PlainBlur`]. Glass
++    /// before macOS 26 leaves the filter (and draws nothing of its own
++    /// without one).
+     #[test]
+     fn an_explicit_backdrop_wins_then_glass_then_the_blur() {
+         let none = ViewStyle::default();
+-        assert_eq!(backdrop_kind(&none, 0.0, false, true), None);
++        assert_eq!(backdrop_kind(&none, false, true), None);
+         assert!(!has_backdrop(&none));
+ 
+         let blurred = blur_style(12.0);
+         assert!(has_backdrop(&blurred));
+         assert_eq!(
+-            backdrop_kind(&blurred, 12.0, false, true),
+-            Some(BackdropKind::Material)
+-        );
+-        assert_eq!(
+-            backdrop_kind(&blurred, 12.0, true, true),
++            backdrop_kind(&blurred, true, true),
+             Some(BackdropKind::Plain)
+         );
+ 
+@@ -1561,21 +1595,21 @@
+             ..ViewStyle::default()
+         };
+         assert_eq!(
+-            backdrop_kind(&glass, 0.0, false, true),
++            backdrop_kind(&glass, false, true),
+             Some(BackdropKind::Glass)
+         );
+         assert_eq!(
+-            backdrop_kind(&glass, 0.0, false, false),
++            backdrop_kind(&glass, false, false),
+             None,
+             "no NSGlassEffectView, no blur: glass alone draws nothing"
+         );
+         assert_eq!(
+-            backdrop_kind(&glass, 12.0, true, false),
++            backdrop_kind(&glass, true, false),
+             Some(BackdropKind::Plain),
+             "the blur stands in for glass before macOS 26"
+         );
+         assert_eq!(
+-            backdrop_kind(&glass, 12.0, false, true),
++            backdrop_kind(&glass, true, true),
+             Some(BackdropKind::Glass)
+         );
+ 
+@@ -1586,17 +1620,17 @@
+         glass.macos_backdrop = Some(backdrop);
+         assert!(has_backdrop(&glass));
+         assert_eq!(
+-            backdrop_kind(&glass, 0.0, false, true),
++            backdrop_kind(&glass, false, true),
+             Some(BackdropKind::Material),
+             "an explicit material needs no blur and beats glass"
+         );
+         assert_eq!(
+-            backdrop_kind(&glass, 0.0, false, false),
++            backdrop_kind(&glass, false, false),
+             Some(BackdropKind::Material),
+             "an explicit material needs no glass class"
+         );
+         assert_eq!(
+-            backdrop_kind(&glass, 12.0, true, true),
++            backdrop_kind(&glass, true, true),
+             Some(BackdropKind::Material)
+         );
+ 
+@@ -1605,14 +1639,14 @@
+             ..ViewStyle::default()
+         };
+         assert_eq!(
+-            backdrop_kind(&tinted, 0.0, false, true),
++            backdrop_kind(&tinted, false, true),
+             None,
+             "a tint needs glass"
+         );
+         assert!(!has_backdrop(&tinted));
+         tinted.glass_effect = GlassEffect::Clear;
+         assert_eq!(
+-            backdrop_kind(&tinted, 0.0, false, true),
++            backdrop_kind(&tinted, false, true),
+             Some(BackdropKind::Glass)
+         );
+     }

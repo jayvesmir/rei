@@ -93,6 +93,31 @@ crate.annotation(
     patches = ["//third_party/patches:nsh_platform_linux_backdrop.patch"],
     patch_args = ["-p1"],
 )
+
+# nsh's AppKit backend, patched where it does not do what rei's API says, one patch for each:
+# - It warns that it ignores the theme tokens, which every app sends as it starts.
+# - It gives the items nsh adds to an app's own menu bar (Quit, Hide, the Edit and Window menus) no
+#   shortcut.
+# - It draws a backdrop filter as a system material: the material's own blur radius and tint, and none of
+#   the list's color filters.
+# - A navigation screen's background is a gray of its own in the dark, and keeps its color when the
+#   appearance changes.
+# - A window that moves to a display of another scale keeps reporting the old pixel ratio.
+# - Accessibility: a text drawn in its parent's layer and the rows of a list report frames at the
+#   window's corner.
+crate.annotation(
+    crate = "nsh-platform-macos",
+    repositories = ["rei_nsh_crates"],
+    patches = [
+        "//third_party/patches:nsh_platform_macos_tokens.patch",
+        "//third_party/patches:nsh_platform_macos_menu_shortcuts.patch",
+        "//third_party/patches:nsh_platform_macos_backdrop.patch",
+        "//third_party/patches:nsh_platform_macos_navigation.patch",
+        "//third_party/patches:nsh_platform_macos_pixel_ratio.patch",
+        "//third_party/patches:nsh_platform_macos_accessibility.patch",
+    ],
+    patch_args = ["-p1"],
+)
 use_repo(crate, "rei_nsh_crates")
 
 # Unicode data for IDNA in core::url.

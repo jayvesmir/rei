@@ -6,6 +6,7 @@ mod targets;
 
 use std::process::ExitCode;
 
+use nsh_core::desktop::MainWindowOptions;
 use nsh_core::element::Root;
 use nsh_platform_macos::{AppOptions, AppSource, run_app, set_components};
 
@@ -33,8 +34,10 @@ pub fn run(root: Root, given: launch) -> Result<(), refusal> {
         ));
     }
 
+    let mut root = root.application_json(r#"{"quitMode":"lastWindowClosed"}"#);
     let mut options = AppOptions::default();
     if let Some(id) = given.app_id {
+        root = root.app_id(id.clone());
         options.app_id = id;
     }
     if let Some(title) = given.title {
@@ -43,6 +46,10 @@ pub fn run(root: Root, given: launch) -> Result<(), refusal> {
     if let Some(size) = given.size {
         options.size = size;
     }
+
+    let mut window = MainWindowOptions::default();
+    window.attributes.title = Some(options.title.clone());
+    root = root.main_window(window);
 
     set_components(appkit_surface::register);
     if run_app(AppSource::Rust(root), options) != ExitCode::SUCCESS {
