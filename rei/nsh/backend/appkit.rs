@@ -34,7 +34,7 @@ pub fn run(root: Root, given: launch) -> Result<(), refusal> {
         ));
     }
 
-    let mut root = root;
+    let mut root = root.application_json(r#"{"quitMode":"lastWindowClosed"}"#);
     let mut options = AppOptions::default();
     if let Some(id) = given.app_id {
         root = root.app_id(id.clone());
