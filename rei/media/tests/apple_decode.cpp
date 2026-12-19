@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <VideoToolbox/VideoToolbox.h>
+#include <sys/sysctl.h>
 
 #include "gtest/gtest.h"
 
@@ -24,7 +25,14 @@
 namespace rei::media::tests {
     namespace {
         auto has_decoder(std::string_view codec) -> bool {
-            return codec != "av1" || VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) != 0;
+            if (codec != "av1") {
+                return true;
+            }
+
+            auto guest = 0;
+            auto size = sizeof(guest);
+            const auto known = sysctlbyname("kern.hv_vmm_present", &guest, &size, nullptr, 0) == 0;
+            return !(known && guest != 0) && VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) != 0;
         }
 
         auto sum_of(const apple::pixel_buffer& buffer) -> std::string {
