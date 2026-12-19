@@ -849,9 +849,14 @@ cc_library(
     srcs = [
         "backend/shared.hpp",
 
-        "backend/vk/video.cpp",
         "vk/video.cpp",
-    ],
+    ] + select({
+        "@platforms//os:macos": [
+            "backend/apple/decoder.cpp",
+            "backend/apple/encoder.cpp",
+        ],
+        "//conditions:default": ["backend/vk/video.cpp"],
+    }),
 
     hdrs = [
         "vk/file.hpp",
@@ -874,14 +879,22 @@ cc_library(
         ":video_core",
         ":video_detail",
         ":vk_core",
-        ":vk_session",
         ":yuv",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/gpu:vk_error",
         "@volk",
         "@vulkan_headers",
-    ],
+    ] + select({
+        "@platforms//os:macos": [
+            ":apple_decode",
+            ":apple_encode",
+            ":apple_picture",
+            ":apple_pixels",
+            ":vk_picture",
+        ],
+        "//conditions:default": [":vk_session"],
+    }),
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
