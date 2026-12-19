@@ -93,6 +93,17 @@ crate.annotation(
     patches = ["//third_party/patches:nsh_platform_linux_backdrop.patch"],
     patch_args = ["-p1"],
 )
+
+# nsh's AppKit backend, patched where it does not do what rei's API says, one patch for each:
+# - It warns that it ignores the theme tokens, which every app sends as it starts.
+crate.annotation(
+    crate = "nsh-platform-macos",
+    repositories = ["rei_nsh_crates"],
+    patches = [
+        "//third_party/patches:nsh_platform_macos_tokens.patch",
+    ],
+    patch_args = ["-p1"],
+)
 use_repo(crate, "rei_nsh_crates")
 
 # Unicode data for IDNA in core::url.

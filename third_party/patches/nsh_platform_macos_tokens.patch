@@ -1,0 +1,16 @@
+diff -u a/src/system.rs b/src/system.rs
+--- a/src/system.rs
++++ b/src/system.rs
+@@ -771,10 +771,11 @@
+             });
+         }
+         // The status bar is a phone's; layout animations arrive as mount
+-        // items.
++        // items; AppKit's own controls take no colors from the tokens.
+         Command::StatusBar(_)
+         | Command::SetStatusBar(_)
+         | Command::LayoutAnimation(_)
++        | Command::Tokens(_)
+         | Command::CancelPress => {}
+         other => nsh_core::platform::warn_unsupported("macos", &other),
+     }
