@@ -34,6 +34,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/media/audio/core.hpp"
+#include "rei/media/backend/vk/session.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/tests/clips.hpp"
@@ -46,7 +47,6 @@
 #include "rei/media/video/h265.hpp"
 #include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
-#include "rei/media/vk/session.hpp"
 #include "rei/media/vk/video.hpp"
 
 namespace rei::media::tests {
@@ -692,8 +692,8 @@ namespace rei::media::tests {
             };
         };
         const auto profiles = av1_profiles{};
-        const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::nv12, coded, "converted");
+        const auto picture = media::vk::detail::encode_input(device(), profiles.list,
+                                                             media::frame_format::nv12, coded, "converted");
         ASSERT_TRUE(picture) << picture.error();
 
         for (const auto siting : {
@@ -1065,10 +1065,18 @@ namespace rei::media::tests {
         };
         const auto plain = gpu::vk::device::make(instance(), {.name = "plain"});
         ASSERT_TRUE(plain) << plain.error();
+#if defined(__APPLE__)
+        EXPECT_TRUE(has_error(media::vk::video_encoder::supports(*plain, options),
+                              media::error_code::not_supported, "av1 encoder"))
+            << "VideoToolbox needs no video encode queue, and rei drives no AV1 encoder through it";
+        EXPECT_TRUE(has_error(media::vk::video_encoder::make(*plain, options),
+                              media::error_code::not_supported, "av1 encoder"));
+#else
         EXPECT_TRUE(has_error(media::vk::video_encoder::supports(*plain, options),
                               media::error_code::not_supported, "was made without a video encode queue"));
         EXPECT_TRUE(has_error(media::vk::video_encoder::make(*plain, options),
                               media::error_code::not_supported, "was made without a video encode queue"));
+#endif
 
         if (!encodes()) {
             GTEST_SKIP() << "the device has no video encode queue for AV1";
@@ -1491,8 +1499,8 @@ namespace rei::media::tests {
         const auto pass = media::vk::detail::picture_pass::make(
             device(), media::frame_format::nv12, media::matrix::bt709, media::chroma_siting::left);
         ASSERT_TRUE(pass) << pass.error();
-        const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::nv12, coded, "copied");
+        const auto picture = media::vk::detail::encode_input(device(), profiles.list,
+                                                             media::frame_format::nv12, coded, "copied");
         ASSERT_TRUE(picture) << picture.error();
         const auto readback =
             gpu::vk::buffer::make(device(), {
@@ -1863,6 +1871,14 @@ namespace rei::media::tests {
                    device.has_extension(VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME);
         }
 
+        template <typename CodecType>
+        auto round_trips(const gpu::vk::device& device, const media::vk::video_encoder_options& options,
+                         const CodecType& settings = {}) -> bool {
+            const auto clip = std::same_as<CodecType, media::h264> ? "h264_bframes.mp4" : "h265_10bit.mp4";
+            return media::vk::basic_video_encoder<CodecType>::supports(device, options, settings) &&
+                   media::vk::video_decoder::supports(device, read_clip(clip).video);
+        }
+
         template <typename ContainerType>
         auto written_h264(const gpu::vk::device& device, const std::filesystem::path& file, VkExtent2D extent,
                           std::uint32_t frames, std::span<const std::uint32_t> forced,
@@ -2004,11 +2020,14 @@ namespace rei::media::tests {
 
     TEST_F(media_encode,
            an_h264_stream_written_into_matroska_and_mp4_reads_back_and_decodes_within_the_bound) {
-        if (!codes_h264(device())) {
+        constexpr auto extent = VkExtent2D{.width = 330, .height = 130};
+        if (!round_trips<media::h264>(
+                device(),
+                {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}},
+                {.key_interval = 8})) {
             GTEST_SKIP() << "the device doesn't encode and decode H.264";
         }
 
-        constexpr auto extent = VkExtent2D{.width = 330, .height = 130};
         constexpr auto frames = 24U;
         const auto forced = std::to_array({13U});
         const auto into_matroska = scratch() / "h264.mkv";
@@ -2054,12 +2073,12 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_encode, what_an_h264_encoder_refuses_it_refuses_by_name) {
-        if (!device().video_encode_queue() ||
-            !device().has_extension(VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME)) {
+        using encoder = media::vk::basic_video_encoder<media::h264>;
+        if (!encoder::supports(device(),
+                               {.width = 320, .height = 128, .rate = {.numerator = 30, .denominator = 1}})) {
             GTEST_SKIP() << "the device doesn't encode H.264";
         }
 
-        using encoder = media::vk::basic_video_encoder<media::h264>;
         const auto refused = std::to_array<std::pair<media::vk::video_encoder_options, std::string_view>>({
             {
                 {.width = 321, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
@@ -2067,6 +2086,12 @@ namespace rei::media::tests {
             },
             {{.width = 320, .height = 129, .rate = {.numerator = 30, .denominator = 1}},
              "and 320x129 was asked"},
+#if defined(__APPLE__)
+            {
+                {.width = 4112, .height = 2160, .rate = {.numerator = 30, .denominator = 1}},
+                "VideoToolbox encodes h264 pictures up to 4096 a side, and 4112x2160 was asked",
+            },
+#else
             {{.width = 80, .height = 32, .rate = {.numerator = 30, .denominator = 1}}, "and 80x32 was asked"},
             {
                 {.width = 320, .height = 64, .rate = {.numerator = 30, .denominator = 1}},
@@ -2086,6 +2111,7 @@ namespace rei::media::tests {
                 {.width = 320, .height = 128, .rate = {.numerator = 200'000, .denominator = 1}},
                 "no level of h264 holds 320x128 at the rate and bitrate asked",
             },
+#endif
             {
                 {.width = 320,
                  .height = 128,
@@ -2308,14 +2334,16 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_encode, h264_b_pictures_written_into_matroska_mp4_and_fragmented_mp4_read_back_as_given) {
-        if (!codes_h264(device())) {
-            GTEST_SKIP() << "the device doesn't encode and decode H.264";
-        }
-
         constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
         constexpr auto frames = 24U;
         const auto forced = std::to_array({13U});
         const auto settings = media::h264{.key_interval = 10, .b_frames = 2};
+        if (!round_trips(
+                device(),
+                {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}},
+                settings)) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.264";
+        }
         const auto into_matroska = scratch() / "h264_b.mkv";
         const auto into_mp4 = scratch() / "h264_b.mp4";
         const auto into_fragments = scratch() / "h264_b_fragmented.mp4";
@@ -2343,8 +2371,15 @@ namespace rei::media::tests {
                                  stream.time_base.denominator);
                 EXPECT_EQ(packets[i].key, std::ranges::contains(keys, ticked[i].time)) << "packet " << i;
                 if (timed) {
+#if defined(__APPLE__)
+                    EXPECT_EQ(packets[i].decode_time, static_cast<media::ticks>(i) - 2)
+                        << "packet " << i
+                        << ": VideoToolbox's decode times, moved back by the two ticks it reorders over, "
+                           "read back";
+#else
                     EXPECT_EQ(packets[i].decode_time, static_cast<media::ticks>(i) - 1)
                         << "packet " << i << ": the encoder's decode times, the first before 0, read back";
+#endif
                 }
             }
             auto times =
@@ -2460,10 +2495,6 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_encode, h265_pictures_given_to_a_writer_come_back_from_matroska_and_mp4_within_the_bound) {
-        if (!codes_h265(device())) {
-            GTEST_SKIP() << "the device doesn't encode and decode H.265";
-        }
-
         constexpr auto extent = VkExtent2D{.width = 390, .height = 130};
         constexpr auto frames = 24U;
         const auto forced = std::to_array({13U});
@@ -2473,6 +2504,9 @@ namespace rei::media::tests {
             .rate = {.numerator = 30, .denominator = 1},
             .siting = media::chroma_siting::center,
         };
+        if (!round_trips(device(), options, media::h265{.key_interval = 8})) {
+            GTEST_SKIP() << "the device doesn't encode and decode H.265";
+        }
         auto source = gpu::vk::image::make(
             device(), {
                           .format = gpu::vk::format::r8g8b8a8_unorm,
@@ -2560,8 +2594,9 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_encode, what_an_h265_encoder_can_t_encode_it_refuses_by_name) {
-        if (!codes_h265(device())) {
-            GTEST_SKIP() << "the device doesn't encode and decode H.265";
+        if (!h265_encoder::supports(
+                device(), {.width = 384, .height = 128, .rate = {.numerator = 30, .denominator = 1}})) {
+            GTEST_SKIP() << "the device doesn't encode H.265";
         }
 
         const auto refused = std::to_array<
@@ -2572,6 +2607,25 @@ namespace rei::media::tests {
                 media::error_code::not_supported,
                 "rei codes h265 pictures of even width and height, and 384x129 was asked",
             },
+#if defined(__APPLE__)
+            {
+                {
+                    .width = 384,
+                    .height = 128,
+                    .rate = {.numerator = 30, .denominator = 1},
+                    .format = media::frame_format::p012,
+                },
+                {},
+                media::error_code::not_supported,
+                "rei encodes h265 from nv12 or p010 frames, and p012 frames were asked",
+            },
+            {
+                {.width = 16400, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
+                {},
+                media::error_code::not_supported,
+                "this Mac has no hardware h265 encoder for 16400x128 pictures",
+            },
+#else
             {
                 {.width = 320, .height = 128, .rate = {.numerator = 30, .denominator = 1}},
                 {},
@@ -2590,6 +2644,7 @@ namespace rei::media::tests {
                 media::error_code::not_supported,
                 "no level of h265 holds 1280x720 at the rate and bitrate asked",
             },
+#endif
             {
                 {.width = 384,
                  .height = 128,
@@ -2632,10 +2687,6 @@ namespace rei::media::tests {
     } // namespace
 
     TEST_F(media_encode, cpu_pixels_in_rgba8_or_bgra8_write_the_file_the_same_pixels_in_a_gpu_image_write) {
-        if (!encodes() || !codes_h265(device())) {
-            GTEST_SKIP() << "the device doesn't encode AV1 and H.265";
-        }
-
         constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
         constexpr auto frames = 12U;
         constexpr auto forced = 5U;
@@ -2644,6 +2695,11 @@ namespace rei::media::tests {
             .height = extent.height,
             .rate = {.numerator = 30, .denominator = 1},
         };
+        const auto av1 = encodes();
+        const auto hevc = h265_encoder::supports(device(), options, {.key_interval = 8}).has_value();
+        if (!av1 && !hevc) {
+            GTEST_SKIP() << "the device encodes neither AV1 nor H.265";
+        }
         auto source = gpu::vk::image::make(
             device(), {
                           .format = gpu::vk::format::r8g8b8a8_unorm,
@@ -2692,48 +2748,49 @@ namespace rei::media::tests {
         const auto h265_gpu = scratch() / "h265_gpu_pixels.mkv";
         const auto h265_rgba = scratch() / "h265_rgba_pixels.mkv";
         const auto h265_both = scratch() / "h265_bgra_and_rgba_pixels.mkv";
-        for (const auto& [file, given_as] : {
-                 std::pair{av1_gpu, route::gpu},
-                 std::pair{av1_rgba, route::rgba},
-                 std::pair{av1_both, route::bgra_then_rgba},
-             }) {
-            write_all(media::vk::video_writer::create(device(), file, options, {.key_interval = 8}),
-                      given_as);
+        if (av1) {
+            for (const auto& [file, given_as] : {
+                     std::pair{av1_gpu, route::gpu},
+                     std::pair{av1_rgba, route::rgba},
+                     std::pair{av1_both, route::bgra_then_rgba},
+                 }) {
+                write_all(media::vk::video_writer::create(device(), file, options, {.key_interval = 8}),
+                          given_as);
+            }
+            expect_same_files(av1_gpu, av1_rgba, frames, forced);
+            expect_same_files(av1_gpu, av1_both, frames, forced);
         }
-        for (const auto& [file, given_as] : {
-                 std::pair{h265_gpu, route::gpu},
-                 std::pair{h265_rgba, route::rgba},
-                 std::pair{h265_both, route::bgra_then_rgba},
-             }) {
-            write_all(h265_writer::create(device(), file, options, {.key_interval = 8}), given_as);
+        if (hevc) {
+            for (const auto& [file, given_as] : {
+                     std::pair{h265_gpu, route::gpu},
+                     std::pair{h265_rgba, route::rgba},
+                     std::pair{h265_both, route::bgra_then_rgba},
+                 }) {
+                write_all(h265_writer::create(device(), file, options, {.key_interval = 8}), given_as);
+            }
+            expect_same_files(h265_gpu, h265_rgba, frames, forced);
+            expect_same_files(h265_gpu, h265_both, frames, forced);
         }
-        expect_same_files(av1_gpu, av1_rgba, frames, forced);
-        expect_same_files(av1_gpu, av1_both, frames, forced);
-        expect_same_files(h265_gpu, h265_rgba, frames, forced);
-        expect_same_files(h265_gpu, h265_both, frames, forced);
     }
 
     TEST_F(media_encode, planes_given_on_the_cpu_write_the_file_the_same_planes_in_a_decoded_frame_write) {
-        if (!converts() || !codes_h264(device())) {
-            GTEST_SKIP() << "the device doesn't encode AV1 and H.264 and decode AV1 and H.264";
-        }
-
         constexpr auto frames = 12U;
         constexpr auto forced = 5U;
-        const auto cropped = read_clip("h264_cropped.mp4");
-        const auto larger = decoded_frames(device(), cropped.video, cropped.packets);
-        ASSERT_EQ(larger.size(), frames);
-        ASSERT_GT(larger.front().image().extent().height, larger.front().info().height)
-            << "the frame's picture is larger than the frame";
-
         constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
-        auto source = media::vk::video_encoder::make(
-            device(),
-            {.width = extent.width, .height = extent.height, .rate = {.numerator = 30, .denominator = 1}});
-        ASSERT_TRUE(source) << source.error();
-        const auto rendered =
-            decoded_frames(device(), source->stream(), encoded(device(), *source, extent, frames, {}));
-        ASSERT_EQ(rendered.size(), frames);
+        const auto rendered_options = media::vk::video_encoder_options{
+            .width = extent.width,
+            .height = extent.height,
+            .rate = {.numerator = 30, .denominator = 1},
+        };
+        const auto av1 = converts();
+#if defined(__APPLE__)
+        const auto h264 = round_trips(device(), rendered_options, media::h264{.key_interval = 8});
+#else
+        const auto h264 = av1 && codes_h264(device());
+#endif
+        if (!av1 && !h264) {
+            GTEST_SKIP() << "the device doesn't encode AV1 or H.264 from decoded frames";
+        }
 
         const auto write_all = [&](auto created, std::span<const media::vk::frame> given_frames,
                                    bool on_cpu) -> void {
@@ -2754,32 +2811,48 @@ namespace rei::media::tests {
             ASSERT_TRUE(closed) << closed.error();
         };
 
-        using h264_writer = media::vk::basic_video_writer<media::basic_muxer<media::matroska>,
-                                                          media::vk::basic_video_encoder<media::h264>>;
-        const auto cropped_options = media::vk::video_encoder_options{
-            .width = cropped.video.frames.width,
-            .height = cropped.video.frames.height,
-            .rate = {.numerator = 30, .denominator = 1},
-        };
-        const auto rendered_options = media::vk::video_encoder_options{
-            .width = extent.width,
-            .height = extent.height,
-            .rate = {.numerator = 30, .denominator = 1},
-        };
-        const auto av1_gpu = scratch() / "av1_gpu_planes.mkv";
-        const auto av1_cpu = scratch() / "av1_cpu_planes.mkv";
-        const auto h264_gpu = scratch() / "h264_gpu_planes.mkv";
-        const auto h264_cpu = scratch() / "h264_cpu_planes.mkv";
-        write_all(media::vk::video_writer::create(device(), av1_gpu, cropped_options, {.key_interval = 8}),
-                  larger, false);
-        write_all(media::vk::video_writer::create(device(), av1_cpu, cropped_options, {.key_interval = 8}),
-                  larger, true);
-        write_all(h264_writer::create(device(), h264_gpu, rendered_options, {.key_interval = 8}), rendered,
-                  false);
-        write_all(h264_writer::create(device(), h264_cpu, rendered_options, {.key_interval = 8}), rendered,
-                  true);
-        expect_same_files(av1_gpu, av1_cpu, frames, forced);
-        expect_same_files(h264_gpu, h264_cpu, frames, forced);
+        if (av1) {
+            const auto cropped = read_clip("h264_cropped.mp4");
+            const auto larger = decoded_frames(device(), cropped.video, cropped.packets);
+            ASSERT_EQ(larger.size(), frames);
+            ASSERT_GT(larger.front().image().extent().height, larger.front().info().height)
+                << "the frame's picture is larger than the frame";
+            const auto cropped_options = media::vk::video_encoder_options{
+                .width = cropped.video.frames.width,
+                .height = cropped.video.frames.height,
+                .rate = {.numerator = 30, .denominator = 1},
+            };
+            const auto av1_gpu = scratch() / "av1_gpu_planes.mkv";
+            const auto av1_cpu = scratch() / "av1_cpu_planes.mkv";
+            write_all(
+                media::vk::video_writer::create(device(), av1_gpu, cropped_options, {.key_interval = 8}),
+                larger, false);
+            write_all(
+                media::vk::video_writer::create(device(), av1_cpu, cropped_options, {.key_interval = 8}),
+                larger, true);
+            expect_same_files(av1_gpu, av1_cpu, frames, forced);
+        }
+        if (h264) {
+#if defined(__APPLE__)
+            auto source = media::vk::basic_video_encoder<media::h264>::make(device(), rendered_options);
+#else
+            auto source = media::vk::video_encoder::make(device(), rendered_options);
+#endif
+            ASSERT_TRUE(source) << source.error();
+            const auto rendered =
+                decoded_frames(device(), source->stream(), encoded(device(), *source, extent, frames, {}));
+            ASSERT_EQ(rendered.size(), frames);
+
+            using h264_writer = media::vk::basic_video_writer<media::basic_muxer<media::matroska>,
+                                                              media::vk::basic_video_encoder<media::h264>>;
+            const auto h264_gpu = scratch() / "h264_gpu_planes.mkv";
+            const auto h264_cpu = scratch() / "h264_cpu_planes.mkv";
+            write_all(h264_writer::create(device(), h264_gpu, rendered_options, {.key_interval = 8}),
+                      rendered, false);
+            write_all(h264_writer::create(device(), h264_cpu, rendered_options, {.key_interval = 8}),
+                      rendered, true);
+            expect_same_files(h264_gpu, h264_cpu, frames, forced);
+        }
     }
 
     TEST_F(media_encode,
@@ -3291,8 +3364,8 @@ namespace rei::media::tests {
         constexpr auto extent = VkExtent2D{.width = 64, .height = 32};
         constexpr auto coded = VkExtent2D{.width = 80, .height = 48};
         const auto profiles = av1_profiles{VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR};
-        const auto picture = media::vk::detail::input_picture::make(device(), profiles.list,
-                                                                    media::frame_format::p010, coded, "wide");
+        const auto picture = media::vk::detail::encode_input(device(), profiles.list,
+                                                             media::frame_format::p010, coded, "wide");
         ASSERT_TRUE(picture) << picture.error();
         const auto rgb_of = [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint32_t, 3> {
             const auto column = std::min(across, extent.width - 1);
@@ -3521,8 +3594,8 @@ namespace rei::media::tests {
         ASSERT_EQ(frames.size(), clip.packets.size());
         const auto size = VkExtent2D{.width = clip.video.frames.width, .height = clip.video.frames.height};
         const auto padded = VkExtent2D{.width = size.width + 16, .height = size.height + 16};
-        const auto copied = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::p010, padded, "copied");
+        const auto copied = media::vk::detail::encode_input(device(), profiles.list,
+                                                            media::frame_format::p010, padded, "copied");
         ASSERT_TRUE(copied) << copied.error();
         const auto pass = media::vk::detail::picture_pass::make(
             device(), media::frame_format::p010, media::matrix::bt2020, media::chroma_siting::left);
@@ -3550,9 +3623,15 @@ namespace rei::media::tests {
     TEST_F(
         media_encode,
         ten_bit_pictures_of_both_codecs_come_back_from_matroska_and_mp4_with_their_colour_within_the_bound) {
-        if (!encodes() || !codes_h265(device()) ||
-            !device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
-            GTEST_SKIP() << "the device doesn't encode and decode AV1 and H.265";
+        const auto& av1_options = deep_stream;
+        auto h265_options = deep_stream;
+        h265_options.color.transfer = media::transfer::hlg;
+        h265_options.matrix.reset();
+        h265_options.siting = media::chroma_siting::top_left;
+        const auto av1 = encodes() && device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME);
+        const auto hevc = round_trips(device(), h265_options, media::h265{.key_interval = 8});
+        if (!av1 && !hevc) {
+            GTEST_SKIP() << "the device doesn't encode and decode AV1 or H.265";
         }
 
         constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
@@ -3637,11 +3716,6 @@ namespace rei::media::tests {
             EXPECT_GE(worst[2], least.red);
         };
 
-        const auto& av1_options = deep_stream;
-        auto h265_options = deep_stream;
-        h265_options.color.transfer = media::transfer::hlg;
-        h265_options.matrix.reset();
-        h265_options.siting = media::chroma_siting::top_left;
         const auto files = std::to_array({
             scratch() / "av1_10_bit.mkv",
             scratch() / "av1_10_bit.mp4",
@@ -3653,31 +3727,41 @@ namespace rei::media::tests {
         using h265_matroska =
             media::vk::basic_video_writer<media::basic_muxer<media::matroska>, h265_encoder>;
         using h265_mp4 = media::vk::basic_video_writer<media::basic_muxer<media::mp4>, h265_encoder>;
-        write_all(media::vk::video_writer::create(device(), files[0], av1_options, {.key_interval = 8}),
-                  records[0]);
-        write_all(av1_mp4::create(device(), files[1], av1_options, {.key_interval = 8}), records[1]);
-        write_all(h265_matroska::create(device(), files[2], h265_options, {.key_interval = 8}), records[2]);
-        write_all(h265_mp4::create(device(), files[3], h265_options, {.key_interval = 8}), records[3]);
-        EXPECT_EQ(read_clip(files[0].string()).video.codec, "av1");
-        EXPECT_EQ(read_clip(files[2].string()).video.codec, "h265");
-        read_back(files[0], records[0], media::transfer::pq, media::chroma_siting::left, deep_av1_bound);
-        read_back(files[1], records[1], media::transfer::pq, media::chroma_siting::left, deep_av1_bound);
-        read_back(files[2], records[2], media::transfer::hlg, media::chroma_siting::top_left,
-                  deep_h265_bound);
-        read_back(files[3], records[3], media::transfer::hlg, media::chroma_siting::top_left,
-                  deep_h265_bound);
+        if (av1) {
+            write_all(media::vk::video_writer::create(device(), files[0], av1_options, {.key_interval = 8}),
+                      records[0]);
+            write_all(av1_mp4::create(device(), files[1], av1_options, {.key_interval = 8}), records[1]);
+            EXPECT_EQ(read_clip(files[0].string()).video.codec, "av1");
+            read_back(files[0], records[0], media::transfer::pq, media::chroma_siting::left, deep_av1_bound);
+            read_back(files[1], records[1], media::transfer::pq, media::chroma_siting::left, deep_av1_bound);
+        }
+        if (hevc) {
+            write_all(h265_matroska::create(device(), files[2], h265_options, {.key_interval = 8}),
+                      records[2]);
+            write_all(h265_mp4::create(device(), files[3], h265_options, {.key_interval = 8}), records[3]);
+            EXPECT_EQ(read_clip(files[2].string()).video.codec, "h265");
+            read_back(files[2], records[2], media::transfer::hlg, media::chroma_siting::top_left,
+                      deep_h265_bound);
+            read_back(files[3], records[3], media::transfer::hlg, media::chroma_siting::top_left,
+                      deep_h265_bound);
+        }
     }
 
     TEST_F(media_encode, ten_bit_pictures_write_the_same_file_through_the_gpu_and_through_the_cpu) {
-        if (!encodes() || !codes_h265(device()) ||
-            !device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
-            GTEST_SKIP() << "the device doesn't encode and decode AV1 and H.265";
-        }
-
         constexpr auto extent = VkExtent2D{.width = 384, .height = 128};
         constexpr auto frames = 12U;
         constexpr auto forced = 5U;
         const auto& options = deep_stream;
+        const auto av1 = encodes() && device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME);
+#if defined(__APPLE__)
+        const auto hevc = round_trips(device(), options, media::h265{.key_interval = 8});
+#else
+        const auto hevc = av1 && codes_h265(device());
+#endif
+        if (!av1 && !hevc) {
+            GTEST_SKIP() << "the device doesn't encode and decode AV1 or H.265";
+        }
+
         auto source = gpu::vk::image::make(
             device(), {
                           .format = gpu::vk::format::r16g16b16a16_unorm,
@@ -3713,24 +3797,15 @@ namespace rei::media::tests {
             const auto closed = created->close();
             ASSERT_TRUE(closed) << closed.error();
         };
-
-        using h265_writer = media::vk::basic_video_writer<media::basic_muxer<media::matroska>, h265_encoder>;
-        const auto av1_gpu = scratch() / "av1_gpu_deep_pixels.mkv";
-        const auto av1_cpu = scratch() / "av1_cpu_deep_pixels.mkv";
-        const auto h265_gpu = scratch() / "h265_gpu_deep_pixels.mkv";
-        const auto h265_cpu = scratch() / "h265_cpu_deep_pixels.mkv";
-        write_pixels(media::vk::video_writer::create(device(), av1_gpu, options, {.key_interval = 8}), false);
-        write_pixels(media::vk::video_writer::create(device(), av1_cpu, options, {.key_interval = 8}), true);
-        write_pixels(h265_writer::create(device(), h265_gpu, options, {.key_interval = 8}), false);
-        write_pixels(h265_writer::create(device(), h265_cpu, options, {.key_interval = 8}), true);
-        expect_same_files(av1_gpu, av1_cpu, frames, forced);
-        expect_same_files(h265_gpu, h265_cpu, frames, forced);
-
-        const auto decoded =
-            decoded_frames(device(), read_clip(av1_gpu.string()).video, read_clip(av1_gpu.string()).packets);
-        ASSERT_EQ(decoded.size(), frames);
-        ASSERT_EQ(decoded.front().info().format, media::frame_format::p010);
-        const auto write_frames = [&](auto created, bool on_cpu) -> void {
+        const auto decoded_from = [&](const std::filesystem::path& file) -> std::vector<media::vk::frame> {
+            const auto read = read_clip(file.string());
+            auto decoded = decoded_frames(device(), read.video, read.packets);
+            EXPECT_EQ(decoded.size(), frames);
+            EXPECT_TRUE(decoded.empty() || decoded.front().info().format == media::frame_format::p010);
+            return decoded;
+        };
+        const auto write_frames = [&](auto created, std::span<const media::vk::frame> decoded,
+                                      bool on_cpu) -> void {
             ASSERT_TRUE(created) << created.error();
             for (auto i = 0uz; i < decoded.size(); i++) {
                 const auto given = media::vk::encode_options{.key = i == forced};
@@ -3748,27 +3823,65 @@ namespace rei::media::tests {
             ASSERT_TRUE(closed) << closed.error();
         };
 
-        const auto frames_av1_gpu = scratch() / "av1_gpu_deep_planes.mkv";
-        const auto frames_av1_cpu = scratch() / "av1_cpu_deep_planes.mkv";
-        const auto frames_h265_gpu = scratch() / "h265_gpu_deep_planes.mkv";
-        const auto frames_h265_cpu = scratch() / "h265_cpu_deep_planes.mkv";
-        write_frames(media::vk::video_writer::create(device(), frames_av1_gpu, options, {.key_interval = 8}),
-                     false);
-        write_frames(media::vk::video_writer::create(device(), frames_av1_cpu, options, {.key_interval = 8}),
-                     true);
-        write_frames(h265_writer::create(device(), frames_h265_gpu, options, {.key_interval = 8}), false);
-        write_frames(h265_writer::create(device(), frames_h265_cpu, options, {.key_interval = 8}), true);
-        expect_same_files(frames_av1_gpu, frames_av1_cpu, frames, forced);
-        expect_same_files(frames_h265_gpu, frames_h265_cpu, frames, forced);
+        const auto av1_gpu = scratch() / "av1_gpu_deep_pixels.mkv";
+        if (av1) {
+            const auto av1_cpu = scratch() / "av1_cpu_deep_pixels.mkv";
+            write_pixels(media::vk::video_writer::create(device(), av1_gpu, options, {.key_interval = 8}),
+                         false);
+            write_pixels(media::vk::video_writer::create(device(), av1_cpu, options, {.key_interval = 8}),
+                         true);
+            expect_same_files(av1_gpu, av1_cpu, frames, forced);
+
+            const auto decoded = decoded_from(av1_gpu);
+            const auto frames_av1_gpu = scratch() / "av1_gpu_deep_planes.mkv";
+            const auto frames_av1_cpu = scratch() / "av1_cpu_deep_planes.mkv";
+            write_frames(
+                media::vk::video_writer::create(device(), frames_av1_gpu, options, {.key_interval = 8}),
+                decoded, false);
+            write_frames(
+                media::vk::video_writer::create(device(), frames_av1_cpu, options, {.key_interval = 8}),
+                decoded, true);
+            expect_same_files(frames_av1_gpu, frames_av1_cpu, frames, forced);
+        }
+        if (hevc) {
+            using h265_writer =
+                media::vk::basic_video_writer<media::basic_muxer<media::matroska>, h265_encoder>;
+            const auto h265_gpu = scratch() / "h265_gpu_deep_pixels.mkv";
+            const auto h265_cpu = scratch() / "h265_cpu_deep_pixels.mkv";
+            write_pixels(h265_writer::create(device(), h265_gpu, options, {.key_interval = 8}), false);
+            write_pixels(h265_writer::create(device(), h265_cpu, options, {.key_interval = 8}), true);
+            expect_same_files(h265_gpu, h265_cpu, frames, forced);
+
+#if defined(__APPLE__)
+            const auto decoded = decoded_from(h265_gpu);
+#else
+            const auto decoded = decoded_from(av1_gpu);
+#endif
+            const auto frames_h265_gpu = scratch() / "h265_gpu_deep_planes.mkv";
+            const auto frames_h265_cpu = scratch() / "h265_cpu_deep_planes.mkv";
+            write_frames(h265_writer::create(device(), frames_h265_gpu, options, {.key_interval = 8}),
+                         decoded, false);
+            write_frames(h265_writer::create(device(), frames_h265_cpu, options, {.key_interval = 8}),
+                         decoded, true);
+            expect_same_files(frames_h265_gpu, frames_h265_cpu, frames, forced);
+        }
     }
 
     TEST_F(media_encode,
            what_a_10_bit_encoder_refuses_it_refuses_by_name_and_a_refused_picture_takes_no_time) {
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        if (media::vk::basic_video_encoder<media::h264>::supports(
+                device(), {.width = extent.width,
+                           .height = extent.height,
+                           .rate = {.numerator = 30, .denominator = 1}})) {
+            EXPECT_TRUE(has_error(media::vk::basic_video_encoder<media::h264>::make(device(), deep_stream),
+                                  media::error_code::not_supported,
+                                  "rei encodes h264 from nv12 frames, and p010 frames were asked"));
+        }
         if (!encodes()) {
             GTEST_SKIP() << "the device has no video encode queue for AV1";
         }
 
-        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
         auto options = deep_stream;
         options.width = extent.width;
         options.matrix.reset();
@@ -3803,11 +3916,6 @@ namespace rei::media::tests {
                                   media::error_code::not_supported, mentioned));
             EXPECT_TRUE(has_error(media::vk::video_encoder::make(device(), asked),
                                   media::error_code::not_supported, mentioned));
-        }
-        if (device().has_extension(VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME)) {
-            EXPECT_TRUE(has_error(media::vk::basic_video_encoder<media::h264>::make(device(), deep_stream),
-                                  media::error_code::not_supported,
-                                  "rei encodes h264 from nv12 frames, and p010 frames were asked"));
         }
 
         auto encoder = media::vk::video_encoder::make(device(), options);
@@ -3908,11 +4016,21 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_encode, a_stream_is_the_same_bytes_whatever_number_of_pictures_the_encoder_keeps_in_flight) {
-        if (!encodes() || !codes_h264(device())) {
-            GTEST_SKIP() << "the device doesn't encode AV1 and H.264";
+        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
+        const auto h264 = media::h264{.key_interval = 8, .b_frames = 2};
+        const auto av1 = encodes();
+        const auto avc = media::vk::basic_video_encoder<media::h264>::supports(
+                             device(),
+                             {.width = extent.width,
+                              .height = extent.height,
+                              .rate = {.numerator = 30, .denominator = 1},
+                              .in_flight = 3},
+                             h264)
+                             .has_value();
+        if (!av1 && !avc) {
+            GTEST_SKIP() << "the device encodes neither AV1 nor H.264";
         }
 
-        constexpr auto extent = VkExtent2D{.width = 320, .height = 128};
         constexpr auto frames = 20U;
         const auto forced = std::to_array({5U, 11U});
         const auto stream_at =
@@ -3945,23 +4063,29 @@ namespace rei::media::tests {
             }
         };
 
-        const auto av1 = media::av1{.key_interval = 8};
-        const auto av1_four = stream_at(4U, av1);
-        for (const auto in_flight : {1U, 2U, 8U, 16U}) {
-            expect_same(stream_at(in_flight, av1), av1_four, in_flight);
+        if (av1) {
+            const auto settings = media::av1{.key_interval = 8};
+            const auto av1_four = stream_at(4U, settings);
+            for (const auto in_flight : {1U, 2U, 8U, 16U}) {
+                expect_same(stream_at(in_flight, settings), av1_four, in_flight);
+            }
         }
-
-        const auto h264 = media::h264{.key_interval = 8, .b_frames = 2};
-        const auto h264_four = stream_at(4U, h264);
-        for (const auto in_flight : {3U, 6U}) {
-            expect_same(stream_at(in_flight, h264), h264_four, in_flight);
+        if (avc) {
+            const auto h264_four = stream_at(4U, h264);
+            for (const auto in_flight : {3U, 6U}) {
+                expect_same(stream_at(in_flight, h264), h264_four, in_flight);
+            }
         }
     }
     TEST_F(media_encode,
            both_records_ride_in_every_key_packet_and_the_record_and_leave_every_picture_as_it_was) {
-        if (!encodes() || !codes_h265(device()) ||
-            !device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME)) {
-            GTEST_SKIP() << "the device doesn't encode and decode AV1 and H.265";
+        auto with = deep_stream;
+        with.mastering = p3_display;
+        with.light_level = thousand_nits;
+        const auto av1 = encodes() && device().has_extension(VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME);
+        const auto hevc = round_trips(device(), with, media::h265{.key_interval = 8});
+        if (!av1 && !hevc) {
+            GTEST_SKIP() << "the device doesn't encode and decode AV1 or H.265";
         }
 
         const auto extent = VkExtent2D{.width = deep_stream.width, .height = deep_stream.height};
@@ -3979,9 +4103,6 @@ namespace rei::media::tests {
             drawing.upload(*source, deep_pixels(extent, time));
             EXPECT_TRUE(device().queue().submit(std::move(drawing)));
         };
-        auto with = deep_stream;
-        with.mastering = p3_display;
-        with.light_level = thousand_nits;
 
         const auto with_units = [&](std::string_view codec, std::span<const std::byte> plain,
                                     std::span<const std::byte> record) -> std::vector<std::byte> {
@@ -4066,23 +4187,27 @@ namespace rei::media::tests {
                 EXPECT_TRUE(std::ranges::equal(planes->bytes(), wanted->bytes())) << "frame " << i;
             }
         };
-        compare.operator()<media::av1>();
-        compare.operator()<media::h265>();
-
-        using h265_mp4 = media::vk::basic_video_writer<media::basic_muxer<media::mp4>, h265_encoder>;
-        const auto file = scratch() / "records.mp4";
-        auto writer = h265_mp4::create(device(), file, with, {.key_interval = 8});
-        ASSERT_TRUE(writer) << writer.error();
-        for (auto time = 0U; time < frames; time++) {
-            draw_deep(time);
-            ASSERT_TRUE(writer->write(*source));
+        if (av1) {
+            compare.operator()<media::av1>();
         }
-        ASSERT_TRUE(writer->close());
-        const auto read = read_clip(file.string());
-        EXPECT_EQ(read.video.mastering, p3_display);
-        EXPECT_EQ(read.video.light_level, thousand_nits);
-        EXPECT_EQ(read.video.config, writer->stream().config);
-        EXPECT_EQ(read.packets.size(), frames);
+        if (hevc) {
+            compare.operator()<media::h265>();
+
+            using h265_mp4 = media::vk::basic_video_writer<media::basic_muxer<media::mp4>, h265_encoder>;
+            const auto file = scratch() / "records.mp4";
+            auto writer = h265_mp4::create(device(), file, with, {.key_interval = 8});
+            ASSERT_TRUE(writer) << writer.error();
+            for (auto time = 0U; time < frames; time++) {
+                draw_deep(time);
+                ASSERT_TRUE(writer->write(*source));
+            }
+            ASSERT_TRUE(writer->close());
+            const auto read = read_clip(file.string());
+            EXPECT_EQ(read.video.mastering, p3_display);
+            EXPECT_EQ(read.video.light_level, thousand_nits);
+            EXPECT_EQ(read.video.config, writer->stream().config);
+            EXPECT_EQ(read.packets.size(), frames);
+        }
 
         auto hybrid = with;
         hybrid.color.transfer = media::transfer::hlg;

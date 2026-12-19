@@ -222,3 +222,111 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+cc_test(
+    name = "apple_picture",
+    size = "medium",
+
+    srcs = [
+        "apple.cpp",
+        "support.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/media:apple_picture",
+        "//rei/media:apple_pixels",
+        "//rei/media:error",
+        "//rei/media:tracks",
+        "//rei/media:vk_picture",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
+    name = "apple_decode",
+    size = "medium",
+
+    srcs = [
+        "apple_decode.cpp",
+        "clips.hpp",
+        "support.hpp",
+    ],
+
+    data = [
+        "@video_clips//:av1_8bit.mp4",
+        "@video_clips//:clips",
+    ],
+
+    env = {
+        "REI_MEDIA_VIDEO_FIXTURES": "$(rootpath @video_clips//:av1_8bit.mp4)",
+    },
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:hash",
+        "//rei/media:apple_decode",
+        "//rei/media:apple_pixels",
+        "//rei/media:error",
+        "//rei/media:image_core",
+        "//rei/media:matroska",
+        "//rei/media:mp4",
+        "//rei/media:tracks",
+        "//rei/media:video_core",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
+    name = "apple_encode",
+    size = "medium",
+
+    srcs = [
+        "apple_encode.cpp",
+        "clips.hpp",
+        "support.hpp",
+    ],
+
+    data = [
+        "@video_clips//:av1_8bit.mp4",
+        "@video_clips//:clips",
+    ],
+
+    env = {
+        "REI_MEDIA_VIDEO_FIXTURES": "$(rootpath @video_clips//:av1_8bit.mp4)",
+    },
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:hash",
+        "//rei/media:apple_encode",
+        "//rei/media:apple_pixels",
+        "//rei/media:av1",
+        "//rei/media:error",
+        "//rei/media:h264",
+        "//rei/media:h265",
+        "//rei/media:image_core",
+        "//rei/media:matroska",
+        "//rei/media:mp4",
+        "//rei/media:tracks",
+        "//rei/media:video_core",
+        "//rei/media:video_detail",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)

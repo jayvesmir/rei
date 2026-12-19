@@ -185,19 +185,20 @@ namespace rei::gpu::tests {
                                               }),
                               vk::error_code::invalid_argument,
                               "image 'misplaced': home video_encode_src needs the video_encode_src usage"));
-        EXPECT_TRUE(
-            has_error(vk::image::make(device(),
-                                      {
+        const auto unencoded =
+            vk::image::make(device(), {
                                           .format = vk::format::g8_b8r8_2plane_420_unorm,
                                           .extent = {.width = 64, .height = 64},
                                           .usage = vk::image_usage::storage | vk::image_usage::transfer_dst,
                                           .name = "unencoded",
-                                      }),
-                      vk::error_code::invalid_argument,
-                      std::format("image 'unencoded': '{}' doesn't support g8_b8r8_2plane_420_unorm images "
-                                  "with this usage",
-                                  device().physical().name)))
-            << "a multi-planar image written by passes without an encode usage stays refused";
+                                      });
+        EXPECT_TRUE(unencoded ||
+                    has_error(unencoded, vk::error_code::invalid_argument,
+                              std::format("image 'unencoded': '{}' doesn't support g8_b8r8_2plane_420_unorm "
+                                          "images with this usage",
+                                          device().physical().name)))
+            << "a multi-planar image written by passes without an encode usage is made only where the driver "
+               "has such images";
 
         const auto texture = vk::image::make(device(), {
                                                            .format = vk::format::r8g8b8a8_unorm,

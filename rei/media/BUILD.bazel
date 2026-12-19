@@ -659,23 +659,44 @@ vk_shaders(
 )
 
 cc_library(
+    name = "vk_picture",
+    include_prefix = "media",
+
+    srcs = ["backend/picture.cpp"],
+
+    hdrs = ["backend/picture.hpp"],
+
+    deps = [
+        ":copy_shaders",
+        ":error",
+        ":picture_shaders",
+        ":tracks",
+        ":wide_copy_shaders",
+        ":wide_picture_shaders",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "vk_session",
     include_prefix = "media",
 
-    srcs = ["vk/session.cpp"],
+    srcs = ["backend/vk/session.cpp"],
 
-    hdrs = ["vk/session.hpp"],
+    hdrs = ["backend/vk/session.hpp"],
 
     deps = [
         ":av1",
-        ":copy_shaders",
         ":error",
         ":h264",
         ":h265",
-        ":picture_shaders",
         ":video_core",
-        ":wide_copy_shaders",
-        ":wide_picture_shaders",
+        ":vk_picture",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/gpu:vk_error",
@@ -684,6 +705,112 @@ cc_library(
     ],
 
     cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "apple_pixels",
+    include_prefix = "media",
+
+    srcs = ["backend/apple/pixel_buffer.cpp"],
+
+    hdrs = ["backend/apple/pixel_buffer.hpp"],
+
+    deps = [
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    linkopts = [
+        "-Wl,-framework,CoreFoundation",
+        "-Wl,-framework,CoreMedia",
+        "-Wl,-framework,CoreVideo",
+        "-Wl,-framework,VideoToolbox",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "apple_decode",
+    include_prefix = "media",
+
+    srcs = ["backend/apple/decode.cpp"],
+
+    hdrs = ["backend/apple/decode.hpp"],
+
+    deps = [
+        ":apple_pixels",
+        ":bytes",
+        ":error",
+        ":tracks",
+        ":video_detail",
+        "//rei/core:error",
+    ],
+
+    linkopts = [
+        "-Wl,-framework,CoreFoundation",
+        "-Wl,-framework,CoreMedia",
+        "-Wl,-framework,CoreVideo",
+        "-Wl,-framework,VideoToolbox",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "apple_encode",
+    include_prefix = "media",
+
+    srcs = ["backend/apple/encode.cpp"],
+
+    hdrs = ["backend/apple/encode.hpp"],
+
+    deps = [
+        ":apple_pixels",
+        ":bytes",
+        ":error",
+        ":image_core",
+        ":tracks",
+        ":video_detail",
+        "//rei/core:error",
+    ],
+
+    linkopts = [
+        "-Wl,-framework,CoreFoundation",
+        "-Wl,-framework,CoreMedia",
+        "-Wl,-framework,CoreVideo",
+        "-Wl,-framework,VideoToolbox",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "apple_picture",
+    include_prefix = "media",
+
+    srcs = ["backend/apple/picture.cpp"],
+
+    hdrs = ["backend/apple/picture.hpp"],
+
+    deps = [
+        ":apple_pixels",
+        ":error",
+        ":tracks",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
     visibility = ["//rei/media:__subpackages__"],
 )
 
@@ -719,7 +846,17 @@ cc_library(
     name = "vk_video",
     include_prefix = "media",
 
-    srcs = ["vk/video.cpp"],
+    srcs = [
+        "backend/shared.hpp",
+
+        "vk/video.cpp",
+    ] + select({
+        "@platforms//os:macos": [
+            "backend/apple/decoder.cpp",
+            "backend/apple/encoder.cpp",
+        ],
+        "//conditions:default": ["backend/vk/video.cpp"],
+    }),
 
     hdrs = [
         "vk/file.hpp",
@@ -742,14 +879,22 @@ cc_library(
         ":video_core",
         ":video_detail",
         ":vk_core",
-        ":vk_session",
         ":yuv",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/gpu:vk_error",
         "@volk",
         "@vulkan_headers",
-    ],
+    ] + select({
+        "@platforms//os:macos": [
+            ":apple_decode",
+            ":apple_encode",
+            ":apple_picture",
+            ":apple_pixels",
+            ":vk_picture",
+        ],
+        "//conditions:default": [":vk_session"],
+    }),
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

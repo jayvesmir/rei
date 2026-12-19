@@ -34,6 +34,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/media/audio.hpp"
 #include "rei/media/audio/core.hpp"
+#include "rei/media/backend/vk/session.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
@@ -43,7 +44,6 @@
 #include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
 #include "rei/media/vk/file.hpp"
-#include "rei/media/vk/session.hpp"
 #include "rei/media/vk/texture.hpp"
 #include "rei/media/vk/video.hpp"
 
@@ -114,7 +114,19 @@ namespace rei::media::tests {
             [[nodiscard]] auto instance() const -> const gpu::vk::instance& { return *m_instance; }
             [[nodiscard]] auto device() const -> const gpu::vk::device& { return *m_device; }
             [[nodiscard]] auto decodes(std::string_view clip) const -> bool {
-                const auto codec = clip.substr(0, clip.find('_'));
+                auto file = std::string{clip};
+                if (clip == "av1") {
+                    file = "av1_8bit";
+                } else if (clip == "h264") {
+                    file = "h264_bframes";
+                } else if (clip == "h265") {
+                    file = "h265_fragmented";
+                }
+
+                return media::vk::video_decoder::supports(*m_device, read_clip(file + ".mp4").video)
+                    .has_value();
+            }
+            [[nodiscard]] auto has_sessions(std::string_view codec) const -> bool {
                 auto extension = std::string_view{VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME};
                 if (codec == "h264") {
                     extension = VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME;
@@ -398,10 +410,12 @@ namespace rei::media::tests {
             EXPECT_FALSE(std::ranges::any_of(
                 trace, [](std::string_view line) -> bool { return line.starts_with("hand over"); }))
                 << name << ": a picture goes between the queues without a hidden submit";
-            EXPECT_TRUE(std::ranges::any_of(trace, [](std::string_view line) -> bool {
-                return line.starts_with("submit decode") && line.contains("claims") &&
-                       line.contains("releases");
-            })) << name;
+            if (has_sessions(stream.codec)) {
+                EXPECT_TRUE(std::ranges::any_of(trace, [](std::string_view line) -> bool {
+                    return line.starts_with("submit decode") && line.contains("claims") &&
+                           line.contains("releases");
+                })) << name;
+            }
         }
         if (decoded == 0) {
             GTEST_SKIP() << "the device decodes none of the fixtures' codecs";
@@ -689,9 +703,11 @@ namespace rei::media::tests {
         const auto trace = take_trace();
         EXPECT_FALSE(std::ranges::any_of(
             trace, [](std::string_view line) -> bool { return line.starts_with("hand over"); }));
-        EXPECT_TRUE(std::ranges::any_of(trace, [](std::string_view line) -> bool {
-            return line.starts_with("submit decode") && line.contains("claims");
-        }));
+        if (has_sessions("av1")) {
+            EXPECT_TRUE(std::ranges::any_of(trace, [](std::string_view line) -> bool {
+                return line.starts_with("submit decode") && line.contains("claims");
+            }));
+        }
     }
 
     TEST_F(media_video, a_video_walks_every_fixture_to_its_checksums_and_seeks_to_the_frame_on_screen) {
@@ -965,7 +981,7 @@ namespace rei::media::tests {
     }
 
     TEST_F(media_video, decode_waits_for_the_oldest_decode_only_while_four_are_running) {
-        if (!decodes("av1")) {
+        if (!decodes("av1") || !has_sessions("av1")) {
             GTEST_SKIP() << "the device has no video decode queue for AV1";
         }
 
@@ -1009,10 +1025,16 @@ namespace rei::media::tests {
         const auto [stream, packets] = read_clip("av1_8bit.mp4");
         const auto plain = gpu::vk::device::make(instance(), {.name = "plain"});
         ASSERT_TRUE(plain) << plain.error();
+#if defined(__APPLE__)
+        EXPECT_EQ(media::vk::video_decoder::supports(*plain, stream).has_value(), decodes("av1"))
+            << "VideoToolbox needs no video decode queue";
+        EXPECT_EQ(media::vk::video_decoder::make(*plain, stream).has_value(), decodes("av1"));
+#else
         EXPECT_TRUE(has_error(media::vk::video_decoder::supports(*plain, stream),
                               media::error_code::not_supported, "was made without a video decode queue"));
         EXPECT_TRUE(has_error(media::vk::video_decoder::make(*plain, stream),
                               media::error_code::not_supported, "was made without a video decode queue"));
+#endif
 
         auto foreign = stream;
         foreign.codec = "vp9";
@@ -1030,7 +1052,7 @@ namespace rei::media::tests {
             .config = bytes_from({1, 100, 0, 30, 0xff, 0xe0, 0}),
             .frames = {.width = 8192, .height = 4352},
         };
-        if (decodes("h264")) {
+        if (decodes("h264") && has_sessions("h264")) {
             EXPECT_TRUE(has_error(media::vk::video_decoder::supports(device(), wide),
                                   media::error_code::not_supported,
                                   "decodes h264 from 64x64 up to 4096x4096"));
@@ -1040,14 +1062,21 @@ namespace rei::media::tests {
             .codec = "av1",
             .frames = {.width = 176, .height = 144, .format = media::frame_format::p012},
         };
-        EXPECT_TRUE(has_error(media::vk::video_decoder::supports(device(), deep),
-                              media::error_code::not_supported, "has no decoder for av1 at 12 bits"));
-
         const auto huge = media::video_stream{.codec = "av1", .frames = {.width = 16384, .height = 8704}};
-        EXPECT_TRUE(has_error(media::vk::video_decoder::make(device(), huge),
-                              media::error_code::not_supported,
-                              "and the stream's frames are up to 16384x8704"));
+        if (has_sessions("av1")) {
+            EXPECT_TRUE(has_error(media::vk::video_decoder::supports(device(), deep),
+                                  media::error_code::not_supported, "has no decoder for av1 at 12 bits"));
+            EXPECT_TRUE(has_error(media::vk::video_decoder::make(device(), huge),
+                                  media::error_code::not_supported,
+                                  "and the stream's frames are up to 16384x8704"));
+        } else {
+            EXPECT_TRUE(has_error(media::vk::video_decoder::supports(device(), deep),
+                                  media::error_code::not_supported, "have 12 bits a sample"));
+            EXPECT_TRUE(has_error(media::vk::video_decoder::make(device(), deep),
+                                  media::error_code::not_supported, "have 12 bits a sample"));
+        }
     }
+
     TEST_F(media_video, a_file_gives_its_pictures_and_sound_in_the_order_they_are_presented) {
         const auto info = media::sound_info{.rate = 48'000, .channels = media::mono};
         const auto tone = std::vector<float>(48'000, 0.25f);
