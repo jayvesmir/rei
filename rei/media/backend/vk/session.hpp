@@ -23,6 +23,7 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
+#include "rei/media/backend/picture.hpp"
 #include "rei/media/video/av1.hpp"
 #include "rei/media/video/core.hpp"
 #include "rei/media/video/h264.hpp"
@@ -294,39 +295,9 @@ namespace rei::media::vk::detail {
     [[nodiscard]] auto check_feedback(const std::array<std::uint64_t, 3>& results, std::uint64_t capacity)
         -> std::expected<void, rei::error>;
 
-    struct input_picture {
-        gpu::vk::image image;
-        gpu::vk::image_view luma;
-        gpu::vk::image_view chroma;
-
-        static auto make(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
-                         media::frame_format format, VkExtent2D extent, std::string_view name)
-            -> std::expected<input_picture, rei::error>;
-    };
-
-    class picture_pass {
-      private:
-        gpu::vk::set_layout m_layout;
-        gpu::vk::compute_pipeline m_pipeline;
-        gpu::vk::set_layout m_copy_layout;
-        gpu::vk::compute_pipeline m_copy;
-        media::frame_format m_format;
-        media::matrix m_matrix;
-        media::chroma_siting m_siting;
-
-        picture_pass(gpu::vk::set_layout layout, gpu::vk::compute_pipeline pipeline,
-                     gpu::vk::set_layout copy_layout, gpu::vk::compute_pipeline copy,
-                     media::frame_format format, media::matrix matrix, media::chroma_siting siting) noexcept;
-
-      public:
-        static auto make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix,
-                         media::chroma_siting siting) -> std::expected<picture_pass, rei::error>;
-
-        auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
-                    const detail::input_picture& picture) const -> std::expected<void, rei::error>;
-        auto copy(gpu::vk::commands& commands, const gpu::vk::image& frame, VkExtent2D extent,
-                  const detail::input_picture& picture) const -> std::expected<void, rei::error>;
-    };
+    auto encode_input(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
+                      media::frame_format format, VkExtent2D extent, std::string_view name)
+        -> std::expected<detail::input_picture, rei::error>;
 
     template <typename CodecType> struct encode_codec;
 

@@ -34,6 +34,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/media/audio.hpp"
 #include "rei/media/audio/core.hpp"
+#include "rei/media/backend/vk/session.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tests/clips.hpp"
 #include "rei/media/tests/support.hpp"
@@ -43,7 +44,6 @@
 #include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
 #include "rei/media/vk/file.hpp"
-#include "rei/media/vk/session.hpp"
 #include "rei/media/vk/texture.hpp"
 #include "rei/media/vk/video.hpp"
 

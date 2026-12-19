@@ -659,23 +659,44 @@ vk_shaders(
 )
 
 cc_library(
+    name = "vk_picture",
+    include_prefix = "media",
+
+    srcs = ["backend/picture.cpp"],
+
+    hdrs = ["backend/picture.hpp"],
+
+    deps = [
+        ":copy_shaders",
+        ":error",
+        ":picture_shaders",
+        ":tracks",
+        ":wide_copy_shaders",
+        ":wide_picture_shaders",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "@vulkan_headers",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "vk_session",
     include_prefix = "media",
 
-    srcs = ["vk/session.cpp"],
+    srcs = ["backend/vk/session.cpp"],
 
-    hdrs = ["vk/session.hpp"],
+    hdrs = ["backend/vk/session.hpp"],
 
     deps = [
         ":av1",
-        ":copy_shaders",
         ":error",
         ":h264",
         ":h265",
-        ":picture_shaders",
         ":video_core",
-        ":wide_copy_shaders",
-        ":wide_picture_shaders",
+        ":vk_picture",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/gpu:vk_error",
@@ -719,7 +740,12 @@ cc_library(
     name = "vk_video",
     include_prefix = "media",
 
-    srcs = ["vk/video.cpp"],
+    srcs = [
+        "backend/shared.hpp",
+
+        "backend/vk/video.cpp",
+        "vk/video.cpp",
+    ],
 
     hdrs = [
         "vk/file.hpp",

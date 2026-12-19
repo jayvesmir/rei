@@ -34,6 +34,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/media/audio/core.hpp"
+#include "rei/media/backend/vk/session.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/tests/clips.hpp"
@@ -46,7 +47,6 @@
 #include "rei/media/video/h265.hpp"
 #include "rei/media/video/matroska.hpp"
 #include "rei/media/video/mp4.hpp"
-#include "rei/media/vk/session.hpp"
 #include "rei/media/vk/video.hpp"
 
 namespace rei::media::tests {
@@ -692,8 +692,8 @@ namespace rei::media::tests {
             };
         };
         const auto profiles = av1_profiles{};
-        const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::nv12, coded, "converted");
+        const auto picture = media::vk::detail::encode_input(device(), profiles.list,
+                                                             media::frame_format::nv12, coded, "converted");
         ASSERT_TRUE(picture) << picture.error();
 
         for (const auto siting : {
@@ -1491,8 +1491,8 @@ namespace rei::media::tests {
         const auto pass = media::vk::detail::picture_pass::make(
             device(), media::frame_format::nv12, media::matrix::bt709, media::chroma_siting::left);
         ASSERT_TRUE(pass) << pass.error();
-        const auto picture = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::nv12, coded, "copied");
+        const auto picture = media::vk::detail::encode_input(device(), profiles.list,
+                                                             media::frame_format::nv12, coded, "copied");
         ASSERT_TRUE(picture) << picture.error();
         const auto readback =
             gpu::vk::buffer::make(device(), {
@@ -3291,8 +3291,8 @@ namespace rei::media::tests {
         constexpr auto extent = VkExtent2D{.width = 64, .height = 32};
         constexpr auto coded = VkExtent2D{.width = 80, .height = 48};
         const auto profiles = av1_profiles{VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR};
-        const auto picture = media::vk::detail::input_picture::make(device(), profiles.list,
-                                                                    media::frame_format::p010, coded, "wide");
+        const auto picture = media::vk::detail::encode_input(device(), profiles.list,
+                                                             media::frame_format::p010, coded, "wide");
         ASSERT_TRUE(picture) << picture.error();
         const auto rgb_of = [&](std::uint32_t across, std::uint32_t down) -> std::array<std::uint32_t, 3> {
             const auto column = std::min(across, extent.width - 1);
@@ -3521,8 +3521,8 @@ namespace rei::media::tests {
         ASSERT_EQ(frames.size(), clip.packets.size());
         const auto size = VkExtent2D{.width = clip.video.frames.width, .height = clip.video.frames.height};
         const auto padded = VkExtent2D{.width = size.width + 16, .height = size.height + 16};
-        const auto copied = media::vk::detail::input_picture::make(
-            device(), profiles.list, media::frame_format::p010, padded, "copied");
+        const auto copied = media::vk::detail::encode_input(device(), profiles.list,
+                                                            media::frame_format::p010, padded, "copied");
         ASSERT_TRUE(copied) << copied.error();
         const auto pass = media::vk::detail::picture_pass::make(
             device(), media::frame_format::p010, media::matrix::bt2020, media::chroma_siting::left);
