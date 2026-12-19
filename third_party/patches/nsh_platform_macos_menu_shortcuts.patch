@@ -1,0 +1,28 @@
+diff -u a/src/chrome.rs b/src/chrome.rs
+--- a/src/chrome.rs
++++ b/src/chrome.rs
+@@ -1601,8 +1601,14 @@
+                 }
+             }
+             MenuItem::Action(action) => {
+-                let (key, mask) = action
++                // An item of a role alone (those the core adds to an app's
++                // own menu bar: Quit, Hide, the Edit and Window menus) has
++                // its role's shortcut, as the standard menu bar's has.
++                let shortcut = action
+                     .shortcut
++                    .clone()
++                    .or_else(|| action.role.and_then(|role| role.shortcut(true)));
++                let (key, mask) = shortcut
+                     .as_ref()
+                     .map(key_equivalent)
+                     .unwrap_or_else(|| (String::new(), NSEventModifierFlags::empty()));
+@@ -1622,7 +1628,7 @@
+                         &NSString::from_str(&key),
+                     )
+                 };
+-                if action.shortcut.is_some() {
++                if shortcut.is_some() {
+                     ns.setKeyEquivalentModifierMask(mask);
+                 }
+                 if selector == Some(sel!(menuItemChosen:)) {

@@ -96,11 +96,14 @@ crate.annotation(
 
 # nsh's AppKit backend, patched where it does not do what rei's API says, one patch for each:
 # - It warns that it ignores the theme tokens, which every app sends as it starts.
+# - It gives the items nsh adds to an app's own menu bar (Quit, Hide, the Edit and Window menus) no
+#   shortcut.
 crate.annotation(
     crate = "nsh-platform-macos",
     repositories = ["rei_nsh_crates"],
     patches = [
         "//third_party/patches:nsh_platform_macos_tokens.patch",
+        "//third_party/patches:nsh_platform_macos_menu_shortcuts.patch",
     ],
     patch_args = ["-p1"],
 )
