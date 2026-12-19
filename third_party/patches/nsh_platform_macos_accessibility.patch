@@ -1,0 +1,34 @@
+diff -u a/src/access.rs b/src/access.rs
+--- a/src/access.rs
++++ b/src/access.rs
+@@ -93,16 +93,11 @@
+ /// outermost layer-backed view bridges back to window coordinates, also
+ /// when the surface is embedded in another view.
+ pub(crate) fn frame(view: &NSView) -> Option<NSRect> {
+-    // A cell leaf (#2066) is shown by its box, not its view's layer.
+-    // A cell leaf (#2066) is shown by its box, and a leaf in one by its
+-    // layer in that box, not by their views' layers: their rectangle is
+-    // at the shown layer's origin.
++    // A leaf (#2066) is shown by a layer in its parent's (a cell leaf by
++    // its box), not by its view's layer, which is in no layer tree: its
++    // rectangle is at the shown layer's origin.
+     let shown = NshView::from_ns(view)
+-        .filter(|v| {
+-            v.is_leaf_layer()
+-                && (v.kind() == nsh_core::ViewKind::View
+-                    || v.parent_view().is_some_and(|p| p.is_leaf_layer()))
+-        })
++        .filter(NshView::is_leaf_layer)
+         .and_then(|v| v.shown_layer());
+     if let Some(layer) = shown {
+         let size = view.frame().size;
+@@ -322,7 +317,8 @@
+ /// The frame origin of the child view of `container` that `view` is or is
+ /// in.
+ fn child_origin(container: &NSView, view: &NSView) -> Option<Point<Points>> {
+-    let mut at = view.retain();
++    // A leaf (a row's text) has no superview: the view it is drawn in has.
++    let mut at = hosting(view);
+     loop {
+         let parent = superview(&at)?;
+         if std::ptr::eq(&*parent, container) {
