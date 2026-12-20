@@ -137,7 +137,7 @@ jobs:
         run: bazel build //rei/...
 
       - name: Test
-        run: bazel test --test_output=all ${{ env.VULKAN_TEST_FLAGS }} //rei/...
+        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} //rei/...
 
       - name: Install GTK 4
         if: ${{ matrix.os == 'linux' && !env.ACT }}
@@ -147,7 +147,7 @@ jobs:
 
       - name: Test nsh with the GTK backend
         if: ${{ matrix.os == 'linux' }}
-        run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all' || 'build' }} --//rei/nsh:backend=gtk //rei/nsh/...
+        run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all --nocache_test_results' || 'build' }} --//rei/nsh:backend=gtk //rei/nsh/...
 
       - name: Upload test results
         if: ${{ !cancelled() }}
