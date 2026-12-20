@@ -149,6 +149,26 @@ jobs:
           KEY_PREFIX: ${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.compiler }}
         run: bash .github/bazel_cache.sh start
 
+      # bazel-remote has no Windows build, so this job keeps a disk cache in GitHub's cache instead.
+      - name: Prepare the Bazel disk cache
+        id: bazel-disk-setup
+        if: ${{ matrix.os == 'windows' && !env.ACT }}
+        continue-on-error: true
+        run: |
+          Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'build --disk_cache=C:/bc'
+          "image=${env:ImageOS}-${env:ImageVersion}" >> $env:GITHUB_OUTPUT
+          "started=$([DateTime]::UtcNow.ToFileTimeUtc())" >> $env:GITHUB_OUTPUT
+
+      - name: Restore the Bazel disk cache
+        id: bazel-disk-cache
+        if: ${{ matrix.os == 'windows' && !env.ACT }}
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: C:/bc
+          key: bazel-disk-windows-x64-msvc-${{ steps.bazel-disk-setup.outputs.image }}-${{ github.sha }}
+          restore-keys: bazel-disk-windows-x64-msvc-${{ steps.bazel-disk-setup.outputs.image }}-
+
       - name: Build
         run: bazel build //rei/...
 
@@ -170,6 +190,21 @@ jobs:
         if: ${{ !cancelled() && steps.bazel-cache.outputs.started == 'true' && !env.ACT }}
         continue-on-error: true
         run: bash .github/bazel_cache.sh wait
+
+      - name: Prune the Bazel disk cache
+        if: ${{ matrix.os == 'windows' && github.event_name != 'pull_request' && steps.bazel-disk-cache.outputs.cache-hit != 'true' && !env.ACT }}
+        continue-on-error: true
+        env:
+          STARTED: ${{ steps.bazel-disk-setup.outputs.started }}
+        run: Get-ChildItem C:/bc -Recurse -File | Where-Object { $_.LastWriteTimeUtc.ToFileTimeUtc() -lt [long]$env:STARTED } | Remove-Item
+
+      - name: Save the Bazel disk cache
+        if: ${{ matrix.os == 'windows' && github.event_name != 'pull_request' && steps.bazel-disk-cache.outputs.cache-hit != 'true' && !env.ACT }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: C:/bc
+          key: ${{ steps.bazel-disk-cache.outputs.cache-primary-key }}
 
       - name: Upload test results
         if: ${{ !cancelled() }}
