@@ -1,0 +1,98 @@
+#!/bin/bash
+set -u
+
+port="${BAZEL_CACHE_PORT:-9091}"
+log="$RUNNER_TEMP/bazel-remote.log"
+
+case "${1:-}" in
+start)
+    if [ -z "${BAZEL_REMOTE_S3_ACCESS_KEY_ID:-}" ] || [ -z "${BAZEL_REMOTE_S3_SECRET_ACCESS_KEY:-}" ] ||
+        [ -z "${BAZEL_REMOTE_S3_BUCKET:-}" ] || [ -z "${BAZEL_REMOTE_S3_ENDPOINT:-}" ] ||
+        [ -z "${BAZEL_REMOTE_S3_PREFIX:-}" ]; then
+        echo "The Bazel cache's secrets are not set, so this job builds without the cache."
+        exit 0
+    fi
+
+    if [ -z "${ImageVersion:-}" ]; then
+        echo "::warning::The runner has no ImageVersion for the Bazel cache's key, so this job builds without the cache."
+        exit 0
+    fi
+    if ! compiler="$("${CC:-}" --version 2>/dev/null)"; then
+        echo "::warning::\$CC --version failed for the Bazel cache's key, so this job builds without the cache."
+        exit 0
+    fi
+    # Bazel doesn't hash the host compiler, so the key carries its version and the runner image's.
+    key="$KEY_PREFIX-$(printf '%s\n%s\n%s\n' "${ImageOS:-}" "$ImageVersion" "$compiler" | shasum -a 256 | cut -c 1-16)"
+
+    case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)
+        platform=linux-amd64
+        sha256=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
+        ;;
+    Linux-aarch64)
+        platform=linux-arm64
+        sha256=295e54fd58841211b00fb204cafc13affc6a13d8946a4520c0ecdce22626ef93
+        ;;
+    Darwin-arm64)
+        platform=darwin-arm64
+        sha256=ebde44a9dd6fd645b1ee36b6bf5fe141c3e5aa193ae59f031b50cc390cd1a0a2
+        ;;
+    *)
+        echo "::warning::bazel-remote has no build for $(uname -sm), so this job builds without the Bazel cache."
+        exit 0
+        ;;
+    esac
+
+    binary="$RUNNER_TEMP/bazel-remote-2.6.4-$platform"
+    if ! curl -fsSL --retry 5 -o "$binary" "https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-$platform"; then
+        echo "::warning::bazel-remote's download failed, so this job builds without the Bazel cache."
+        exit 0
+    fi
+    if [ "$(shasum -a 256 "$binary" | cut -d ' ' -f 1)" != "$sha256" ]; then
+        echo "::warning::bazel-remote's download has the wrong sha256, so this job builds without the Bazel cache."
+        exit 0
+    fi
+    chmod +x "$binary"
+
+    nohup "$binary" --dir "$RUNNER_TEMP/bazel-remote" --max_size 8 \
+        --http_address "127.0.0.1:$port" --grpc_address none \
+        --enable_ac_key_instance_mangling --access_log_level all \
+        --s3.auth_method access_key --s3.region auto >"$log" 2>&1 </dev/null &
+    proxy=$!
+
+    deadline=$((SECONDS + 30))
+    until curl -fs -m 1 -o /dev/null "http://127.0.0.1:$port/status"; do
+        if [ "$SECONDS" -ge "$deadline" ] || ! kill -0 "$proxy" 2>/dev/null; then
+            kill "$proxy" 2>/dev/null
+            echo "::warning::bazel-remote stopped or didn't answer within 30 seconds, so this job builds without the Bazel cache."
+            exit 0
+        fi
+        sleep 0.5
+    done
+
+    echo "build --remote_cache=http://127.0.0.1:$port/$key" >>"$HOME/.bazelrc"
+    echo "started=true" >>"$GITHUB_OUTPUT"
+    echo "The Bazel cache answers under the key $key."
+    ;;
+wait)
+    empty_blob=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    while :; do
+        written="$(grep ' PUT 200 ' "$log" | grep -cv "/cas/$empty_blob\$")"
+        finished="$(grep -c 'S3 UPLOAD ' "$log")"
+        if [ "$finished" -ge "$written" ] || [ "$SECONDS" -ge 600 ]; then
+            break
+        fi
+        sleep 2
+    done
+
+    stored="$(grep -c 'S3 UPLOAD .* OK$' "$log")"
+    echo "$stored of $written uploads stored"
+    if [ "$stored" -ne "$written" ]; then
+        echo "::warning::Only $stored of the Bazel cache's $written uploads were stored."
+    fi
+    ;;
+*)
+    echo "usage: bazel_cache.sh start|wait" >&2
+    exit 2
+    ;;
+esac
