@@ -13,6 +13,9 @@ jobs:
   build:
     name: ${{ matrix.os }} / ${{ matrix.arch }} / ${{ matrix.compiler }}
     runs-on: ${{ matrix.runner }}
+    environment:
+      name: rei
+      deployment: false
 
     strategy:
       fail-fast: false
@@ -133,6 +136,19 @@ jobs:
         if: ${{ matrix.os == 'windows' }}
         run: Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'startup --output_user_root=C:/b'
 
+      - name: Start the Bazel cache
+        id: bazel-cache
+        if: ${{ matrix.os != 'windows' && !env.ACT }}
+        continue-on-error: true
+        env:
+          BAZEL_REMOTE_S3_ACCESS_KEY_ID: ${{ secrets.BAZEL_CACHE_ACCESS_KEY_ID }}
+          BAZEL_REMOTE_S3_SECRET_ACCESS_KEY: ${{ secrets.BAZEL_CACHE_SECRET_ACCESS_KEY }}
+          BAZEL_REMOTE_S3_BUCKET: ${{ secrets.BAZEL_CACHE_BUCKET }}
+          BAZEL_REMOTE_S3_ENDPOINT: ${{ secrets.BAZEL_CACHE_ENDPOINT }}
+          BAZEL_REMOTE_S3_PREFIX: ${{ secrets.BAZEL_CACHE_PREFIX }}
+          KEY_PREFIX: ${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.compiler }}
+        run: bash .github/bazel_cache.sh start
+
       - name: Build
         run: bazel build //rei/...
 
@@ -148,6 +164,12 @@ jobs:
       - name: Test nsh with the GTK backend
         if: ${{ matrix.os == 'linux' }}
         run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all --nocache_test_results' || 'build' }} --//rei/nsh:backend=gtk //rei/nsh/...
+
+      # bazel-remote doesn't wait for its uploads to finish when it exits, and the runner ends it with the job.
+      - name: Wait for the Bazel cache's uploads
+        if: ${{ !cancelled() && steps.bazel-cache.outputs.started == 'true' && !env.ACT }}
+        continue-on-error: true
+        run: bash .github/bazel_cache.sh wait
 
       - name: Upload test results
         if: ${{ !cancelled() }}
