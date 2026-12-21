@@ -171,6 +171,7 @@ cc_test(
         "device.cpp",
         "encode.cpp",
         "interface.cpp",
+        "modules.cpp",
         "planes.cpp",
         "present.cpp",
         "render.cpp",
