@@ -226,6 +226,13 @@ namespace rei::formats::tests {
             EXPECT_FALSE(std::filesystem::exists(file.string() + ".partial")) << detail;
         }
 
+        auto wordy = ml::model{};
+        ASSERT_TRUE(wordy.add(std::string(100'000'000, 'n'), byte->view()));
+        const auto oversized = safetensors::serialize(wordy);
+        ASSERT_FALSE(oversized);
+        EXPECT_EQ(oversized.error().code(), formats::error_code::size_exceeded);
+        EXPECT_EQ(oversized.error().detail(), "the header is 100000056 bytes and the limit is 100000000");
+
         auto valid = ml::model{};
         ASSERT_TRUE(valid.add("byte", byte->view()));
 
