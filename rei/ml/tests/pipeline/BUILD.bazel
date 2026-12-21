@@ -1,0 +1,55 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
+
+config_setting(
+    name = "linux_arm64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+slang_spirv(
+    name = "decode_spirv",
+
+    src = "decode.slang",
+    out = "decode.spv",
+
+    deps = ["//rei/ml:vk_slang"],
+)
+
+vk_shaders(
+    name = "decode",
+
+    srcs = [":decode_spirv"],
+)
+
+cc_test(
+    name = "pipeline",
+    size = "small",
+
+    srcs = ["pipeline.cpp"],
+
+    deps = [
+        ":decode",
+        "//rei/core:error",
+        "//rei/core:mapped_file",
+        "//rei/formats:safetensors",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:vk",
+        "//rei/ml/tests:support",
+        "//rei/ml/tests/loaders:typed_float16",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
