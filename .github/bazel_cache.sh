@@ -96,6 +96,8 @@ start)
     fi
 
     echo "build --remote_cache=http://127.0.0.1:$port/$key" >>"$HOME/.bazelrc"
+    # A lookup waits on the network, not on a core; Bazel still holds local actions to the machine's CPUs and memory.
+    echo "build --jobs=32" >>"$HOME/.bazelrc"
     echo "started=true" >>"$GITHUB_OUTPUT"
     echo "The Bazel cache answers under the key $key."
     ;;
