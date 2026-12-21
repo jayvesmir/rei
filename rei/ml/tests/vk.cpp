@@ -433,6 +433,11 @@ namespace rei::ml::tests {
             return;
         }
 
+        if (device().physical().type == gpu::vk::device_type::cpu) {
+            EXPECT_TRUE(vk::support(device(), ml::dtype::float64).arithmetic);
+            EXPECT_TRUE(vk::support(device(), ml::dtype::float16).arithmetic);
+        }
+
         for (const auto& entry : source.entries()) {
             const auto dtype = entry.tensor.dtype();
             const auto needed = vk::features(dtype, vk::level::arithmetic);
