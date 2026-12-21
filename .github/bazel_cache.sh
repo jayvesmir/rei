@@ -71,9 +71,16 @@ start)
 
     deadline=$((SECONDS + 30))
     until curl -fs -m 1 -o /dev/null "http://127.0.0.1:$port/status"; do
-        if [ "$SECONDS" -ge "$deadline" ] || ! kill -0 "$proxy" 2>/dev/null; then
+        if ! kill -0 "$proxy" 2>/dev/null; then
+            reason="$(grep -oF -e 'Endpoint url cannot have fully qualified paths.' \
+                -e 'does not follow ip address or domain name standards.' -e 'invalid control character in URL' \
+                -e 'invalid character' -e 'invalid port' -e 'address already in use' "$log" | head -n 1)"
+            echo "::warning::bazel-remote exited at start (${reason:-for a reason its log does not name}), so this job builds without the Bazel cache."
+            exit 0
+        fi
+        if [ "$SECONDS" -ge "$deadline" ]; then
             kill "$proxy" 2>/dev/null
-            echo "::warning::bazel-remote stopped or didn't answer within 30 seconds, so this job builds without the Bazel cache."
+            echo "::warning::bazel-remote didn't answer within 30 seconds, so this job builds without the Bazel cache."
             exit 0
         fi
         sleep 0.5
