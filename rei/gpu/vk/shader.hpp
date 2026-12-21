@@ -40,6 +40,11 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto local_size() const noexcept -> vk::extent;
     };
 
+    struct shader_compiler_options {
+        std::filesystem::path library{};
+        std::vector<std::filesystem::path> search_paths{};
+    };
+
     class shader_compiler {
       private:
         struct state;
@@ -62,6 +67,7 @@ namespace rei::gpu::vk {
 
       public:
         explicit shader_compiler(std::filesystem::path library = {});
+        explicit shader_compiler(vk::shader_compiler_options options);
 
         [[nodiscard]] auto version() const -> std::expected<std::string, rei::error>;
 

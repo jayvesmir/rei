@@ -1,17 +1,22 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
+def _include_root(file):
+    parts = [part for part in [file.root.path, file.owner.workspace_root] if part]
+    return "/".join(parts) or "."
+
 def _slang_spirv_impl(ctx):
     arguments = ctx.actions.args()
     arguments.add(ctx.file.src)
     arguments.add("-target", "spirv")
     arguments.add("-fvk-use-entrypoint-name")
     arguments.add("-matrix-layout-column-major")
+    arguments.add_all(ctx.files.deps, map_each = _include_root, before_each = "-I", uniquify = True)
     arguments.add("-o", ctx.outputs.out)
 
     ctx.actions.run(
         executable = ctx.executable._slangc,
         arguments = [arguments],
-        inputs = [ctx.file.src],
+        inputs = [ctx.file.src] + ctx.files.deps,
         tools = ctx.files._libraries,
         outputs = [ctx.outputs.out],
         mnemonic = "SlangSpirv",
@@ -25,10 +30,12 @@ slang_spirv = rule(
     doc = """Compiles a Slang module to SPIR-V, for vk_shaders to take as one of its srcs.
 
     Every entry point keeps its own name, and matrices are column-major. The compiler is Slang's release
-    for the machine that runs the build, fetched when the first such target is built.""",
+    for the machine that runs the build, fetched when the first such target is built. The modules in deps
+    are imported by their path from their repository's root: //rei/ml:vk_slang is `import rei.ml.vk.tensor;`.""",
     attrs = {
         "src": attr.label(allow_single_file = [".slang"], mandatory = True),
         "out": attr.output(mandatory = True),
+        "deps": attr.label_list(allow_files = [".slang"]),
         "_slangc": attr.label(
             default = "//rei/gpu:slangc",
             allow_single_file = True,
