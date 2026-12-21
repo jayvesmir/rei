@@ -29,6 +29,15 @@ bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = Tru
 # library runs the shader compiler's tests.
 bazel_dep(name = "rules_vulkan", version = "0.10.0", dev_dependency = True)
 
+# rules_vulkan 0.10.0 fails to load on a Linux arm64 host, for which LunarG has no archive. The patch gives
+# such a host the x86_64 archive as 0.9.0 did: its headers and files are read there, and its tools are
+# registered for x86_64 only.
+single_version_override(
+    module_name = "rules_vulkan",
+    patches = ["//third_party/patches:rules_vulkan_linux_arm64.patch"],
+    patch_strip = 1,
+)
+
 vulkan_sdk = use_extension("@rules_vulkan//vulkan:extensions.bzl", "vulkan_sdk", dev_dependency = True)
 
 vulkan_sdk.toolchain(version = "1.4.370.0")
