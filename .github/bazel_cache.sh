@@ -70,6 +70,15 @@ start)
         sleep 0.5
     done
 
+    # bazel-remote answers 404 for a blob only when the bucket itself has no such object, and 500 when it can't reach it.
+    missing_blob=0000000000000000000000000000000000000000000000000000000000000000
+    if [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/cas/$missing_blob")" != 404 ]; then
+        kill -9 "$proxy" 2>/dev/null
+        wait "$proxy" 2>/dev/null
+        echo "::warning::The Bazel cache's bucket didn't answer a lookup, so this job builds without the cache."
+        exit 0
+    fi
+
     echo "build --remote_cache=http://127.0.0.1:$port/$key" >>"$HOME/.bazelrc"
     echo "started=true" >>"$GITHUB_OUTPUT"
     echo "The Bazel cache answers under the key $key."
