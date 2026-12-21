@@ -8,6 +8,7 @@ cc_library(
         "//rei/config",
         "//rei/core",
         "//rei/formats",
+        "//rei/ml",
         "//rei/net",
         "//rei/crypto",
     ],
