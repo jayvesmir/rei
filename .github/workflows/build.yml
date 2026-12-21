@@ -196,7 +196,11 @@ jobs:
         continue-on-error: true
         env:
           STARTED: ${{ steps.bazel-disk-setup.outputs.started }}
-        run: Get-ChildItem C:/bc -Recurse -File | Where-Object { $_.LastWriteTimeUtc.ToFileTimeUtc() -lt [long]$env:STARTED } | Remove-Item
+        run: |
+          $files = @(Get-ChildItem C:/bc -Recurse -File)
+          $unused = @($files | Where-Object { $_.LastWriteTimeUtc.ToFileTimeUtc() -lt [long]$env:STARTED })
+          $unused | Remove-Item
+          "$($unused.Count) of $($files.Count) files removed"
 
       - name: Save the Bazel disk cache
         if: ${{ matrix.os == 'windows' && github.event_name != 'pull_request' && steps.bazel-disk-cache.outputs.cache-hit != 'true' && !env.ACT }}
