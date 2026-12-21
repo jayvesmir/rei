@@ -47,7 +47,7 @@ start)
     esac
 
     binary="$RUNNER_TEMP/bazel-remote-2.6.4-$platform"
-    if ! curl -fsSL --retry 5 -o "$binary" "https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-$platform"; then
+    if ! curl -fsSL --retry 5 -m 120 -o "$binary" "https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-$platform"; then
         echo "::warning::bazel-remote's download failed, so this job builds without the Bazel cache."
         exit 0
     fi
