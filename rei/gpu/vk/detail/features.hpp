@@ -54,6 +54,7 @@ namespace rei::gpu::vk::detail {
         std::uint32_t value;
         std::string_view name;
         std::span<const detail::capability_enable> enables;
+        std::span<const std::uint32_t> implies;
     };
 
     extern const std::span<const detail::feature_info> feature_table;

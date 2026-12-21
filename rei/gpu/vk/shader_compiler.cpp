@@ -143,6 +143,7 @@ namespace rei::gpu::vk {
         }
 
         auto compile_source(slang::IGlobalSession& global, name_function name_of,
+                            std::span<const std::filesystem::path> search_paths,
                             std::span<const std::byte> data, const std::filesystem::path& file,
                             std::span<const std::string_view> entry_points)
             -> std::expected<std::vector<std::uint32_t>, rei::error> {
@@ -154,10 +155,22 @@ namespace rei::gpu::vk {
                 {.name = slang::CompilerOptionName::VulkanUseEntryPointName, .value = {.intValue0 = 1}},
                 {.name = slang::CompilerOptionName::MatrixLayoutColumn, .value = {.intValue0 = 1}},
             });
+            const auto directories =
+                search_paths | std::views::transform([](const std::filesystem::path& path) -> std::string {
+                    return path.string();
+                }) |
+                std::ranges::to<std::vector>();
+            const auto directory_names =
+                directories | std::views::transform([](const std::string& directory) -> const char* {
+                    return directory.c_str();
+                }) |
+                std::ranges::to<std::vector>();
             const auto description = slang::SessionDesc{
                 .targets = &target,
                 .targetCount = 1,
                 .defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_COLUMN_MAJOR,
+                .searchPaths = directory_names.data(),
+                .searchPathCount = static_cast<SlangInt>(directory_names.size()),
                 .compilerOptionEntries = options.data(),
                 .compilerOptionEntryCount = static_cast<std::uint32_t>(options.size()),
             };
@@ -253,7 +266,7 @@ namespace rei::gpu::vk {
     } // namespace
 
     struct shader_compiler::state {
-        std::filesystem::path library;
+        vk::shader_compiler_options options;
         std::mutex mutex;
         std::optional<slang_library> functions;
         Slang::ComPtr<slang::IGlobalSession> global;
@@ -269,7 +282,7 @@ namespace rei::gpu::vk {
 
     auto shader_compiler::state::opened() -> std::expected<slang_library, rei::error> {
         if (!functions) {
-            auto loaded = open_slang(library);
+            auto loaded = open_slang(options.library);
             if (!loaded) {
                 return std::unexpected(std::move(loaded.error()));
             }
@@ -319,7 +332,7 @@ namespace rei::gpu::vk {
             }
         }
 
-        return compile_source(*global, loaded->name_of, data, file, entry_points);
+        return compile_source(*global, loaded->name_of, options.search_paths, data, file, entry_points);
     }
 
     auto shader_compiler::state::load(std::span<const std::byte> data, const std::filesystem::path& file,
@@ -350,8 +363,11 @@ namespace rei::gpu::vk {
     }
 
     shader_compiler::shader_compiler(std::filesystem::path library)
+        : shader_compiler(vk::shader_compiler_options{.library = std::move(library)}) {}
+
+    shader_compiler::shader_compiler(vk::shader_compiler_options options)
         : m_state(std::make_shared<shader_compiler::state>()) {
-        m_state->library = std::move(library);
+        m_state->options = std::move(options);
     }
 
     auto shader_compiler::version() const -> std::expected<std::string, rei::error> {

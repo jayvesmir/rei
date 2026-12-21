@@ -10,6 +10,8 @@ cc_test(
         "json_parse.cpp",
         "json_serialize.cpp",
         "json_test.cpp",
+        "safetensors.cpp",
+        "safetensors_parse.cpp",
         "toml.cpp",
         "toml_parse.cpp",
         "toml_serialize.cpp",
@@ -17,6 +19,7 @@ cc_test(
     ],
 
     data = [
+        "data/reference.safetensors",
         "@json_test//:tests",
         "@json_test//:y_array_empty.json",
         "@toml_test//:tests",
@@ -24,6 +27,7 @@ cc_test(
     ],
 
     env = {
+        "SAFETENSORS_REFERENCE": "$(rootpath data/reference.safetensors)",
         "JSON_TEST_SUITE": "$(rootpath @json_test//:y_array_empty.json)",
         "TOML_TEST_FILES": "$(rootpath @toml_test//:tests/files-toml-1.1.0)",
     },
@@ -31,6 +35,8 @@ cc_test(
     deps = [
         "//rei/core:error",
         "//rei/formats",
+        "//rei/ml",
+        "//rei/ml:error",
         "@googletest//:gtest_main",
         "@nlohmann_json//:json",
     ],

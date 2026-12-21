@@ -77,31 +77,45 @@ namespace rei::gpu::vk {
             }
 
             for (const auto capability : source.capabilities) {
-                const auto needed =
+                const auto declared =
                     std::ranges::find(detail::capability_table, capability, &detail::capability_info::value);
-                if (needed == detail::capability_table.end() ||
-                    std::ranges::any_of(needed->enables,
-                                        [&](const detail::capability_enable& enable) -> bool {
-                                            return context.allows(enable);
-                                        })) {
+                if (declared == detail::capability_table.end()) {
                     continue;
                 }
 
-                const auto alternatives =
-                    needed->enables | std::views::transform(describe) | std::ranges::to<std::vector>();
-                auto needs = std::string{"which rei can't enable"};
-                if (!alternatives.empty()) {
-                    const auto others = std::span{alternatives}.first(alternatives.size() - 1) |
-                                        std::views::join_with(std::string_view{", "}) |
-                                        std::ranges::to<std::string>();
-                    needs = std::format("which needs {}{}{}", others, others.empty() ? "" : " or ",
-                                        alternatives.back());
-                }
+                auto checked = std::vector{capability};
+                checked.append_range(declared->implies);
+                for (const auto value : checked) {
+                    const auto& needed =
+                        *std::ranges::find(detail::capability_table, value, &detail::capability_info::value);
+                    if (std::ranges::any_of(needed.enables,
+                                            [&](const detail::capability_enable& enable) -> bool {
+                                                return context.allows(enable);
+                                            })) {
+                        continue;
+                    }
 
-                return std::unexpected(rei::error{
-                    vk::error_code::missing_feature,
-                    std::format("{}: the {} shader declares {}, {}", what, stage, needed->name, needs),
-                });
+                    const auto alternatives =
+                        needed.enables | std::views::transform(describe) | std::ranges::to<std::vector>();
+                    auto needs = std::string{"which rei can't enable"};
+                    if (!alternatives.empty()) {
+                        const auto others = std::span{alternatives}.first(alternatives.size() - 1) |
+                                            std::views::join_with(std::string_view{", "}) |
+                                            std::ranges::to<std::string>();
+                        needs = std::format("which needs {}{}{}", others, others.empty() ? "" : " or ",
+                                            alternatives.back());
+                    }
+                    auto implied = std::string{};
+                    if (value != capability) {
+                        implied = std::format(", which implies {}", needed.name);
+                    }
+
+                    return std::unexpected(rei::error{
+                        vk::error_code::missing_feature,
+                        std::format("{}: the {} shader declares {}{}, {}", what, stage, declared->name,
+                                    implied, needs),
+                    });
+                }
             }
 
             if (source.push_constant_size > push_constant_size) {

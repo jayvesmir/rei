@@ -9,6 +9,7 @@ namespace rei::formats {
         invalid_syntax = 1,
         depth_exceeded,
         invalid_value,
+        size_exceeded,
     };
 
     namespace detail {
@@ -24,7 +25,9 @@ namespace rei::formats {
                 case error_code::depth_exceeded:
                     return "document nests too deeply";
                 case error_code::invalid_value:
-                    return "value can't be written in this format";
+                    return "invalid value";
+                case error_code::size_exceeded:
+                    return "size exceeds the limit";
                 }
 
                 return "unknown formats error";

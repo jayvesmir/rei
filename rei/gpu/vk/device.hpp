@@ -49,6 +49,18 @@ namespace rei::gpu::vk {
         std::string name{};
     };
 
+    struct cooperative_matrix_properties {
+        std::uint32_t rows;
+        std::uint32_t columns;
+        std::uint32_t inner;
+        vk::component_type left;
+        vk::component_type right;
+        vk::component_type addend;
+        vk::component_type result;
+        bool saturating;
+        vk::scope scope;
+    };
+
     class device {
       private:
         friend class buffer;
@@ -79,6 +91,8 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto has(vk::feature feature) const noexcept -> bool;
         [[nodiscard]] auto has_extension(std::string_view name) const noexcept -> bool;
         [[nodiscard]] auto limits() const noexcept -> const VkPhysicalDeviceLimits&;
+        [[nodiscard]] auto cooperative_matrices() const
+            -> std::expected<std::vector<vk::cooperative_matrix_properties>, rei::error>;
         [[nodiscard]] auto physical() const noexcept -> const vk::physical_device&;
         [[nodiscard]] auto instance() const noexcept -> const vk::instance&;
 

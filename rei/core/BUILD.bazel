@@ -85,12 +85,26 @@ cc_library(
 )
 
 cc_library(
+    name = "mapped_file",
+    include_prefix = "core",
+
+    srcs = ["mapped_file/mapped_file.cpp"],
+    hdrs = ["mapped_file.hpp"],
+
+    deps = [":error"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "core",
     include_prefix = "core",
 
     deps = [
         ":ascii",
         ":error",
+        ":mapped_file",
         ":url",
         ":utf8",
     ],

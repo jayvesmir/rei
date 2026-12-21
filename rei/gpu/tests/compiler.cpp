@@ -70,7 +70,7 @@ namespace rei::gpu::tests {
 
         const auto version = compiler.version();
         ASSERT_TRUE(version) << version.error();
-        EXPECT_EQ(*version, "2026.8");
+        EXPECT_EQ(*version, "2026.23.1");
 
         const auto surface = compiler.compile(source("surface.slang"));
         ASSERT_TRUE(surface) << surface.error();

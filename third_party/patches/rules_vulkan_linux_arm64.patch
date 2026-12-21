@@ -1,0 +1,10 @@
+--- a/vulkan/private/resolve.bzl
++++ b/vulkan/private/resolve.bzl
+@@ -9,6 +9,7 @@
+     "darwin_amd64": ("mac", "x86_64"),
+     "darwin_arm64": ("mac", "aarch64"),
+     "linux_amd64": ("linux", "x86_64"),
++    "linux_arm64": ("linux", "x86_64"),
+     "windows_amd64": ("windows", "x86_64"),
+     "windows_arm64": ("warm", "aarch64"),
+ }

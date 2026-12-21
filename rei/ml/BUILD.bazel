@@ -1,0 +1,78 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_library(
+    name = "error",
+    include_prefix = "ml",
+
+    hdrs = ["error_code.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "ml",
+    include_prefix = "ml",
+
+    srcs = [
+        "convert.cpp",
+        "dtype.cpp",
+        "model.cpp",
+        "shape.cpp",
+        "tensor.cpp",
+    ],
+
+    hdrs = [
+        "convert.hpp",
+        "dtype.hpp",
+        "model.hpp",
+        "shape.hpp",
+        "tensor.hpp",
+    ],
+
+    deps = [
+        ":error",
+        "//rei/core:error",
+        "//rei/core:mapped_file",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "vk",
+    include_prefix = "ml",
+
+    srcs = [
+        "vk/model.cpp",
+        "vk/support.cpp",
+        "vk/tensor.cpp",
+    ],
+
+    hdrs = [
+        "vk.hpp",
+        "vk/model.hpp",
+        "vk/support.hpp",
+        "vk/tensor.hpp",
+    ],
+
+    deps = [
+        ":error",
+        ":ml",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "vk_slang",
+
+    srcs = ["vk/tensor.slang"],
+
+    visibility = ["//visibility:public"],
+)
