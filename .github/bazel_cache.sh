@@ -94,7 +94,8 @@ wait)
     while :; do
         written="$(grep ' PUT 200 ' "$log" | grep -cv "/cas/$empty_blob\$")"
         finished="$(grep -c 'S3 UPLOAD ' "$log")"
-        if [ "$finished" -ge "$written" ] || [ "$SECONDS" -ge 600 ]; then
+        if [ "$finished" -ge "$written" ] || [ "$SECONDS" -ge 600 ] ||
+            ! curl -fs -m 1 -o /dev/null "http://127.0.0.1:$port/status"; then
             break
         fi
         sleep 2
