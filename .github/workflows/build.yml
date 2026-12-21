@@ -13,6 +13,9 @@ jobs:
   build:
     name: ${{ matrix.os }} / ${{ matrix.arch }} / ${{ matrix.compiler }}
     runs-on: ${{ matrix.runner }}
+    environment:
+      name: rei
+      deployment: false
 
     strategy:
       fail-fast: false
@@ -133,11 +136,44 @@ jobs:
         if: ${{ matrix.os == 'windows' }}
         run: Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'startup --output_user_root=C:/b'
 
+      - name: Start the Bazel cache
+        id: bazel-cache
+        if: ${{ matrix.os != 'windows' && !env.ACT }}
+        continue-on-error: true
+        env:
+          BAZEL_REMOTE_S3_ACCESS_KEY_ID: ${{ secrets.BAZEL_CACHE_ACCESS_KEY_ID }}
+          BAZEL_REMOTE_S3_SECRET_ACCESS_KEY: ${{ secrets.BAZEL_CACHE_SECRET_ACCESS_KEY }}
+          BAZEL_REMOTE_S3_BUCKET: ${{ secrets.BAZEL_CACHE_BUCKET }}
+          BAZEL_REMOTE_S3_ENDPOINT: ${{ secrets.BAZEL_CACHE_ENDPOINT }}
+          BAZEL_REMOTE_S3_PREFIX: ${{ secrets.BAZEL_CACHE_PREFIX }}
+          KEY_PREFIX: ${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.compiler }}
+        run: bash .github/bazel_cache.sh start
+
+      # bazel-remote has no Windows build, so this job keeps a disk cache in GitHub's cache instead.
+      - name: Prepare the Bazel disk cache
+        id: bazel-disk-setup
+        if: ${{ matrix.os == 'windows' && !env.ACT }}
+        continue-on-error: true
+        run: |
+          Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'build --disk_cache=C:/bc'
+          "image=${env:ImageOS}-${env:ImageVersion}" >> $env:GITHUB_OUTPUT
+          "started=$([DateTime]::UtcNow.ToFileTimeUtc())" >> $env:GITHUB_OUTPUT
+
+      - name: Restore the Bazel disk cache
+        id: bazel-disk-cache
+        if: ${{ matrix.os == 'windows' && !env.ACT }}
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: C:/bc
+          key: bazel-disk-windows-x64-msvc-${{ steps.bazel-disk-setup.outputs.image }}-${{ github.sha }}
+          restore-keys: bazel-disk-windows-x64-msvc-${{ steps.bazel-disk-setup.outputs.image }}-
+
       - name: Build
         run: bazel build //rei/...
 
       - name: Test
-        run: bazel test --test_output=all ${{ env.VULKAN_TEST_FLAGS }} //rei/...
+        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} //rei/...
 
       - name: Install GTK 4
         if: ${{ matrix.os == 'linux' && !env.ACT }}
@@ -147,7 +183,32 @@ jobs:
 
       - name: Test nsh with the GTK backend
         if: ${{ matrix.os == 'linux' }}
-        run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all' || 'build' }} --//rei/nsh:backend=gtk //rei/nsh/...
+        run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all --nocache_test_results' || 'build' }} --//rei/nsh:backend=gtk //rei/nsh/...
+
+      # bazel-remote doesn't wait for its uploads to finish when it exits, and the runner ends it with the job.
+      - name: Wait for the Bazel cache's uploads
+        if: ${{ !cancelled() && steps.bazel-cache.outputs.started == 'true' && !env.ACT }}
+        continue-on-error: true
+        run: bash .github/bazel_cache.sh wait
+
+      - name: Prune the Bazel disk cache
+        if: ${{ matrix.os == 'windows' && github.event_name != 'pull_request' && steps.bazel-disk-cache.outputs.cache-hit != 'true' && !env.ACT }}
+        continue-on-error: true
+        env:
+          STARTED: ${{ steps.bazel-disk-setup.outputs.started }}
+        run: |
+          $files = @(Get-ChildItem C:/bc -Recurse -File)
+          $unused = @($files | Where-Object { $_.LastWriteTimeUtc.ToFileTimeUtc() -lt [long]$env:STARTED })
+          $unused | Remove-Item
+          "$($unused.Count) of $($files.Count) files removed"
+
+      - name: Save the Bazel disk cache
+        if: ${{ matrix.os == 'windows' && github.event_name != 'pull_request' && steps.bazel-disk-cache.outputs.cache-hit != 'true' && !env.ACT }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: C:/bc
+          key: ${{ steps.bazel-disk-cache.outputs.cache-primary-key }}
 
       - name: Upload test results
         if: ${{ !cancelled() }}
