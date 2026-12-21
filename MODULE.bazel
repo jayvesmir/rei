@@ -27,14 +27,14 @@ bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2", dev_dependency = Tru
 
 # The Vulkan SDK's glslc and slangc compile the shaders of the gpu::vk tests and testbed, and its Slang
 # library runs the shader compiler's tests.
-bazel_dep(name = "rules_vulkan", version = "0.9.0", dev_dependency = True)
+bazel_dep(name = "rules_vulkan", version = "0.10.0", dev_dependency = True)
 
 vulkan_sdk = use_extension("@rules_vulkan//vulkan:extensions.bzl", "vulkan_sdk", dev_dependency = True)
 
-vulkan_sdk.toolchain(version = "1.4.350.0")
-use_repo(vulkan_sdk, "vulkan_sdk_1.4.350.0")
+vulkan_sdk.toolchain(version = "1.4.370.0")
+use_repo(vulkan_sdk, "vulkan_sdk_1.4.370.0")
 
-register_toolchains("@vulkan_sdk_1.4.350.0//:all", dev_dependency = True)
+register_toolchains("@vulkan_sdk_1.4.370.0//:all", dev_dependency = True)
 
 # Rust for nsh's bridge, and the crates of Native Shell it links.
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
@@ -147,12 +147,12 @@ slang_headers = use_repo_rule("//rei/gpu:vk/slang.bzl", "slang_headers")
 
 slang_headers(
     name = "slang_headers",
-    version = "2026.8",
+    version = "2026.23.1",
     sha256 = {
-        "slang.h": "80ca5b8dbfc6061aaf9d28d376fd4625fefe3b36272597ba97ff1384ec84c94d",
-        "slang-com-helper.h": "8c4936e5bad6e61222cde9ae266dc5931cdcd5989d01495cef6dff2aef9b9276",
-        "slang-com-ptr.h": "0bb72f8f4135ab01ab5c6c27f8da478bfbcf1a6132cf33d153b2357303664905",
-        "slang-deprecated.h": "a764d633fea9ff3dbcc30da1e9551e671b2d684bbb1caffc3903853b78580c60",
+        "slang.h": "3e96504ce5cab0b1cd1cb17bdb9cf76c5f3834121170706591f6f26204d9af02",
+        "slang-com-helper.h": "1d3ee8b7162854384f8e912b50f19e2746ea7640b156239e93168380128edc93",
+        "slang-com-ptr.h": "cb57c275b264081c2a43ab42ea94870d59a3e225676961ee783af87a8cf897ee",
+        "slang-deprecated.h": "824c12cdff251a59f4632fecf4769a55bfea234d358f7bed3c4c9aaf718ec869",
         "slang-image-format-defs.h": "35ad9b68cfa889157b2bf4a4ef39263b4ad5f0f760ffee66aca03438e8363bcd",
     },
 )
@@ -200,29 +200,29 @@ http_archive(
 # shader fetches an archive, and only the one for the machine that runs it.
 http_archive(
     name = "slang_linux_x86_64",
-    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-linux-x86_64-glibc-2.28.tar.gz",
-    sha256 = "de2afa5f6be58f8532fee20d4994e643ce0c2fffc3d798856e1408d302af23fd",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-linux-x86_64-glibc-2.28.tar.gz",
+    sha256 = "1027518f8cb6930142f5dd6323bb22151c6cf0faa24dd0cd83c80f3ee8522f42",
     build_file = "//third_party:slang.bzl",
 )
 
 http_archive(
     name = "slang_linux_aarch64",
-    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-linux-aarch64-glibc-2.28.tar.gz",
-    sha256 = "1872028c1c7f7b6f47667b0d32ebbf96b4ad8e7fa1fb17bf8ca47b5b8911f682",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-linux-aarch64-glibc-2.28.tar.gz",
+    sha256 = "49fe1da81ff0b18050644c0cf353150ed5cdd7403c047a22b59f3f54b950a547",
     build_file = "//third_party:slang.bzl",
 )
 
 http_archive(
     name = "slang_macos_aarch64",
-    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-macos-aarch64.tar.gz",
-    sha256 = "13949e0fc81f5c0bcde9a195190706740f1cc77af9c558f9f1b598e9bea3c606",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-macos-aarch64.tar.gz",
+    sha256 = "34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6",
     build_file = "//third_party:slang.bzl",
 )
 
 http_archive(
     name = "slang_windows_x86_64",
-    url = "https://github.com/shader-slang/slang/releases/download/v2026.8/slang-2026.8-windows-x86_64.tar.gz",
-    sha256 = "0548c6ea2863bd9e7ae44771501c65301f8b3f45ca4d5c68e869d3579fee5f8a",
+    url = "https://github.com/shader-slang/slang/releases/download/v2026.23.1/slang-2026.23.1-windows-x86_64.tar.gz",
+    sha256 = "76382805ade1a6569d86f75c37b1460d938967fa741ea5820e54152058ab06e5",
     build_file = "//third_party:slang.bzl",
 )
 
