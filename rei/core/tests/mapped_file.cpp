@@ -10,6 +10,10 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+
 #include "gtest/gtest.h"
 
 #include "rei/core/mapped_file.hpp"
@@ -79,5 +83,13 @@ namespace rei::core::tests {
             EXPECT_NE(refused.error().detail().find(path.string()), std::string::npos)
                 << refused.error().detail();
         }
+
+#if !defined(_WIN32)
+        const auto pipe = directory / "mapped_file_pipe";
+        ASSERT_EQ(::mkfifo(pipe.c_str(), 0600), 0);
+        const auto unread = core::mapped_file::open(pipe);
+        ASSERT_FALSE(unread.has_value());
+        EXPECT_EQ(unread.error().code(), std::errc::no_such_device);
+#endif
     }
 } // namespace rei::core::tests
