@@ -16,6 +16,7 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
+        "convert.cpp",
         "dtype.cpp",
         "model.cpp",
         "shape.cpp",
@@ -23,6 +24,7 @@ cc_library(
     ],
 
     hdrs = [
+        "convert.hpp",
         "dtype.hpp",
         "model.hpp",
         "shape.hpp",
