@@ -73,6 +73,31 @@ cc_library(
 )
 
 cc_library(
+    name = "safetensors",
+    include_prefix = "formats",
+
+    srcs = [
+        "safetensors/detail.hpp",
+        "safetensors/reader.cpp",
+        "safetensors/writer.cpp",
+    ],
+
+    hdrs = ["safetensors.hpp"],
+
+    deps = [
+        ":error",
+        ":json",
+        "//rei/core:error",
+        "//rei/core:mapped_file",
+        "//rei/core:utf8",
+        "//rei/ml",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "formats",
     include_prefix = "formats",
 
@@ -80,6 +105,7 @@ cc_library(
         ":dictionary",
         ":error",
         ":json",
+        ":safetensors",
         ":toml",
     ],
 
