@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -103,7 +104,7 @@ namespace rei::core {
             static_cast<std::size_t>(size.QuadPart),
         }};
 #else
-        const auto descriptor = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+        const auto descriptor = ::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
         if (descriptor == -1) {
             return std::unexpected(rei::error{
                 {errno, std::generic_category()},
@@ -130,6 +131,14 @@ namespace rei::core {
         if (status.st_size == 0) {
             ::close(descriptor);
             return core::mapped_file{std::span<const std::byte>{}};
+        }
+
+        if (std::cmp_greater(status.st_size, std::numeric_limits<std::size_t>::max())) {
+            ::close(descriptor);
+            return std::unexpected(rei::error{
+                {EFBIG, std::generic_category()},
+                "failed to map " + file.string(),
+            });
         }
 
         const auto size = static_cast<std::size_t>(status.st_size);
