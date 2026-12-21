@@ -52,7 +52,8 @@ namespace rei::ml {
             -> std::optional<std::reference_wrapper<const ml::tensor_view>>;
         [[nodiscard]] auto group(std::string_view prefix) const noexcept -> std::span<const model::entry>;
 
-        [[nodiscard]] auto metadata() const noexcept -> const std::map<std::string, std::string, std::less<>>&;
+        [[nodiscard]] auto metadata() const noexcept
+            -> const std::map<std::string, std::string, std::less<>>&;
         [[nodiscard]] auto metadata() noexcept -> std::map<std::string, std::string, std::less<>>&;
     };
 

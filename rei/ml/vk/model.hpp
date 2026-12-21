@@ -56,8 +56,8 @@ namespace rei::ml::vk {
         [[nodiscard]] auto buffers() const noexcept -> std::span<const gpu::vk::buffer>;
     };
 
-    auto upload(const gpu::vk::device& device, const ml::model& source, const vk::upload_options& options = {})
-        -> std::expected<vk::model, rei::error>;
+    auto upload(const gpu::vk::device& device, const ml::model& source,
+                const vk::upload_options& options = {}) -> std::expected<vk::model, rei::error>;
     auto upload(const gpu::vk::device& device, const ml::tensor_view& source, std::string name = {})
         -> std::expected<vk::tensor, rei::error>;
 
