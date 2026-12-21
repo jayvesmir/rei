@@ -35,6 +35,7 @@
 #include "rei/ml/tests/loaders/wide_float8_e4m3.hpp"
 #include "rei/ml/tests/loaders/wide_float8_e5m2.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/vk/support.hpp"
 #include "rei/ml/vk/tensor.hpp"
 
 namespace rei::ml::tests {
@@ -570,22 +571,21 @@ namespace rei::ml::tests {
             {
                 .type = "BFloat16",
                 .features =
-                    {
-                        gpu::vk::feature::storage_buffer16_bit_access,
-                        gpu::vk::feature::shader_b_float16_type_khr,
-                    },
+                    std::ranges::to<std::vector>(*vk::features(ml::dtype::bfloat16, vk::level::storage)),
                 .elements = pack<std::uint16_t>({0x3F80, 0xC040, 0x4049, 0x7F7F}),
                 .read = read_typed<shaders::wide_bfloat16::set_0, shaders::wide_bfloat16::compute>,
             },
             {
                 .type = "FloatE4M3",
-                .features = {gpu::vk::feature::shader_float8_ext},
+                .features =
+                    std::ranges::to<std::vector>(*vk::features(ml::dtype::float8_e4m3, vk::level::storage)),
                 .elements = pack<std::uint8_t>({0x38, 0xC0, 0x7E, 0x08}),
                 .read = read_typed<shaders::wide_float8_e4m3::set_0, shaders::wide_float8_e4m3::compute>,
             },
             {
                 .type = "FloatE5M2",
-                .features = {gpu::vk::feature::shader_float8_ext},
+                .features =
+                    std::ranges::to<std::vector>(*vk::features(ml::dtype::float8_e5m2, vk::level::storage)),
                 .elements = pack<std::uint8_t>({0x3C, 0xC0, 0x7B, 0x04}),
                 .read = read_typed<shaders::wide_float8_e5m2::set_0, shaders::wide_float8_e5m2::compute>,
             },
