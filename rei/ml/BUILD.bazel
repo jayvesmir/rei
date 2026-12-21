@@ -40,3 +40,31 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "vk",
+    include_prefix = "ml",
+
+    srcs = [
+        "vk/model.cpp",
+        "vk/support.cpp",
+        "vk/tensor.cpp",
+    ],
+
+    hdrs = [
+        "vk.hpp",
+        "vk/model.hpp",
+        "vk/support.hpp",
+        "vk/tensor.hpp",
+    ],
+
+    deps = [
+        ":error",
+        ":ml",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
