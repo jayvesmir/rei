@@ -45,7 +45,8 @@ namespace rei::ml::vk {
         };
         constexpr auto bfloat16_storage =
             std::array{feature::storage_buffer16_bit_access, feature::shader_b_float16_type_khr};
-        constexpr auto float8_storage = std::array{feature::shader_float8_ext};
+        constexpr auto float8_storage =
+            std::array{feature::storage_buffer8_bit_access, feature::shader_float8_ext};
         constexpr auto int8_arithmetic = std::array{feature::shader_int8};
         constexpr auto int16_arithmetic = std::array{feature::shader_int16};
         constexpr auto float16_arithmetic = std::array{feature::shader_float16};
@@ -85,6 +86,7 @@ namespace rei::ml::vk {
         constexpr auto float8_matrix = std::array{
             feature::cooperative_matrix_khr,
             feature::vulkan_memory_model,
+            feature::storage_buffer8_bit_access,
             feature::shader_float8_ext,
             feature::shader_float8_cooperative_matrix_ext,
         };

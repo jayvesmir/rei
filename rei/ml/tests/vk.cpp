@@ -511,7 +511,8 @@ namespace rei::ml::tests {
         };
         const auto bfloat16_storage =
             std::vector{feature::storage_buffer16_bit_access, feature::shader_b_float16_type_khr};
-        const auto float8_storage = std::vector{feature::shader_float8_ext};
+        const auto float8_storage =
+            std::vector{feature::storage_buffer8_bit_access, feature::shader_float8_ext};
         const auto int8 = std::vector{feature::shader_int8};
         const auto int16 = std::vector{feature::shader_int16};
         const auto float16 = std::vector{feature::shader_float16};
@@ -577,6 +578,7 @@ namespace rei::ml::tests {
         const auto float8_matrix = std::vector{
             feature::cooperative_matrix_khr,
             feature::vulkan_memory_model,
+            feature::storage_buffer8_bit_access,
             feature::shader_float8_ext,
             feature::shader_float8_cooperative_matrix_ext,
         };
