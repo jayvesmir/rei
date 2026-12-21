@@ -1,0 +1,83 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
+load("@vulkan_sdk_1.4.370.0//:env.bzl", "VULKAN_SDK")
+
+config_setting(
+    name = "linux_arm64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+SHADERS = [
+    "bits",
+    "index",
+    "typed_float16",
+    "typed_float64",
+    "typed_int64",
+    "typed_int8",
+    "typed_uint16",
+    "wide_bfloat16",
+    "wide_float8_e4m3",
+    "wide_float8_e5m2",
+]
+
+[
+    slang_spirv(
+        name = shader + "_spirv",
+
+        src = shader + ".slang",
+        out = shader + ".spv",
+
+        deps = ["//rei/ml:vk_slang"],
+    )
+    for shader in SHADERS
+]
+
+[
+    vk_shaders(
+        name = shader,
+
+        srcs = [":" + shader + "_spirv"],
+
+        visibility = ["//rei/ml/tests/pipeline:__pkg__"],
+    )
+    for shader in SHADERS
+]
+
+cc_test(
+    name = "loaders",
+    size = "small",
+
+    srcs = ["loaders.cpp"],
+
+    data = [
+        "bits.slang",
+        "//rei/ml:vk_slang",
+    ],
+
+    env = {
+        "REI_GPU_VK_SDK": VULKAN_SDK,
+        "REI_ML_TESTS_BITS_SLANG": "$(rootpath bits.slang)",
+    },
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:vk",
+        "//rei/ml/tests:support",
+        "@googletest//:gtest_main",
+    ] + [":" + shader for shader in SHADERS],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
