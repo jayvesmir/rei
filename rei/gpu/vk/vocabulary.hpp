@@ -199,6 +199,32 @@ namespace rei::gpu::vk {
         manual,
     };
 
+    enum class component_type : std::int32_t {
+        float16 = VK_COMPONENT_TYPE_FLOAT16_KHR,
+        float32 = VK_COMPONENT_TYPE_FLOAT32_KHR,
+        float64 = VK_COMPONENT_TYPE_FLOAT64_KHR,
+        sint8 = VK_COMPONENT_TYPE_SINT8_KHR,
+        sint16 = VK_COMPONENT_TYPE_SINT16_KHR,
+        sint32 = VK_COMPONENT_TYPE_SINT32_KHR,
+        sint64 = VK_COMPONENT_TYPE_SINT64_KHR,
+        uint8 = VK_COMPONENT_TYPE_UINT8_KHR,
+        uint16 = VK_COMPONENT_TYPE_UINT16_KHR,
+        uint32 = VK_COMPONENT_TYPE_UINT32_KHR,
+        uint64 = VK_COMPONENT_TYPE_UINT64_KHR,
+        bfloat16 = VK_COMPONENT_TYPE_BFLOAT16_KHR,
+        sint8_packed = VK_COMPONENT_TYPE_SINT8_PACKED_NV,
+        uint8_packed = VK_COMPONENT_TYPE_UINT8_PACKED_NV,
+        float8_e4m3 = VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT,
+        float8_e5m2 = VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT,
+    };
+
+    enum class scope : std::int32_t {
+        device = VK_SCOPE_DEVICE_KHR,
+        workgroup = VK_SCOPE_WORKGROUP_KHR,
+        subgroup = VK_SCOPE_SUBGROUP_KHR,
+        queue_family = VK_SCOPE_QUEUE_FAMILY_KHR,
+    };
+
     enum class host_access : std::uint8_t { none, write, read_write };
     enum class severity : std::uint8_t { trace, verbose, info, warning, error };
     enum class validation : std::uint8_t { none, core, full };

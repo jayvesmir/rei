@@ -708,6 +708,45 @@ namespace rei::gpu::vk {
         return m_state->limits;
     }
 
+    auto device::cooperative_matrices() const
+        -> std::expected<std::vector<vk::cooperative_matrix_properties>, rei::error> {
+        if (!has(vk::feature::cooperative_matrix_khr)) {
+            return {};
+        }
+
+        const auto query = m_state->instance.raw().vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR;
+        auto* const physical = m_state->physical.handle;
+
+        auto count = std::uint32_t{};
+        if (const auto result = query(physical, &count, nullptr); result != VK_SUCCESS) {
+            return std::unexpected(
+                detail::vulkan_error(result, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+        }
+        auto listed = std::vector<VkCooperativeMatrixPropertiesKHR>(
+            count, {.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR});
+        if (const auto result = query(physical, &count, listed.data()); result != VK_SUCCESS) {
+            return std::unexpected(
+                detail::vulkan_error(result, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+        }
+
+        return listed |
+               std::views::transform(
+                   [](const VkCooperativeMatrixPropertiesKHR& entry) -> vk::cooperative_matrix_properties {
+                       return {
+                           .rows = entry.MSize,
+                           .columns = entry.NSize,
+                           .inner = entry.KSize,
+                           .left = static_cast<vk::component_type>(entry.AType),
+                           .right = static_cast<vk::component_type>(entry.BType),
+                           .addend = static_cast<vk::component_type>(entry.CType),
+                           .result = static_cast<vk::component_type>(entry.ResultType),
+                           .saturating = entry.saturatingAccumulation == VK_TRUE,
+                           .scope = static_cast<vk::scope>(entry.scope),
+                       };
+                   }) |
+               std::ranges::to<std::vector>();
+    }
+
     auto device::physical() const noexcept -> const vk::physical_device& {
         return m_state->physical;
     }
