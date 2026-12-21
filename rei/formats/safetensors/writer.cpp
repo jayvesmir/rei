@@ -144,7 +144,7 @@ namespace rei::formats::safetensors {
 
             auto head = std::vector<std::byte>(detail::length_size);
             for (auto index = 0uz; index < detail::length_size; index++) {
-                head[index] = static_cast<std::byte>(padded >> (8 * index));
+                head[index] = static_cast<std::byte>(std::uint64_t{padded} >> (8 * index));
             }
             head.append_range(std::as_bytes(std::span{text}));
 
