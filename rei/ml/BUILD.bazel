@@ -68,3 +68,11 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+filegroup(
+    name = "vk_slang",
+
+    srcs = ["vk/tensor.slang"],
+
+    visibility = ["//visibility:public"],
+)
