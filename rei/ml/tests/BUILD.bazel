@@ -1,0 +1,21 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_test(
+    name = "tests",
+    size = "small",
+
+    srcs = [
+        "tensor.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/core:mapped_file",
+        "//rei/ml",
+        "//rei/ml:error",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
