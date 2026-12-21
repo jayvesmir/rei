@@ -6,12 +6,15 @@ log="$RUNNER_TEMP/bazel-remote.log"
 
 case "${1:-}" in
 start)
-    if [ -z "${BAZEL_REMOTE_S3_ACCESS_KEY_ID:-}" ] || [ -z "${BAZEL_REMOTE_S3_SECRET_ACCESS_KEY:-}" ] ||
-        [ -z "${BAZEL_REMOTE_S3_BUCKET:-}" ] || [ -z "${BAZEL_REMOTE_S3_ENDPOINT:-}" ] ||
-        [ -z "${BAZEL_REMOTE_S3_PREFIX:-}" ]; then
-        echo "The Bazel cache's secrets are not set, so this job builds without the cache."
-        exit 0
-    fi
+    secrets=(BAZEL_REMOTE_S3_ACCESS_KEY_ID BAZEL_REMOTE_S3_SECRET_ACCESS_KEY BAZEL_REMOTE_S3_BUCKET
+        BAZEL_REMOTE_S3_ENDPOINT BAZEL_REMOTE_S3_PREFIX)
+    for name in "${secrets[@]}"; do
+        if [ -z "${!name:-}" ]; then
+            echo "The Bazel cache's secrets are not set, so this job builds without the cache."
+            exit 0
+        fi
+    done
+    export -n "${secrets[@]}"
 
     if [ -z "${ImageVersion:-}" ]; then
         echo "::warning::The runner has no ImageVersion for the Bazel cache's key, so this job builds without the cache."
@@ -54,10 +57,13 @@ start)
     fi
     chmod +x "$binary"
 
-    nohup "$binary" --dir "$RUNNER_TEMP/bazel-remote" --max_size 8 \
-        --http_address "127.0.0.1:$port" --grpc_address none \
-        --enable_ac_key_instance_mangling --access_log_level all \
-        --s3.auth_method access_key --s3.region auto >"$log" 2>&1 </dev/null &
+    (
+        export "${secrets[@]}"
+        exec nohup "$binary" --dir "$RUNNER_TEMP/bazel-remote" --max_size 8 \
+            --http_address "127.0.0.1:$port" --grpc_address none \
+            --enable_ac_key_instance_mangling --access_log_level all \
+            --s3.auth_method access_key --s3.region auto >"$log" 2>&1 </dev/null
+    ) &
     proxy=$!
 
     deadline=$((SECONDS + 30))
