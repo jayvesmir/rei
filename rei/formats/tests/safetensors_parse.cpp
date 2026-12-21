@@ -1,6 +1,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
+#include <expected>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -8,10 +10,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
 #include "rei/formats/error_code.hpp"
 #include "rei/formats/safetensors.hpp"
@@ -332,12 +336,16 @@ namespace rei::formats::tests {
 
     TEST(safetensors_parse, accepts_what_the_reference_accepts) {
         const auto weight = tensor_entry("weight", "U8", "[2]", 0, 2);
+        auto files = std::deque<std::vector<std::byte>>{};
+        const auto parse_kept = [&](std::vector<std::byte> bytes) -> std::expected<ml::model, rei::error> {
+            return safetensors::parse(files.emplace_back(std::move(bytes)));
+        };
 
-        const auto spaced = safetensors::parse(file(std::format(" \n\t\r{{{}}}\r\n\t ", weight), 2));
+        const auto spaced = parse_kept(file(std::format(" \n\t\r{{{}}}\r\n\t ", weight), 2));
         ASSERT_TRUE(spaced) << spaced.error();
         EXPECT_TRUE(spaced->find("weight"));
 
-        const auto unknown = safetensors::parse(file(
+        const auto unknown = parse_kept(file(
             std::format(
                 R"({{"weight":{{"dtype":"U8","shape":[2],"data_offsets":[0,2],"extra":{}{},"extra":"x"}}}})",
                 std::string(125, '['), std::string(125, ']')),
@@ -345,44 +353,42 @@ namespace rei::formats::tests {
         ASSERT_TRUE(unknown) << unknown.error();
         EXPECT_TRUE(unknown->find("weight"));
 
-        const auto nulled = safetensors::parse(file(std::format(R"({{"__metadata__":null,{}}})", weight), 2));
+        const auto nulled = parse_kept(file(std::format(R"({{"__metadata__":null,{}}})", weight), 2));
         ASSERT_TRUE(nulled) << nulled.error();
         EXPECT_TRUE(nulled->metadata().empty());
         EXPECT_TRUE(nulled->find("weight"));
 
-        const auto shuffled_file =
-            file(std::format("{{{},{}}}", tensor_entry("second", "U8", "[2]", 2, 4), weight), 4);
-        const auto shuffled = safetensors::parse(shuffled_file);
+        const auto shuffled =
+            parse_kept(file(std::format("{{{},{}}}", tensor_entry("second", "U8", "[2]", 2, 4), weight), 4));
         ASSERT_TRUE(shuffled) << shuffled.error();
         EXPECT_EQ(shuffled->find("weight")->get().bytes()[0], std::byte{0});
         EXPECT_EQ(shuffled->find("second")->get().bytes()[0], std::byte{2});
 
         const auto empties =
-            safetensors::parse(file(std::format("{{{},{},{}}}", tensor_entry("rows", "F32", "[0]", 0, 0),
-                                                tensor_entry("columns", "U8", "[3,0]", 0, 0),
-                                                tensor_entry("last", "U8", "[1]", 0, 1)),
-                                    1));
+            parse_kept(file(std::format("{{{},{},{}}}", tensor_entry("rows", "F32", "[0]", 0, 0),
+                                        tensor_entry("columns", "U8", "[3,0]", 0, 0),
+                                        tensor_entry("last", "U8", "[1]", 0, 1)),
+                            1));
         ASSERT_TRUE(empties) << empties.error();
         ASSERT_EQ(empties->entries().size(), 3U);
         EXPECT_TRUE(empties->find("rows")->get().bytes().empty());
         EXPECT_EQ(empties->find("columns")->get().shape(), (ml::shape{3, 0}));
 
-        const auto unnamed =
-            safetensors::parse(file(std::format("{{{}}}", tensor_entry("", "U8", "[2]", 0, 2)), 2));
+        const auto unnamed = parse_kept(file(std::format("{{{}}}", tensor_entry("", "U8", "[2]", 0, 2)), 2));
         ASSERT_TRUE(unnamed) << unnamed.error();
         EXPECT_TRUE(unnamed->find(""));
 
-        const auto escaped = safetensors::parse(
-            file(std::format("{{{}}}", tensor_entry(R"(a\u0000b)", "U8", "[2]", 0, 2)), 2));
+        const auto escaped =
+            parse_kept(file(std::format("{{{}}}", tensor_entry(R"(a\u0000b)", "U8", "[2]", 0, 2)), 2));
         ASSERT_TRUE(escaped) << escaped.error();
         EXPECT_TRUE(escaped->find(std::string_view{"a\0b", 3}));
 
-        const auto nothing = safetensors::parse(file("{}"));
+        const auto nothing = parse_kept(file("{}"));
         ASSERT_TRUE(nothing) << nothing.error();
         EXPECT_TRUE(nothing->entries().empty());
 
         const auto packed =
-            safetensors::parse(file(std::format("{{{}}}", tensor_entry("packed", "F4", "[3,2]", 0, 3)), 3));
+            parse_kept(file(std::format("{{{}}}", tensor_entry("packed", "F4", "[3,2]", 0, 3)), 3));
         ASSERT_TRUE(packed) << packed.error();
         EXPECT_EQ(packed->find("packed")->get().dtype(), ml::dtype::float4);
         EXPECT_EQ(packed->find("packed")->get().bytes().size(), 3U);
