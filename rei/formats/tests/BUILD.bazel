@@ -10,6 +10,7 @@ cc_test(
         "json_parse.cpp",
         "json_serialize.cpp",
         "json_test.cpp",
+        "safetensors.cpp",
         "safetensors_parse.cpp",
         "toml.cpp",
         "toml_parse.cpp",
