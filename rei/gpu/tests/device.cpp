@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -21,7 +22,9 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
+#include "rei/gpu/tests/shaders/halves.hpp"
 #include "rei/gpu/tests/shaders/lanes.hpp"
+#include "rei/gpu/tests/shaders/layered.hpp"
 #include "rei/gpu/tests/shaders/numbered.hpp"
 #include "rei/gpu/tests/shaders/planes.hpp"
 #include "rei/gpu/tests/support.hpp"
@@ -1451,9 +1454,13 @@ namespace rei::gpu::tests {
                                 bool released) -> std::expected<vk::ticket, rei::error> {
             auto commands = decoding->record(name);
             commands.claim(*frame);
-            commands.barrier({{.target = *frame,
-                               .from = vk::access::video_decode_dst,
-                               .to = vk::access::video_decode_dst}});
+            commands.barrier({
+                {
+                    .target = *frame,
+                    .from = vk::access::video_decode_dst,
+                    .to = vk::access::video_decode_dst,
+                },
+            });
             if (released) {
                 commands.release(*frame, graphics);
             }
@@ -1664,5 +1671,121 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(layout) << layout.error();
         const auto counted = vk::compute_pipeline::make(device(), {.shader = *lanes, .sets = {*layout}});
         EXPECT_TRUE(counted) << counted.error();
+    }
+
+    TEST_F(vulkan, implied_capabilities_need_their_features_like_declared_ones) {
+        const auto halves = shaders::halves::compute();
+        const auto layered = shaders::layered::compute();
+        ASSERT_TRUE(halves) << halves.error();
+        ASSERT_TRUE(layered) << layered.error();
+
+        const auto partial = vk::device::make(
+            instance(),
+            {.prefer = {vk::feature::uniform_and_storage_buffer16_bit_access, vk::feature::shader_float16}});
+        const auto complete =
+            vk::device::make(instance(), {
+                                             .prefer =
+                                                 {
+                                                     vk::feature::storage_buffer16_bit_access,
+                                                     vk::feature::uniform_and_storage_buffer16_bit_access,
+                                                     vk::feature::shader_float16,
+                                                 },
+                                         });
+        ASSERT_TRUE(partial) << partial.error();
+        ASSERT_TRUE(complete) << complete.error();
+        if (!partial->has(vk::feature::uniform_and_storage_buffer16_bit_access) ||
+            !partial->has(vk::feature::shader_float16) ||
+            !complete->has(vk::feature::storage_buffer16_bit_access)) {
+            GTEST_SKIP() << "the device lacks 16-bit storage or half floats";
+        }
+
+        const auto partial_layout =
+            vk::set_layout::make(*partial, {.bindings = shaders::halves::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(partial_layout) << partial_layout.error();
+        EXPECT_TRUE(has_error(
+            vk::compute_pipeline::make(*partial,
+                                       {.shader = *halves, .sets = {*partial_layout}, .name = "halves"}),
+            vk::error_code::missing_feature,
+            "compute pipeline 'halves': the compute shader declares UniformAndStorageBuffer16BitAccess, "
+            "which implies StorageBuffer16BitAccess, which needs the feature storage_buffer16_bit_access"));
+
+        const auto layout =
+            vk::set_layout::make(*complete, {.bindings = shaders::halves::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layout) << layout.error();
+        const auto pipeline =
+            vk::compute_pipeline::make(*complete, {.shader = *halves, .sets = {*layout}, .name = "halves"});
+        ASSERT_TRUE(pipeline) << pipeline.error();
+
+        auto input = vk::buffer::make(*complete, {
+                                                     .size = 2 * sizeof(std::uint16_t),
+                                                     .usage = vk::buffer_usage::storage_buffer,
+                                                     .host = vk::host_access::write,
+                                                     .name = "halves",
+                                                 });
+        const auto output = vk::buffer::make(*complete, {
+                                                            .size = 2 * sizeof(float),
+                                                            .usage = vk::buffer_usage::storage_buffer,
+                                                            .host = vk::host_access::read_write,
+                                                            .name = "floats",
+                                                        });
+        ASSERT_TRUE(input) << input.error();
+        ASSERT_TRUE(output) << output.error();
+        const auto bits = std::array<std::uint16_t, 2>{0x3C00, 0xC000};
+        ASSERT_TRUE(input->write(std::as_bytes(std::span{bits})));
+
+        const auto queue = complete->queue();
+        auto commands = queue.record("widen");
+        {
+            auto pass = commands.compute();
+            pass.bind(*pipeline);
+            pass.push_descriptors(shaders::halves::set_0{.halves = *input, .floats = *output});
+            pass.dispatch(2);
+        }
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(complete->wait(*ticket));
+        EXPECT_EQ(read<float>(*output), (std::vector<float>{1.0F, -2.0F}));
+
+        const auto layering =
+            vk::device::make(instance(), {
+                                             .require =
+                                                 {
+                                                     vk::feature::multi_viewport,
+                                                     vk::feature::shader_output_viewport_index,
+                                                     vk::feature::shader_output_layer,
+                                                 },
+                                             .extensions = {"VK_EXT_shader_viewport_index_layer"},
+                                         });
+        ASSERT_TRUE(layering) << layering.error();
+        const auto layered_layout = vk::set_layout::make(
+            *layering, {.bindings = shaders::layered::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layered_layout) << layered_layout.error();
+        EXPECT_TRUE(
+            has_error(vk::compute_pipeline::make(
+                          *layering, {.shader = *layered, .sets = {*layered_layout}, .name = "layered"}),
+                      vk::error_code::missing_feature,
+                      "compute pipeline 'layered': the compute shader declares ShaderViewportIndexLayerEXT, "
+                      "which implies Geometry, which needs the feature geometry_shader"));
+    }
+
+    TEST_F(vulkan, lists_cooperative_matrices_only_with_the_feature_enabled) {
+        const auto without = device().cooperative_matrices();
+        ASSERT_TRUE(without) << without.error();
+        EXPECT_TRUE(without->empty());
+
+        const auto made = vk::device::make(instance(), {.prefer = {vk::feature::cooperative_matrix_khr}});
+        ASSERT_TRUE(made) << made.error();
+        if (!made->has(vk::feature::cooperative_matrix_khr)) {
+            GTEST_SKIP() << "the device lacks cooperative_matrix_khr";
+        }
+
+        const auto listed = made->cooperative_matrices();
+        ASSERT_TRUE(listed) << listed.error();
+        EXPECT_FALSE(listed->empty());
+        for (const auto& entry : *listed) {
+            EXPECT_GT(entry.rows, 0U);
+            EXPECT_GT(entry.columns, 0U);
+            EXPECT_GT(entry.inner, 0U);
+        }
     }
 } // namespace rei::gpu::tests
