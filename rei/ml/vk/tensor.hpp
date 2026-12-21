@@ -31,10 +31,14 @@ namespace rei::ml::vk {
         std::string name{};
     };
 
+    // MSVC takes an unqualified `friend class model;` for ml::model wherever that class is declared first.
+    class model;
+    class tensor;
+
     class tensor_view {
       private:
-        friend class model;
-        friend class tensor;
+        friend class vk::model;
+        friend class vk::tensor;
 
         ml::dtype m_dtype;
         ml::shape m_shape;

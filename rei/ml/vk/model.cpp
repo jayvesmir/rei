@@ -182,9 +182,10 @@ namespace rei::ml::vk {
 
     auto model::_place(std::string name, ml::dtype dtype, ml::shape shape, std::size_t buffer,
                        std::uint64_t offset, std::uint64_t size) -> void {
-        auto view = vk::tensor_view{dtype, std::move(shape), m_buffers[buffer], offset, size};
-
-        m_entries.push_back({.name = std::move(name), .tensor = std::move(view)});
+        m_entries.push_back(model::entry{
+            .name = std::move(name),
+            .tensor = vk::tensor_view{dtype, std::move(shape), m_buffers[buffer], offset, size},
+        });
     }
 
     auto model::entries() const noexcept -> std::span<const model::entry> {
