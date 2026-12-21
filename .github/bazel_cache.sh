@@ -15,6 +15,9 @@ start)
         fi
     done
     export -n "${secrets[@]}"
+    # bazel-remote takes the endpoint as host[:port] and puts https:// before it itself.
+    BAZEL_REMOTE_S3_ENDPOINT="${BAZEL_REMOTE_S3_ENDPOINT#https://}"
+    BAZEL_REMOTE_S3_ENDPOINT="${BAZEL_REMOTE_S3_ENDPOINT%/}"
 
     if [ -z "${ImageVersion:-}" ]; then
         echo "::warning::The runner has no ImageVersion for the Bazel cache's key, so this job builds without the cache."
