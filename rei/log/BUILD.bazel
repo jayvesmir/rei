@@ -22,6 +22,7 @@ cc_library(
         "format/text.cpp",
         "logger.cpp",
         "memory.cpp",
+        "print.cpp",
     ] + select({
         "@platforms//cpu:wasm32": [],
         "//conditions:default": [
@@ -53,8 +54,10 @@ cc_library(
         "error_code.hpp",
         "format.hpp",
         "format_string.hpp",
+        "log.hpp",
         "logger.hpp",
         "memory.hpp",
+        "print.hpp",
         "record.hpp",
         "sink.hpp",
     ] + select({
