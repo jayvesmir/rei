@@ -38,3 +38,66 @@ cc_test(
 
     cxxopts = CXXOPTS,
 )
+
+cc_test(
+    name = "logger_tests",
+    size = "small",
+
+    srcs = [
+        "format_string.cpp",
+        "logger.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "no_exceptions",
+    size = "small",
+
+    srcs = ["no_exceptions.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    copts = select({
+        "@platforms//os:windows": ["/EHs-c-"],
+        "//conditions:default": ["-fno-exceptions"],
+    }),
+    cxxopts = CXXOPTS,
+)
+
+cc_library(
+    name = "right_spec",
+
+    srcs = ["wrong_spec.cpp"],
+
+    deps = ["//rei/log"],
+
+    cxxopts = CXXOPTS,
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "wrong_spec",
+
+    srcs = ["wrong_spec.cpp"],
+
+    deps = ["//rei/log"],
+
+    local_defines = ["REI_LOG_WRONG_SPEC"],
+
+    cxxopts = CXXOPTS,
+    tags = ["manual"],
+)
