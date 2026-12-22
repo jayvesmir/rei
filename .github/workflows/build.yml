@@ -131,6 +131,13 @@ jobs:
 
           "VULKAN_TEST_FLAGS=--test_env=REI_GPU_VK_REQUIRE_DRIVER=1" >> $env:GITHUB_ENV
 
+      # The sound tests start a server of their own, whose output goes nowhere.
+      - name: Install PulseAudio
+        if: ${{ matrix.os == 'linux' && !env.ACT }}
+        run: |
+          sudo apt-get install -y pulseaudio
+          echo "SOUND_TEST_FLAGS=--test_env=REI_MEDIA_REQUIRE_SPEAKER=1" >> "$GITHUB_ENV"
+
       # cl.exe opens no path over 260 characters, and under the default output root ring's build script has some.
       - name: Shorten Bazel's output root
         if: ${{ matrix.os == 'windows' }}
@@ -172,8 +179,38 @@ jobs:
       - name: Build
         run: bazel build //rei/...
 
+      # An app has to start on a Windows without Media Foundation (the N editions, a server without the feature).
+      - name: The sound libraries are loaded late
+        if: ${{ matrix.os == 'windows' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $imports = & $dumpbin /nologo /imports bazel-bin/rei/nsh/tests/link_check.exe | Out-String
+          $at_start, $late = $imports -split 'Section contains the following delay load imports', 2
+          foreach ($library in 'mfplat.dll', 'mfreadwrite.dll', 'xaudio2_8.dll') {
+            if ($at_start -match $library) { throw "$library is loaded when an app starts" }
+            if ($late -notmatch $library) { throw "$library is not imported at all" }
+          }
+
+      - name: Test without a sound output
+        if: ${{ matrix.os == 'windows' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          bazel test --test_output=all --nocache_test_results '--test_filter=*without_a_device*' //rei/media/tests:speaker_output //rei/nsh/tests:media | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in 'speaker_output', 'media_player') {
+            if (-not ($said -match "\[       OK \] $suite")) { throw "the case of $suite was skipped: this runner has a sound output" }
+          }
+
+      - name: Install a sound output
+        if: ${{ matrix.os == 'windows' }}
+        run: |
+          .github/sound_device.ps1
+          "SOUND_TEST_FLAGS=--test_env=REI_MEDIA_REQUIRE_SPEAKER=1" >> $env:GITHUB_ENV
+
       - name: Test
-        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} //rei/...
+        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} ${{ env.SOUND_TEST_FLAGS }} //rei/...
 
       - name: Install GTK 4
         if: ${{ matrix.os == 'linux' && !env.ACT }}
@@ -183,7 +220,7 @@ jobs:
 
       - name: Test nsh with the GTK backend
         if: ${{ matrix.os == 'linux' }}
-        run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all --nocache_test_results' || 'build' }} --//rei/nsh:backend=gtk //rei/nsh/...
+        run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all --nocache_test_results' || 'build' }} ${{ env.SOUND_TEST_FLAGS }} --//rei/nsh:backend=gtk //rei/nsh/...
 
       # bazel-remote doesn't wait for its uploads to finish when it exits, and the runner ends it with the job.
       - name: Wait for the Bazel cache's uploads
