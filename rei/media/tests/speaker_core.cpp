@@ -396,6 +396,18 @@ namespace rei::media::tests {
             device.serve();
             EXPECT_EQ(device.play(), (tasks{speaker_task::open, speaker_task::start}));
             EXPECT_EQ(device.block(20), counted(500, 20));
+
+            device.core.pause(device.now);
+            device.serve();
+            device.core.seek(700ms, device.now);
+            device.core.play(device.now);
+            ASSERT_EQ(device.core.next(device.now), speaker_task::flush);
+            device.core.pause(device.now);
+            device.core.flushed();
+            device.core.changed(no_device, device.now);
+            EXPECT_EQ(device.position(), 700ms);
+            EXPECT_EQ(device.play(), (tasks{speaker_task::close, speaker_task::open, speaker_task::start}));
+            EXPECT_EQ(device.block(20), counted(700, 20));
         }
 
         TEST(speaker_core, another_output_goes_on_from_what_was_heard_in_its_own_channels) {

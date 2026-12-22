@@ -156,6 +156,7 @@ namespace rei::media::detail {
         auto places = detail::source_places{};
         places.passages.add({.first = m_end, .place = place});
         m_places.store(places);
+        static_cast<void>(_furthest({.sample = m_end}));
     }
 
     auto speaker_core::_next_round() -> void {
