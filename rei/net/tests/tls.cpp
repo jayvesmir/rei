@@ -3,8 +3,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <future>
+#include <iostream>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -95,6 +97,33 @@ namespace rei::net::tests {
             }
 
             return tests::receive_exactly(pair.client, 1);
+        }
+
+        class farewell {
+          private:
+            std::optional<tests::tls_pair> m_pair;
+
+          public:
+            farewell() = default;
+            farewell(const farewell&) = delete;
+            auto operator=(const farewell&) -> farewell& = delete;
+            ~farewell() {
+                const auto received =
+                    m_pair->client.send(tests::as_bytes("x"))
+                        .and_then([&](std::size_t sent) -> std::expected<std::string, rei::error> {
+                            return tests::receive_exactly(m_pair->server, sent);
+                        });
+                std::cerr << (received ? "received at the end" : received.error().detail()) << '\n';
+            }
+
+            auto keep(tests::tls_pair pair) -> void { m_pair = std::move(pair); }
+        };
+
+        auto exit_with_a_connection() -> void {
+            static auto last = farewell{};
+
+            last.keep(handshake().value());
+            std::exit(0);
         }
 
         constexpr auto duplex_size = 8uz * 1024 * 1024;
@@ -420,6 +449,11 @@ namespace rei::net::tests {
         ASSERT_TRUE(dropped) << dropped.error();
         ASSERT_TRUE(dropped->server.socket().close());
         EXPECT_TRUE(tests::has_error(dropped->client.receive(buffer), tls::error_code::truncated));
+    }
+
+    TEST(tls, a_connection_of_a_static_works_until_the_static_is_destroyed) {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        EXPECT_EXIT(exit_with_a_connection(), ::testing::ExitedWithCode(0), "received at the end");
     }
 
     TEST(tls, a_handshake_fed_byte_by_byte_fails_at_the_deadline) {
