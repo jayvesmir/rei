@@ -457,3 +457,25 @@ cc_test(
     cxxopts = CXXOPTS,
     target_compatible_with = ["@platforms//os:macos"],
 )
+
+cc_test(
+    name = "speaker",
+    size = "small",
+
+    srcs = ["speaker.cpp"],
+
+    deps = [
+        ":heard",
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    tags = ["exclusive"],
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
