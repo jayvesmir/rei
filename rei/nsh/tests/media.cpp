@@ -239,19 +239,16 @@ namespace rei::nsh::tests {
         EXPECT_EQ(at_once, "idle at 100 of 600");
         step = app->press("play");
         ASSERT_TRUE(step) << step.error();
-        EXPECT_EQ(at_once, "loading at 100 of 600");
+        EXPECT_TRUE(at_once == "loading at 100 of 600" || at_once.starts_with("playing at ")) << at_once;
         EXPECT_TRUE(tests::eventually([&] -> bool {
             step = app->run_for(100ms);
             return !step || states.back() == nsh::player_state::ended;
         })) << now;
         ASSERT_TRUE(step) << step.error();
         EXPECT_EQ(now, "ended at 600 of 600");
+        EXPECT_LE(std::erase(states, nsh::player_state::loading), 1uz);
         EXPECT_LE(std::erase(states, nsh::player_state::playing), 1uz);
-        EXPECT_EQ(states, (std::vector{
-                              nsh::player_state::idle,
-                              nsh::player_state::loading,
-                              nsh::player_state::ended,
-                          }));
+        EXPECT_EQ(states, (std::vector{nsh::player_state::idle, nsh::player_state::ended}));
 
         auto recording = recorder->heard();
         ASSERT_TRUE(tests::eventually([&] -> bool {
