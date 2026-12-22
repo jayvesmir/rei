@@ -114,7 +114,10 @@ cc_library(
             "system/oslog.cpp",
             "system/syslog.cpp",
         ],
-        "@platforms//os:windows": [],
+        "@platforms//os:windows": [
+            "system/debugger.cpp",
+            "system/event_log.cpp",
+        ],
     }),
 
     hdrs = select({
@@ -127,7 +130,10 @@ cc_library(
             "oslog.hpp",
             "syslog.hpp",
         ],
-        "@platforms//os:windows": [],
+        "@platforms//os:windows": [
+            "debugger.hpp",
+            "event_log.hpp",
+        ],
     }),
 
     linkopts = select({
