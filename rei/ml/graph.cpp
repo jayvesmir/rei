@@ -206,10 +206,6 @@ namespace rei::ml::detail {
         return m_inputs;
     }
 
-    auto operation::outputs() noexcept -> std::span<detail::output> {
-        return m_outputs;
-    }
-
     auto operation::error() const noexcept -> const std::optional<rei::error>& {
         return m_error;
     }

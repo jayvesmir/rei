@@ -84,7 +84,6 @@ namespace rei::ml::detail {
 
         [[nodiscard]] auto node() const noexcept -> const detail::node&;
         [[nodiscard]] auto inputs() const noexcept -> std::span<const ml::array>;
-        [[nodiscard]] auto outputs() noexcept -> std::span<detail::output>;
         [[nodiscard]] auto error() const noexcept -> const std::optional<rei::error>&;
         [[nodiscard]] auto location() const noexcept -> std::source_location;
         [[nodiscard]] auto let_go() const noexcept -> bool;

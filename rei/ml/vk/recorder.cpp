@@ -235,7 +235,6 @@ namespace rei::ml::vk::detail {
     struct recorder::state {
         struct open_pass {
             gpu::vk::compute_pass pass;
-            std::unordered_set<VkBuffer> reads{};
             std::unordered_set<VkBuffer> writes{};
 
             explicit open_pass(gpu::vk::commands& commands)
@@ -323,20 +322,12 @@ namespace rei::ml::vk::detail {
     auto recorder::pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
         -> gpu::vk::compute_pass& {
         auto& open = m_state->open;
-        const VkBuffer written = writes.storage.buffer->handle();
 
         ready(reads);
-        if (open && (open->reads.contains(written) || open->writes.contains(written))) {
-            m_state->close();
-        }
         if (!open) {
             open.emplace(m_state->commands);
         }
-
-        open->writes.insert(written);
-        for (const auto& read : reads) {
-            open->reads.insert(read.storage.buffer->handle());
-        }
+        open->writes.insert(writes.storage.buffer->handle());
 
         return open->pass;
     }
@@ -442,11 +433,9 @@ namespace rei::ml::vk::detail {
     }
 
     auto arithmetic(const detail::facts& facts, ml::dtype dtype) -> std::expected<ml::path, rei::error> {
-        const auto computed = dtype != ml::dtype::boolean && dtype != ml::dtype::complex64;
         const auto has_generic = dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16;
 
-        if (computed && supports(facts, dtype, vk::level::storage) &&
-            supports(facts, dtype, vk::level::arithmetic)) {
+        if (supports(facts, dtype, vk::level::storage) && supports(facts, dtype, vk::level::arithmetic)) {
             return ml::path::hardware;
         }
         if (has_generic && supports(facts, ml::dtype::uint16, vk::level::storage)) {
