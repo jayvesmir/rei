@@ -34,6 +34,7 @@ cc_test(
     srcs = [
         "array.cpp",
         "convert.cpp",
+        "gradients.cpp",
         "model.cpp",
         "tensor.cpp",
     ],
