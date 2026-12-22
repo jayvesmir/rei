@@ -146,3 +146,24 @@ test_suite(
         "//rei/media/tests:speaker_thread",
     ],
 )
+
+cc_binary(
+    name = "listen",
+
+    srcs = ["listen.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:audio_core",
+        "//rei/media:tracks",
+        "//rei/nsh",
+        "//rei/nsh:main",
+        "//rei/nsh:media",
+    ],
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    cxxopts = CXXOPTS,
+)
