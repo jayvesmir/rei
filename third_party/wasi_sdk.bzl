@@ -85,6 +85,7 @@ alias(
     for absent in [
         "bin/clangd",
         "bin/llvm-cov",
+        "bin/llvm-libtool-darwin",
         "bin/llvm-profdata",
         "lib/libomp.so",
     ]

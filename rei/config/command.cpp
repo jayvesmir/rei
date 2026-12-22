@@ -1,12 +1,10 @@
 #include <algorithm>
-#include <cstdio>
 #include <expected>
 #include <format>
 #include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
-#include <print>
 #include <ranges>
 #include <source_location>
 #include <span>
@@ -21,6 +19,9 @@
 #include "rei/config/error_code.hpp"
 #include "rei/core/ascii.hpp"
 #include "rei/core/error.hpp"
+#include "rei/log/console.hpp"
+#include "rei/log/format.hpp"
+#include "rei/log/print.hpp"
 
 namespace rei::config {
     namespace {
@@ -370,7 +371,8 @@ namespace rei::config {
                 if (m_on_warning) {
                     m_on_warning(warning);
                 } else {
-                    std::println(stderr, "warning: {}", warning.detail());
+                    log::warning(log::console{{.format = log::pattern{"{level}: {message}"}, .color = false}},
+                                 "{}", warning.detail());
                 }
             }
         }

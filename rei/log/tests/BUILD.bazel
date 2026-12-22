@@ -1,0 +1,224 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_test(
+    name = "tests",
+    size = "small",
+
+    srcs = [
+        "exit.cpp",
+        "log.cpp",
+        "memory.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "format_tests",
+    size = "small",
+
+    srcs = [
+        "format.cpp",
+        "pattern.cpp",
+    ],
+
+    env = {"TZ": "WIN-1SUM3:30,M3.5.0,M10.5.0/3"},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "logger_tests",
+    size = "small",
+
+    srcs = [
+        "format_string.cpp",
+        "logger.cpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "no_exceptions",
+    size = "small",
+
+    srcs = ["no_exceptions.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    copts = select({
+        "@platforms//os:windows": ["/EHs-c-"],
+        "//conditions:default": ["-fno-exceptions"],
+    }),
+    cxxopts = CXXOPTS,
+)
+
+cc_library(
+    name = "right_spec",
+
+    srcs = ["wrong_spec.cpp"],
+
+    deps = ["//rei/log"],
+
+    cxxopts = CXXOPTS,
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "wrong_spec",
+
+    srcs = ["wrong_spec.cpp"],
+
+    deps = ["//rei/log"],
+
+    local_defines = ["REI_LOG_WRONG_SPEC"],
+
+    cxxopts = CXXOPTS,
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "file_tests",
+    size = "small",
+
+    srcs = [
+        "console.cpp",
+        "file.cpp",
+    ],
+
+    env = {"TZ": "CET-1CEST,M3.5.0,M10.5.0/3"},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "compression_tests",
+    size = "small",
+
+    srcs = ["compression.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:compression",
+        "//rei/log",
+        "//rei/log:compression",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "async_tests",
+    size = "small",
+
+    srcs = ["async.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_library(
+    name = "async_on_wasm",
+
+    srcs = ["async_on_wasm.cpp"],
+
+    deps = ["//rei/log"],
+
+    cxxopts = CXXOPTS,
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "system_tests",
+    size = "small",
+
+    srcs = select({
+        "@platforms//os:windows": ["windows.cpp"],
+        "@platforms//os:osx": [
+            "oslog.cpp",
+            "system_posix.cpp",
+        ],
+        "//conditions:default": ["system_posix.cpp"],
+    }),
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "//rei/log:system",
+        "@googletest//:gtest_main",
+    ],
+
+    linkopts = select({
+        "@platforms//os:osx": [
+            "-Wl,-framework,Foundation",
+            "-Wl,-framework,OSLog",
+        ],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    tags = ["exclusive"],
+)
+
+cc_test(
+    name = "otlp_tests",
+    size = "small",
+
+    srcs = [
+        "otlp.cpp",
+        "otlp_decode.hpp",
+    ],
+
+    env = {"REI_VERSION": module_version()},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:compression",
+        "//rei/formats:json",
+        "//rei/log",
+        "//rei/log:otlp",
+        "//rei/net:http_server",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)

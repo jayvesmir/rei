@@ -70,7 +70,7 @@ namespace rei::net::tls {
         }
 
         auto make_bio(detail::transport& transport) -> bssl::UniquePtr<BIO> {
-            static const auto method = [] -> bssl::UniquePtr<BIO_METHOD> {
+            static const auto* const method = [] -> const BIO_METHOD* {
                 bssl::UniquePtr<BIO_METHOD> made{
                     BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "rei::net::socket")};
                 if (made) {
@@ -79,10 +79,10 @@ namespace rei::net::tls {
                     BIO_meth_set_ctrl(made.get(), bio_ctrl);
                 }
 
-                return made;
+                return made.release();
             }();
 
-            bssl::UniquePtr<BIO> bio{method ? BIO_new(method.get()) : nullptr};
+            bssl::UniquePtr<BIO> bio{method != nullptr ? BIO_new(method) : nullptr};
             if (bio) {
                 BIO_set_data(bio.get(), &transport);
                 BIO_set_init(bio.get(), 1);

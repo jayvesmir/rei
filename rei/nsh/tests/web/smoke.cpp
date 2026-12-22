@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "rei/core/error.hpp"
+#include "rei/log/log.hpp"
 #include "rei/nsh/main.hpp"
 #include "rei/nsh/nsh.hpp"
 
@@ -77,6 +78,10 @@ namespace rei::nsh {
 
         return nsh::app{
             .root = [] -> nsh::view {
+                const auto out = log::logger{"smoke", {}, log::console{}};
+                out.info("a logger's line with {count} field", 1);
+                log::warning("a free function's line");
+
                 auto count = nsh::signal{std::int32_t{0}};
                 auto posted = nsh::signal<std::string>{"nothing posted"};
                 auto event = nsh::signal<std::string>{"not pressed"};

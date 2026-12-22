@@ -188,9 +188,10 @@ namespace rei::net::tls {
         : m_certificates(std::move(certificates)) {}
 
     auto roots::system() -> std::expected<tls::roots, rei::error> {
-        static const auto loaded = system_certificates().transform([](certificate_list&& list) -> tls::roots {
-            return roots{std::make_shared<roots::certificates>(std::move(list))};
-        });
+        static const auto& loaded =
+            *new auto(system_certificates().transform([](certificate_list&& list) -> tls::roots {
+                return roots{std::make_shared<roots::certificates>(std::move(list))};
+            }));
 
         return loaded;
     }

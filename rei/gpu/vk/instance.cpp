@@ -1,16 +1,15 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <expected>
 #include <format>
 #include <functional>
 #include <memory>
-#include <print>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -21,6 +20,8 @@
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/instance.hpp"
+#include "rei/log/console.hpp"
+#include "rei/log/record.hpp"
 
 namespace rei::gpu::vk {
     namespace {
@@ -35,6 +36,14 @@ namespace rei::gpu::vk {
             "validate_sync",
             "syncval_shader_accesses_heuristic",
             hidden_setting,
+        });
+
+        constexpr auto message_levels = std::to_array<log::level>({
+            log::level::trace,
+            log::level::debug,
+            log::level::info,
+            log::level::warning,
+            log::level::error,
         });
 
         VKAPI_ATTR auto VKAPI_CALL forward_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
@@ -145,28 +154,14 @@ namespace rei::gpu::vk {
         state->validation = options.validation;
         state->on_message = options.on_message;
         if (!state->on_message) {
-            state->on_message = [](const vk::message& message) -> void {
-                auto severity = std::string_view{"message"};
-                switch (message.severity) {
-                case vk::severity::trace:
-                    severity = "trace";
-                    break;
-                case vk::severity::verbose:
-                    severity = "verbose";
-                    break;
-                case vk::severity::info:
-                    severity = "info";
-                    break;
-                case vk::severity::warning:
-                    severity = "warning";
-                    break;
-                case vk::severity::error:
-                    severity = "error";
-                    break;
-                }
-
-                std::println(stderr, "vulkan {}: {}{}{}", severity, message.id,
-                             message.id.empty() ? "" : ": ", message.text);
+            state->on_message = [console = log::console{}](const vk::message& message) -> void {
+                const auto text = message.id.empty() ? std::string{message.text}
+                                                     : std::format("{}: {}", message.id, message.text);
+                std::ignore = console.write({
+                    .level = message_levels[std::to_underlying(message.severity)],
+                    .logger = "vulkan",
+                    .message = text,
+                });
             };
         }
 

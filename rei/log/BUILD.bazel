@@ -1,0 +1,191 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_library(
+    name = "log",
+
+    srcs = [
+        "console.cpp",
+        "detail/compose.cpp",
+        "detail/deliver.cpp",
+        "detail/pack.cpp",
+        "detail/program_name.cpp",
+        "detail/report.cpp",
+        "detail/thread_id.cpp",
+        "format/clock.cpp",
+        "format/clock.hpp",
+        "format/escape.cpp",
+        "format/function_name.cpp",
+        "format/json.cpp",
+        "format/pattern.cpp",
+        "format/render.hpp",
+        "format/text.cpp",
+        "logger.cpp",
+        "memory.cpp",
+        "print.cpp",
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            "async.cpp",
+            "file.cpp",
+            "file/rotation.cpp",
+            "file/rotation.hpp",
+        ],
+    }) + select({
+        "@platforms//os:windows": [
+            "backend/windows/output.cpp",
+            "backend/windows/utf16.cpp",
+        ],
+        "//conditions:default": ["backend/posix/output.cpp"],
+    }),
+
+    hdrs = [
+        "async.hpp",
+        "console.hpp",
+        "detail/compose.hpp",
+        "detail/deliver.hpp",
+        "detail/output.hpp",
+        "detail/pack.hpp",
+        "detail/pattern_parser.hpp",
+        "detail/program_name.hpp",
+        "detail/report.hpp",
+        "detail/text.hpp",
+        "detail/thread_id.hpp",
+        "error_code.hpp",
+        "format.hpp",
+        "format_string.hpp",
+        "log.hpp",
+        "logger.hpp",
+        "memory.hpp",
+        "print.hpp",
+        "record.hpp",
+        "sink.hpp",
+    ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": ["file.hpp"],
+    }) + select({
+        "@platforms//os:windows": ["backend/windows/utf16.hpp"],
+        "//conditions:default": [],
+    }),
+
+    deps = [
+        "//rei/core:error",
+        "//rei/core:utf8",
+    ],
+
+    linkstatic = select({
+        "@platforms//cpu:wasm32": True,
+        "//conditions:default": False,
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "compression",
+
+    hdrs = ["compression.hpp"],
+
+    deps = [
+        ":log",
+        "//rei/core:error",
+        "//rei/crypto:compression",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "otlp",
+
+    srcs = [
+        "otlp/detail.hpp",
+        "otlp/environment.cpp",
+        "otlp/json.cpp",
+        "otlp/otlp.cpp",
+        "otlp/protobuf.cpp",
+        "otlp/retry.cpp",
+    ],
+
+    hdrs = ["otlp.hpp"],
+
+    deps = [
+        ":log",
+        "//rei/core:ascii",
+        "//rei/core:error",
+        "//rei/core:url",
+        "//rei/core:utf8",
+        "//rei/crypto:compression_deflate",
+        "//rei/formats:json",
+        "//rei/net:common",
+        "//rei/net:http",
+        "//rei/net:http_client",
+        "//rei/net:tls",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "system",
+
+    srcs = select({
+        "@platforms//os:linux": [
+            "system/datagram.cpp",
+            "system/datagram.hpp",
+            "system/journald.cpp",
+            "system/syslog.cpp",
+        ],
+        "@platforms//os:osx": [
+            "system/datagram.cpp",
+            "system/datagram.hpp",
+            "system/journald.cpp",
+            "system/oslog.cpp",
+            "system/syslog.cpp",
+        ],
+        "@platforms//os:windows": [
+            "system/debugger.cpp",
+            "system/event_log.cpp",
+        ],
+    }),
+
+    hdrs = select({
+        "@platforms//os:linux": [
+            "journald.hpp",
+            "syslog.hpp",
+        ],
+        "@platforms//os:osx": [
+            "journald.hpp",
+            "oslog.hpp",
+            "syslog.hpp",
+        ],
+        "@platforms//os:windows": [
+            "debugger.hpp",
+            "event_log.hpp",
+        ],
+    }),
+
+    linkopts = select({
+        "@platforms//os:windows": ["advapi32.lib"],
+        "//conditions:default": [],
+    }),
+
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:osx": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+
+    deps = [
+        ":log",
+        "//rei/core:ascii",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)

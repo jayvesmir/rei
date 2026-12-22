@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <memory>
 #include <mutex>
@@ -14,6 +16,7 @@
 #include "rei/net/socket.hpp"
 #include "rei/net/tls.hpp"
 #include "rei/net/tls/detail.hpp"
+#include "rei/net/tls/error_code.hpp"
 
 namespace rei::net::tls {
     struct connector::state {
@@ -30,6 +33,22 @@ namespace rei::net::tls {
         constexpr auto read_buffer_size = 0xffffuz;
         constexpr auto longest_protocol_name = 255uz;
         constexpr auto sessions_per_server = std::ptrdiff_t{8};
+
+        constinit std::atomic<bool> is_random_locked{};
+
+        // aws-lc locks its random numbers for good in an exit hook (crypto/fipsmodule/rand/rand.c), and a
+        // handshake after that never returns. This hook is registered the same way, so it runs next to it.
+#if defined(_MSC_VER)
+        auto note_the_lock() -> void {
+            is_random_locked = true;
+        }
+
+        [[maybe_unused]] const auto registered = std::atexit(note_the_lock);
+#else
+        [[gnu::destructor]] auto note_the_lock() -> void {
+            is_random_locked = true;
+        }
+#endif
 
         auto make_context(tls::version minimum_version)
             -> std::expected<bssl::UniquePtr<SSL_CTX>, rei::error> {
@@ -54,6 +73,11 @@ namespace rei::net::tls {
 
         auto make_ssl(const bssl::UniquePtr<SSL_CTX>& context)
             -> std::expected<bssl::UniquePtr<SSL>, rei::error> {
+            if (is_random_locked) {
+                return detail::failure(tls::error_code::handshake_failed,
+                                       "a new connection while the program exits");
+            }
+
             ERR_clear_error();
             bssl::UniquePtr<SSL> ssl{SSL_new(context.get())};
             if (!ssl) {
