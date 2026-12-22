@@ -272,33 +272,33 @@ namespace rei::media {
 
         auto configured_program(std::uint32_t configuration) -> std::optional<program> {
             constexpr auto center = detail::aac_channel_element{
-                .kind = element::single, .tag = 0, .speakers = {speaker::front_center, 0}};
+                .kind = element::single, .tag = 0, .speakers = {channel::front_center, 0}};
             constexpr auto front = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {speaker::front_left, speaker::front_right},
+                .speakers = {channel::front_left, channel::front_right},
             };
             constexpr auto inner = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {speaker::front_left_of_center, speaker::front_right_of_center},
+                .speakers = {channel::front_left_of_center, channel::front_right_of_center},
             };
             constexpr auto back = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {speaker::back_left, speaker::back_right},
+                .speakers = {channel::back_left, channel::back_right},
             };
             constexpr auto side = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
-                .speakers = {speaker::side_left, speaker::side_right},
+                .speakers = {channel::side_left, channel::side_right},
             };
             constexpr auto rear = detail::aac_channel_element{
-                .kind = element::single, .tag = 0, .speakers = {speaker::back_center, 0}};
+                .kind = element::single, .tag = 0, .speakers = {channel::back_center, 0}};
             constexpr auto effects = detail::aac_channel_element{
                 .kind = element::effects,
                 .tag = 0,
-                .speakers = {speaker::low_frequency, 0},
+                .speakers = {channel::low_frequency, 0},
             };
 
             auto elements = std::vector<detail::aac_channel_element>{};

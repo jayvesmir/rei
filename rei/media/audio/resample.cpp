@@ -45,82 +45,82 @@ namespace rei::media {
             const auto has = [&](std::uint32_t wanted) -> bool { return (outputs & wanted) == wanted; };
 
             switch (position) {
-            case speaker::front_left:
-            case speaker::front_right:
-                return {{.position = speaker::front_center, .gain = 0.5f}};
-            case speaker::front_center: {
+            case channel::front_left:
+            case channel::front_right:
+                return {{.position = channel::front_center, .gain = 0.5f}};
+            case channel::front_center: {
                 const auto gain = mono ? 1.0f : half_power;
-                return {{.position = speaker::front_left, .gain = gain},
-                        {.position = speaker::front_right, .gain = gain}};
+                return {{.position = channel::front_left, .gain = gain},
+                        {.position = channel::front_right, .gain = gain}};
             }
-            case speaker::back_left:
-                return has(speaker::side_left)
-                           ? std::vector<route>{{.position = speaker::side_left, .gain = 1.0f}}
-                           : std::vector<route>{{.position = speaker::front_left, .gain = half_power}};
-            case speaker::back_right:
-                return has(speaker::side_right)
-                           ? std::vector<route>{{.position = speaker::side_right, .gain = 1.0f}}
-                           : std::vector<route>{{.position = speaker::front_right, .gain = half_power}};
-            case speaker::side_left:
-                return has(speaker::back_left)
-                           ? std::vector<route>{{.position = speaker::back_left, .gain = 1.0f}}
-                           : std::vector<route>{{.position = speaker::front_left, .gain = half_power}};
-            case speaker::side_right:
-                return has(speaker::back_right)
-                           ? std::vector<route>{{.position = speaker::back_right, .gain = 1.0f}}
-                           : std::vector<route>{{.position = speaker::front_right, .gain = half_power}};
-            case speaker::front_left_of_center:
-                if (has(speaker::front_left | speaker::front_center)) {
+            case channel::back_left:
+                return has(channel::side_left)
+                           ? std::vector<route>{{.position = channel::side_left, .gain = 1.0f}}
+                           : std::vector<route>{{.position = channel::front_left, .gain = half_power}};
+            case channel::back_right:
+                return has(channel::side_right)
+                           ? std::vector<route>{{.position = channel::side_right, .gain = 1.0f}}
+                           : std::vector<route>{{.position = channel::front_right, .gain = half_power}};
+            case channel::side_left:
+                return has(channel::back_left)
+                           ? std::vector<route>{{.position = channel::back_left, .gain = 1.0f}}
+                           : std::vector<route>{{.position = channel::front_left, .gain = half_power}};
+            case channel::side_right:
+                return has(channel::back_right)
+                           ? std::vector<route>{{.position = channel::back_right, .gain = 1.0f}}
+                           : std::vector<route>{{.position = channel::front_right, .gain = half_power}};
+            case channel::front_left_of_center:
+                if (has(channel::front_left | channel::front_center)) {
                     return {
-                        {.position = speaker::front_left, .gain = half_power},
-                        {.position = speaker::front_center, .gain = half_power},
+                        {.position = channel::front_left, .gain = half_power},
+                        {.position = channel::front_center, .gain = half_power},
                     };
                 }
 
-                return {{.position = speaker::front_left, .gain = 1.0f}};
-            case speaker::front_right_of_center:
-                if (has(speaker::front_right | speaker::front_center)) {
+                return {{.position = channel::front_left, .gain = 1.0f}};
+            case channel::front_right_of_center:
+                if (has(channel::front_right | channel::front_center)) {
                     return {
-                        {.position = speaker::front_right, .gain = half_power},
-                        {.position = speaker::front_center, .gain = half_power},
+                        {.position = channel::front_right, .gain = half_power},
+                        {.position = channel::front_center, .gain = half_power},
                     };
                 }
 
-                return {{.position = speaker::front_right, .gain = 1.0f}};
-            case speaker::back_center:
-                if (has(speaker::back_left | speaker::back_right)) {
+                return {{.position = channel::front_right, .gain = 1.0f}};
+            case channel::back_center:
+                if (has(channel::back_left | channel::back_right)) {
                     return {
-                        {.position = speaker::back_left, .gain = half_power},
-                        {.position = speaker::back_right, .gain = half_power},
+                        {.position = channel::back_left, .gain = half_power},
+                        {.position = channel::back_right, .gain = half_power},
                     };
                 }
-                if (has(speaker::side_left | speaker::side_right)) {
+                if (has(channel::side_left | channel::side_right)) {
                     return {
-                        {.position = speaker::side_left, .gain = half_power},
-                        {.position = speaker::side_right, .gain = half_power},
+                        {.position = channel::side_left, .gain = half_power},
+                        {.position = channel::side_right, .gain = half_power},
                     };
                 }
 
-                return {{.position = speaker::front_left, .gain = 0.5f},
-                        {.position = speaker::front_right, .gain = 0.5f}};
-            case speaker::low_frequency:
+                return {{.position = channel::front_left, .gain = 0.5f},
+                        {.position = channel::front_right, .gain = 0.5f}};
+            case channel::low_frequency:
                 return {};
-            case speaker::top_center:
-            case speaker::top_front_center:
+            case channel::top_center:
+            case channel::top_front_center:
                 return {
-                    {.position = speaker::front_center, .gain = half_power},
+                    {.position = channel::front_center, .gain = half_power},
                 };
-            case speaker::top_front_left:
-                return {{.position = speaker::front_left, .gain = half_power}};
-            case speaker::top_front_right:
-                return {{.position = speaker::front_right, .gain = half_power}};
-            case speaker::top_back_left:
-                return {{.position = speaker::back_left, .gain = half_power}};
-            case speaker::top_back_center:
-                return {{.position = speaker::back_center, .gain = half_power}};
-            case speaker::top_back_right:
+            case channel::top_front_left:
+                return {{.position = channel::front_left, .gain = half_power}};
+            case channel::top_front_right:
+                return {{.position = channel::front_right, .gain = half_power}};
+            case channel::top_back_left:
+                return {{.position = channel::back_left, .gain = half_power}};
+            case channel::top_back_center:
+                return {{.position = channel::back_center, .gain = half_power}};
+            case channel::top_back_right:
                 return {
-                    {.position = speaker::back_right, .gain = half_power},
+                    {.position = channel::back_right, .gain = half_power},
                 };
             default:
                 return {};
