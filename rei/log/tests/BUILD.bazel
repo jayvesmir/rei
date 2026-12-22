@@ -196,3 +196,27 @@ cc_test(
     cxxopts = CXXOPTS,
     tags = ["exclusive"],
 )
+
+cc_test(
+    name = "otlp_tests",
+    size = "small",
+
+    srcs = [
+        "otlp.cpp",
+        "otlp_decode.hpp",
+    ],
+
+    env = {"REI_VERSION": module_version()},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:compression",
+        "//rei/formats:json",
+        "//rei/log",
+        "//rei/log:otlp",
+        "//rei/net:http_server",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
