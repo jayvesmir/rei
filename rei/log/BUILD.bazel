@@ -23,6 +23,13 @@ cc_library(
         "logger.cpp",
         "memory.cpp",
     ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": [
+            "file.cpp",
+            "file/rotation.cpp",
+            "file/rotation.hpp",
+        ],
+    }) + select({
         "@platforms//os:windows": [
             "backend/windows/output.cpp",
             "backend/windows/utf16.cpp",
@@ -49,6 +56,9 @@ cc_library(
         "record.hpp",
         "sink.hpp",
     ] + select({
+        "@platforms//cpu:wasm32": [],
+        "//conditions:default": ["file.hpp"],
+    }) + select({
         "@platforms//os:windows": ["backend/windows/utf16.hpp"],
         "//conditions:default": [],
     }),
