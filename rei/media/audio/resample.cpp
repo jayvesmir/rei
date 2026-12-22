@@ -50,8 +50,10 @@ namespace rei::media {
                 return {{.position = channel::front_center, .gain = 0.5f}};
             case channel::front_center: {
                 const auto gain = mono ? 1.0f : half_power;
-                return {{.position = channel::front_left, .gain = gain},
-                        {.position = channel::front_right, .gain = gain}};
+                return {
+                    {.position = channel::front_left, .gain = gain},
+                    {.position = channel::front_right, .gain = gain},
+                };
             }
             case channel::back_left:
                 return has(channel::side_left)
@@ -101,8 +103,10 @@ namespace rei::media {
                     };
                 }
 
-                return {{.position = channel::front_left, .gain = 0.5f},
-                        {.position = channel::front_right, .gain = 0.5f}};
+                return {
+                    {.position = channel::front_left, .gain = 0.5f},
+                    {.position = channel::front_right, .gain = 0.5f},
+                };
             case channel::low_frequency:
                 return {};
             case channel::top_center:

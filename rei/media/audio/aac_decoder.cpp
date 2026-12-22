@@ -272,7 +272,10 @@ namespace rei::media {
 
         auto configured_program(std::uint32_t configuration) -> std::optional<program> {
             constexpr auto center = detail::aac_channel_element{
-                .kind = element::single, .tag = 0, .speakers = {channel::front_center, 0}};
+                .kind = element::single,
+                .tag = 0,
+                .speakers = {channel::front_center, 0},
+            };
             constexpr auto front = detail::aac_channel_element{
                 .kind = element::pair,
                 .tag = 0,
@@ -294,7 +297,10 @@ namespace rei::media {
                 .speakers = {channel::side_left, channel::side_right},
             };
             constexpr auto rear = detail::aac_channel_element{
-                .kind = element::single, .tag = 0, .speakers = {channel::back_center, 0}};
+                .kind = element::single,
+                .tag = 0,
+                .speakers = {channel::back_center, 0},
+            };
             constexpr auto effects = detail::aac_channel_element{
                 .kind = element::effects,
                 .tag = 0,
