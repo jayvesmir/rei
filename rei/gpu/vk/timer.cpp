@@ -1,0 +1,151 @@
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <memory>
+#include <mutex>
+#include <ranges>
+#include <utility>
+#include <vector>
+
+#include <vulkan/vulkan_core.h>
+
+#include "rei/core/error.hpp"
+#include "rei/gpu/vk/commands.hpp"
+#include "rei/gpu/vk/detail/state.hpp"
+#include "rei/gpu/vk/error_code.hpp"
+#include "rei/gpu/vk/timer.hpp"
+
+namespace rei::gpu::vk {
+    timer::state::~state() {
+        if (handle != VK_NULL_HANDLE) {
+            device->retire({.label = detail::label(name, "timer"), .query_pool = handle});
+        }
+    }
+
+    timer::timer(std::shared_ptr<timer::state> state) noexcept : m_state(std::move(state)) {}
+
+    auto timer::make(const vk::device& device, const vk::timer_options& options)
+        -> std::expected<vk::timer, rei::error> {
+        const auto& context = *device.m_state;
+        const auto what = detail::quoted(options.name, "timer");
+
+        if (options.marks == 0) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: marks is 0", what),
+            });
+        }
+        if (context.timestamp_bits == 0) {
+            return std::unexpected(rei::error{
+                vk::error_code::missing_feature,
+                std::format("{}: the graphics or the compute queue of '{}' has no timestamps", what,
+                            context.physical.name),
+            });
+        }
+
+        auto state = std::make_shared<timer::state>();
+        state->device = device.m_state;
+        state->marks = options.marks;
+        state->name = options.name;
+
+        const auto info = VkQueryPoolCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            .queryType = VK_QUERY_TYPE_TIMESTAMP,
+            .queryCount = options.marks,
+        };
+        if (const auto result =
+                context.table.vkCreateQueryPool(context.handle, &info, nullptr, &state->handle);
+            result != VK_SUCCESS) {
+            return std::unexpected(detail::vulkan_error(result, "vkCreateQueryPool", what));
+        }
+
+        context.table.vkResetQueryPool(context.handle, state->handle, 0, options.marks);
+        context.name(VK_OBJECT_TYPE_QUERY_POOL, reinterpret_cast<std::uint64_t>(state->handle), options.name);
+
+        return vk::timer{std::move(state)};
+    }
+
+    auto timer::read() -> std::expected<std::vector<std::chrono::nanoseconds>, rei::error> {
+        auto& state = *m_state;
+        auto& context = *state.device;
+        const auto what = std::format("read of {}", detail::quoted(state.name, "timer"));
+
+        context.collect();
+        {
+            const auto lock = std::scoped_lock{context.mutex};
+            std::erase_if(state.serials,
+                          [&](std::uint64_t serial) -> bool { return !context.unfinished.contains(serial); });
+            if (!state.serials.empty()) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_argument,
+                    std::format("{}: commands that mark it are not done", what),
+                });
+            }
+        }
+
+        struct reading {
+            std::uint64_t ticks;
+            std::uint64_t available;
+        };
+
+        auto readings = std::vector<reading>(state.marks);
+        const auto result = context.table.vkGetQueryPoolResults(
+            context.handle, state.handle, 0, state.marks, readings.size() * sizeof(reading), readings.data(),
+            sizeof(reading), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        if (result != VK_SUCCESS && result != VK_NOT_READY) {
+            return std::unexpected(detail::vulkan_error(result, "vkGetQueryPoolResults", what));
+        }
+        if (const auto missing = std::ranges::find(readings, std::uint64_t{}, &reading::available);
+            missing != readings.end()) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: mark {} has not been written", what, missing - readings.begin()),
+            });
+        }
+
+        context.table.vkResetQueryPool(context.handle, state.handle, 0, state.marks);
+
+        const auto unused_bits = 64 - context.timestamp_bits;
+        const auto period = double{context.limits.timestampPeriod};
+        const auto first = readings.front().ticks;
+
+        return readings | std::views::transform([&](const reading& mark) -> std::chrono::nanoseconds {
+                   const auto ticks =
+                       static_cast<std::int64_t>((mark.ticks - first) << unused_bits) >> unused_bits;
+                   return std::chrono::nanoseconds{
+                       static_cast<std::int64_t>(static_cast<double>(ticks) * period)};
+               }) |
+               std::ranges::to<std::vector>();
+    }
+
+    auto commands::mark(const vk::timer& timer, std::uint32_t index) -> void {
+        auto& self = *m_state;
+
+        if (!self.outside("mark") || !self.usable(timer.m_state, "mark", "timer")) {
+            return;
+        }
+
+        auto& target = *timer.m_state;
+        if (index >= target.marks) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("mark {} of {}, which has {}", index, detail::quoted(target.name, "timer"),
+                                  target.marks));
+            return;
+        }
+        if (self.queue != 0 && self.queue != self.device->compute) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("mark {} of {}: the {} takes no marks", index,
+                                  detail::quoted(target.name, "timer"),
+                                  self.device->queues[self.queue]->name));
+            return;
+        }
+
+        self.device->table.vkCmdWriteTimestamp2(self.pool.buffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                                target.handle, index);
+
+        const auto lock = std::scoped_lock{self.device->mutex};
+        target.serials.push_back(self.serial);
+    }
+} // namespace rei::gpu::vk

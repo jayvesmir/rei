@@ -21,6 +21,7 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
+#include "rei/gpu/vk/timer.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 
 namespace rei::gpu::vk {
@@ -231,6 +232,8 @@ namespace rei::gpu::vk {
         auto acquire(const vk::image& image) -> void;
         auto take(const vk::image& image) -> void;
         auto claim(const vk::image& image) -> void;
+
+        auto mark(const vk::timer& timer, std::uint32_t index) -> void;
 
         [[nodiscard]] auto handle() -> VkCommandBuffer;
     };

@@ -39,6 +39,7 @@
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/swapchain.hpp"
+#include "rei/gpu/vk/timer.hpp"
 
 namespace rei::gpu::vk {
     namespace detail {
@@ -196,6 +197,7 @@ namespace rei::gpu::vk {
             VmaAllocation allocation{};
             VkDeviceMemory memory{};
             VkSwapchainKHR swapchain{};
+            VkQueryPool query_pool{};
             std::vector<VkSemaphore> semaphores;
             std::optional<vk::surface> surface;
             vk::ticket ticket{};
@@ -317,6 +319,7 @@ namespace rei::gpu::vk {
         VmaAllocator allocator{};
         std::vector<bool> features;
         std::vector<std::string> extensions;
+        std::uint32_t timestamp_bits{};
         bool tracing{};
         bool labeling{};
         bool presenting{};
@@ -435,6 +438,16 @@ namespace rei::gpu::vk {
     struct sampler::state {
         std::shared_ptr<vk::device::state> device;
         VkSampler handle{};
+        std::string name;
+
+        ~state();
+    };
+
+    struct timer::state {
+        std::shared_ptr<vk::device::state> device;
+        VkQueryPool handle{};
+        std::uint32_t marks{};
+        std::vector<std::uint64_t> serials;
         std::string name;
 
         ~state();

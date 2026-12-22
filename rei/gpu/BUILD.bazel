@@ -68,6 +68,7 @@ cc_library(
         "vk/shader.cpp",
         "vk/shader_compiler.cpp",
         "vk/swapchain.cpp",
+        "vk/timer.cpp",
 
         "@rei_vk_vocabulary//:capability_table.cpp",
         "@rei_vk_vocabulary//:feature_table.cpp",
@@ -86,6 +87,7 @@ cc_library(
         "vk/raw.hpp",
         "vk/shader.hpp",
         "vk/swapchain.hpp",
+        "vk/timer.hpp",
         "vk/vocabulary.hpp",
 
         ":vk_vocabulary",

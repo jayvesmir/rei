@@ -493,6 +493,10 @@ namespace rei::gpu::vk {
                 table.vkFreeDescriptorSets(handle, item.descriptor_pool, 1, &item.descriptor_set);
             }
 
+            if (item.query_pool != VK_NULL_HANDLE) {
+                table.vkDestroyQueryPool(handle, item.query_pool, nullptr);
+            }
+
             if (item.pool.pool != VK_NULL_HANDLE) {
                 table.vkResetCommandPool(handle, item.pool.pool, 0);
                 free_pools.push_back(item.pool);
@@ -646,6 +650,10 @@ namespace rei::gpu::vk {
         state->video_decode = video_decode;
         state->video_encode = video_encode;
         state->limits = chosen->limits;
+        state->timestamp_bits =
+            std::min(chosen->family_properties[chosen->queue_family].timestampValidBits,
+                     chosen->family_properties[chosen->compute_family.value_or(chosen->queue_family)]
+                         .timestampValidBits);
         state->properties = chosen->properties;
         state->features = std::move(chosen->features);
         state->extensions = std::move(chosen->extensions);
