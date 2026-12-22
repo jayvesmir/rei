@@ -1,0 +1,99 @@
+using namespace linalg;
+
+[vk::constant_id(0)] const uint lanes = 32u;
+[vk::constant_id(1)] const uint width = 32u;
+[vk::constant_id(2)] const uint band = 1u;
+
+struct sizes {
+    uint inner;
+    uint columns;
+    uint row;
+    uint across;
+    uint down;
+}
+
+[[vk::push_constant]] ConstantBuffer<sizes> pushed;
+
+typealias left_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, TILE_ROWS, TILE_INNER, CoopMatMatrixUse.MatrixA>;
+typealias right_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, TILE_INNER, TILE_COLUMNS, CoopMatMatrixUse.MatrixB>;
+typealias sum_tile = CoopMat<SUM, MemoryScope.Subgroup, TILE_ROWS, TILE_COLUMNS, CoopMatMatrixUse.MatrixAccumulator>;
+typealias result_tile = CoopMat<RESULT, MemoryScope.Subgroup, TILE_ROWS, TILE_COLUMNS, CoopMatMatrixUse.MatrixAccumulator>;
+
+StructuredBuffer<ELEMENT> left;
+StructuredBuffer<ELEMENT> right;
+RWStructuredBuffer<RESULT> result;
+
+float nearest_bfloat16(float value) {
+    const uint bits = asuint(value);
+    const uint rounded = (bits + 0x7FFFu + ((bits >> 16u) & 1u)) & 0xFFFF0000u;
+    return asfloat((bits & 0x7FFFFFFFu) > 0x7F800000u ? 0x7FC00000u : rounded);
+}
+
+[shader("compute")]
+[numthreads(width, 1, 1)]
+void matmul(uint3 group : SV_GroupID) {
+    const uint order = group.y * pushed.row + group.x;
+    if (order >= pushed.down * pushed.across) {
+        return;
+    }
+
+    const uint first = order / (band * pushed.across) * band;
+    const uint height = min(band, pushed.down - first);
+    const uint within = order - first * pushed.across;
+    const uint subgroups = width / lanes;
+    const uint top = (first + within % height) * ROWS * TILE_ROWS;
+    const uint start = (within / height * subgroups + WaveGetWaveIndex()) * COLUMNS * TILE_COLUMNS;
+
+    sum_tile sums[ROWS][COLUMNS];
+    [ForceUnroll]
+    for (uint i = 0u; i < ROWS; i++) {
+        [ForceUnroll]
+        for (uint j = 0u; j < COLUMNS; j++) {
+            sums[i][j] = sum_tile(SUM(0));
+        }
+    }
+
+    for (uint k = 0u; k < pushed.inner; k += UNROLL * TILE_INNER) {
+        left_tile lefts[UNROLL][ROWS];
+        [ForceUnroll]
+        for (uint i = 0u; i < ROWS; i++) {
+            [ForceUnroll]
+            for (uint u = 0u; u < UNROLL; u++) {
+                const uint at = (top + i * TILE_ROWS) * pushed.inner + k + u * TILE_INNER;
+                lefts[u][i] = left_tile.Load<CoopMatMatrixLayout.RowMajor>(left, at, pushed.inner);
+            }
+        }
+
+        [ForceUnroll]
+        for (uint u = 0u; u < UNROLL; u++) {
+            right_tile rights[COLUMNS];
+            [ForceUnroll]
+            for (uint j = 0u; j < COLUMNS; j++) {
+                const uint at = (k + u * TILE_INNER) * pushed.columns + start + j * TILE_COLUMNS;
+                rights[j] = right_tile.Load<CoopMatMatrixLayout.RowMajor>(right, at, pushed.columns);
+            }
+
+            [ForceUnroll]
+            for (uint i = 0u; i < ROWS; i++) {
+                [ForceUnroll]
+                for (uint j = 0u; j < COLUMNS; j++) {
+                    sums[i][j] = coopMatMulAdd<SUM, false>(lefts[u][i], rights[j], sums[i][j]);
+                }
+            }
+        }
+    }
+
+    [ForceUnroll]
+    for (uint i = 0u; i < ROWS; i++) {
+        [ForceUnroll]
+        for (uint j = 0u; j < COLUMNS; j++) {
+#if defined(NEAREST_BFLOAT16)
+            for (uint element = 0u; element < sum_tile.GetLength(); element++) {
+                sums[i][j][element] = nearest_bfloat16(sums[i][j][element]);
+            }
+#endif
+            const uint at = (top + i * TILE_ROWS) * pushed.columns + start + j * TILE_COLUMNS;
+            result_tile(sums[i][j]).Store<CoopMatMatrixLayout.RowMajor>(result, at, pushed.columns);
+        }
+    }
+}

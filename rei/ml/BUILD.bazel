@@ -87,6 +87,7 @@ cc_library(
         "vk/conversion.cpp",
         "vk/elementwise.cpp",
         "vk/engine.cpp",
+        "vk/matmul.cpp",
         "vk/model.cpp",
         "vk/recorder.cpp",
         "vk/reduction.cpp",
