@@ -64,6 +64,15 @@ namespace rei::nsh::testing {
     };
 
     using environment = rei_nsh_environment;
+    using audio_command = rei_nsh_audio_command;
+
+    struct audio_call {
+        testing::audio_command command;
+        std::string source;
+        std::optional<float> volume;
+        std::optional<float> rate;
+        std::optional<std::chrono::nanoseconds> position;
+    };
 
     struct touch_down {
         std::string target;
@@ -591,6 +600,38 @@ namespace rei::nsh::testing {
         [[nodiscard]] auto set_environment(testing::environment environment)
             -> std::expected<void, rei::error> {
             return _step(detail::call(rei_nsh_headless_set_environment, m_app.get(), environment));
+        }
+
+        [[nodiscard]] auto audio_calls() -> std::expected<std::vector<testing::audio_call>, rei::error> {
+            auto calls = std::vector<testing::audio_call>{};
+            auto each_call = [&](void* seen) -> void {
+                const auto& given = *static_cast<const rei_nsh_audio_call*>(seen);
+                auto number_of = [](rei_nsh_number_option option) -> std::optional<float> {
+                    if (option.kind == rei_nsh_option_kind::absent) {
+                        return std::nullopt;
+                    }
+
+                    return option.number;
+                };
+                auto position = std::optional<std::chrono::nanoseconds>{};
+                if (given.position.kind == rei_nsh_option_kind::given) {
+                    position = std::chrono::nanoseconds{given.position.nanoseconds};
+                }
+
+                calls.push_back(testing::audio_call{
+                    .command = given.command,
+                    .source = std::string{given.source.data, given.source.size},
+                    .volume = number_of(given.volume),
+                    .rate = number_of(given.rate),
+                    .position = position,
+                });
+            };
+            return _step(detail::call(rei_nsh_headless_audio_calls, m_app.get(), detail::borrow(each_call)))
+                .transform([&] -> std::vector<testing::audio_call> { return std::move(calls); });
+        }
+
+        [[nodiscard]] auto end_audio() -> std::expected<void, rei::error> {
+            return _step(detail::call(rei_nsh_headless_end_audio, m_app.get()));
         }
     };
 
