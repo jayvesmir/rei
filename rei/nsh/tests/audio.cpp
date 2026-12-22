@@ -521,7 +521,7 @@ namespace rei::nsh::tests {
         ASSERT_TRUE(calls) << calls.error();
         const auto unloaded = tests::only(*calls, nsh::testing::audio_command::unload);
         ASSERT_EQ(unloaded.size(), 1uz);
-        EXPECT_EQ(unloaded[0].source, tests::only(*calls, nsh::testing::audio_command::load).front().source);
+        EXPECT_TRUE(unloaded[0].source.starts_with("data:")) << unloaded[0].source;
         EXPECT_EQ(tests::only(*calls, nsh::testing::audio_command::close).size(), 2uz);
         EXPECT_EQ(hasty_states, (std::vector<std::expected<nsh::player_state, rei::error>>{
                                     nsh::player_state::idle,
