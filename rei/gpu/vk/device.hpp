@@ -43,6 +43,7 @@ namespace rei::gpu::vk {
         std::vector<vk::feature> prefer{};
         std::vector<std::string> extensions{};
         std::optional<vk::surface> surface{};
+        bool compute{false};
         bool video_decode{false};
         bool video_encode{false};
         std::optional<vk::physical_device> physical{};
@@ -98,6 +99,7 @@ namespace rei::gpu::vk {
             -> std::expected<vk::device, rei::error>;
 
         [[nodiscard]] auto queue() const noexcept -> vk::queue;
+        [[nodiscard]] auto compute_queue() const noexcept -> std::optional<vk::queue>;
         [[nodiscard]] auto video_decode_queue() const noexcept -> std::optional<vk::queue>;
         [[nodiscard]] auto video_encode_queue() const noexcept -> std::optional<vk::queue>;
         [[nodiscard]] auto has(vk::feature feature) const noexcept -> bool;

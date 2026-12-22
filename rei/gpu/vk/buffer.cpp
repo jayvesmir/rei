@@ -108,8 +108,11 @@ namespace rei::gpu::vk {
 
         const auto& context = *state->device;
         auto families = std::vector<std::uint32_t>{context.queues.front()->family};
-        for (const auto& [used, role] :
-             {std::pair{decodes, context.video_decode}, std::pair{encodes, context.video_encode}}) {
+        for (const auto& [used, role] : {
+                 std::pair{true, context.compute},
+                 std::pair{decodes, context.video_decode},
+                 std::pair{encodes, context.video_encode},
+             }) {
             if (used && role && !std::ranges::contains(families, context.queues[*role]->family)) {
                 families.push_back(context.queues[*role]->family);
             }

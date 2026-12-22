@@ -175,6 +175,10 @@ namespace rei::gpu::vk {
                 if (!std::ranges::contains(pipeline.reads[used.set], used.binding)) {
                     pipeline.reads[used.set].push_back(used.binding);
                 }
+                pipeline.uses_images = pipeline.uses_images ||
+                                       used.type == vk::descriptor_type::combined_image_sampler ||
+                                       used.type == vk::descriptor_type::sampled_image ||
+                                       used.type == vk::descriptor_type::storage_image;
             }
 
             pipeline.writes = pipeline.writes || source.writes;

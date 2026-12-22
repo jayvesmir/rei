@@ -202,19 +202,21 @@ namespace rei::gpu::vk::detail {
             home.access |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
         }
         if (vk::has(usage, vk::buffer_usage::uniform_buffer)) {
-            home.stages |= detail::shader_stages;
+            home.stages |= detail::shader_stages & queue_stages;
             home.access |= VK_ACCESS_2_UNIFORM_READ_BIT;
         }
         if (vk::has(usage, vk::buffer_usage::storage_buffer) ||
             vk::has(usage, vk::buffer_usage::shader_device_address)) {
-            home.stages |= detail::shader_stages;
+            home.stages |= detail::shader_stages & queue_stages;
             home.access |= VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
         }
-        if (vk::has(usage, vk::buffer_usage::index_buffer)) {
+        if (vk::has(usage, vk::buffer_usage::index_buffer) &&
+            (queue_stages & VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT) != 0) {
             home.stages |= VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
             home.access |= VK_ACCESS_2_INDEX_READ_BIT;
         }
-        if (vk::has(usage, vk::buffer_usage::vertex_buffer)) {
+        if (vk::has(usage, vk::buffer_usage::vertex_buffer) &&
+            (queue_stages & VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT) != 0) {
             home.stages |= VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
             home.access |= VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
         }

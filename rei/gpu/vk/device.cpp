@@ -74,6 +74,7 @@ namespace rei::gpu::vk {
             detail::device_properties properties;
             std::vector<VkQueueFamilyProperties> family_properties;
             std::uint32_t queue_family;
+            std::optional<std::uint32_t> compute_family;
             std::optional<std::uint32_t> decode_family;
             std::optional<std::uint32_t> encode_family;
             std::vector<bool> features;
@@ -177,6 +178,11 @@ namespace rei::gpu::vk {
                 });
             }
 
+            const auto computing = std::ranges::find_if(indices, [&](std::uint32_t index) -> bool {
+                return (families[index].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+                       VK_QUEUE_COMPUTE_BIT;
+            });
+
             const auto supported = detail::enumerate<VkExtensionProperties>(
                 "vkEnumerateDeviceExtensionProperties",
                 [&](std::uint32_t* count, VkExtensionProperties* items) -> VkResult {
@@ -229,6 +235,8 @@ namespace rei::gpu::vk {
                 .properties = shading,
                 .family_properties = families,
                 .queue_family = *family,
+                .compute_family =
+                    options.compute && computing != indices.end() ? std::optional{*computing} : std::nullopt,
                 .decode_family = decoding ? std::optional{decoding->family} : std::nullopt,
                 .encode_family = encoding ? std::optional{encoding->family} : std::nullopt,
                 .features = std::vector<bool>(detail::feature_table.size()),
@@ -581,7 +589,7 @@ namespace rei::gpu::vk {
                 const auto known = std::ranges::find(families, found);
                 if (known != families.end()) {
                     const auto index = static_cast<std::uint32_t>(known - families.begin());
-                    if (index != 0) {
+                    if (names[index].starts_with("video")) {
                         names[index] = "video queue";
                     }
 
@@ -593,6 +601,7 @@ namespace rei::gpu::vk {
                 return static_cast<std::uint32_t>(families.size() - 1);
             });
         };
+        const auto compute = index_of(chosen->compute_family, "compute queue");
         const auto video_decode = index_of(chosen->decode_family, "video decode queue");
         const auto video_encode = index_of(chosen->encode_family, "video encode queue");
 
@@ -633,6 +642,7 @@ namespace rei::gpu::vk {
                 *state, i, families[i], chosen->family_properties[families[i]].queueFlags, names[i]));
             state->table.vkGetDeviceQueue(state->handle, families[i], 0, &queue.handle);
         }
+        state->compute = compute;
         state->video_decode = video_decode;
         state->video_encode = video_encode;
         state->limits = chosen->limits;
@@ -693,6 +703,12 @@ namespace rei::gpu::vk {
 
     auto device::queue() const noexcept -> vk::queue {
         return vk::queue{std::shared_ptr<queue::state>{m_state, m_state->queues.front().get()}};
+    }
+
+    auto device::compute_queue() const noexcept -> std::optional<vk::queue> {
+        return m_state->compute.transform([&](std::uint32_t index) -> vk::queue {
+            return vk::queue{std::shared_ptr<queue::state>{m_state, m_state->queues[index].get()}};
+        });
     }
 
     auto device::video_decode_queue() const noexcept -> std::optional<vk::queue> {

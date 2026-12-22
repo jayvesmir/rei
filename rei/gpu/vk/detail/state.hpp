@@ -255,6 +255,7 @@ namespace rei::gpu::vk {
             std::vector<std::vector<std::uint32_t>> reads;
             std::uint32_t push_constant_size{};
             bool writes{};
+            bool uses_images{};
             bool adopted{};
             std::string name;
         };
@@ -320,6 +321,7 @@ namespace rei::gpu::vk {
         bool labeling{};
         bool presenting{};
         std::vector<std::unique_ptr<vk::queue::state>> queues;
+        std::optional<std::uint32_t> compute;
         std::optional<std::uint32_t> video_decode;
         std::optional<std::uint32_t> video_encode;
 
@@ -638,7 +640,8 @@ namespace rei::gpu::vk {
 
         auto fail(std::error_code code, std::string detail) -> void;
         auto outside(std::string_view call) -> bool;
-        auto allowed(std::string_view call) -> bool;
+        auto allowed(std::string_view call,
+                     VkQueueFlags needed = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT) -> bool;
         auto inside(bool open, std::string_view call, std::string_view pass) -> bool;
 
         template <typename StateType>
