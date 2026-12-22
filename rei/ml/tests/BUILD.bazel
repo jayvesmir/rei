@@ -32,6 +32,7 @@ cc_test(
     size = "small",
 
     srcs = [
+        "array.cpp",
         "convert.cpp",
         "model.cpp",
         "tensor.cpp",
