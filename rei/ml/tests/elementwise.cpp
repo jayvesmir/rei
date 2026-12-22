@@ -377,6 +377,22 @@ namespace {
         EXPECT_EQ(engine().path(ml::exp(ones, ml::precision::native)), ml::path::hardware);
     }
 
+    TEST_F(ml_elementwise, generic_float16_kernels_keep_signs_infinities_and_nan_and_round_to_the_ends) {
+        make_engine({gpu::vk::feature::shader_float16});
+        if (!ready()) {
+            return;
+        }
+
+        const auto special = array_of<std::uint16_t>(
+            ml::dtype::float16, {4}, std::vector<std::uint16_t>{0x0000, 0x7C00, 0xFC00, 0x7E00});
+        EXPECT_EQ(values_of<std::uint16_t>(-special),
+                  (std::vector<std::uint16_t>{0x8000, 0xFC00, 0x7C00, 0x7E00}));
+
+        const auto far = numbers<double>(ml::dtype::float16, {4}, {-30.0, -16.0, 12.0, 100.0});
+        EXPECT_EQ(values_of<std::uint16_t>(ml::exp(far)),
+                  (std::vector<std::uint16_t>{0x0000, 0x0002, 0x7C00, 0x7C00}));
+    }
+
     TEST_F(ml_elementwise, functions_stay_within_the_bounds_of_their_precision) {
         make_engine();
         if (!ready()) {
