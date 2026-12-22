@@ -81,3 +81,18 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "compression",
+
+    hdrs = ["compression.hpp"],
+
+    deps = [
+        ":log",
+        "//rei/core:error",
+        "//rei/crypto:compression",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
