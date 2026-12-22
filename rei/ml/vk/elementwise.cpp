@@ -102,7 +102,14 @@ namespace rei::ml::vk::detail {
             path = ml::path::converted;
         }
         if (approximated && dtype == ml::dtype::float16 && node.precision == ml::precision::full &&
-            detail::supports(facts, ml::dtype::uint16, vk::level::storage)) {
+            path == ml::path::hardware) {
+            if (!detail::supports(facts, ml::dtype::uint16, vk::level::storage)) {
+                return std::unexpected(rei::error{
+                    ml::error_code::no_kernel,
+                    "ml::precision::full needs 16-bit integers here, which the device lacks",
+                });
+            }
+
             path = ml::path::generic;
         }
 
