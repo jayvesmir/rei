@@ -276,13 +276,13 @@ cc_library(
     srcs = select({
         "@platforms//os:macos": ["backend/apple/speaker.cpp"],
         "@platforms//os:windows": ["backend/wasapi/speaker.cpp"],
-        "//conditions:default": [],
+        "//conditions:default": ["backend/pulse/speaker.cpp"],
     }),
 
     hdrs = select({
         "@platforms//os:macos": ["backend/apple/speaker.hpp"],
         "@platforms//os:windows": [],
-        "//conditions:default": [],
+        "//conditions:default": ["backend/pulse/api.hpp"],
     }),
 
     deps = [
@@ -302,7 +302,7 @@ cc_library(
             "avrt.lib",
             "ole32.lib",
         ],
-        "//conditions:default": [],
+        "//conditions:default": ["-ldl"],
     }),
 
     cxxopts = CXXOPTS,
