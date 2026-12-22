@@ -80,6 +80,7 @@ cc_test(
 ENGINE_TESTS = {
     "engine": ["engine.cpp"],
     "kernels": [
+        "conversions.cpp",
         "elementwise.cpp",
     ],
 }
