@@ -593,6 +593,12 @@ namespace rei::ml::vk {
                            std::format("{} bytes at offset {} go past the end of the buffer at {}", *size,
                                        offset, buffer->size()));
         }
+        if (const auto& limits = m_state->resources.device.limits();
+            (offset % limits.minStorageBufferOffsetAlignment) + *size > limits.maxStorageBufferRange) {
+            return refused(ml::error_code::too_large,
+                           std::format("{} bytes at offset {} are more than the {} that the device binds",
+                                       *size, offset, limits.maxStorageBufferRange));
+        }
 
         operation::output_of(made).value = detail::storage{
             .engine = m_state->resources.engine,
