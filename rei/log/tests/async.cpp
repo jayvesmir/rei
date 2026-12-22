@@ -125,7 +125,7 @@ namespace rei::log::tests {
             },
         };
         {
-            const auto sink = log::async{{.capacity = room * size}, inner};
+            const auto sink = log::async{{.capacity_bytes = room * size}, inner};
             auto writers = std::vector<std::jthread>{};
             for (const auto& logger : loggers) {
                 writers.emplace_back([&] -> void {
@@ -155,7 +155,7 @@ namespace rei::log::tests {
         auto goes_on = std::binary_semaphore{0};
         {
             const auto sink = log::async{
-                {.capacity = 3 * detail::packed_size(waiting)},
+                {.capacity_bytes = 3 * detail::packed_size(waiting)},
                 called_sink{
                     .on_write = [&](const log::record& record) -> outcome {
                         if (own) {
@@ -287,7 +287,7 @@ namespace rei::log::tests {
     TEST(log_async, takes_a_record_larger_than_its_buffer) {
         const auto large = std::string(100'000, 'x');
         const auto kept = log::memory{};
-        const auto sink = log::async{{.capacity = 1'024}, kept};
+        const auto sink = log::async{{.capacity_bytes = 1'024}, kept};
 
         const auto calls = std::async(std::launch::async, [&] -> void {
             EXPECT_TRUE(sink.write({.message = "before"}).has_value());
@@ -372,11 +372,11 @@ namespace rei::log::tests {
         EXPECT_GE(fastest(roomy, {line}), gathering);
         EXPECT_LT(fastest(roomy, {urgent}), gathering);
 
-        const auto half_full = log::async{{.capacity = 2 * detail::packed_size(line)}, inner};
+        const auto half_full = log::async{{.capacity_bytes = 2 * detail::packed_size(line)}, inner};
         EXPECT_LT(fastest(half_full, {line}), gathering);
 
         const auto waits_for_room = std::string(3 * detail::packed_size(line), 'x');
-        const auto crowded = log::async{{.capacity = 4 * detail::packed_size(line)}, inner};
+        const auto crowded = log::async{{.capacity_bytes = 4 * detail::packed_size(line)}, inner};
         EXPECT_LT(fastest(crowded, {line, {.message = waits_for_room}}), gathering);
     }
 } // namespace rei::log::tests

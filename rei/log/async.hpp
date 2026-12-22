@@ -14,7 +14,7 @@
 
 namespace rei::log {
     struct async_options {
-        std::size_t capacity{1024uz * 1024};
+        std::size_t capacity_bytes{1024uz * 1024};
         std::function<auto(const rei::error&)->void> on_error{};
     };
 

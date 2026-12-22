@@ -40,7 +40,8 @@ namespace rei::log {
             bool ending{};
 
             explicit async_state(log::async_options options, std::vector<log::any_sink> inner)
-                : capacity(options.capacity), on_error(std::move(options.on_error)), sinks(std::move(inner)) {
+                : capacity(options.capacity_bytes), on_error(std::move(options.on_error)),
+                  sinks(std::move(inner)) {
                 waiting.reserve(capacity);
             }
         };
