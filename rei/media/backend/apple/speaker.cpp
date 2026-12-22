@@ -150,12 +150,12 @@ namespace rei::media::detail {
             }
 
             const auto rate = read(device, kAudioDevicePropertyNominalSampleRate, global, Float64{});
-            const auto late = read(device, kAudioDevicePropertyLatency, output, UInt32{}) +
-                              read(streams.front(), kAudioStreamPropertyLatency, global, UInt32{});
             if (failure) {
                 return std::unexpected(*std::move(failure));
             }
 
+            const auto late = read(device, kAudioDevicePropertyLatency, output, UInt32{}) +
+                              read(streams.front(), kAudioStreamPropertyLatency, global, UInt32{});
             return output_device{
                 .channels = channels,
                 .latency = std::chrono::round<std::chrono::nanoseconds>(

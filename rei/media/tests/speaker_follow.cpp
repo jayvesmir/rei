@@ -33,11 +33,11 @@ namespace rei {
 
         struct fake_device {
             std::uint32_t channels;
-            std::uint32_t latency;
+            std::optional<std::uint32_t> latency;
         };
 
         constexpr auto built_in = fake_device{.channels = 2, .latency = 0};
-        constexpr auto headset = fake_device{.channels = 1, .latency = 0};
+        constexpr auto headset = fake_device{.channels = 1, .latency = std::nullopt};
         constexpr auto receiver = fake_device{.channels = 6, .latency = 24'000};
 
         auto announce(AudioObjectPropertyListenerBlock listener) -> void {
@@ -152,7 +152,7 @@ extern "C" auto AudioObjectGetPropertyData(AudioObjectID /*object*/,
     case kAudioDevicePropertyNominalSampleRate:
         return give(Float64{48'000});
     case kAudioDevicePropertyLatency:
-        return give(self.found->latency);
+        return self.found->latency ? give(*self.found->latency) : kAudioHardwareUnknownPropertyError;
     default:
         return kAudioHardwareUnknownPropertyError;
     }
