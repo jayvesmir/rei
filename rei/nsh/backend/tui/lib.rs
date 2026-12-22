@@ -35,6 +35,12 @@ pub struct launch {
     pub size: Option<(i32, i32)>,
 }
 
+pub const player_has_rate: bool = true;
+
+pub fn missing_sound_library() -> Option<&'static str> {
+    None
+}
+
 fn platform(failed: impl Display) -> refusal {
     refusal::platform(failed.to_string())
 }

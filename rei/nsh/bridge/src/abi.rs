@@ -221,6 +221,12 @@ pub enum status {
     failed = 11,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     step = 12,
+    not_allowed = 13,
+    network = 14,
+    decode = 15,
+    not_supported = 16,
+    limit_exceeded = 17,
+    unavailable = 18,
 }
 
 pub type failure = (status, String);

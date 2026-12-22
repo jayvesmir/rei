@@ -1,4 +1,4 @@
-#![allow(non_camel_case_types)]
+#![allow(non_camel_case_types, non_upper_case_globals)]
 
 mod surfaceless;
 mod targets;
@@ -20,6 +20,12 @@ pub struct launch {
     pub title: Option<String>,
     pub app_id: Option<String>,
     pub size: Option<(i32, i32)>,
+}
+
+pub const player_has_rate: bool = true;
+
+pub fn missing_sound_library() -> Option<&'static str> {
+    None
 }
 
 fn missing() -> refusal {

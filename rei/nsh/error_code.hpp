@@ -18,6 +18,12 @@ namespace rei::nsh {
         exception,
         failed,
         step,
+        not_allowed,
+        network,
+        decode,
+        not_supported,
+        limit_exceeded,
+        unavailable,
     };
 
     namespace detail {
@@ -52,6 +58,18 @@ namespace rei::nsh {
                     return "nsh failed";
                 case nsh::error_code::step:
                     return "the step did not happen";
+                case nsh::error_code::not_allowed:
+                    return "not allowed";
+                case nsh::error_code::network:
+                    return "the network failed";
+                case nsh::error_code::decode:
+                    return "the sound cannot be decoded";
+                case nsh::error_code::not_supported:
+                    return "not supported";
+                case nsh::error_code::limit_exceeded:
+                    return "limit exceeded";
+                case nsh::error_code::unavailable:
+                    return "nothing plays sound here";
                 }
 
                 return "unknown nsh error";
@@ -61,6 +79,7 @@ namespace rei::nsh {
                 -> std::error_condition override {
                 switch (static_cast<nsh::error_code>(code)) {
                 case nsh::error_code::no_backend:
+                case nsh::error_code::not_supported:
                     return std::make_error_condition(std::errc::not_supported);
                 case nsh::error_code::invalid_style:
                     return std::make_error_condition(std::errc::invalid_argument);

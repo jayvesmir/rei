@@ -1001,6 +1001,74 @@ struct rei_nsh_touch_pointer {
     std::size_t count;
 };
 
+struct rei_nsh_bytes {
+    const std::byte* data;
+    std::size_t size;
+};
+
+struct rei_nsh_number_option {
+    rei_nsh_option_kind kind;
+    float number;
+};
+
+struct rei_nsh_time_option {
+    rei_nsh_option_kind kind;
+    std::int64_t nanoseconds;
+};
+
+struct rei_nsh_sound_answer {
+    std::int32_t status;
+    rei_nsh_str text;
+    std::int64_t nanoseconds;
+};
+
+struct rei_nsh_player_settings {
+    float volume;
+    float rate;
+    bool looped;
+};
+
+enum class rei_nsh_player_event_kind : std::int32_t {
+    load,
+    playing,
+    paused,
+    progress,
+    buffer,
+    ended,
+    failed,
+};
+
+struct rei_nsh_player_event {
+    rei_nsh_player_event_kind kind;
+    std::int64_t position;
+    rei_nsh_time_option duration;
+    bool buffering;
+    std::int32_t status;
+    rei_nsh_str text;
+};
+
+enum class rei_nsh_audio_command : std::uint8_t {
+    load,
+    play,
+    stop,
+    unload,
+    open,
+    preload,
+    resume,
+    pause,
+    seek,
+    set,
+    close,
+};
+
+struct rei_nsh_audio_call {
+    rei_nsh_audio_command command;
+    rei_nsh_str source;
+    rei_nsh_number_option volume;
+    rei_nsh_number_option rate;
+    rei_nsh_time_option position;
+};
+
 auto rei_nsh_fail(rei_nsh_str text) -> void;
 auto rei_nsh_log_failure(rei_nsh_str text) -> void;
 auto rei_nsh_uncaught(rei_nsh_str what, rei_nsh_str text) -> void;
@@ -1380,6 +1448,26 @@ auto rei_nsh_font_scale(rei_nsh_sink failure, float* out) -> std::int32_t;
 auto rei_nsh_set_color_scheme(rei_nsh_sink failure, rei_nsh_color_scheme scheme) -> std::int32_t;
 auto rei_nsh_set_tokens(rei_nsh_sink failure, rei_nsh_str theme) -> std::int32_t;
 
+auto rei_nsh_on_engine_thread(rei_nsh_sink failure) -> std::int32_t;
+auto rei_nsh_sound_load(rei_nsh_sink failure, rei_nsh_node* out, rei_nsh_str source, rei_nsh_fn loaded)
+    -> std::int32_t;
+auto rei_nsh_sound_decode(rei_nsh_sink failure, rei_nsh_node* out, rei_nsh_bytes encoded, rei_nsh_fn loaded)
+    -> std::int32_t;
+auto rei_nsh_sound_play(rei_nsh_sink failure, rei_nsh_node kept, float volume, float rate) -> std::int32_t;
+auto rei_nsh_sound_stop(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_sound_close(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_player_open(rei_nsh_sink failure, rei_nsh_node* out, rei_nsh_str source,
+                         rei_nsh_player_settings settings, rei_nsh_fn listener) -> std::int32_t;
+auto rei_nsh_player_play(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_player_preload(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_player_pause(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_player_seek(rei_nsh_sink failure, rei_nsh_node kept, std::uint64_t nanoseconds) -> std::int32_t;
+auto rei_nsh_player_volume(rei_nsh_sink failure, rei_nsh_node kept, float volume) -> std::int32_t;
+auto rei_nsh_player_rate(rei_nsh_sink failure, rei_nsh_node kept, float rate) -> std::int32_t;
+auto rei_nsh_player_looped(rei_nsh_sink failure, rei_nsh_node kept, bool looped) -> std::int32_t;
+auto rei_nsh_player_close(rei_nsh_sink failure, rei_nsh_node kept) -> std::int32_t;
+auto rei_nsh_player_progress_interval() -> std::uint64_t;
+
 auto rei_nsh_menu_item_new(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_str label) -> std::int32_t;
 auto rei_nsh_menu_separator(rei_nsh_sink failure, rei_nsh_menu_item** out) -> std::int32_t;
 auto rei_nsh_menu_role_item(rei_nsh_sink failure, rei_nsh_menu_item** out, rei_nsh_menu_role role)
@@ -1476,6 +1564,9 @@ auto rei_nsh_headless_set_environment(rei_nsh_sink failure, rei_nsh_headless* ap
     -> std::int32_t;
 auto rei_nsh_headless_accessibility_state(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_str selector,
                                           rei_nsh_accessibility_state* out) -> std::int32_t;
+auto rei_nsh_headless_audio_calls(rei_nsh_sink failure, rei_nsh_headless* app, rei_nsh_borrowed each)
+    -> std::int32_t;
+auto rei_nsh_headless_end_audio(rei_nsh_sink failure, rei_nsh_headless* app) -> std::int32_t;
 auto rei_nsh_headless_free(rei_nsh_headless* app) -> void;
 }
 
@@ -1582,7 +1673,13 @@ namespace rei::nsh::detail {
                       std::to_underlying(nsh::error_code::empty_element) == 8 &&
                       std::to_underlying(nsh::error_code::invalid_style) == 9 &&
                       std::to_underlying(nsh::error_code::failed) == 11 &&
-                      std::to_underlying(nsh::error_code::step) == 12);
+                      std::to_underlying(nsh::error_code::step) == 12 &&
+                      std::to_underlying(nsh::error_code::not_allowed) == 13 &&
+                      std::to_underlying(nsh::error_code::network) == 14 &&
+                      std::to_underlying(nsh::error_code::decode) == 15 &&
+                      std::to_underlying(nsh::error_code::not_supported) == 16 &&
+                      std::to_underlying(nsh::error_code::limit_exceeded) == 17 &&
+                      std::to_underlying(nsh::error_code::unavailable) == 18);
         return std::unexpected(rei::error{static_cast<nsh::error_code>(status), std::move(message)});
     }
 
