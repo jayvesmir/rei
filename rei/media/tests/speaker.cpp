@@ -38,6 +38,7 @@ namespace rei::media::tests {
 #endif
 
         constexpr auto clock_error = 10ms;
+        constexpr auto most_after_the_end = 10.0;
         constexpr auto block_length = media::ticks{480};
         constexpr auto block = static_cast<std::size_t>(block_length) * media::stereo.count;
 
@@ -99,12 +100,14 @@ namespace rei::media::tests {
                    std::ranges::to<std::vector>();
         }
 
-        auto end_of_sound(const tests::recording& recording) -> std::chrono::steady_clock::time_point {
+        auto heard_after(const tests::recording& recording, std::chrono::steady_clock::time_point ended_at)
+            -> double {
             const auto silence = std::ranges::find_if(recording.samples | std::views::reverse,
                                                       [](float sample) -> bool { return sample != 0.0F; }) -
                                  recording.samples.rbegin();
-            return recording.end - media::time_base{.denominator = recording.info.rate}.to_duration(
-                                       silence / recording.info.channels.count);
+            const auto end = recording.end - media::time_base{.denominator = recording.info.rate}.to_duration(
+                                                 silence / recording.info.channels.count);
+            return std::chrono::duration<double, std::milli>{end - ended_at}.count();
         }
 
         auto is_heard(std::span<const float> heard, std::span<const float> played) -> bool {
@@ -168,7 +171,7 @@ namespace rei::media::tests {
             const auto places = places_of(played, heard, 0);
             ASSERT_EQ(places.size(), blocks) << heard.size() << " of " << played.size() << " values heard";
             EXPECT_LT(heard.size(), played.size() + block);
-            EXPECT_LE(end_of_sound(recorder->heard()), ended_at + clock_error);
+            EXPECT_LE(heard_after(recorder->heard(), ended_at), most_after_the_end) << "milliseconds";
         }
 
         TEST(speaker, pause_seek_and_resume_keep_the_position) {
@@ -227,7 +230,7 @@ namespace rei::media::tests {
                 breaks += places[i] == places[i - 1] + block ? 0 : 1;
             }
             EXPECT_EQ(breaks, pause_drops_samples ? 2 : 1);
-            EXPECT_LE(end_of_sound(recorder->heard()), ended_at + clock_error);
+            EXPECT_LE(heard_after(recorder->heard(), ended_at), most_after_the_end) << "milliseconds";
 
             if (pause_drops_samples) {
                 const auto again = std::ranges::mismatch(heard, played).in1 - heard.begin();

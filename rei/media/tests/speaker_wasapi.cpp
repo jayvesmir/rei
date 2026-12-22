@@ -8,6 +8,7 @@
 #include <optional>
 #include <print>
 #include <random>
+#include <ranges>
 #include <span>
 #include <string>
 #include <thread>
@@ -40,6 +41,8 @@ namespace rei::media::tests {
         constexpr auto shortest_silence = block / 10;
         constexpr auto longest_break = 8 * block;
         constexpr auto clock_error = 2uz;
+        constexpr auto piece_samples = 48uz;
+        constexpr auto most_pieces_told = 120uz;
 
         struct reading {
             media::ticks sample;
@@ -64,6 +67,7 @@ namespace rei::media::tests {
             std::vector<float> m_values;
             std::size_t m_next{};
             std::vector<tests::reading> m_readings;
+            std::vector<tests::reading> m_asked;
             std::string m_changes;
 
             auto _fill(std::span<float> into) -> void {
@@ -72,6 +76,11 @@ namespace rei::media::tests {
                 const auto given = rest.first(std::min(rest.size(), into.size()));
                 std::ranges::fill(std::ranges::copy(given, into.begin()).out, into.end(), 0.0F);
                 m_next += given.size();
+                m_asked.push_back({
+                    .sample = (m_asked.empty() ? 0 : m_asked.back().sample) +
+                              static_cast<media::ticks>(into.size() / channels),
+                    .due = std::chrono::steady_clock::now(),
+                });
             }
 
           public:
@@ -114,6 +123,13 @@ namespace rei::media::tests {
                 const auto lock = std::scoped_lock{m_mutex};
                 return m_readings;
             }
+
+            [[nodiscard]] auto asked() const -> std::vector<tests::reading> {
+                const auto lock = std::scoped_lock{m_mutex};
+                return m_asked;
+            }
+
+            [[nodiscard]] auto values() const -> std::span<const float> { return m_values; }
 
             [[nodiscard]] auto heard_blocks() const -> std::size_t {
                 const auto lock = std::scoped_lock{m_mutex};
@@ -292,6 +308,59 @@ namespace rei::media::tests {
             return 10 * std::log10(left / power);
         }
 
+        auto level_of(std::span<const float> heard, std::span<const float> played) -> std::optional<double> {
+            auto product = 0.0;
+            auto heard_power = 0.0;
+            auto played_power = 0.0;
+            for (auto i = 0uz; i < heard.size(); i++) {
+                product += double{heard[i]} * played[i];
+                heard_power += double{heard[i]} * heard[i];
+                played_power += double{played[i]} * played[i];
+            }
+            if (product <= 0.7 * std::sqrt(heard_power * played_power)) {
+                return std::nullopt;
+            }
+
+            return product / played_power;
+        }
+
+        auto tell_pieces(const tests::recording& recording, std::span<const float> played) -> void {
+            constexpr auto piece = piece_samples * channels;
+            const auto heard = std::span{recording.samples};
+            auto told = 0uz;
+            auto expected = 0uz;
+            auto silent = 0uz;
+            for (auto from = 0uz; from + piece <= heard.size() && told < most_pieces_told;) {
+                if (std::ranges::none_of(heard.subspan(from, channels), is_sound)) {
+                    silent++;
+                    from += channels;
+                    continue;
+                }
+
+                const auto taken = heard.subspan(from, piece);
+                auto place = std::optional<std::size_t>{};
+                auto level = std::optional<double>{};
+                if (expected + piece <= played.size()) {
+                    level = level_of(taken, played.subspan(expected, piece));
+                    place = expected;
+                }
+                for (auto i = 0uz; !level && i + piece <= played.size(); i += channels) {
+                    level = level_of(taken, played.subspan(i, piece));
+                    place = i;
+                }
+
+                if (silent > 0 || !level || place != expected || std::abs(*level - 1) > 0.02) {
+                    std::println("piece: heard {} after {} silent, played {}, level {:.3f}", from / channels,
+                                 silent, level ? static_cast<std::ptrdiff_t>(*place / channels) : -1,
+                                 level.value_or(0));
+                    told++;
+                }
+                expected = level ? *place + piece : expected + piece;
+                silent = 0;
+                from += piece;
+            }
+        }
+
         TEST(speaker_output, without_a_device_open_says_no_device) {
             if (waveOutGetNumDevs() > 0) {
                 GTEST_SKIP() << "this machine has a sound output";
@@ -326,10 +395,15 @@ namespace rei::media::tests {
             EXPECT_GE(played.samples_given(), block_samples);
             ASSERT_TRUE(hears(played, 50));
             EXPECT_EQ(output->stop(), 0);
+            std::println("the pause: heard {}, handed over {}, the first time {}",
+                         played.readings().back().sample, played.asked().back().sample,
+                         played.asked().front().sample);
             std::this_thread::sleep_for(50ms);
             ASSERT_TRUE(starts(*output));
             ASSERT_TRUE(hears(played, 100));
             EXPECT_EQ(output->stop(), 0);
+            std::println("the flush: heard {}, handed over {}", played.readings().back().sample,
+                         played.asked().back().sample);
             const auto before_the_flush = played.heard_blocks() - clock_error;
             output->flush();
             played.go_on_from(200);
@@ -347,6 +421,7 @@ namespace rei::media::tests {
                 first_sound(recording), gain, residual_of(followed, gain), followed.heard.size() / block,
                 before_the_flush + 100);
             std::println("loopback: {} silences inside, up to 2 are the pause and the flush", heard.silences);
+            tell_pieces(recording, played.values());
 
             EXPECT_EQ(followed.breaks, "") << described(recording);
             EXPECT_LT(followed.samples_after, block_samples);
@@ -402,6 +477,21 @@ namespace rei::media::tests {
                 std::max(middle - behind[behind.size() / 20], behind[behind.size() * 19 / 20] - middle);
             std::println("clock: {} readings, {:.1f} ms behind the capture, nine of ten within {:.1f} ms",
                          behind.size(), middle, spread);
+
+            auto taken_before = std::vector<double>{};
+            const auto asked = played.asked();
+            for (const auto& [sample, then] : asked | std::views::drop(1)) {
+                const auto taken = sample - asked.front().sample;
+                const auto after = std::ranges::lower_bound(readings, taken, {}, &reading::sample);
+                if (after != readings.end()) {
+                    const auto due = after->due - sample_time.to_duration(after->sample - taken);
+                    taken_before.push_back(std::chrono::duration<double, std::milli>{due - then}.count());
+                }
+            }
+            ASSERT_FALSE(taken_before.empty());
+            std::ranges::sort(taken_before);
+            std::println("clock: a sample is due {:.1f} ms after the engine took it, from {:.1f} to {:.1f}",
+                         taken_before[taken_before.size() / 2], taken_before.front(), taken_before.back());
             EXPECT_LT(spread, 50);
             EXPECT_LT(std::abs(middle), 1'000);
 
