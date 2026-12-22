@@ -42,6 +42,9 @@ namespace rei::media::detail {
         constexpr auto default_interval = DWORD{20};
         constexpr auto refill_limit = DWORD{200};
 
+        // Windows takes three periods of 10 ms at once from a stream that starts.
+        constexpr auto buffer_length = REFERENCE_TIME{500'000};
+
         using counter_time = std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>>;
 
         struct released {
@@ -301,7 +304,7 @@ namespace rei::media::detail {
                                                            AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
                                                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
                                                                AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                                                           0, 0, &format.Format, nullptr);
+                                                           buffer_length, 0, &format.Format, nullptr);
                     FAILED(code)) {
                     return std::unexpected(failed_call{.name = "IAudioClient::Initialize", .code = code});
                 }
