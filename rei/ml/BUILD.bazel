@@ -89,6 +89,7 @@ cc_library(
         "vk/engine.cpp",
         "vk/model.cpp",
         "vk/recorder.cpp",
+        "vk/reduction.cpp",
         "vk/selection.cpp",
         "vk/support.cpp",
         "vk/tensor.cpp",
