@@ -275,11 +275,13 @@ cc_library(
 
     srcs = select({
         "@platforms//os:macos": ["backend/apple/speaker.cpp"],
+        "@platforms//os:windows": ["backend/wasapi/speaker.cpp"],
         "//conditions:default": [],
     }),
 
     hdrs = select({
         "@platforms//os:macos": ["backend/apple/speaker.hpp"],
+        "@platforms//os:windows": [],
         "//conditions:default": [],
     }),
 
@@ -295,6 +297,10 @@ cc_library(
             "-Wl,-framework,AudioToolbox",
             "-Wl,-framework,CoreAudio",
             "-Wl,-framework,CoreFoundation",
+        ],
+        "@platforms//os:windows": [
+            "avrt.lib",
+            "ole32.lib",
         ],
         "//conditions:default": [],
     }),
