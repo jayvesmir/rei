@@ -32,8 +32,11 @@
 namespace rei::gpu::vk {
     namespace {
         constexpr auto always_enabled = std::array{
-            vk::feature::timeline_semaphore, vk::feature::synchronization2, vk::feature::dynamic_rendering,
-            vk::feature::push_descriptor,    vk::feature::maintenance5,     vk::feature::scalar_block_layout,
+            vk::feature::timeline_semaphore,    vk::feature::synchronization2,
+            vk::feature::dynamic_rendering,     vk::feature::push_descriptor,
+            vk::feature::maintenance4,          vk::feature::maintenance5,
+            vk::feature::scalar_block_layout,   vk::feature::host_query_reset,
+            vk::feature::subgroup_size_control,
         };
 
         constexpr auto preference = std::array{

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -549,8 +550,63 @@ namespace rei::gpu::vk {
             return std::unexpected(laid_out.error());
         }
 
+        for (const auto& constant : options.specialize) {
+            if (!std::ranges::contains(shader.constants, constant.id)) {
+                return std::unexpected(rei::error{
+                    vk::error_code::layout_mismatch,
+                    std::format("{}: the shader has no specialization constant {}", what, constant.id),
+                });
+            }
+            if (std::ranges::count(options.specialize, constant.id, &vk::specialization::id) > 1) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_argument,
+                    std::format("{}: specialization constant {} is given twice", what, constant.id),
+                });
+            }
+        }
+
+        const auto sizes = device.subgroups();
+        if (options.subgroup_size) {
+            const auto size = *options.subgroup_size;
+            const auto pinnable = sizes.selectable || sizes.min == sizes.max;
+            if (!pinnable || !std::has_single_bit(size) || size < sizes.min || size > sizes.max) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_argument,
+                    std::format("{}: subgroup_size is {}, and '{}' {} from {} to {}", what, size,
+                                context.physical.name,
+                                pinnable ? "takes a power of two" : "picks one itself,", sizes.min,
+                                sizes.max),
+                });
+            }
+        }
+
+        const auto entries =
+            std::views::iota(0U, static_cast<std::uint32_t>(options.specialize.size())) |
+            std::views::transform([&](std::uint32_t index) -> VkSpecializationMapEntry {
+                return {
+                    .constantID = options.specialize[index].id,
+                    .offset = static_cast<std::uint32_t>((index * sizeof(vk::specialization)) +
+                                                         offsetof(vk::specialization, bits)),
+                    .size = sizeof(std::uint32_t),
+                };
+            }) |
+            std::ranges::to<std::vector>();
+        const auto specialization = VkSpecializationInfo{
+            .mapEntryCount = static_cast<std::uint32_t>(entries.size()),
+            .pMapEntries = entries.data(),
+            .dataSize = options.specialize.size() * sizeof(vk::specialization),
+            .pData = options.specialize.data(),
+        };
+        const auto pinned = options.subgroup_size.transform(
+            [](std::uint32_t size) -> VkPipelineShaderStageRequiredSubgroupSizeCreateInfo {
+                return {
+                    .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                    .requiredSubgroupSize = size,
+                };
+            });
         const auto module = VkShaderModuleCreateInfo{
             .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .pNext = pinned && sizes.selectable ? &*pinned : nullptr,
             .codeSize = shader.spirv.size() * sizeof(std::uint32_t),
             .pCode = shader.spirv.data(),
         };
@@ -562,6 +618,7 @@ namespace rei::gpu::vk {
                     .pNext = &module,
                     .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                     .pName = shader.entry_point.c_str(),
+                    .pSpecializationInfo = entries.empty() ? nullptr : &specialization,
                 },
             .layout = state->layout,
         };

@@ -446,6 +446,7 @@ namespace rei::gpu::vk {
         std::vector<detail::shader_binding> bindings;
         std::vector<detail::shader_input> inputs;
         std::vector<std::uint32_t> capabilities;
+        std::vector<std::uint32_t> constants;
         std::uint32_t push_constant_size{};
         bool writes{};
     };
