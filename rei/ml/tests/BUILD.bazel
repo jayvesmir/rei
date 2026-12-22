@@ -79,6 +79,9 @@ cc_test(
 
 ENGINE_TESTS = {
     "engine": ["engine.cpp"],
+    "kernels": [
+        "elementwise.cpp",
+    ],
 }
 
 [

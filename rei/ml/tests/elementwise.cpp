@@ -1,0 +1,534 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <format>
+#include <functional>
+#include <initializer_list>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <ranges>
+#include <source_location>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "gtest/gtest.h"
+
+#include "rei/core/error.hpp"
+#include "rei/gpu/vk.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/convert.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/engine.hpp"
+#include "rei/ml/error_code.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/support.hpp"
+#include "rei/ml/vk/engine.hpp"
+#include "rei/ml/vk/support.hpp"
+
+namespace ml = rei::ml;
+namespace gpu = rei::gpu;
+
+namespace {
+    template <typename HostType> struct exact_operation {
+        std::string_view name;
+        std::function<auto(const ml::operand&, const ml::operand&)->ml::array> on_arrays;
+        std::function<auto(HostType, HostType)->HostType> on_values;
+    };
+
+    template <typename HostType, typename OperationType>
+    auto wrapping(HostType left, HostType right, OperationType operation) -> HostType {
+        if constexpr (std::integral<HostType>) {
+            return static_cast<HostType>(
+                operation(static_cast<std::uint64_t>(left), static_cast<std::uint64_t>(right)));
+        } else {
+            return operation(left, right);
+        }
+    }
+
+    template <typename HostType> auto exact_operations() -> std::vector<exact_operation<HostType>> {
+        using operand = const ml::operand&;
+
+        auto result = std::vector<exact_operation<HostType>>{
+            {
+                .name = "add",
+                .on_arrays = [](operand left, operand right) -> ml::array { return left + right; },
+                .on_values = [](HostType left, HostType right) -> HostType {
+                    return wrapping(left, right, std::plus{});
+                },
+            },
+            {
+                .name = "subtract",
+                .on_arrays = [](operand left, operand right) -> ml::array { return left - right; },
+                .on_values = [](HostType left, HostType right) -> HostType {
+                    return wrapping(left, right, std::minus{});
+                },
+            },
+            {
+                .name = "multiply",
+                .on_arrays = [](operand left, operand right) -> ml::array { return left * right; },
+                .on_values = [](HostType left, HostType right) -> HostType {
+                    return wrapping(left, right, std::multiplies{});
+                },
+            },
+            {
+                .name = "maximum",
+                .on_arrays = [](operand left, operand right) -> ml::array {
+                    return ml::maximum(left, right);
+                },
+                .on_values = [](HostType left, HostType right) -> HostType { return std::max(left, right); },
+            },
+            {
+                .name = "minimum",
+                .on_arrays = [](operand left, operand right) -> ml::array {
+                    return ml::minimum(left, right);
+                },
+                .on_values = [](HostType left, HostType right) -> HostType { return std::min(left, right); },
+            },
+        };
+        if constexpr (std::integral<HostType>) {
+            result.push_back({
+                .name = "divide",
+                .on_arrays = [](operand left, operand right) -> ml::array { return left / right; },
+                .on_values = [](HostType left, HostType right) -> HostType {
+                    return static_cast<HostType>(left / right);
+                },
+            });
+        } else {
+            result.push_back({
+                .name = "subtract relu",
+                .on_arrays = [](operand left, operand right) -> ml::array {
+                    return left - ml::relu(std::get<ml::array>(right.value()));
+                },
+                .on_values = [](HostType left, HostType right) -> HostType {
+                    return left - std::max(right, 0.0);
+                },
+            });
+        }
+
+        return result;
+    }
+
+    auto unit_of(ml::dtype dtype, double value) -> double {
+        auto digits = 7;
+        auto lowest = -126;
+        if (dtype == ml::dtype::float16) {
+            digits = 10;
+            lowest = -14;
+        } else if (dtype == ml::dtype::float32) {
+            digits = 23;
+        }
+
+        return std::ldexp(1.0, std::max(std::ilogb(value), lowest) - digits);
+    }
+
+    struct approximation {
+        std::string_view name;
+        std::function<auto(const ml::array&, ml::precision)->ml::array> on_arrays;
+        std::function<auto(double)->double> on_values;
+        std::function<auto(double, double, double)->double> allowed;
+        double highest;
+        bool negative{true};
+        bool has_precision{true};
+    };
+
+    auto approximations() -> std::vector<approximation> {
+        using operand = const ml::array&;
+
+        return {
+            {
+                .name = "exp",
+                .on_arrays = [](operand value, ml::precision precision) -> ml::array {
+                    return ml::exp(value, precision);
+                },
+                .on_values = [](double value) -> double { return std::exp(value); },
+                .allowed = [](double value, double, double unit) -> double {
+                    return (3.0 + (2.0 * std::abs(value))) * unit;
+                },
+                .highest = 10.0,
+            },
+            {
+                .name = "log",
+                .on_arrays = [](operand value, ml::precision precision) -> ml::array {
+                    return ml::log(value, precision);
+                },
+                .on_values = [](double value) -> double { return std::log(value); },
+                .allowed = [](double value, double, double unit) -> double {
+                    return value >= 0.5 && value <= 2.0 ? std::ldexp(1.0, -21) : 3.0 * unit;
+                },
+                .highest = 1000.0,
+                .negative = false,
+            },
+            {
+                .name = "tanh",
+                .on_arrays = [](operand value, ml::precision precision) -> ml::array {
+                    return ml::tanh(value, precision);
+                },
+                .on_values = [](double value) -> double { return std::tanh(value); },
+                .allowed = [](double, double result, double) -> double {
+                    return 4e-6 * std::min(std::abs(result), 0.25);
+                },
+                .highest = 20.0,
+            },
+            {
+                .name = "sigmoid",
+                .on_arrays = [](operand value, ml::precision precision) -> ml::array {
+                    return ml::sigmoid(value, precision);
+                },
+                .on_values = [](double value) -> double { return 1.0 / (1.0 + std::exp(-value)); },
+                .allowed = [](double value, double, double unit) -> double {
+                    return std::min(1e-6, (8.0 + (4.0 * std::abs(value))) * unit);
+                },
+                .highest = 14.0,
+            },
+            {
+                .name = "sqrt",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::sqrt(value); },
+                .on_values = [](double value) -> double { return std::sqrt(value); },
+                .allowed = [](double, double, double unit) -> double { return 4.5 * unit; },
+                .highest = 1000.0,
+                .negative = false,
+                .has_precision = false,
+            },
+            {
+                .name = "reciprocal",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::reciprocal(value); },
+                .on_values = [](double value) -> double { return 1.0 / value; },
+                .allowed = [](double, double, double unit) -> double { return 2.5 * unit; },
+                .highest = 1000.0,
+                .has_precision = false,
+            },
+            {
+                .name = "divide",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return 3.0F / value; },
+                .on_values = [](double value) -> double { return 3.0 / value; },
+                .allowed = [](double, double, double unit) -> double { return 2.5 * unit; },
+                .highest = 1000.0,
+                .has_precision = false,
+            },
+        };
+    }
+
+    class ml_elementwise : public ml::tests::engines {
+      protected:
+        template <typename HostType>
+        static auto numbers(ml::dtype dtype, ml::shape shape, const std::vector<HostType>& values)
+            -> ml::array {
+            if constexpr (std::same_as<HostType, double>) {
+                const auto view = ml::tensor_view::make(ml::dtype::float64, std::move(shape),
+                                                        std::as_bytes(std::span{values}));
+                return ml::array{*ml::convert(*view, dtype)};
+            } else {
+                return array_of<HostType>(dtype, std::move(shape), values);
+            }
+        }
+
+        template <typename HostType>
+        [[nodiscard]] auto read(const ml::array& array) const -> std::vector<HostType> {
+            const auto tensor = engine().read(array);
+            EXPECT_TRUE(tensor) << tensor.error();
+            if (!tensor) {
+                return {};
+            }
+
+            if constexpr (std::same_as<HostType, double>) {
+                const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
+                return std::ranges::to<std::vector>(*wide->template values<double>());
+            } else {
+                return std::ranges::to<std::vector>(*tensor->template values<HostType>());
+            }
+        }
+
+        template <typename HostType>
+        [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
+            -> std::vector<HostType> {
+            return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
+        }
+
+        template <typename HostType> auto check_arithmetic(ml::dtype dtype) -> void {
+            const auto levels = ml::vk::support(device(), dtype);
+            const auto computes = levels.storage && levels.arithmetic;
+            if (!computes && dtype != ml::dtype::float16 && dtype != ml::dtype::bfloat16) {
+                return;
+            }
+
+            const auto path = computes ? ml::path::hardware : ml::path::generic;
+            std::cout << std::format("{} arithmetic of {}\n", computes ? "hardware" : "generic", dtype);
+
+            auto high = std::vector<HostType>(30);
+            auto low = std::vector<HostType>(15);
+            for (auto i = 0uz; i < high.size(); i++) {
+                high[i] = static_cast<HostType>(i * 7 % 16);
+            }
+            for (auto i = 0uz; i < low.size(); i++) {
+                low[i] = static_cast<HostType>((i * 5 % 14) + 1);
+            }
+            if constexpr (std::integral<HostType>) {
+                high[0] = std::numeric_limits<HostType>::max();
+                high[1] = std::numeric_limits<HostType>::min();
+            } else {
+                std::ranges::transform(high, high.begin(),
+                                       [](double value) -> double { return (value - 7.3) * 1.7; });
+                std::ranges::transform(low, low.begin(),
+                                       [](double value) -> double { return (value - 6.6) / 3.0; });
+                high = rounded<HostType>(dtype, high);
+                low = rounded<HostType>(dtype, low);
+            }
+
+            const auto whole = numbers<HostType>(dtype, {2, 3, 5}, high);
+            const auto partly = numbers<HostType>(dtype, {2, 1, 5}, {high.begin(), high.begin() + 10});
+            const auto turned = ml::transpose(numbers<HostType>(dtype, {5, 3}, low), {1, 0});
+
+            const auto columns = read<HostType>(turned);
+            ASSERT_EQ(columns.size(), low.size());
+            for (auto i = 0uz; i < low.size(); i++) {
+                EXPECT_EQ(columns[i], low[(i % 5 * 3) + (i / 5)]) << ml::to_string(dtype) << " at " << i;
+            }
+
+            for (auto round = 0; round < 2; round++) {
+                for (const auto& operation : exact_operations<HostType>()) {
+                    SCOPED_TRACE(std::format("{} of {}", operation.name, dtype));
+
+                    const auto dense = operation.on_arrays(whole, turned);
+                    const auto spread = operation.on_arrays(partly, turned);
+                    const auto plain = operation.on_arrays(HostType{3}, turned);
+                    EXPECT_EQ(engine().path(dense), path);
+
+                    const auto done = engine().evaluate({dense, spread, plain});
+                    ASSERT_TRUE(done) << done.error();
+                    EXPECT_EQ(engine().path(dense), path);
+
+                    auto expected = std::array<std::vector<HostType>, 3>{};
+                    for (auto i = 0uz; i < high.size(); i++) {
+                        const auto right = low[(i % 5 * 3) + (i / 5 % 3)];
+                        expected[0].push_back(operation.on_values(high[i], right));
+                        expected[1].push_back(operation.on_values(high[(i / 15 * 5) + (i % 5)], right));
+                        if (i < low.size()) {
+                            expected[2].push_back(operation.on_values(HostType{3}, right));
+                        }
+                    }
+                    EXPECT_EQ(read<HostType>(dense), rounded<HostType>(dtype, expected[0]));
+                    EXPECT_EQ(read<HostType>(spread), rounded<HostType>(dtype, expected[1]));
+                    EXPECT_EQ(read<HostType>(plain), rounded<HostType>(dtype, expected[2]));
+                }
+            }
+        }
+    };
+
+    TEST_F(ml_elementwise, arithmetic_is_exact_in_every_dtype_over_strided_and_broadcast_operands) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto dtype :
+             {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64}) {
+            check_arithmetic<double>(dtype);
+        }
+        check_arithmetic<std::int8_t>(ml::dtype::int8);
+        check_arithmetic<std::uint8_t>(ml::dtype::uint8);
+        check_arithmetic<std::int16_t>(ml::dtype::int16);
+        check_arithmetic<std::uint16_t>(ml::dtype::uint16);
+        check_arithmetic<std::int32_t>(ml::dtype::int32);
+        check_arithmetic<std::uint32_t>(ml::dtype::uint32);
+        check_arithmetic<std::int64_t>(ml::dtype::int64);
+        check_arithmetic<std::uint64_t>(ml::dtype::uint64);
+    }
+
+    TEST_F(ml_elementwise, the_generic_float16_kernels_give_the_hardwares_bits) {
+        constexpr auto count = std::size_t{1} << 16U;
+
+        auto random = std::mt19937{16};
+        const auto drawn = [&] -> std::vector<std::uint16_t> {
+            auto values = std::vector<std::uint16_t>{};
+            while (values.size() < count) {
+                const auto bits = static_cast<std::uint16_t>(random() >> 16U);
+                const auto exponent = bits >> 10U & 31U;
+                if (exponent != 0 && exponent != 31) {
+                    values.push_back(bits);
+                }
+            }
+
+            return values;
+        };
+        const auto left_bits = drawn();
+        const auto right_bits = drawn();
+
+        auto results = std::vector<std::vector<std::uint16_t>>{};
+        for (const auto path : {ml::path::hardware, ml::path::generic}) {
+            if (path == ml::path::hardware) {
+                make_engine();
+            } else {
+                make_engine({gpu::vk::feature::shader_float16});
+            }
+            if (!ready()) {
+                return;
+            }
+            if (path == ml::path::hardware && !device().has(gpu::vk::feature::shader_float16)) {
+                GTEST_SKIP() << "the device has no float16 arithmetic to compare with";
+            }
+
+            const auto left = array_of<std::uint16_t>(ml::dtype::float16, {count}, left_bits);
+            const auto right = array_of<std::uint16_t>(ml::dtype::float16, {count}, right_bits);
+            for (const auto& made : {
+                     left + right,
+                     left - right,
+                     left * right,
+                     ml::maximum(left, right),
+                     ml::minimum(left, right),
+                     ml::relu(left),
+                     -left,
+                 }) {
+                EXPECT_EQ(engine().path(made), path);
+                results.push_back(values_of<std::uint16_t>(made));
+            }
+        }
+
+        for (auto i = 0uz; i < results.size() / 2; i++) {
+            EXPECT_TRUE(results[i] == results[i + (results.size() / 2)]) << "operation " << i;
+        }
+
+        const auto left = array_of<std::uint16_t>(ml::dtype::float16, {count}, left_bits);
+        const auto native = ml::tanh(left, ml::precision::native);
+        EXPECT_EQ(engine().path(native), ml::path::generic);
+        EXPECT_TRUE(values_of<std::uint16_t>(native) == values_of<std::uint16_t>(ml::tanh(left)));
+    }
+
+    TEST_F(ml_elementwise, functions_stay_within_the_bounds_of_their_precision) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        constexpr auto count = 4096uz;
+        const auto has_half = device().has(gpu::vk::feature::shader_float16);
+
+        for (const auto& function : approximations()) {
+            auto drawn = std::vector<double>(count);
+            for (auto i = 0uz; i < count; i++) {
+                const auto size =
+                    std::exp2(-12.0 + ((std::log2(function.highest) + 12.0) * static_cast<double>(i) /
+                                       static_cast<double>(count - 1)));
+                drawn[i] = function.negative && i % 2 == 1 ? -size : size;
+            }
+
+            for (const auto& [dtype, precision] : {
+                     std::pair{ml::dtype::float32, ml::precision::full},
+                     std::pair{ml::dtype::float16, ml::precision::full},
+                     std::pair{ml::dtype::float16, ml::precision::native},
+                     std::pair{ml::dtype::bfloat16, ml::precision::full},
+                 }) {
+                SCOPED_TRACE(std::format("{} of {}, {}", function.name, dtype,
+                                         precision == ml::precision::full ? "full" : "native"));
+
+                const auto native = !function.has_precision || precision == ml::precision::native;
+                const auto hardware =
+                    dtype == ml::dtype::float32 || (dtype == ml::dtype::float16 && has_half && native);
+
+                const auto input = numbers<double>(dtype, {count}, drawn);
+                const auto output = function.on_arrays(input, precision);
+                const auto values = read<double>(input);
+                const auto results = read<double>(output);
+                EXPECT_EQ(engine().path(output), hardware ? ml::path::hardware : ml::path::generic);
+
+                auto worst = 0.0;
+                auto worst_at = 0.0;
+                for (auto i = 0uz; i < count; i++) {
+                    const auto exact = function.on_values(values[i]);
+                    const auto unit = unit_of(dtype, exact);
+                    auto allowed = 1.5 * unit;
+                    if (dtype == ml::dtype::float32 || (hardware && !function.has_precision)) {
+                        allowed = function.allowed(values[i], exact, unit);
+                    } else if (hardware) {
+                        allowed = 10.0 * unit;
+                    }
+
+                    const auto share = std::abs(results[i] - exact) / allowed;
+                    if (share > worst) {
+                        worst = share;
+                        worst_at = values[i];
+                    }
+                }
+                EXPECT_LE(worst, 1.0) << "at " << worst_at;
+            }
+        }
+    }
+
+    TEST_F(ml_elementwise, more_elements_than_one_axis_of_groups_takes_are_all_computed) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        constexpr auto count = std::uint64_t{(65535 * 64) + 1000};
+        auto values = std::vector<std::uint32_t>(count);
+        std::ranges::iota(values, 1U);
+
+        const auto numbers = array_of<std::uint32_t>(ml::dtype::uint32, {2, count / 2}, values);
+        const auto sums = values_of<std::uint32_t>(numbers + numbers);
+        const auto turned = values_of<std::uint32_t>(ml::transpose(numbers, {1, 0}) + 1);
+        ASSERT_EQ(sums.size(), count);
+        ASSERT_EQ(turned.size(), count);
+
+        auto wrong_sums = std::size_t{};
+        auto wrong_turned = std::size_t{};
+        for (auto i = 0uz; i < count; i++) {
+            wrong_sums += sums[i] == 2 * values[i] ? 0 : 1;
+            wrong_turned += turned[i] == values[(i % 2 * (count / 2)) + (i / 2)] + 1 ? 0 : 1;
+        }
+        EXPECT_EQ(wrong_sums, 0);
+        EXPECT_EQ(wrong_turned, 0);
+    }
+
+    TEST_F(ml_elementwise, float64_needs_the_hardware_or_the_option) {
+        constexpr auto fine = 1.0 + 0x1p-40;
+        const auto start = std::vector{fine, -2.5, 1e300, 0x1p-140};
+
+        make_engine({gpu::vk::feature::shader_float64});
+        if (!ready()) {
+            return;
+        }
+
+        const auto refused_sum = numbers<double>(ml::dtype::float64, {4}, start) + 1;
+        const auto line = std::source_location::current().line() - 1;
+        const auto refused = engine().evaluate({refused_sum});
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+        EXPECT_EQ(refused.error().location().line(), line);
+        EXPECT_NE(refused.error().detail().find("add of float64 [4]"), std::string::npos) << refused.error();
+        EXPECT_EQ(engine().path(refused_sum), std::nullopt);
+
+        make_engine({gpu::vk::feature::shader_float64}, {.narrow_float64 = true});
+        const auto narrowed_sum = numbers<double>(ml::dtype::float64, {4}, start) + 1;
+        EXPECT_EQ(engine().path(narrowed_sum), ml::path::converted);
+        EXPECT_EQ(narrowed_sum.dtype(), ml::dtype::float64);
+        EXPECT_EQ(read<double>(narrowed_sum),
+                  (std::vector{2.0, -1.5, std::numeric_limits<double>::infinity(), 1.0}));
+
+        make_engine();
+        if (!device().has(gpu::vk::feature::shader_float64)) {
+            return;
+        }
+
+        const auto doubles = numbers<double>(ml::dtype::float64, {4}, start);
+        EXPECT_EQ(engine().path(doubles + 1), ml::path::hardware);
+        EXPECT_EQ(read<double>(doubles + 1), (std::vector{fine + 1.0, -1.5, 1e300, 1.0}));
+        EXPECT_FALSE(engine().evaluate({ml::exp(doubles)}));
+
+        make_engine({}, {.narrow_float64 = true});
+        const auto zeros = numbers<double>(ml::dtype::float64, {2}, {0.0, 0.0});
+        EXPECT_EQ(engine().path(ml::exp(zeros)), ml::path::converted);
+        EXPECT_EQ(engine().path(zeros + 1), ml::path::hardware);
+        EXPECT_EQ(read<double>(ml::exp(zeros)), (std::vector{1.0, 1.0}));
+    }
+} // namespace
