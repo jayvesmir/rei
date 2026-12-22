@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
+#include "rei/media/audio/detail.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/speaker/core.hpp"
 #include "rei/media/speaker/output.hpp"
@@ -128,6 +129,10 @@ namespace rei::media {
                 std::format("{} channels at {} Hz aren't a sound", source.info.channels.count,
                             source.info.rate),
             });
+        }
+
+        if (source.info.channels.speakers == 0) {
+            source.info.channels = detail::named_layout(source.info.channels.count);
         }
 
         return speaker{std::make_unique<state_type>(std::move(source))};

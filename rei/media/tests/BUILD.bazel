@@ -397,6 +397,7 @@ cc_test(
 
     deps = [
         "//rei/core:error",
+        "//rei/media:audio_detail",
         "//rei/media:error",
         "//rei/media:speaker_core",
         "//rei/media:speaker_feed",

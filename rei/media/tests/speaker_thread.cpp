@@ -231,6 +231,13 @@ namespace rei::media::tests {
                 ASSERT_FALSE(refused);
                 EXPECT_EQ(refused.error().code(), media::error_code::invalid_argument);
             }
+
+            for (const auto& named : {media::mono, media::surround_5_1}) {
+                const auto made = media::speaker::make(
+                    counting_source{1, 0, {.channels = {.count = named.count, .speakers = 0}}});
+                ASSERT_TRUE(made);
+                EXPECT_EQ(made->info().channels, named);
+            }
         }
     } // namespace
 } // namespace rei::media::tests

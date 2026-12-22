@@ -328,6 +328,7 @@ cc_library(
     hdrs = ["speaker.hpp"],
 
     deps = [
+        ":audio_detail",
         ":error",
         ":speaker_core",
         ":speaker_feed",
