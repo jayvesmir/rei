@@ -447,7 +447,7 @@ namespace rei::gpu::vk {
         std::shared_ptr<vk::device::state> device;
         VkQueryPool handle{};
         std::uint32_t marks{};
-        std::vector<std::uint64_t> serials;
+        std::vector<std::optional<std::uint64_t>> writers;
         std::string name;
 
         ~state();
@@ -590,6 +590,13 @@ namespace rei::gpu::vk {
             std::optional<std::uint32_t> released_to;
         };
 
+        struct mark {
+            std::shared_ptr<vk::timer::state> timer;
+            std::uint32_t index{};
+
+            auto operator==(const mark& other) const noexcept -> bool = default;
+        };
+
         struct bound_set {
             bool pushed{};
             std::shared_ptr<const vk::descriptor_set::state> allocated;
@@ -640,6 +647,7 @@ namespace rei::gpu::vk {
         std::vector<state::frame_use> frames;
         std::vector<state::image_use> touched;
         std::vector<state::hand_over> hand_overs;
+        std::vector<state::mark> marks;
         std::optional<state::compute_scope> compute;
         std::optional<state::render_scope> render;
         std::optional<rei::error> failure;

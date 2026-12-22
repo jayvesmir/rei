@@ -173,6 +173,20 @@ namespace rei::gpu::vk {
         {
             const auto device_lock = std::scoped_lock{device.mutex};
 
+            if (const auto unread =
+                    std::ranges::find_if(recorded.marks,
+                                         [](const commands::state::mark& mark) -> bool {
+                                             return mark.timer->writers[mark.index].has_value();
+                                         });
+                unread != recorded.marks.end()) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_argument,
+                    std::format("submit of {}: mark {} of {} is written already and has not been read",
+                                detail::label(recorded.name, "commands"), unread->index,
+                                detail::quoted(unread->timer->name, "timer")),
+                });
+            }
+
             const auto whereabouts = [&](const image::state& image) -> std::string {
                 if (image.released) {
                     return std::format("which the {} released to the {}",
@@ -712,6 +726,9 @@ namespace rei::gpu::vk {
             for (const auto& outgoing : departures) {
                 outgoing.image->holder = outgoing.receiver;
                 outgoing.image->released = ticket;
+            }
+            for (const auto& mark : recorded.marks) {
+                mark.timer->writers[mark.index] = recorded.serial;
             }
 
             if (first_uses.size() > fresh.size()) {
