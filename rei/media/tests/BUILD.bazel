@@ -339,7 +339,7 @@ cc_library(
     srcs = select({
         "@platforms//os:macos": ["heard_apple.cpp"],
         "@platforms//os:windows": ["heard_wasapi.cpp"],
-        "//conditions:default": [],
+        "//conditions:default": ["heard_pulse.cpp"],
     }),
 
     hdrs = ["heard.hpp"],
@@ -417,7 +417,7 @@ cc_test(
     srcs = select({
         "@platforms//os:macos": ["speaker_apple.cpp"],
         "@platforms//os:windows": ["speaker_wasapi.cpp"],
-        "//conditions:default": [],
+        "//conditions:default": ["speaker_pulse.cpp"],
     }),
 
     deps = [
