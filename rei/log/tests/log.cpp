@@ -133,6 +133,7 @@ namespace rei::log::tests {
         static_assert(goes_before_the_text<const log::memory> && goes_before_the_text<const log::any_format>);
         static_assert(!goes_before_the_text<std::int32_t> && !goes_before_the_text<std::string>);
         static_assert(!goes_before_the_text<log::limit> && !goes_before_the_text<log::when_full>);
+        static_assert(goes_before_the_text<owning_sink> && !goes_before_the_text<const owning_sink>);
         static_assert(std::copyable<log::print_options>);
 
         const auto here = std::source_location::current().line();

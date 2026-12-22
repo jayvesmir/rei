@@ -53,7 +53,10 @@ namespace rei::log {
       public:
         template <typename Sink>
             requires(!std::same_as<std::remove_cvref_t<Sink>, print_options>) &&
-                    log::sink<std::remove_cvref_t<Sink>>
+                    log::sink<std::remove_cvref_t<Sink>> && requires(Sink& sink, const log::record& record) {
+                        sink.write(record);
+                        sink.flush();
+                    }
         print_options(Sink&& sink)
             : m_sinks{
                   std::conditional_t<std::is_lvalue_reference_v<Sink>,
