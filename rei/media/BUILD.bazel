@@ -304,6 +304,37 @@ cc_library(
     visibility = ["//rei/media:__subpackages__"],
 )
 
+filegroup(
+    name = "speaker_sources",
+    srcs = [
+        "speaker.cpp",
+        "speaker.hpp",
+    ],
+    visibility = ["//rei/media/tests:__pkg__"],
+)
+
+cc_library(
+    name = "speaker",
+    include_prefix = "media",
+
+    srcs = ["speaker.cpp"],
+
+    hdrs = ["speaker.hpp"],
+
+    deps = [
+        ":error",
+        ":speaker_core",
+        ":speaker_feed",
+        ":speaker_output",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = NOT_ON_THE_WEB,
+    visibility = ["//visibility:public"],
+)
+
 cc_library(
     name = "wav",
     include_prefix = "media",
