@@ -5,8 +5,11 @@ cc_library(
     name = "log",
 
     srcs = [
+        "console.cpp",
+        "detail/deliver.cpp",
         "detail/pack.cpp",
         "detail/program_name.cpp",
+        "detail/report.cpp",
         "detail/thread_id.cpp",
         "format/clock.cpp",
         "format/clock.hpp",
@@ -17,12 +20,22 @@ cc_library(
         "format/render.hpp",
         "format/text.cpp",
         "memory.cpp",
-    ],
+    ] + select({
+        "@platforms//os:windows": [
+            "backend/windows/output.cpp",
+            "backend/windows/utf16.cpp",
+        ],
+        "//conditions:default": ["backend/posix/output.cpp"],
+    }),
 
     hdrs = [
+        "console.hpp",
+        "detail/deliver.hpp",
+        "detail/output.hpp",
         "detail/pack.hpp",
         "detail/pattern_parser.hpp",
         "detail/program_name.hpp",
+        "detail/report.hpp",
         "detail/text.hpp",
         "detail/thread_id.hpp",
         "error_code.hpp",
@@ -30,7 +43,10 @@ cc_library(
         "memory.hpp",
         "record.hpp",
         "sink.hpp",
-    ],
+    ] + select({
+        "@platforms//os:windows": ["backend/windows/utf16.hpp"],
+        "//conditions:default": [],
+    }),
 
     deps = [
         "//rei/core:error",
