@@ -703,7 +703,10 @@ namespace rei::nsh {
                                                       "a position is not negative"});
                 }
 
-                return engine.seek(position);
+                return m_parts->signals.duration.get_untracked().and_then(
+                    [&](std::optional<std::chrono::nanoseconds> length) -> std::expected<void, rei::error> {
+                        return engine.seek(std::min(position, length.value_or(position)));
+                    });
             });
         }
 

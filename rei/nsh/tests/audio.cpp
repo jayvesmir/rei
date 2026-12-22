@@ -601,6 +601,7 @@ namespace rei::nsh::tests {
                 .child(asks("play", [=] -> std::expected<void, rei::error> { return song.play(); }))
                 .child(asks("pause", [=] -> std::expected<void, rei::error> { return song.pause(); }))
                 .child(asks("seek", [=] -> std::expected<void, rei::error> { return song.seek(12s); }))
+                .child(asks("too far", [=] -> std::expected<void, rei::error> { return song.seek(100s); }))
                 .child(asks("loop", [=] -> std::expected<void, rei::error> { return song.looped(true); }));
         });
         ASSERT_TRUE(app) << app.error();
@@ -640,6 +641,7 @@ namespace rei::nsh::tests {
             "ended at 60 of 60");
         run(
             {
+                {.press = "too far", .at_once = "paused at 60 of 60", .then = "paused at 60 of 60"},
                 {.press = "seek", .at_once = "paused at 12 of 60", .then = "paused at 12 of 60"},
                 {.press = "loop", .at_once = "paused at 12 of 60", .then = "paused at 12 of 60"},
                 {.press = "play", .at_once = "loading at 12 of 60", .then = "playing at 12 of 60"},
@@ -652,7 +654,7 @@ namespace rei::nsh::tests {
         const auto expected = std::array{
             command::open,  command::pause, command::resume, command::resume,
             command::pause, command::seek,  command::resume, command::resume,
-            command::seek,  command::set,   command::resume,
+            command::seek,  command::seek,  command::set,    command::resume,
         };
         ASSERT_EQ(calls->size(), expected.size());
         for (auto i = 0uz; i < expected.size(); i++) {
@@ -660,6 +662,7 @@ namespace rei::nsh::tests {
         }
         EXPECT_EQ(calls->at(5).position, 12s);
         EXPECT_FALSE(calls->at(6).position);
+        EXPECT_EQ(calls->at(8).position, 60s);
 
         using kind = rei_nsh_player_event_kind;
         auto states = std::vector<nsh::player_state>{};
