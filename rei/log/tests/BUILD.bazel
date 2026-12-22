@@ -18,3 +18,23 @@ cc_test(
 
     cxxopts = CXXOPTS,
 )
+
+cc_test(
+    name = "format_tests",
+    size = "small",
+
+    srcs = [
+        "format.cpp",
+        "pattern.cpp",
+    ],
+
+    env = {"TZ": "WIN-1SUM3:30,M3.5.0,M10.5.0/3"},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
