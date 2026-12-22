@@ -3,6 +3,8 @@ using namespace linalg;
 [vk::constant_id(0)] const uint lanes = 32u;
 [vk::constant_id(1)] const uint width = 32u;
 [vk::constant_id(2)] const uint band = 1u;
+[vk::constant_id(3)] const bool left_by_columns = false;
+[vk::constant_id(4)] const bool right_by_columns = false;
 
 struct sizes {
     uint inner;
@@ -59,25 +61,45 @@ void matmul(uint3 group : SV_GroupID) {
         for (uint i = 0u; i < ROWS; i++) {
             [ForceUnroll]
             for (uint u = 0u; u < UNROLL; u++) {
-                const uint at = (top + i * TILE_ROWS) * pushed.inner + k + u * TILE_INNER;
-                lefts[u][i] = left_tile.Load<CoopMatMatrixLayout.RowMajor>(left, at, pushed.inner);
+                if (left_by_columns) {
+                    const uint rows = pushed.down * ROWS * TILE_ROWS;
+                    const uint at = (k + u * TILE_INNER) * rows + top + i * TILE_ROWS;
+                    lefts[u][i] = left_tile.Load<CoopMatMatrixLayout.ColumnMajor>(left, at, rows);
+                } else {
+                    const uint at = (top + i * TILE_ROWS) * pushed.inner + k + u * TILE_INNER;
+                    lefts[u][i] = left_tile.Load<CoopMatMatrixLayout.RowMajor>(left, at, pushed.inner);
+                }
+            }
+        }
+
+        right_tile rights[UNROLL][COLUMNS];
+        [ForceUnroll]
+        for (uint j = 0u; j < COLUMNS; j++) {
+            [ForceUnroll]
+            for (uint u = 0u; u < UNROLL; u++) {
+                rights[u][j] = right_tile(ELEMENT(0));
+                if (right_by_columns) {
+                    const uint at = (start + j * TILE_COLUMNS) * pushed.inner + k + u * TILE_INNER;
+                    rights[u][j] = right_tile.Load<CoopMatMatrixLayout.ColumnMajor>(right, at, pushed.inner);
+                }
             }
         }
 
         [ForceUnroll]
         for (uint u = 0u; u < UNROLL; u++) {
-            right_tile rights[COLUMNS];
-            [ForceUnroll]
-            for (uint j = 0u; j < COLUMNS; j++) {
-                const uint at = (k + u * TILE_INNER) * pushed.columns + start + j * TILE_COLUMNS;
-                rights[j] = right_tile.Load<CoopMatMatrixLayout.RowMajor>(right, at, pushed.columns);
+            if (!right_by_columns) {
+                [ForceUnroll]
+                for (uint j = 0u; j < COLUMNS; j++) {
+                    const uint at = (k + u * TILE_INNER) * pushed.columns + start + j * TILE_COLUMNS;
+                    rights[u][j] = right_tile.Load<CoopMatMatrixLayout.RowMajor>(right, at, pushed.columns);
+                }
             }
 
             [ForceUnroll]
             for (uint i = 0u; i < ROWS; i++) {
                 [ForceUnroll]
                 for (uint j = 0u; j < COLUMNS; j++) {
-                    sums[i][j] = coopMatMulAdd<SUM, false>(lefts[u][i], rights[j], sums[i][j]);
+                    sums[i][j] = coopMatMulAdd<SUM, false>(lefts[u][i], rights[u][j], sums[i][j]);
                 }
             }
         }

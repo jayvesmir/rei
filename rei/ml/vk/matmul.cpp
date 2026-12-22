@@ -35,6 +35,8 @@ namespace rei::ml::vk::detail {
         constexpr auto lanes_id = 0U;
         constexpr auto width_id = 1U;
         constexpr auto band_id = 2U;
+        constexpr auto left_by_columns_id = 3U;
+        constexpr auto right_by_columns_id = 4U;
 
         constexpr auto cells_of_a_thread = std::uint64_t{4};
         constexpr auto smallest_tiled_extent = std::uint64_t{32};
@@ -59,9 +61,9 @@ namespace rei::ml::vk::detail {
             detail::block tile;
             detail::block tiles;
             std::uint32_t lanes;
+            std::uint32_t fewest_lanes{1};
             std::uint32_t subgroups{1};
             std::uint32_t band{1};
-            std::uint32_t fewest_lanes{1};
         };
 
         constexpr auto tile_of_16 = block{.rows = 16, .columns = 16, .inner = 16};
@@ -75,8 +77,6 @@ namespace rei::ml::vk::detail {
                 .dtype = ml::dtype::float16,
                 .total = ml::dtype::float32,
                 .tile = tile_of_16,
-                .tiles = four_by_four,
-                .lanes = 32,
                 .tiles = four_by_eight,
                 .lanes = 64,
                 .fewest_lanes = 64,
@@ -131,6 +131,8 @@ namespace rei::ml::vk::detail {
                 .dtype = ml::dtype::float16,
                 .total = ml::dtype::float32,
                 .tile = tile_of_16,
+                .tiles = four_by_four,
+                .lanes = 32,
             },
             tiling{
                 .variant = matrices::variant::bfloat16_16_narrow,
@@ -376,8 +378,19 @@ namespace rei::ml::vk::detail {
             return {};
         }
 
+        auto turned(detail::tensor tensor) -> detail::tensor {
+            std::ranges::reverse(tensor.extents);
+            std::ranges::reverse(tensor.storage.strides);
+
+            return tensor;
+        }
+
         auto filled_up(detail::recorder& recorder, const detail::tensor& source, std::uint64_t rows,
                        std::uint64_t columns) -> std::expected<detail::tensor, rei::error> {
+            if (source.storage.strides[0] < source.storage.strides[1]) {
+                return filled_up(recorder, turned(source), columns, rows).transform(turned);
+            }
+
             const auto bound = recorder.bind(source);
             if (source.extents == std::vector{rows, columns} &&
                 source.storage.strides == std::vector{columns, std::uint64_t{1}} && bound.offset == 0 &&
@@ -402,13 +415,6 @@ namespace rei::ml::vk::detail {
             const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
             const auto lanes = choice.constants[lanes_id].bits;
             const auto subgroups = choice.constants[width_id].bits / lanes;
-
-            const auto pipeline = detail::pipeline_of<matrices::set_0, matrices::constants>(
-                recorder, "matrices", variant, choice.constants, lanes);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
-
             const auto block = block_of_a_group(tiling, subgroups);
             const auto [rows, columns, inner] = in_whole_blocks(
                 {
@@ -430,6 +436,16 @@ namespace rei::ml::vk::detail {
             }
 
             const auto tiled = std::array{std::move(*left), std::move(*right)};
+            auto constants = choice.constants;
+            constants.push_back({left_by_columns_id, tiled[0].storage.strides[0] == 1});
+            constants.push_back({right_by_columns_id, tiled[1].storage.strides[0] == 1});
+
+            const auto pipeline = detail::pipeline_of<matrices::set_0, matrices::constants>(
+                recorder, "matrices", variant, constants, lanes);
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+
             const auto whole = result.extents == std::vector{rows, columns};
             auto product = result;
             if (!whole) {
