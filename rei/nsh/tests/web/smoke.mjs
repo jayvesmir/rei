@@ -14,11 +14,13 @@ for (const name of ["memory", "nsh_alloc", "nsh_app_init", "nsh_start_rust", "ns
 let memory = null;
 const batches = [];
 const reports = [];
+const logged = [];
 const decode = (pointer, size) => new TextDecoder().decode(new Uint8Array(memory.buffer, pointer, size));
 const answers = {
   submit: (pointer, size) => batches.push(JSON.parse(decode(pointer, size))),
   report_error: (pointer, size) => reports.push(decode(pointer, size)),
   report_panic: (pointer, size) => reports.push(decode(pointer, size)),
+  log: (level, pointer, size) => logged.push({ level, text: decode(pointer, size) }),
   measure_text: (_, __, pointer, size) => decode(pointer, size).length * 8,
   date_now_ms: () => Date.now(),
   now_ms: () => performance.now(),
@@ -79,6 +81,13 @@ assert.ok(shown("add 1"), "a C++ global made at start-up has its value");
 assert.ok(shown("run_app refused with no_backend and 0 roots alive"), "run_app is refused and frees its root");
 assert.ok(shown("nothing posted"), "the posting part is there");
 assert.ok(shown("the clock reads the page's time"), "the C library's clock");
+assert.deepEqual(
+  logged
+    .filter(({ level, text }) => level === 2 && text.includes("(smoke.cpp:"))
+    .map(({ text }) => text.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} (.*) \(smoke\.cpp:\d+\)$/, "$1")),
+  ["info     smoke: a logger's line with 1 field", "warning  a free function's line"],
+  "rei::log's lines go to the page",
+);
 assert.ok(
   batches.flat().some((item) => item[0] === "cmd" && item[2] === "setTitle" && item[3] === "rei::nsh smoke"),
   "the app's title goes to the page",

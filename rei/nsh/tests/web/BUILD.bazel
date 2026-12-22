@@ -10,6 +10,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/log",
         "//rei/nsh",
         "//rei/nsh:main",
     ],
