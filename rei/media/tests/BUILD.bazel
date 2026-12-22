@@ -355,6 +355,27 @@ cc_library(
 )
 
 cc_test(
+    name = "speaker_core",
+    size = "small",
+
+    srcs = ["speaker_core.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker_core",
+        "//rei/media:speaker_feed",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
+
+cc_test(
     name = "speaker_output",
     size = "small",
 
