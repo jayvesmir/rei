@@ -53,26 +53,27 @@ namespace rei::log::tests {
                 &::CloseEventLog,
             };
             ASSERT_NE(entries, nullptr);
+            kept.clear();
             auto size = DWORD{};
             auto needed = DWORD{};
-            ::ReadEventLogW(entries.get(), EVENTLOG_SEQUENTIAL_READ | EVENTLOG_BACKWARDS_READ, 0,
-                            bytes.data(), most_bytes, &size, &needed);
-
-            kept.clear();
-            for (auto offset = 0uz; offset < size;) {
-                const auto* const begin = bytes.data() + offset;
-                auto entry = EVENTLOGRECORD{};
-                std::memcpy(&entry, begin, sizeof(entry));
-                if (reinterpret_cast<const wchar_t*>(begin + sizeof(entry)) == wide_source) {
-                    EXPECT_EQ(entry.NumStrings, 1);
-                    kept.emplace_back(entry.EventType,
-                                      reinterpret_cast<const wchar_t*>(begin + entry.StringOffset));
+            while (kept.size() < 2 &&
+                   ::ReadEventLogW(entries.get(), EVENTLOG_SEQUENTIAL_READ | EVENTLOG_BACKWARDS_READ, 0,
+                                   bytes.data(), most_bytes, &size, &needed) != 0) {
+                for (auto offset = 0uz; offset < size;) {
+                    const auto* const begin = bytes.data() + offset;
+                    auto entry = EVENTLOGRECORD{};
+                    std::memcpy(&entry, begin, sizeof(entry));
+                    if (reinterpret_cast<const wchar_t*>(begin + sizeof(entry)) == wide_source) {
+                        EXPECT_EQ(entry.NumStrings, 1);
+                        kept.emplace_back(entry.EventType,
+                                          reinterpret_cast<const wchar_t*>(begin + entry.StringOffset));
+                    }
+                    offset += entry.Length;
                 }
-                offset += entry.Length;
             }
         }
 
-        ASSERT_EQ(kept.size(), 2);
+        ASSERT_EQ(kept.size(), 2) << "the type of the only one is " << (kept.empty() ? 0 : kept[0].first);
         EXPECT_EQ(kept[0].first, EVENTLOG_ERROR_TYPE);
         EXPECT_EQ(kept[0].second, L"caf\u00E9 100%1 \U0001F600");
         EXPECT_EQ(kept[1].first, EVENTLOG_WARNING_TYPE);
