@@ -84,6 +84,7 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
+        "vk/conversion.cpp",
         "vk/elementwise.cpp",
         "vk/engine.cpp",
         "vk/model.cpp",
