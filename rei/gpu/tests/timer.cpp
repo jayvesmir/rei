@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <future>
+#include <latch>
 #include <span>
 #include <thread>
 #include <utility>
@@ -128,6 +130,21 @@ namespace rei::gpu::tests {
         EXPECT_TRUE(has_error(timer->read(), vk::error_code::invalid_argument,
                               "read of timer 'pair': mark 1 has not been written"));
 
+        const auto image = vk::image::make(device(), {
+                                                         .format = vk::format::r8g8b8a8_unorm,
+                                                         .extent = {.width = 4, .height = 4},
+                                                         .usage = vk::image_usage::sampled,
+                                                         .name = "texture",
+                                                     });
+        ASSERT_TRUE(image) << image.error();
+        auto refused = queue.record("refused");
+        refused.mark(*timer, 1);
+        refused.acquire(*image);
+        EXPECT_TRUE(has_error(queue.submit(std::move(refused)), vk::error_code::invalid_argument,
+                              "it acquires image 'texture'"));
+        EXPECT_TRUE(has_error(timer->read(), vk::error_code::invalid_argument,
+                              "read of timer 'pair': mark 1 has not been written"));
+
         const auto mark = [&](std::uint32_t index) -> std::expected<void, rei::error> {
             auto commands = queue.record();
             commands.mark(*timer, index);
@@ -150,5 +167,34 @@ namespace rei::gpu::tests {
         EXPECT_EQ(backwards->front(), std::chrono::nanoseconds{});
         EXPECT_LT(backwards->back(), backwards->front());
         ASSERT_TRUE(device().wait_idle());
+    }
+
+    TEST_F(vulkan, two_queues_that_submit_one_mark_at_a_time_write_it_once) {
+        const auto made = vk::device::make(instance(), {.compute = true, .name = "computing"});
+        ASSERT_TRUE(made) << made.error();
+        const auto computing = made->compute_queue();
+        if (!computing) {
+            GTEST_SKIP() << "the device has no compute queue without graphics";
+        }
+        auto timer = vk::timer::make(*made, {.marks = 1, .name = "shared"});
+        ASSERT_TRUE(timer) << timer.error();
+
+        for (auto round = 0; round < 50; round++) {
+            auto ready = std::latch{2};
+            const auto submit = [&](const vk::queue& queue) -> bool {
+                auto commands = queue.record("racing");
+                commands.mark(*timer, 0);
+                ready.arrive_and_wait();
+
+                return queue.submit(std::move(commands)).has_value();
+            };
+
+            auto beside = std::async(std::launch::async, submit, *computing);
+            const auto drawn = submit(made->queue());
+            EXPECT_NE(drawn, beside.get());
+            ASSERT_TRUE(made->wait_idle());
+            const auto read = timer->read();
+            ASSERT_TRUE(read) << read.error();
+        }
     }
 } // namespace rei::gpu::tests
