@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <functional>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -101,28 +103,48 @@ namespace rei::net::tests {
 
         class farewell {
           private:
-            std::optional<tests::tls_pair> m_pair;
+            std::function<auto()->std::string> m_words;
 
           public:
             farewell() = default;
             farewell(const farewell&) = delete;
             auto operator=(const farewell&) -> farewell& = delete;
             ~farewell() {
-                const auto received =
-                    m_pair->client.send(tests::as_bytes("x"))
-                        .and_then([&](std::size_t sent) -> std::expected<std::string, rei::error> {
-                            return tests::receive_exactly(m_pair->server, sent);
-                        });
-                std::cerr << (received ? "received at the end" : received.error().detail()) << '\n';
+                if (m_words) {
+                    std::cerr << m_words() << '\n';
+                }
             }
 
-            auto keep(tests::tls_pair pair) -> void { m_pair = std::move(pair); }
+            auto words(std::function<auto()->std::string> words) -> void { m_words = std::move(words); }
         };
 
-        auto exit_with_a_connection() -> void {
-            static auto last = farewell{};
+        farewell last;
 
-            last.keep(handshake().value());
+        auto exit_with_a_connection() -> void {
+            last.words([pair = std::make_shared<tests::tls_pair>(handshake().value())] -> std::string {
+                const auto received =
+                    pair->client.send(tests::as_bytes("x"))
+                        .and_then([&](std::size_t sent) -> std::expected<std::string, rei::error> {
+                            return tests::receive_exactly(pair->server, sent);
+                        });
+                return received ? "received at the end" : received.error().detail();
+            });
+            std::exit(0);
+        }
+
+        auto exit_before_a_handshake() -> void {
+            last.words([loaded = tls::roots::system().has_value()] -> std::string {
+                const auto pair = handshake();
+                if (!pair && pair.error().code() != tls::error_code::handshake_failed) {
+                    return pair.error().detail();
+                }
+
+                if (tls::connector::make().has_value() != loaded) {
+                    return "other roots";
+                }
+
+                return pair ? "connected at the end" : "refused at the end";
+            });
             std::exit(0);
         }
 
@@ -451,9 +473,14 @@ namespace rei::net::tests {
         EXPECT_TRUE(tests::has_error(dropped->client.receive(buffer), tls::error_code::truncated));
     }
 
-    TEST(tls, a_connection_of_a_static_works_until_the_static_is_destroyed) {
+    TEST(tls, a_static_uses_it_in_its_destructor) {
         GTEST_FLAG_SET(death_test_style, "threadsafe");
         EXPECT_EXIT(exit_with_a_connection(), ::testing::ExitedWithCode(0), "received at the end");
+#if defined(__linux__)
+        EXPECT_EXIT(exit_before_a_handshake(), ::testing::ExitedWithCode(0), "connected at the end");
+#else
+        EXPECT_EXIT(exit_before_a_handshake(), ::testing::ExitedWithCode(0), "ed at the end");
+#endif
     }
 
     TEST(tls, a_handshake_fed_byte_by_byte_fails_at_the_deadline) {
