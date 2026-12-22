@@ -305,6 +305,28 @@ cc_library(
 )
 
 cc_library(
+    name = "media",
+    include_prefix = "nsh",
+
+    hdrs = ["media.hpp"],
+
+    deps = [
+        ":nsh",
+        "//rei/core:error",
+        "//rei/media:audio_core",
+        "//rei/media:speaker",
+        "//rei/media:tracks",
+    ],
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "testing",
     include_prefix = "nsh",
 
