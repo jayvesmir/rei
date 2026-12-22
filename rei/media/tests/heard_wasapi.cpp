@@ -1,6 +1,5 @@
 #include "rei/media/tests/heard.hpp"
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -198,7 +197,6 @@ namespace rei::media::tests {
         std::mutex mutex;
         std::vector<float> samples;
         std::chrono::steady_clock::time_point end;
-        std::vector<double> stamped_ahead;
         std::jthread thread;
 
         explicit state_type(const media::sound_info& recorded)
@@ -240,9 +238,6 @@ namespace rei::media::tests {
                     end = std::chrono::steady_clock::time_point{
                         counter_time{static_cast<std::int64_t>(counter)} +
                         std::chrono::nanoseconds{std::chrono::seconds{length}} / info.rate};
-                    stamped_ahead.push_back(
-                        std::chrono::duration<double, std::milli>{end - std::chrono::steady_clock::now()}
-                            .count());
                 }
 
                 if (auto given = checked("IAudioCaptureClient::ReleaseBuffer", capture.ReleaseBuffer(length));
@@ -297,13 +292,6 @@ namespace rei::media::tests {
                 std::println("process loopback ended early: {}", kept.error());
             }
             client->Stop();
-            if (!stamped_ahead.empty()) {
-                std::ranges::sort(stamped_ahead);
-                std::println("process loopback: the end of a packet is stamped {:.1f} ms after it arrives, "
-                             "from {:.1f} to {:.1f}, {} packets",
-                             stamped_ahead[stamped_ahead.size() / 2], stamped_ahead.front(),
-                             stamped_ahead.back(), stamped_ahead.size());
-            }
         }
     };
 

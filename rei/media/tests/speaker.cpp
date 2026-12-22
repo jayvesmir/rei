@@ -25,20 +25,29 @@ namespace rei::media::tests {
         using namespace std::chrono_literals;
         using media::speaker_state;
 
+        constexpr auto clock_error = 10ms;
+
 #if defined(_WIN32)
+        // Process loopback gives a sample about 55 ms after Windows took it, whatever the device's own delay.
         constexpr auto recorder_is_exact = false;
+        constexpr auto most_after_the_end = 70.0;
 #else
         constexpr auto recorder_is_exact = true;
+        constexpr auto most_after_the_end = 10.0;
 #endif
 
+        // macOS drops samples at a pause. Windows may play 10 ms twice, fading out the first time.
 #if defined(__APPLE__)
         constexpr auto pause_drops_samples = true;
+        constexpr auto pause_may_repeat_samples = false;
+#elif defined(_WIN32)
+        constexpr auto pause_drops_samples = false;
+        constexpr auto pause_may_repeat_samples = true;
 #else
         constexpr auto pause_drops_samples = false;
+        constexpr auto pause_may_repeat_samples = false;
 #endif
 
-        constexpr auto clock_error = 10ms;
-        constexpr auto most_after_the_end = 10.0;
         constexpr auto block_length = media::ticks{480};
         constexpr auto block = static_cast<std::size_t>(block_length) * media::stereo.count;
 
@@ -229,7 +238,8 @@ namespace rei::media::tests {
             for (auto i = 1uz; i < places.size(); i++) {
                 breaks += places[i] == places[i - 1] + block ? 0 : 1;
             }
-            EXPECT_EQ(breaks, pause_drops_samples ? 2 : 1);
+            EXPECT_GE(breaks, pause_drops_samples ? 2 : 1);
+            EXPECT_LE(breaks, pause_drops_samples || pause_may_repeat_samples ? 2 : 1);
             EXPECT_LE(heard_after(recorder->heard(), ended_at), most_after_the_end) << "milliseconds";
 
             if (pause_drops_samples) {
