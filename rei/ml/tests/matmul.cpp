@@ -211,8 +211,10 @@ namespace {
 
             const auto products = std::array{
                 std::pair{"dense", ml::matmul(left, right)},
-                std::pair{"turned", ml::matmul(ml::transpose(left_turned, {1, 0}),
-                                               ml::transpose(right_turned, {1, 0}))},
+                std::pair{"the left one turned", ml::matmul(ml::transpose(left_turned, {1, 0}), right)},
+                std::pair{"the right one turned", ml::matmul(left, ml::transpose(right_turned, {1, 0}))},
+                std::pair{"both turned", ml::matmul(ml::transpose(left_turned, {1, 0}),
+                                                    ml::transpose(right_turned, {1, 0}))},
                 std::pair{"wrapped, the left one off", ml::matmul(_wrapped(left, 8), _wrapped(right, 256))},
                 std::pair{"wrapped, the right one off", ml::matmul(_wrapped(left, 256), _wrapped(right, 8))},
             };
@@ -289,6 +291,8 @@ namespace {
             extents{.rows = 128, .inner = 64, .columns = 128},
             extents{.rows = 33, .inner = 50, .columns = 70},
             extents{.rows = 150, .inner = 40, .columns = 90},
+            extents{.rows = 128, .inner = 192, .columns = 256},
+            extents{.rows = 70, .inner = 100, .columns = 192},
         };
 
         make_engine();
@@ -370,20 +374,25 @@ namespace {
             rdna4.matrices.push_back(entry(16, element, element, component_type::float32));
         }
 
-        for (const auto& [dtype, variant] : {
-                 std::pair{ml::dtype::float16, tiled::float16_16},
-                 std::pair{ml::dtype::bfloat16, tiled::bfloat16_16},
-                 std::pair{ml::dtype::float8_e4m3, tiled::float8_e4m3_16},
-                 std::pair{ml::dtype::float8_e5m2, tiled::float8_e5m2_16},
-                 std::pair{ml::dtype::int8, tiled::int8_16},
-                 std::pair{ml::dtype::uint8, tiled::uint8_16},
+        for (const auto& [dtype, wide, narrow] : {
+                 std::tuple{ml::dtype::float16, tiled::float16_16, tiled::float16_16_narrow},
+                 std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16, tiled::bfloat16_16_narrow},
+                 std::tuple{ml::dtype::float8_e4m3, tiled::float8_e4m3_16, tiled::float8_e4m3_16_narrow},
+                 std::tuple{ml::dtype::float8_e5m2, tiled::float8_e5m2_16, tiled::float8_e5m2_16_narrow},
+                 std::tuple{ml::dtype::int8, tiled::int8_16, tiled::int8_16_narrow},
+                 std::tuple{ml::dtype::uint8, tiled::uint8_16, tiled::uint8_16_narrow},
              }) {
             SCOPED_TRACE(ml::to_string(dtype));
-            const auto chosen = choose(rdna4, dtype);
-            ASSERT_TRUE(chosen) << chosen.error();
-            EXPECT_EQ(chosen->path, ml::path::hardware);
-            EXPECT_EQ(chosen->variant, std::to_underlying(variant));
-            EXPECT_EQ(constants_of(*chosen), (bits{32, 32, 1}));
+            for (const auto& [columns, variant, constants] : {
+                     std::tuple{128U, wide, bits{64, 64, 1}},
+                     std::tuple{64U, narrow, bits{32, 32, 1}},
+                 }) {
+                const auto chosen = choose(rdna4, dtype, {.rows = 64, .inner = 64, .columns = columns});
+                ASSERT_TRUE(chosen) << chosen.error();
+                EXPECT_EQ(chosen->path, ml::path::hardware);
+                EXPECT_EQ(chosen->variant, std::to_underlying(variant));
+                EXPECT_EQ(constants_of(*chosen), constants);
+            }
 
             auto needed = std::ranges::to<std::vector>(*ml::vk::matrix_features(dtype));
             needed.push_back(ml::bits(dtype) == 16 ? feature::shader_int16 : feature::shader_int8);
@@ -442,6 +451,24 @@ namespace {
 
         auto small = rdna4;
         small.largest_buffer = 128 * 64 * 2;
+        for (const auto& [facts, size, variant] : {
+                 std::tuple{rdna4, extents{.rows = 64, .inner = 64, .columns = 192},
+                            tiled::float16_16_narrow},
+                 std::tuple{rdna4, extents{.rows = 33, .inner = 64, .columns = 64}, tiled::float16_16_narrow},
+                 std::tuple{rdna4, extents{.rows = 64, .inner = 100, .columns = 64},
+                            tiled::float16_16_narrow},
+                 std::tuple{rdna4, extents{.rows = 64, .inner = 64, .columns = 65}, tiled::float16_16},
+                 std::tuple{rdna4, extents{.rows = 128, .inner = 64, .columns = 50}, tiled::float16_16},
+                 std::tuple{small, extents{.rows = 128, .inner = 64, .columns = 50},
+                            tiled::float16_16_narrow},
+             }) {
+            SCOPED_TRACE(std::format("{} x {} x {} in {} bytes", size.rows, size.inner, size.columns,
+                                     facts.largest_buffer));
+            const auto chosen = choose(facts, ml::dtype::float16, size);
+            ASSERT_TRUE(chosen) << chosen.error();
+            EXPECT_EQ(chosen->path, ml::path::hardware);
+            EXPECT_EQ(chosen->variant, std::to_underlying(variant));
+        }
         for (const auto& [size, path] : {
                  std::pair{extents{.rows = 128, .inner = 64, .columns = 64}, ml::path::hardware},
                  std::pair{extents{.rows = 128, .inner = 128, .columns = 64}, ml::path::generic},
@@ -456,18 +483,37 @@ namespace {
         EXPECT_EQ(choose(small, ml::dtype::int8, {.rows = 128, .inner = 64, .columns = 64})->path,
                   ml::path::converted);
 
-        for (const auto& [subgroups, lanes] : {
-                 std::pair{gpu::vk::subgroup_sizes{.min = 8, .max = 128, .selectable = true}, 32U},
-                 std::pair{gpu::vk::subgroup_sizes{.min = 64, .max = 64, .selectable = false}, 64U},
-                 std::pair{gpu::vk::subgroup_sizes{.min = 8, .max = 32, .selectable = false}, 0U},
+        for (const auto& [subgroups, columns, variant, lanes] : {
+                 std::tuple{gpu::vk::subgroup_sizes{.min = 8, .max = 128, .selectable = true}, 128U,
+                            tiled::float16_16, 64U},
+                 std::tuple{gpu::vk::subgroup_sizes{.min = 8, .max = 128, .selectable = true}, 64U,
+                            tiled::float16_16_narrow, 32U},
+                 std::tuple{gpu::vk::subgroup_sizes{.min = 128, .max = 128, .selectable = false}, 128U,
+                            tiled::float16_16, 128U},
+                 std::tuple{gpu::vk::subgroup_sizes{.min = 64, .max = 64, .selectable = false}, 64U,
+                            tiled::float16_16_narrow, 64U},
+                 std::tuple{gpu::vk::subgroup_sizes{.min = 32, .max = 32, .selectable = false}, 128U,
+                            tiled::float16_16_narrow, 32U},
+                 std::tuple{gpu::vk::subgroup_sizes{.min = 16, .max = 16, .selectable = false}, 128U,
+                            tiled::float16_16_narrow, 16U},
              }) {
+            SCOPED_TRACE(std::format("{} columns in {} to {} lanes", columns, subgroups.min, subgroups.max));
             auto facts = rdna4;
             facts.subgroups = subgroups;
-            const auto chosen = choose(facts, ml::dtype::float16);
+            const auto chosen =
+                choose(facts, ml::dtype::float16, {.rows = 64, .inner = 64, .columns = columns});
             ASSERT_TRUE(chosen) << chosen.error();
-            EXPECT_EQ(chosen->path, lanes == 0 ? ml::path::generic : ml::path::hardware);
-            EXPECT_EQ(constants_of(*chosen), lanes == 0 ? bits{} : (bits{lanes, lanes, 1}));
+            EXPECT_EQ(chosen->path, ml::path::hardware);
+            EXPECT_EQ(chosen->variant, std::to_underlying(variant));
+            EXPECT_EQ(constants_of(*chosen), (bits{lanes, lanes, 1}));
         }
+
+        auto unpinned = rdna4;
+        unpinned.subgroups = {.min = 8, .max = 32, .selectable = false};
+        const auto plainly = choose(unpinned, ml::dtype::float16);
+        ASSERT_TRUE(plainly) << plainly.error();
+        EXPECT_EQ(plainly->path, ml::path::generic);
+        EXPECT_EQ(constants_of(*plainly), bits{});
 
         auto lavapipe = rdna4;
         lavapipe.subgroups = {.min = 8, .max = 8, .selectable = true};
@@ -510,21 +556,28 @@ namespace {
 
     TEST_F(ml_matmul, sixteen_bit_products_round_once_to_nearest_even) {
         constexpr auto beyond_sixteen_bits = range{.low = 0, .high = 30};
-        constexpr auto size = extents{.rows = 64, .inner = 64, .columns = 64};
+        constexpr auto sizes = std::array{
+            extents{.rows = 64, .inner = 64, .columns = 64},
+            extents{.rows = 64, .inner = 64, .columns = 128},
+        };
 
         make_engine();
         if (!ready()) {
             return;
         }
         const auto listed = built_matrices();
-        for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
-            check(dtype, size, beyond_sixteen_bits,
-                  std::ranges::contains(listed, dtype) ? ml::path::hardware : ml::path::generic);
+        for (const auto& size : sizes) {
+            for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
+                check(dtype, size, beyond_sixteen_bits,
+                      std::ranges::contains(listed, dtype) ? ml::path::hardware : ml::path::generic);
+            }
         }
 
         make_engine({feature::cooperative_matrix_khr});
-        for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
-            check(dtype, size, beyond_sixteen_bits, ml::path::generic);
+        for (const auto& size : sizes) {
+            for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
+                check(dtype, size, beyond_sixteen_bits, ml::path::generic);
+            }
         }
     }
 } // namespace
