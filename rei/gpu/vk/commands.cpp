@@ -113,7 +113,7 @@ namespace rei::gpu::vk {
 
     auto commands::state::fail(std::error_code code, std::string detail) -> void {
         if (!failure) {
-            failure.emplace(code, std::move(detail));
+            failure = rei::error{code, std::move(detail)};
         }
     }
 
