@@ -6,6 +6,7 @@ cc_library(
 
     srcs = [
         "console.cpp",
+        "detail/compose.cpp",
         "detail/deliver.cpp",
         "detail/pack.cpp",
         "detail/program_name.cpp",
@@ -19,6 +20,7 @@ cc_library(
         "format/pattern.cpp",
         "format/render.hpp",
         "format/text.cpp",
+        "logger.cpp",
         "memory.cpp",
     ] + select({
         "@platforms//os:windows": [
@@ -30,6 +32,7 @@ cc_library(
 
     hdrs = [
         "console.hpp",
+        "detail/compose.hpp",
         "detail/deliver.hpp",
         "detail/output.hpp",
         "detail/pack.hpp",
@@ -40,6 +43,8 @@ cc_library(
         "detail/thread_id.hpp",
         "error_code.hpp",
         "format.hpp",
+        "format_string.hpp",
+        "logger.hpp",
         "memory.hpp",
         "record.hpp",
         "sink.hpp",
