@@ -20,6 +20,8 @@ cc_library(
     deps = [
         "//rei/core:error",
         "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:vk",
         "@googletest//:gtest",
     ],
 
@@ -74,3 +76,35 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+ENGINE_TESTS = {
+    "engine": ["engine.cpp"],
+}
+
+[
+    cc_test(
+        name = name,
+        size = "small",
+
+        srcs = srcs,
+
+        deps = [
+            ":support",
+            "//rei/core:error",
+            "//rei/gpu:vk",
+            "//rei/ml",
+            "//rei/ml:error",
+            "//rei/ml:vk",
+            "@googletest//:gtest_main",
+        ],
+
+        linkstatic = True,
+
+        cxxopts = CXXOPTS,
+        target_compatible_with = select({
+            ":linux_arm64": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+    )
+    for name, srcs in ENGINE_TESTS.items()
+]
