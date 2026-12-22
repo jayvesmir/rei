@@ -167,6 +167,7 @@ cc_library(
     hdrs = [
         "animated.hpp",
         "app.hpp",
+        "audio.hpp",
         "base.hpp",
         "detail/abi.hpp",
         "detail/built.hpp",

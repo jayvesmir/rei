@@ -2,6 +2,7 @@
 
 #include "rei/nsh/animated.hpp"
 #include "rei/nsh/app.hpp"
+#include "rei/nsh/audio.hpp"
 #include "rei/nsh/base.hpp"
 #include "rei/nsh/dialog.hpp"
 #include "rei/nsh/element.hpp"
