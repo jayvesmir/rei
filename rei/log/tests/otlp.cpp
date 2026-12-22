@@ -784,6 +784,22 @@ namespace rei::log::tests {
         EXPECT_TRUE(heard.front().detail().starts_with("3,")) << heard.front().detail();
     }
 
+    TEST(log_otlp, ends_over_the_connection_it_has) {
+        auto collector = tests::collector{};
+        auto sink = std::optional{log::otlp::make({.endpoint = collector.url(), .delay = never})};
+        ASSERT_TRUE(*sink) << sink->error().detail();
+
+        write_all(**sink, {{"1"}});
+        EXPECT_TRUE((*sink)->flush());
+        write_all(**sink, {{"2"}});
+        sink.reset();
+
+        const auto requests = collector.take(2);
+        ASSERT_EQ(requests.size(), 2);
+        EXPECT_EQ(summary_of(requests[1]), "- 2;");
+        EXPECT_EQ(requests[0].port, requests[1].port);
+    }
+
     TEST(log_otlp, ends_in_time_without_an_answer) {
         auto errors = error_list{};
         auto listener = listen_locally();
