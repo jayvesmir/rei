@@ -23,6 +23,8 @@
 
 #include "spirv_reflect/spirv_reflect.h"
 
+#include "rei/gpu/vk/detail/local_size.hpp"
+
 namespace {
     struct entry {
         std::string_view stage;
@@ -64,27 +66,42 @@ namespace {
         auto operator==(const structure& other) const noexcept -> bool = default;
     };
 
+    struct constant_default {
+        std::string name;
+        std::string type;
+        std::string value;
+
+        auto operator==(const constant_default& other) const noexcept -> bool = default;
+    };
+
     struct pipeline_shaders {
+        std::vector<std::string_view> variants;
         std::vector<std::vector<std::uint32_t>> modules;
         std::vector<entry> entries;
         std::map<std::uint32_t, std::map<std::uint32_t, binding>> sets;
         std::vector<structure> structures;
         std::optional<std::vector<constant>> constants;
         std::vector<std::string> vertex_formats;
+        std::map<std::uint32_t, constant_default> specializations;
         std::array<std::uint32_t, 3> local_size{};
     };
+
+    auto is_identifier(std::string_view name) -> bool {
+        const auto letter = [](char symbol) -> bool {
+            return symbol == '_' || (symbol >= 'a' && symbol <= 'z') || (symbol >= 'A' && symbol <= 'Z');
+        };
+
+        return !name.empty() && letter(name.front()) && std::ranges::all_of(name, [&](char symbol) -> bool {
+            return letter(symbol) || (symbol >= '0' && symbol <= '9');
+        });
+    }
 
     auto member_name(std::string_view reflected, std::string_view what)
         -> std::expected<std::string, std::string> {
         const auto dot = reflected.rfind('.');
         const auto name = dot == std::string_view::npos ? reflected : reflected.substr(dot + 1);
 
-        const auto letter = [](char symbol) -> bool {
-            return symbol == '_' || (symbol >= 'a' && symbol <= 'z') || (symbol >= 'A' && symbol <= 'Z');
-        };
-        if (name.empty() || !letter(name.front()) || !std::ranges::all_of(name, [&](char symbol) -> bool {
-                return letter(symbol) || (symbol >= '0' && symbol <= '9');
-            })) {
+        if (!is_identifier(name)) {
             return std::unexpected(std::format("{} is named '{}' in the SPIR-V, which can't name a C++ "
                                                "member; compile the shader with its names",
                                                what, reflected));
@@ -93,10 +110,20 @@ namespace {
         return std::string{name};
     }
 
-    constexpr auto reserved = std::array<std::string_view, 10>{
-        "compute", "constants", "fragment",       "fragment_spirv", "local_size",
-        "spirv",   "vertex",    "vertex_formats", "vertex_input",   "vertex_spirv",
-    };
+    constexpr auto reserved = std::to_array<std::string_view>({
+        "compute",
+        "constants",
+        "fragment",
+        "fragment_spirv",
+        "local_size",
+        "specializations",
+        "spirv",
+        "variant",
+        "vertex",
+        "vertex_formats",
+        "vertex_input",
+        "vertex_spirv",
+    });
 
     auto struct_name(const SpvReflectTypeDescription& type, std::string_view what)
         -> std::expected<std::string, std::string> {
@@ -154,7 +181,8 @@ namespace {
         const auto& type = *member.type_description;
         const auto& numeric = member.numeric;
         const auto reflected = std::string_view{member.name != nullptr ? member.name : ""};
-        const auto is_struct = (type.type_flags & SPV_REFLECT_TYPE_FLAG_STRUCT) != 0;
+        const auto is_pointer = (type.type_flags & SPV_REFLECT_TYPE_FLAG_REF) != 0;
+        const auto is_struct = !is_pointer && (type.type_flags & SPV_REFLECT_TYPE_FLAG_STRUCT) != 0;
         const auto is_array = (type.type_flags & SPV_REFLECT_TYPE_FLAG_ARRAY) != 0;
 
         auto name = member_name(reflected, what);
@@ -171,7 +199,11 @@ namespace {
         }
 
         auto mirrored = constant{.name = std::move(*name), .offset = member.offset};
-        if (is_struct) {
+        if (is_pointer) {
+            mirrored.type = "std::uint64_t";
+            mirrored.size = 8;
+            mirrored.alignment = 8;
+        } else if (is_struct) {
             auto members = std::vector<constant>{};
             for (const auto& inner : std::span{member.members, member.member_count}) {
                 auto mirrored_inner = mirror(inner, what, structures);
@@ -268,6 +300,52 @@ namespace {
         if (result != SPV_REFLECT_RESULT_SUCCESS) {
             return std::unexpected(std::format("{}: SPIRV-Reflect refused the module (result {})", file,
                                                std::to_underlying(result)));
+        }
+
+        for (const auto& reflected_constant :
+             std::span{reflected.spec_constants, reflected.spec_constant_count}) {
+            const auto what =
+                std::format("{}: specialization constant {}", file, reflected_constant.constant_id);
+            const auto given =
+                std::string_view{reflected_constant.name != nullptr ? reflected_constant.name : ""};
+            auto name = given.empty() ? std::format("constant_{}", reflected_constant.constant_id)
+                                      : member_name(given, what);
+            if (!name) {
+                return std::unexpected(std::move(name).error());
+            }
+            if (*name == "values") {
+                return std::unexpected(std::format(
+                    "{} is named '{}', which the generated struct uses itself; rename it in the shader", what,
+                    *name));
+            }
+
+            const auto& type = *reflected_constant.type_description;
+            auto bits = std::uint32_t{};
+            std::memcpy(&bits, reflected_constant.default_value, sizeof(bits));
+            auto made = constant_default{.name = std::move(*name), .type = {}, .value = {}};
+            if (type.op == SpvOpTypeBool) {
+                made.type = "bool";
+                made.value = bits != 0 ? "true" : "false";
+            } else if (type.op == SpvOpTypeInt && type.traits.numeric.scalar.width == 32) {
+                const auto is_signed = type.traits.numeric.scalar.signedness != 0;
+                made.type = is_signed ? "std::int32_t" : "std::uint32_t";
+                made.value = is_signed ? std::format("{}", std::bit_cast<std::int32_t>(bits))
+                                       : std::format("{}", bits);
+            } else if (type.op == SpvOpTypeFloat && type.traits.numeric.scalar.width == 32) {
+                made.type = "float";
+                made.value = std::format("std::bit_cast<float>({:#010x})", bits);
+            } else {
+                return std::unexpected(
+                    std::format("{} '{}' is not a bool or a 32-bit number", what, made.name));
+            }
+
+            const auto [known, is_new] =
+                program.specializations.try_emplace(reflected_constant.constant_id, made);
+            if (!is_new && known->second != made) {
+                return std::unexpected(std::format("{} is {} '{}', and {} '{}' in an earlier module", what,
+                                                   made.type, made.name, known->second.type,
+                                                   known->second.name));
+            }
         }
 
         const auto before = program.entries.size();
@@ -457,7 +535,7 @@ namespace {
             }
 
             if (point.shader_stage == SPV_REFLECT_SHADER_STAGE_COMPUTE_BIT) {
-                program.local_size = {point.local_size.x, point.local_size.y, point.local_size.z};
+                program.local_size = rei::gpu::vk::detail::local_size_of(reflected, point);
             }
             if (point.shader_stage != SPV_REFLECT_SHADER_STAGE_VERTEX_BIT) {
                 continue;
@@ -500,6 +578,87 @@ namespace {
         return {};
     }
 
+    auto parts_of(const pipeline_shaders& program) -> std::map<std::string, std::string> {
+        const auto joined = [](const auto& texts) -> std::string {
+            return texts | std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>();
+        };
+
+        auto parts = std::map<std::string, std::string>{};
+        for (const auto& point : program.entries) {
+            parts.emplace(std::format("the {} shader", point.stage), std::format("'{}'", point.name));
+            if (point.stage == "compute") {
+                parts.emplace("the work-group", std::format("{} x {} x {}", program.local_size[0],
+                                                            program.local_size[1], program.local_size[2]));
+            }
+        }
+        for (const auto& [location, format] :
+             std::views::zip(std::views::iota(0uz), program.vertex_formats)) {
+            parts.emplace(std::format("vertex input {}", location), format);
+        }
+        for (const auto& mirrored : program.structures) {
+            parts.emplace(
+                std::format("struct '{}'", mirrored.name),
+                joined(mirrored.members | std::views::transform([](const constant& member) -> std::string {
+                           return std::format("{} {} at byte {}", member.type, member.name, member.offset);
+                       })));
+        }
+        for (const auto& member : program.constants.value_or(std::vector<constant>{})) {
+            parts.emplace(std::format("push constant '{}'", member.name),
+                          std::format("{} at byte {}", member.type, member.offset));
+        }
+        for (const auto& [constant_id, constant] : program.specializations) {
+            parts.emplace(
+                std::format("specialization constant {}", constant_id),
+                std::format("{} '{}' with the default {}", constant.type, constant.name, constant.value));
+        }
+        for (const auto& [set, bindings] : program.sets) {
+            for (const auto& [number, bound] : bindings) {
+                parts.emplace(std::format("set {} binding {}", set, number),
+                              std::format("{} '{}'{} in the {} shader", bound.kind.type, bound.name,
+                                          bound.count == 1 ? "" : std::format("[{}]", bound.count),
+                                          joined(bound.stages)));
+            }
+        }
+
+        return parts;
+    }
+
+    auto add_variant(pipeline_shaders& program, std::string_view name, pipeline_shaders variant)
+        -> std::expected<void, std::string> {
+        if (!is_identifier(name)) {
+            return std::unexpected(
+                std::format("a variant is named '{}', which can't name a C++ enumerator", name));
+        }
+        if (program.variants.empty()) {
+            program = std::move(variant);
+            program.variants.push_back(name);
+            return {};
+        }
+
+        const auto first = parts_of(program);
+        const auto added = parts_of(variant);
+        const auto value_in = [](const std::map<std::string, std::string>& parts,
+                                 const std::string& part) -> std::string_view {
+            const auto found = parts.find(part);
+            return found != parts.end() ? std::string_view{found->second} : std::string_view{"missing"};
+        };
+
+        auto every = first;
+        every.insert(added.begin(), added.end());
+        for (const auto& part : every | std::views::keys) {
+            if (value_in(first, part) != value_in(added, part)) {
+                return std::unexpected(std::format(
+                    "{} is {} in variant '{}' and {} in variant '{}'; the variants "
+                    "of one target share one interface",
+                    part, value_in(first, part), program.variants.front(), value_in(added, part), name));
+            }
+        }
+
+        program.variants.push_back(name);
+        program.modules.push_back(std::move(variant.modules.front()));
+        return {};
+    }
+
     auto write(const pipeline_shaders& program, std::string_view name_space) -> std::string {
         auto header = std::string{};
         const auto line = [&]<typename... ValueTypes>(std::format_string<ValueTypes...> text,
@@ -508,16 +667,42 @@ namespace {
             header += '\n';
         };
 
+        const auto has_variants = !program.variants.empty();
+        auto includes = std::vector<std::string_view>{
+            "algorithm", "array", "cstddef", "cstdint", "expected", "functional", "span", "vector",
+        };
+        if (!program.specializations.empty()) {
+            includes.emplace_back("bit");
+        }
+        if (has_variants) {
+            includes.insert(includes.end(), {"format", "utility"});
+        }
+        std::ranges::sort(includes);
+
         line("#pragma once\n");
-        for (const std::string_view include :
-             {"algorithm", "array", "cstddef", "cstdint", "expected", "functional", "span", "vector"}) {
+        for (const auto include : includes) {
             line("#include <{}>", include);
         }
-        line("\n#include \"rei/core/error.hpp\"\n#include \"rei/gpu/vk/pipeline.hpp\"\n");
+        line("\n#include \"rei/core/error.hpp\"");
+        if (has_variants) {
+            line("#include \"rei/gpu/vk/error_code.hpp\"");
+        }
+        line("#include \"rei/gpu/vk/pipeline.hpp\"\n");
         line("namespace {} {{", name_space);
         line("    namespace vk = rei::gpu::vk;");
+        if (has_variants) {
+            line("\n    enum class variant : std::uint32_t {{");
+            for (const auto name : program.variants) {
+                line("        {},", name);
+            }
+            line("    }};");
+        }
 
         const auto spirv_name = [&](std::size_t module) -> std::string {
+            if (has_variants) {
+                return std::format("{}_spirv", program.variants[module]);
+            }
+
             const auto first = std::ranges::find(program.entries, module, &entry::module);
             return program.modules.size() == 1 ? "spirv" : std::format("{}_spirv", first->stage);
         };
@@ -532,9 +717,25 @@ namespace {
         }
 
         for (const auto& point : program.entries) {
-            line("\n    [[nodiscard]] inline auto {}() -> std::expected<vk::shader, rei::error> {{",
-                 point.stage);
-            line("        return vk::shader::make({}, \"{}\");", spirv_name(point.module), point.name);
+            line("\n    [[nodiscard]] inline auto {}({}) -> std::expected<vk::shader, rei::error> {{",
+                 point.stage, has_variants ? "variant chosen" : "");
+            if (!has_variants) {
+                line("        return vk::shader::make({}, \"{}\");", spirv_name(point.module), point.name);
+                line("    }}");
+                continue;
+            }
+
+            line("        switch (chosen) {{");
+            for (auto i = 0uz; i < program.variants.size(); i++) {
+                line("        case variant::{}:", program.variants[i]);
+                line("            return vk::shader::make({}, \"{}\");", spirv_name(i), point.name);
+            }
+            line("        }}\n");
+            line("        return std::unexpected(rei::error{{");
+            line("            vk::error_code::invalid_argument,");
+            line("            std::format(\"{} has no variant {{}}\", std::to_underlying(chosen)),",
+                 name_space);
+            line("        }});");
             line("    }}");
         }
 
@@ -597,6 +798,18 @@ namespace {
         if (program.constants) {
             mirror_struct("constants", *program.constants);
         }
+        if (!program.specializations.empty()) {
+            line("\n    struct specializations {{");
+            for (const auto& constant : program.specializations | std::views::values) {
+                line("        {} {}{{{}}};", constant.type, constant.name, constant.value);
+            }
+            line("\n        [[nodiscard]] auto values() const -> std::vector<vk::specialization> {{\n        "
+                 "    return {{");
+            for (const auto& [constant_id, constant] : program.specializations) {
+                line("                vk::specialization{{{}U, {}}},", constant_id, constant.name);
+            }
+            line("            }};\n        }}\n    }};");
+        }
 
         for (const auto& [set, bindings] : program.sets) {
             auto descriptors = std::vector<std::string>{};
@@ -657,10 +870,11 @@ auto main(int argc, char** argv) -> int {
     auto name_space = std::string_view{};
     auto output = std::string{};
     auto wanted = std::vector<std::string_view>{};
+    auto variants = std::vector<std::string_view>{};
     auto files = std::vector<std::string>{};
     for (auto i = 0uz; i < arguments.size(); i++) {
-        const auto option =
-            arguments[i] == "--namespace" || arguments[i] == "--output" || arguments[i] == "--entry";
+        const auto option = arguments[i] == "--namespace" || arguments[i] == "--output" ||
+                            arguments[i] == "--entry" || arguments[i] == "--variant";
         if (!option) {
             files.emplace_back(arguments[i]);
             continue;
@@ -675,20 +889,28 @@ auto main(int argc, char** argv) -> int {
             name_space = arguments[i];
         } else if (arguments[i - 1] == "--output") {
             output = arguments[i];
-        } else {
+        } else if (arguments[i - 1] == "--entry") {
             wanted.push_back(arguments[i]);
+        } else {
+            variants.push_back(arguments[i]);
         }
     }
 
-    if (name_space.empty() || output.empty() || files.empty()) {
-        std::println(stderr,
-                     "usage: interface --namespace NAME --output HEADER [--entry NAME]... MODULE.spv...");
+    const auto paired = variants.empty() || variants.size() == files.size();
+    if (name_space.empty() || output.empty() || files.empty() || !paired) {
+        std::println(stderr, "usage: interface --namespace NAME --output HEADER [--entry NAME]... "
+                             "(MODULE.spv... | (--variant NAME MODULE.spv)...)");
         return 1;
     }
 
     auto program = pipeline_shaders{};
-    for (const auto& file : files) {
-        if (const auto done = read(program, file, wanted); !done) {
+    for (auto i = 0uz; i < files.size(); i++) {
+        auto variant = pipeline_shaders{};
+        auto done = read(variants.empty() ? program : variant, files[i], wanted);
+        if (done && !variants.empty()) {
+            done = add_variant(program, variants[i], std::move(variant));
+        }
+        if (!done) {
             std::println(stderr, "error: {}", done.error());
             return 1;
         }

@@ -155,7 +155,10 @@ SLANG_PLATFORMS = {
 cc_binary(
     name = "vk_interface",
 
-    srcs = ["vk/tools/interface.cpp"],
+    srcs = [
+        "vk/detail/local_size.hpp",
+        "vk/tools/interface.cpp",
+    ],
 
     deps = ["@spirv_reflect"],
 
