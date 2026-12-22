@@ -13,14 +13,11 @@
 #include <utility>
 #include <vector>
 
-#include <vulkan/vulkan_core.h>
-
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
@@ -28,6 +25,7 @@
 #include "rei/ml/model.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/model.hpp"
 #include "rei/ml/vk/tensor.hpp"
 
@@ -52,27 +50,6 @@ namespace rei::ml::vk {
 
         auto descriptor_range(std::uint64_t size) noexcept -> std::uint64_t {
             return std::max<std::uint64_t>(4, ((size + 3) / 4) * 4);
-        }
-
-        auto buffer_limit(const gpu::vk::device& device) -> std::uint64_t {
-            auto maintenance = VkPhysicalDeviceMaintenance4Properties{
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
-            };
-            auto vulkan_11 = VkPhysicalDeviceVulkan11Properties{
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
-                .pNext = &maintenance,
-            };
-            auto properties = VkPhysicalDeviceProperties2{
-                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-                .pNext = &vulkan_11,
-            };
-            device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
-
-            return std::min({
-                vulkan_11.maxMemoryAllocationSize,
-                maintenance.maxBufferSize,
-                VkDeviceSize{properties.properties.limits.maxStorageBufferRange},
-            });
         }
 
         auto stage(const gpu::vk::device& device, std::span<const transfer> transfers,
@@ -158,7 +135,7 @@ namespace rei::ml::vk {
         }
 
         const auto range = descriptor_range(bits / 8);
-        const auto limit = buffer_limit(device);
+        const auto limit = detail::buffer_limit(device);
         if (range > limit) {
             return std::unexpected(rei::error{
                 ml::error_code::too_large,
@@ -228,7 +205,7 @@ namespace rei::ml::vk {
         }
 
         const auto unit = std::max<std::uint64_t>(device.limits().minStorageBufferOffsetAlignment, 8);
-        const auto device_limit = buffer_limit(device);
+        const auto device_limit = detail::buffer_limit(device);
         const auto limit = options.buffer_size ? std::min(*options.buffer_size, device_limit) : device_limit;
 
         auto slots = std::vector<slot>{};
