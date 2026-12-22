@@ -139,9 +139,12 @@ jobs:
           echo "SOUND_TEST_FLAGS=--test_env=REI_MEDIA_REQUIRE_SPEAKER=1" >> "$GITHUB_ENV"
 
       # cl.exe opens no path over 260 characters, and under the default output root ring's build script has some.
+      # C: has no room for both the output and the disk cache.
       - name: Shorten Bazel's output root
         if: ${{ matrix.os == 'windows' }}
-        run: Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'startup --output_user_root=C:/b'
+        run: |
+          Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'startup --output_user_root=D:/b'
+          Get-Volume C, D | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
 
       - name: Start the Bazel cache
         id: bazel-cache
