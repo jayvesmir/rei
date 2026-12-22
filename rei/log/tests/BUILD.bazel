@@ -101,3 +101,23 @@ cc_library(
     cxxopts = CXXOPTS,
     tags = ["manual"],
 )
+
+cc_test(
+    name = "file_tests",
+    size = "small",
+
+    srcs = [
+        "console.cpp",
+        "file.cpp",
+    ],
+
+    env = {"TZ": "CET-1CEST,M3.5.0,M10.5.0/3"},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
