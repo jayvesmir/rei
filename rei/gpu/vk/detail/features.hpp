@@ -36,6 +36,9 @@ namespace rei::gpu::vk::detail {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
         VkPhysicalDeviceVulkan12Properties vulkan_12{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+        VkPhysicalDeviceVulkan13Properties vulkan_13{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
+        };
     };
 
     struct extension_enable {

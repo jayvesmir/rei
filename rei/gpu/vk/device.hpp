@@ -61,6 +61,18 @@ namespace rei::gpu::vk {
         vk::scope scope;
     };
 
+    struct subgroup_sizes {
+        std::uint32_t min;
+        std::uint32_t max;
+        bool selectable;
+    };
+
+    struct memory_usage {
+        std::uint64_t size;
+        std::uint64_t budget;
+        std::uint64_t used;
+    };
+
     class device {
       private:
         friend class buffer;
@@ -90,6 +102,8 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto video_encode_queue() const noexcept -> std::optional<vk::queue>;
         [[nodiscard]] auto has(vk::feature feature) const noexcept -> bool;
         [[nodiscard]] auto has_extension(std::string_view name) const noexcept -> bool;
+        [[nodiscard]] auto subgroups() const noexcept -> vk::subgroup_sizes;
+        [[nodiscard]] auto memory() const -> vk::memory_usage;
         [[nodiscard]] auto limits() const noexcept -> const VkPhysicalDeviceLimits&;
         [[nodiscard]] auto cooperative_matrices() const
             -> std::expected<std::vector<vk::cooperative_matrix_properties>, rei::error>;

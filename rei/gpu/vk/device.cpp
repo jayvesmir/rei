@@ -139,12 +139,14 @@ namespace rei::gpu::vk {
 
             auto shading = detail::device_properties{};
             shading.vulkan_11.pNext = &shading.vulkan_12;
+            shading.vulkan_12.pNext = &shading.vulkan_13;
             auto queried = VkPhysicalDeviceProperties2{
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
                 .pNext = &shading.vulkan_11,
             };
             table.vkGetPhysicalDeviceProperties2(physical.handle, &queried);
             shading.vulkan_11.pNext = nullptr;
+            shading.vulkan_12.pNext = nullptr;
 
             auto family_count = std::uint32_t{};
             table.vkGetPhysicalDeviceQueueFamilyProperties(physical.handle, &family_count, nullptr);
@@ -257,6 +259,9 @@ namespace rei::gpu::vk {
             }
 
             auto extensions = options.extensions;
+            if (detail::has_extension(*supported, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+                extensions.emplace_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            }
             if (options.surface) {
                 extensions.emplace_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
             }
@@ -657,9 +662,12 @@ namespace rei::gpu::vk {
             .vkGetDeviceProcAddr = context.table.vkGetDeviceProcAddr,
         };
         const auto allocator = VmaAllocatorCreateInfo{
-            .flags = state->features[std::to_underlying(vk::feature::buffer_device_address)]
-                         ? VmaAllocatorCreateFlags{VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT}
-                         : VmaAllocatorCreateFlags{},
+            .flags = (state->features[std::to_underlying(vk::feature::buffer_device_address)]
+                          ? VmaAllocatorCreateFlags{VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT}
+                          : VmaAllocatorCreateFlags{}) |
+                     (std::ranges::contains(state->extensions, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)
+                          ? VmaAllocatorCreateFlags{VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT}
+                          : VmaAllocatorCreateFlags{}),
             .physicalDevice = chosen->physical.handle,
             .device = state->handle,
             .pVulkanFunctions = &functions,
@@ -702,6 +710,33 @@ namespace rei::gpu::vk {
 
     auto device::has_extension(std::string_view name) const noexcept -> bool {
         return std::ranges::contains(m_state->extensions, name);
+    }
+
+    auto device::subgroups() const noexcept -> vk::subgroup_sizes {
+        const auto& sizes = m_state->properties.vulkan_13;
+
+        return {
+            .min = sizes.minSubgroupSize,
+            .max = sizes.maxSubgroupSize,
+            .selectable = (sizes.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0,
+        };
+    }
+
+    auto device::memory() const -> vk::memory_usage {
+        const VkPhysicalDeviceMemoryProperties* properties{};
+        vmaGetMemoryProperties(m_state->allocator, &properties);
+        auto budgets = std::array<VmaBudget, VK_MAX_MEMORY_HEAPS>{};
+        vmaGetHeapBudgets(m_state->allocator, budgets.data());
+
+        auto largest = vk::memory_usage{};
+        for (auto i = 0U; i < properties->memoryHeapCount; i++) {
+            const auto& heap = properties->memoryHeaps[i];
+            if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 && heap.size > largest.size) {
+                largest = {.size = heap.size, .budget = budgets[i].budget, .used = budgets[i].usage};
+            }
+        }
+
+        return largest;
     }
 
     auto device::limits() const noexcept -> const VkPhysicalDeviceLimits& {
