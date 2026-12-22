@@ -84,6 +84,7 @@ ENGINE_TESTS = {
         "elementwise.cpp",
         "reductions.cpp",
     ],
+    "matmul": ["matmul.cpp"],
 }
 
 [
