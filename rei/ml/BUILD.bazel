@@ -16,15 +16,19 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
+        "array.cpp",
         "convert.cpp",
         "dtype.cpp",
+        "graph.cpp",
         "model.cpp",
         "shape.cpp",
         "tensor.cpp",
     ],
 
     hdrs = [
+        "array.hpp",
         "convert.hpp",
+        "detail/graph.hpp",
         "dtype.hpp",
         "model.hpp",
         "shape.hpp",

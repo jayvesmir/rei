@@ -1,0 +1,99 @@
+#pragma once
+
+#include <any>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <source_location>
+#include <span>
+#include <string_view>
+#include <system_error>
+#include <variant>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/shape.hpp"
+
+namespace rei::ml::detail {
+    namespace nodes {
+        enum class function : std::uint8_t { exp, log, sqrt, reciprocal, tanh, sigmoid, relu };
+        enum class binary : std::uint8_t { add, subtract, multiply, divide, maximum, minimum };
+        enum class comparison : std::uint8_t { equal, not_equal, less, less_equal };
+        enum class reduction : std::uint8_t { sum, max };
+
+        struct leaf {};
+        struct full {
+            std::uint64_t bits;
+        };
+        struct unary {
+            nodes::function function;
+            ml::precision precision{ml::precision::full};
+        };
+        struct select {};
+        struct convert {};
+        struct reduce {
+            nodes::reduction kind;
+            std::vector<std::uint32_t> axes;
+        };
+        struct matmul {};
+        struct broadcast {};
+        struct reshape {};
+        struct transpose {
+            std::vector<std::uint32_t> order;
+        };
+        struct detach {};
+    } // namespace nodes
+
+    using node = std::variant<nodes::leaf, nodes::full, nodes::unary, nodes::binary, nodes::comparison,
+                              nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::broadcast,
+                              nodes::reshape, nodes::transpose, nodes::detach>;
+
+    struct output {
+        ml::dtype dtype{ml::dtype::float32};
+        ml::shape shape{};
+        std::any value{};
+    };
+
+    class operation {
+      private:
+        std::uint64_t m_id;
+        detail::node m_node;
+        std::vector<ml::array> m_inputs;
+        std::vector<detail::output> m_outputs;
+        std::optional<rei::error> m_error;
+        std::source_location m_location;
+        bool m_let_go{false};
+
+      public:
+        operation(detail::node node, std::vector<ml::array> inputs, std::vector<detail::output> outputs,
+                  std::optional<rei::error> error, std::source_location location);
+        operation(const operation&) = delete;
+        auto operator=(const operation&) -> operation& = delete;
+        ~operation();
+
+        static auto make(detail::node node, std::vector<ml::array> inputs, ml::dtype dtype, ml::shape shape,
+                         std::source_location location) -> ml::array;
+        static auto failed(rei::error error) -> ml::array;
+
+        [[nodiscard]] static auto of(const ml::array& array) noexcept -> detail::operation&;
+        [[nodiscard]] static auto output_of(const ml::array& array) noexcept -> detail::output&;
+        [[nodiscard]] static auto id_of(const ml::array& array) noexcept -> std::uint64_t;
+        [[nodiscard]] static auto references_to(const ml::array& array) noexcept -> std::size_t;
+
+        [[nodiscard]] auto node() const noexcept -> const detail::node&;
+        [[nodiscard]] auto inputs() const noexcept -> std::span<const ml::array>;
+        [[nodiscard]] auto outputs() noexcept -> std::span<detail::output>;
+        [[nodiscard]] auto error() const noexcept -> const std::optional<rei::error>&;
+        [[nodiscard]] auto location() const noexcept -> std::source_location;
+        [[nodiscard]] auto let_go() const noexcept -> bool;
+
+        auto settle(std::vector<std::any> values) -> void;
+    };
+
+    [[nodiscard]] auto name_of(const detail::node& node) noexcept -> std::string_view;
+    [[nodiscard]] auto error_of(const ml::array& array, std::error_code code, std::string_view reason)
+        -> rei::error;
+    [[nodiscard]] auto reachable(std::span<const ml::array> from) -> std::vector<ml::array>;
+} // namespace rei::ml::detail
