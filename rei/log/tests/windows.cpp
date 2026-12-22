@@ -34,7 +34,7 @@ namespace rei::log::tests {
         const auto sink = log::event_log::open(source, {.format = log::pattern{"{message}"}});
         ASSERT_TRUE(sink.has_value()) << sink.error().code().message();
 
-        auto large = std::string(31'838, 'x');
+        auto large = std::string(29'999, 'x');
         for (auto i = 0; i < 1'000; i++) {
             large += "\U0001F600";
         }
@@ -77,7 +77,7 @@ namespace rei::log::tests {
         EXPECT_EQ(kept[0].first, EVENTLOG_ERROR_TYPE);
         EXPECT_EQ(kept[0].second, L"caf\u00E9 100%1 \U0001F600");
         EXPECT_EQ(kept[1].first, EVENTLOG_WARNING_TYPE);
-        EXPECT_EQ(kept[1].second, std::wstring(31'838, L'x'));
+        EXPECT_EQ(kept[1].second, std::wstring(29'999, L'x'));
     }
 
     TEST(log_debugger, a_monitor_receives_the_line) {

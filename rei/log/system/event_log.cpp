@@ -18,7 +18,8 @@
 
 namespace rei::log {
     namespace {
-        constexpr auto longest_text = 31'839uz;
+        // Windows documents 31,839 but drops an entry of 31,838 without an error (Windows Server 2025).
+        constexpr auto longest_text = 30'000uz;
         constexpr auto types = std::to_array<WORD>({
             EVENTLOG_INFORMATION_TYPE,
             EVENTLOG_INFORMATION_TYPE,
