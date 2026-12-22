@@ -1,3 +1,4 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//rei:copts.bzl", "CXXOPTS")
 
@@ -322,6 +323,75 @@ cc_test(
         "//rei/media:tracks",
         "//rei/media:video_core",
         "//rei/media:video_detail",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_library(
+    name = "heard",
+    testonly = True,
+
+    srcs = select({
+        "@platforms//os:macos": ["heard_apple.cpp"],
+        "//conditions:default": [],
+    }),
+
+    hdrs = ["heard.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:speaker_output",
+        "//rei/media:tracks",
+        "@googletest//:gtest",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
+
+cc_test(
+    name = "speaker_output",
+    size = "small",
+
+    srcs = select({
+        "@platforms//os:macos": ["speaker_apple.cpp"],
+        "//conditions:default": [],
+    }),
+
+    deps = [
+        ":heard",
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker_feed",
+        "//rei/media:speaker_output",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    tags = ["exclusive"],
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
+
+cc_test(
+    name = "speaker_follow",
+    size = "small",
+
+    srcs = ["speaker_follow.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker_feed",
+        "//rei/media:speaker_output",
+        "//rei/media:tracks",
         "@googletest//:gtest_main",
     ],
 
