@@ -43,7 +43,6 @@ namespace rei::log {
         namespace {
             using namespace std::chrono_literals;
 
-            inline constexpr auto wait_past_the_end = 1s;
             inline constexpr auto largest_answer = std::uint64_t{4} * 1024 * 1024;
             inline constexpr auto severity_numbers = std::to_array<std::uint32_t>({1, 5, 9, 13, 17, 21});
 

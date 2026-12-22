@@ -116,7 +116,7 @@ namespace rei::log::detail {
             }
 
             auto client = m_client;
-            if (tries > 0 || end) {
+            if (tries > 0 || m_options.timeout - left > wait_past_the_end / 2) {
                 auto options = m_options.client;
                 options.timeout = left;
                 client = net::http::client{std::move(options)};

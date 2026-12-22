@@ -27,6 +27,7 @@ namespace rei::log::detail {
     inline constexpr auto rei_version = std::string_view{"0.1.0"};
     inline constexpr auto protobuf_type = std::string_view{"application/x-protobuf"};
     inline constexpr auto json_type = std::string_view{"application/json"};
+    inline constexpr auto wait_past_the_end = std::chrono::milliseconds{1000};
 
     namespace wire {
         struct field {
