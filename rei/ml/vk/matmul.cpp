@@ -276,18 +276,15 @@ namespace rei::ml::vk::detail {
                 return std::nullopt;
             }
 
-            const auto usable = [&](const detail::tiling& tiling) -> bool {
-                return tiling.dtype == dtype && tiling.fewest_lanes <= subgroups.max &&
-                       lists(facts, tiling, result) && fits(facts, tiling, size, result);
-            };
-            auto chosen = std::ranges::find_if(tilings, [&](const detail::tiling& tiling) -> bool {
-                return usable(tiling) &&
-                       size.columns % block_of_a_group(tiling, tiling.subgroups).columns == 0;
+            auto usable = tilings | std::views::filter([&](const detail::tiling& tiling) -> bool {
+                              return tiling.dtype == dtype && tiling.fewest_lanes <= subgroups.max &&
+                                     lists(facts, tiling, result) && fits(facts, tiling, size, result);
+                          });
+            const auto whole = std::ranges::find_if(usable, [&](const detail::tiling& tiling) -> bool {
+                return size.columns % block_of_a_group(tiling, tiling.subgroups).columns == 0;
             });
-            if (chosen == tilings.end()) {
-                chosen = std::ranges::find_if(tilings, usable);
-            }
-            if (chosen == tilings.end()) {
+            const auto chosen = whole == usable.end() ? usable.begin() : whole;
+            if (chosen == usable.end()) {
                 return std::nullopt;
             }
 
@@ -388,7 +385,12 @@ namespace rei::ml::vk::detail {
         auto filled_up(detail::recorder& recorder, const detail::tensor& source, std::uint64_t rows,
                        std::uint64_t columns) -> std::expected<detail::tensor, rei::error> {
             if (source.storage.strides[0] < source.storage.strides[1]) {
-                return filled_up(recorder, turned(source), columns, rows).transform(turned);
+                auto filled = filled_up(recorder, turned(source), columns, rows);
+                if (filled) {
+                    filled = turned(std::move(*filled));
+                }
+
+                return filled;
             }
 
             const auto bound = recorder.bind(source);
@@ -437,8 +439,8 @@ namespace rei::ml::vk::detail {
 
             const auto tiled = std::array{std::move(*left), std::move(*right)};
             auto constants = choice.constants;
-            constants.push_back({left_by_columns_id, tiled[0].storage.strides[0] == 1});
-            constants.push_back({right_by_columns_id, tiled[1].storage.strides[0] == 1});
+            constants.emplace_back(left_by_columns_id, tiled[0].storage.strides[0] == 1);
+            constants.emplace_back(right_by_columns_id, tiled[1].storage.strides[0] == 1);
 
             const auto pipeline = detail::pipeline_of<matrices::set_0, matrices::constants>(
                 recorder, "matrices", variant, constants, lanes);
