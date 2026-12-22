@@ -138,3 +138,29 @@ cc_test(
 
     cxxopts = CXXOPTS,
 )
+
+cc_test(
+    name = "async_tests",
+    size = "small",
+
+    srcs = ["async.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_library(
+    name = "async_on_wasm",
+
+    srcs = ["async_on_wasm.cpp"],
+
+    deps = ["//rei/log"],
+
+    cxxopts = CXXOPTS,
+    tags = ["manual"],
+)
