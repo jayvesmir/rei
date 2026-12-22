@@ -14,6 +14,13 @@ APPKIT_FRAMEWORKS = [
     "-Wl,-framework,QuartzCore",
 ]
 
+WINDOWS_SOUND = [
+    "/DELAYLOAD:mfplat.dll",
+    "/DELAYLOAD:mfreadwrite.dll",
+    "/DELAYLOAD:xaudio2_8.dll",
+    "delayimp.lib",
+]
+
 BRIDGE_CRATES = [
     "@rei_nsh_crates//:log",
     "@rei_nsh_crates//:nsh-base",
@@ -240,6 +247,8 @@ cc_library(
         ],
         ":auto_macos": APPKIT_FRAMEWORKS,
         ":appkit": APPKIT_FRAMEWORKS,
+        ":auto_windows": WINDOWS_SOUND,
+        ":win32": WINDOWS_SOUND,
         "//conditions:default": [],
     }),
 
