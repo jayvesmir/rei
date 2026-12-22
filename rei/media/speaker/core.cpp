@@ -172,15 +172,18 @@ namespace rei::media::detail {
         m_finish.reset();
     }
 
+    auto speaker_core::_stand_at(media::ticks sample) -> void {
+        auto clock = detail::output_clock{.end = sample};
+        clock.pieces.add({.sample = sample});
+        m_clock.store(clock);
+    }
+
     auto speaker_core::_run(media::ticks first) -> void {
         m_next.reset();
         m_written = first;
         m_handed = first;
         m_gain = m_volume;
-
-        auto clock = detail::output_clock{.end = first};
-        clock.pieces.add({.sample = first});
-        m_clock.store(clock);
+        _stand_at(first);
     }
 
     auto speaker_core::_push() -> void {
@@ -428,17 +431,25 @@ namespace rei::media::detail {
         _fail(result.error());
     }
 
-    auto speaker_core::stopped(media::ticks dropped) -> void {
+    auto speaker_core::stopped(media::ticks dropped, detail::speaker_time now) -> void {
         const auto lock = std::scoped_lock{m_mutex};
         m_gate.close();
         m_output = output_state::stopped;
+        if (m_changed) {
+            _stand_at(_furthest({}).sample);
+            return;
+        }
 
         auto clock = m_clock.load();
+        if (dropped > 0) {
+            clock.output = clock.asked - dropped;
+            m_next = std::max(clock.during(clock.output).sample, _first_kept());
+        } else if (clock.rate != 0) {
+            clock.output += m_base.to_ticks(now - clock.due);
+        }
+
         clock.rate = 0;
         m_clock.store(clock);
-        if (dropped > 0) {
-            m_next = std::max(clock.during(clock.asked - dropped).sample, _first_kept());
-        }
     }
 
     auto speaker_core::flushed() -> void {

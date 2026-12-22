@@ -90,7 +90,7 @@ namespace rei::media::tests {
             detail::speaker_core core;
             std::expected<media::channel_layout, rei::error> output;
             std::expected<void, rei::error> start;
-            std::chrono::milliseconds latency{};
+            std::chrono::milliseconds latency{30};
             media::ticks dropped{};
             media::ticks asked{};
             detail::speaker_time now;
@@ -125,7 +125,7 @@ namespace rei::media::tests {
                         core.started(start);
                         break;
                     case speaker_task::stop:
-                        core.stopped(std::exchange(dropped, 0));
+                        core.stopped(std::exchange(dropped, 0), now);
                         break;
                     case speaker_task::flush:
                         asked = 0;
@@ -242,6 +242,43 @@ namespace rei::media::tests {
             device.pass(35ms);
             EXPECT_EQ(device.position(), 127ms);
 
+            for (const auto drops : {false, true}) {
+                auto hasty = bench{{.length = 100}};
+                hasty.play();
+                for (auto i = 0; i < 5; i++) {
+                    hasty.block(20);
+                    hasty.pass(20ms);
+                }
+
+                hasty.block(20);
+                EXPECT_EQ(hasty.position(), 70ms);
+                auto unheard = media::ticks{46};
+                auto handed = std::vector<float>(20);
+                for (auto i = 0; i < 2; i++) {
+                    hasty.core.pause(hasty.now);
+                    hasty.now += 4ms;
+                    hasty.dropped = drops ? unheard : 0;
+                    EXPECT_EQ(hasty.serve(), tasks{speaker_task::stop});
+                    hasty.now += 1h;
+                    EXPECT_EQ(hasty.position(), i == 0 ? 70ms : 74ms);
+                    EXPECT_EQ(hasty.play(), drops ? (tasks{speaker_task::flush, speaker_task::start})
+                                                  : tasks{speaker_task::start});
+                    EXPECT_EQ(hasty.state(), speaker_state::starting);
+                    EXPECT_EQ(hasty.position(), 74ms);
+                    hasty.core.fill(handed);
+                    hasty.asked += 20;
+                    unheard = drops ? 20 : unheard + 20;
+                }
+
+                EXPECT_EQ(handed, drops ? counted(74, 20) : std::vector<float>(20));
+                hasty.latency = std::chrono::milliseconds{unheard};
+                hasty.block(20);
+                hasty.pass(25ms);
+                EXPECT_EQ(hasty.position(), 99ms);
+                EXPECT_EQ(hasty.pass(1ms), tasks{speaker_task::stop});
+                EXPECT_EQ(hasty.state(), speaker_state::ended);
+            }
+
             auto forgetful = bench{{.length = 1'000}};
             forgetful.play();
             for (auto i = 0; i < 20; i++) {
@@ -254,8 +291,8 @@ namespace rei::media::tests {
             forgetful.serve();
             forgetful.play();
             const auto again = forgetful.block(20);
-            EXPECT_GT(again.front(), 280.0f);
-            EXPECT_LE(again.front(), 301.0f);
+            EXPECT_GT(again.front(), 250.0f);
+            EXPECT_LE(again.front(), 271.0f);
         }
 
         TEST(speaker_core, a_seek_moves_the_place_at_once_and_drops_what_was_queued) {
@@ -271,7 +308,7 @@ namespace rei::media::tests {
             EXPECT_EQ(device.serve(), (tasks{speaker_task::stop, speaker_task::flush, speaker_task::start}));
             EXPECT_EQ(device.source.sought, (std::vector<std::chrono::nanoseconds>{0s, 5s}));
             EXPECT_EQ(device.block(20), counted(5'000, 20));
-            device.pass(10ms);
+            device.pass(40ms);
             EXPECT_EQ(device.state(), speaker_state::playing);
             EXPECT_EQ(device.position(), 5'010ms);
 
@@ -284,7 +321,7 @@ namespace rei::media::tests {
             EXPECT_EQ(device.serve(), tasks{speaker_task::stop});
             EXPECT_EQ(device.play(), (tasks{speaker_task::flush, speaker_task::start}));
             EXPECT_EQ(device.block(20), then(counted(9'990, 10), std::vector<float>(10)));
-            device.pass(10ms);
+            device.pass(40ms);
             EXPECT_EQ(device.state(), speaker_state::ended);
             device.core.changed(rei::error{media::error_code::no_device}, device.now);
             EXPECT_EQ(device.state(), speaker_state::ended);
@@ -307,8 +344,10 @@ namespace rei::media::tests {
             auto device = bench{{.length = 1'000}};
             device.latency = 10ms;
             device.play();
-            device.block(40);
-            device.pass(25ms);
+            device.block(20);
+            device.pass(20ms);
+            device.block(20);
+            device.pass(5ms);
 
             device.core.changed(no_device, device.now);
             EXPECT_EQ(device.state(), speaker_state::failed);
@@ -354,8 +393,9 @@ namespace rei::media::tests {
             auto device = bench{{.length = 1'000, .channels = {1, 3}}, media::stereo};
             device.latency = 10ms;
             device.play();
-            EXPECT_EQ(device.block(40), counted(0, 40, {1, 3}));
+            EXPECT_EQ(device.block(20), counted(0, 20, {1, 3}));
             device.pass(20ms);
+            EXPECT_EQ(device.block(20), counted(20, 20, {1, 3}));
 
             device.output = media::mono;
             device.core.changed(std::nullopt, device.now);
@@ -389,7 +429,7 @@ namespace rei::media::tests {
             device.play();
             EXPECT_EQ(device.block(75),
                       then(then(counted(20, 10), counted(0, 30)), then(counted(0, 30), counted(0, 5))));
-            device.pass(9ms);
+            device.pass(39ms);
             EXPECT_EQ(device.position(), 29ms);
             device.pass(1ms);
             EXPECT_EQ(device.position(), 0ms);
@@ -405,7 +445,7 @@ namespace rei::media::tests {
             half.core.seek(10ms, half.now);
             half.play();
             half.block(200);
-            half.now += 140ms;
+            half.now += 170ms;
             EXPECT_EQ(half.position(), 0ms);
 
             auto late = bench{{.length = 200}};
@@ -484,7 +524,7 @@ namespace rei::media::tests {
             damaged.play();
             damaged.core.looped(true);
             EXPECT_EQ(damaged.block(80), then(counted(0, 60), std::vector<float>(20)));
-            EXPECT_EQ(damaged.pass(59ms), tasks{});
+            EXPECT_EQ(damaged.pass(89ms), tasks{});
             EXPECT_EQ(damaged.state(), speaker_state::playing);
             EXPECT_EQ(damaged.pass(1ms), tasks{speaker_task::stop});
             EXPECT_EQ(damaged.state(), speaker_state::failed);

@@ -86,9 +86,11 @@ namespace rei::media {
                 case detail::speaker_task::start:
                     core.started(output->start());
                     break;
-                case detail::speaker_task::stop:
-                    core.stopped(output->stop());
+                case detail::speaker_task::stop: {
+                    const auto now = steady_clock::now();
+                    core.stopped(output->stop(), now);
                     break;
+                }
                 case detail::speaker_task::flush:
                     output->flush();
                     core.flushed();

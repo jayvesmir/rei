@@ -201,6 +201,7 @@ namespace rei::media::detail {
         auto _fail(rei::error error) -> void;
         auto _begin(media::ticks place) -> void;
         auto _next_round() -> void;
+        auto _stand_at(media::ticks sample) -> void;
         auto _run(media::ticks first) -> void;
         auto _push() -> void;
 
@@ -231,7 +232,7 @@ namespace rei::media::detail {
         auto opened(const std::expected<media::channel_layout, rei::error>& channels) -> void;
         auto closed() -> void;
         auto started(const std::expected<void, rei::error>& result) -> void;
-        auto stopped(media::ticks dropped) -> void;
+        auto stopped(media::ticks dropped, detail::speaker_time now) -> void;
         auto flushed() -> void;
         auto read() -> void;
     };
