@@ -164,7 +164,7 @@ namespace rei::media::detail {
         }
 
         auto fitted(const media::channel_layout& source, std::uint32_t channels) -> media::channel_layout {
-            if (source.count <= std::min(channels, media::stereo.count)) {
+            if (source != media::mono && source.count <= std::min(channels, media::stereo.count)) {
                 return source;
             }
 

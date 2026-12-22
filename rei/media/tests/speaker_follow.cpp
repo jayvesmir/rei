@@ -223,26 +223,27 @@ namespace rei {
     }
 
     TEST(speaker_follow, a_gap_without_a_default_is_no_loss_and_the_new_latency_counts) {
-        core_audio.emplace();
-        auto source = silent_feed{};
-        {
-            const auto output =
-                system_output::open({.channels = media::surround_5_1}, source.feed(), abandoned);
-            ASSERT_TRUE(output) << output.error();
-            EXPECT_EQ(output->channels(), media::stereo);
+        for (const auto& layout : {media::mono, media::surround_5_1}) {
+            core_audio.emplace();
+            auto source = silent_feed{};
+            {
+                const auto output = system_output::open({.channels = layout}, source.feed(), abandoned);
+                ASSERT_TRUE(output) << output.error();
+                EXPECT_EQ(output->channels(), media::stereo);
 
-            core_audio->change({std::nullopt, receiver});
-            const auto limit = steady_clock::now() + 10s;
-            auto before = speaker_time{};
-            do {
-                before = steady_clock::now();
-                core_audio->ask_for_a_block();
-            } while (source.due - before < 1s && before < limit);
-            EXPECT_GE(source.due - before, 1s);
-            EXPECT_LE(source.due - steady_clock::now(), 1s);
+                core_audio->change({std::nullopt, receiver});
+                const auto limit = steady_clock::now() + 10s;
+                auto before = speaker_time{};
+                do {
+                    before = steady_clock::now();
+                    core_audio->ask_for_a_block();
+                } while (source.due - before < 1s && before < limit);
+                EXPECT_GE(source.due - before, 1s);
+                EXPECT_LE(source.due - steady_clock::now(), 1s);
+            }
+
+            EXPECT_TRUE(source.changes.empty());
         }
-
-        EXPECT_TRUE(source.changes.empty());
     }
 
     TEST(speaker_follow, no_default_for_500_ms_is_no_device_and_said_once) {
