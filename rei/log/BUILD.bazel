@@ -25,6 +25,7 @@ cc_library(
     ] + select({
         "@platforms//cpu:wasm32": [],
         "//conditions:default": [
+            "async.cpp",
             "file.cpp",
             "file/rotation.cpp",
             "file/rotation.hpp",
@@ -38,6 +39,7 @@ cc_library(
     }),
 
     hdrs = [
+        "async.hpp",
         "console.hpp",
         "detail/compose.hpp",
         "detail/deliver.hpp",
