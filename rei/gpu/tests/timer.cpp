@@ -94,6 +94,12 @@ namespace rei::gpu::tests {
                 commands.mark(*timer, 0);
             },
             "mark: compute pass 'open' is still open"));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                commands.mark(*timer, 0);
+                commands.mark(*timer, 0);
+            },
+            "mark 0 of timer 'pair': these commands mark it already"));
         if (const auto decoding = other->video_decode_queue();
             decoding && decoding->family() != other->queue().family()) {
             auto decode = decoding->record("decode");
@@ -130,6 +136,8 @@ namespace rei::gpu::tests {
                 return device().wait(ticket);
             });
         };
+        EXPECT_TRUE(has_error(mark(0), vk::error_code::invalid_argument,
+                              "mark 0 of timer 'pair' is written already and has not been read"));
         ASSERT_TRUE(mark(1));
         const auto forwards = timer->read();
         ASSERT_TRUE(forwards) << forwards.error();
