@@ -108,7 +108,18 @@ namespace rei::gpu::vk {
             items.push_back({.pool = pool});
         }
 
+        give_marks_back();
         device->end_commands(serial, std::nullopt, std::move(items));
+    }
+
+    auto commands::state::give_marks_back() -> void {
+        const auto lock = std::scoped_lock{device->mutex};
+        for (const auto& mark : marks) {
+            auto& writer = mark.timer->writers[mark.index];
+            if (writer == serial) {
+                writer.reset();
+            }
+        }
     }
 
     auto commands::state::fail(std::error_code code, std::string detail) -> void {

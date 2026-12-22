@@ -102,8 +102,11 @@ namespace rei::gpu::vk {
             return std::unexpected(detail::vulkan_error(result, "vkGetQueryPoolResults", what));
         }
 
-        context.table.vkResetQueryPool(context.handle, state.handle, 0, state.marks);
-        std::ranges::fill(state.writers, std::nullopt);
+        {
+            const auto lock = std::scoped_lock{context.mutex};
+            context.table.vkResetQueryPool(context.handle, state.handle, 0, state.marks);
+            std::ranges::fill(state.writers, std::nullopt);
+        }
 
         const auto unused_bits = 64 - context.timestamp_bits;
         const auto period = double{context.limits.timestampPeriod};

@@ -659,6 +659,7 @@ namespace rei::gpu::vk {
         auto operator=(const state& other) -> state& = delete;
         ~state();
 
+        auto give_marks_back() -> void;
         auto fail(std::error_code code, std::string detail) -> void;
         auto outside(std::string_view call) -> bool;
         auto allowed(std::string_view call,

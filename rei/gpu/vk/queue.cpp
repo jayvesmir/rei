@@ -186,6 +186,9 @@ namespace rei::gpu::vk {
                                 detail::quoted(unread->timer->name, "timer")),
                 });
             }
+            for (const auto& mark : recorded.marks) {
+                mark.timer->writers[mark.index] = recorded.serial;
+            }
 
             const auto whereabouts = [&](const image::state& image) -> std::string {
                 if (image.released) {
@@ -560,6 +563,7 @@ namespace rei::gpu::vk {
         recorded.settled = true;
 
         const auto abandon = [&](rei::error error) -> std::unexpected<rei::error> {
+            recorded.give_marks_back();
             device.end_commands(recorded.serial, std::nullopt, std::move(items));
             {
                 const auto device_lock = std::scoped_lock{device.mutex};
@@ -726,9 +730,6 @@ namespace rei::gpu::vk {
             for (const auto& outgoing : departures) {
                 outgoing.image->holder = outgoing.receiver;
                 outgoing.image->released = ticket;
-            }
-            for (const auto& mark : recorded.marks) {
-                mark.timer->writers[mark.index] = recorded.serial;
             }
 
             if (first_uses.size() > fresh.size()) {
