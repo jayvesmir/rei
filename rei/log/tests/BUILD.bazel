@@ -164,3 +164,35 @@ cc_library(
     cxxopts = CXXOPTS,
     tags = ["manual"],
 )
+
+cc_test(
+    name = "system_tests",
+    size = "small",
+
+    srcs = select({
+        "@platforms//os:windows": ["windows.cpp"],
+        "@platforms//os:osx": [
+            "oslog.cpp",
+            "system_posix.cpp",
+        ],
+        "//conditions:default": ["system_posix.cpp"],
+    }),
+
+    deps = [
+        "//rei/core:error",
+        "//rei/log",
+        "//rei/log:system",
+        "@googletest//:gtest_main",
+    ],
+
+    linkopts = select({
+        "@platforms//os:osx": [
+            "-Wl,-framework,Foundation",
+            "-Wl,-framework,OSLog",
+        ],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    tags = ["exclusive"],
+)
