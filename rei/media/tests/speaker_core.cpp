@@ -378,6 +378,15 @@ namespace rei::media::tests {
             EXPECT_EQ(device.state(), speaker_state::playing);
             EXPECT_EQ(device.position(), 25ms);
 
+            device.core.changed(no_device, device.now);
+            device.core.play(device.now);
+            device.now += 10ms;
+            EXPECT_EQ(device.state(), speaker_state::starting);
+            EXPECT_EQ(device.position(), 25ms);
+            EXPECT_EQ(device.serve(), (tasks{speaker_task::stop, speaker_task::close, speaker_task::open,
+                                             speaker_task::start}));
+            EXPECT_EQ(device.block(20), counted(25, 20));
+
             device.core.pause(device.now);
             device.core.changed(no_device, device.now);
             device.core.seek(500ms, device.now);

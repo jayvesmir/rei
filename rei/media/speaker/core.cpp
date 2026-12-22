@@ -345,6 +345,8 @@ namespace rei::media::detail {
         _observe(now);
         if (lost && !m_changed) {
             _fail(*std::move(lost));
+            m_gate.close();
+            _stand_at(_furthest({}).sample);
         }
 
         m_changed = true;
