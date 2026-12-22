@@ -406,11 +406,11 @@ namespace {
         const auto after_all = engine().memory();
         EXPECT_EQ(after_all.used + after_all.spare, after_ten.used + after_ten.spare);
         EXPECT_EQ(after_all.peak, after_ten.peak);
-        EXPECT_GT(after_all.spare, 0);
+        EXPECT_GT(after_all.spare, 0U);
 
         engine().trim();
         EXPECT_EQ(engine().memory().used, after_all.used);
-        EXPECT_EQ(engine().memory().spare, 0);
+        EXPECT_EQ(engine().memory().spare, 0U);
         EXPECT_LT(values_of<float>(*loss).front(), 0.02F);
     }
 } // namespace

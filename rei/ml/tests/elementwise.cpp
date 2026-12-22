@@ -459,8 +459,8 @@ namespace {
             wrong_sums += sums[i] == 2 * values[i] ? 0 : 1;
             wrong_turned += turned[i] == values[(i % 2 * (count / 2)) + (i / 2)] + 1 ? 0 : 1;
         }
-        EXPECT_EQ(wrong_sums, 0);
-        EXPECT_EQ(wrong_turned, 0);
+        EXPECT_EQ(wrong_sums, 0U);
+        EXPECT_EQ(wrong_turned, 0U);
     }
 
     TEST_F(ml_elementwise, float64_needs_the_hardware_or_the_option) {

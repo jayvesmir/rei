@@ -88,7 +88,7 @@ namespace {
 
         for (const auto [chain, expected] : std::views::zip(chains, std::array{65.0F, 33.0F, 49.0F})) {
             const auto values = values_of<float>(chain);
-            EXPECT_EQ(std::ranges::count(values, expected), 4 * mebibyte);
+            EXPECT_EQ(std::ranges::count(values, expected), std::ptrdiff_t{4 * mebibyte});
         }
 
         chains.clear();
@@ -204,9 +204,9 @@ namespace {
         const auto repeated = values_of<float>(spread);
         const auto widened = values_of<float>(wide);
         const auto moved = values_of<float>(rolled);
-        ASSERT_EQ(repeated.size(), 48);
-        ASSERT_EQ(widened.size(), 144);
-        ASSERT_EQ(moved.size(), 24);
+        ASSERT_EQ(repeated.size(), 48U);
+        ASSERT_EQ(widened.size(), 144U);
+        ASSERT_EQ(moved.size(), 24U);
         for (auto i = 0uz; i < moved.size(); i++) {
             EXPECT_EQ(moved[i], static_cast<float>((i % 6 * 4) + (i / 6)));
         }
@@ -235,7 +235,7 @@ namespace {
         EXPECT_FALSE(held.evaluated());
         EXPECT_FALSE(result.evaluated());
         EXPECT_NE(std::any_cast<ml::tensor>(&operation::output_of(start).value), nullptr);
-        EXPECT_EQ(engine().memory().used, 0);
+        EXPECT_EQ(engine().memory().used, 0U);
 
         const auto larger = ml::broadcast(held, {1U << 24U, 1000}) + 1.0F;
         const auto line = std::source_location::current().line() - 1;
@@ -286,7 +286,7 @@ namespace {
         }
 
         EXPECT_EQ(values_of<float>(ours), counted(4, 1.0F));
-        EXPECT_EQ(engine().memory().peak, 0);
+        EXPECT_EQ(engine().memory().peak, 0U);
         EXPECT_EQ(std::ranges::to<std::vector>(*other->read(theirs)->values<float>()),
                   (std::vector{0.0F, 2.0F, 4.0F, 6.0F}));
     }
@@ -369,7 +369,7 @@ namespace {
         ASSERT_TRUE(done) << done.error();
 
         const auto read = values_of<float>(doubled);
-        ASSERT_EQ(read.size(), 200);
+        ASSERT_EQ(read.size(), 200U);
         for (auto i = 0uz; i < read.size(); i++) {
             EXPECT_EQ(read[i], 2.0F * static_cast<float>(5 + (i % 4 * 50) + (i / 4)));
         }
@@ -410,10 +410,10 @@ namespace {
 
         const auto done = engine().evaluate({result});
         ASSERT_TRUE(done) << done.error();
-        EXPECT_NE(done->queue, 0);
+        EXPECT_NE(done->queue, 0U);
 
         const auto read = values_of<float>(result);
-        ASSERT_EQ(read.size(), 4096);
+        ASSERT_EQ(read.size(), 4096U);
         for (auto i = 0uz; i < read.size(); i++) {
             EXPECT_EQ(read[i], static_cast<float>((i % 64 * 64) + (i / 64) + 1));
         }
