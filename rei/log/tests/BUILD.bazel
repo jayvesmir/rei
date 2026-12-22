@@ -121,3 +121,20 @@ cc_test(
 
     cxxopts = CXXOPTS,
 )
+
+cc_test(
+    name = "compression_tests",
+    size = "small",
+
+    srcs = ["compression.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/crypto:compression",
+        "//rei/log",
+        "//rei/log:compression",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
