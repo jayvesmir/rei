@@ -108,3 +108,41 @@ cc_test(
     }),
     cxxopts = CXXOPTS,
 )
+
+cc_test(
+    name = "media",
+    size = "small",
+
+    srcs = ["media.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:audio",
+        "//rei/media:audio_core",
+        "//rei/media:error",
+        "//rei/media:speaker",
+        "//rei/media:tracks",
+        "//rei/media/tests:heard",
+        "//rei/nsh",
+        "//rei/nsh:media",
+        "//rei/nsh:testing",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    tags = ["exclusive"],
+)
+
+test_suite(
+    name = "sound",
+    tests = [
+        ":app",
+        ":media",
+        "//rei/media/tests:speaker",
+        "//rei/media/tests:speaker_core",
+        "//rei/media/tests:speaker_output",
+        "//rei/media/tests:speaker_thread",
+    ],
+)
