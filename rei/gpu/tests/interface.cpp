@@ -1,18 +1,26 @@
 #include <array>
+#include <bit>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "rei/gpu/tests/shaders/divide.hpp"
 #include "rei/gpu/tests/shaders/fill.hpp"
+#include "rei/gpu/tests/shaders/fill_numbers.hpp"
+#include "rei/gpu/tests/shaders/fill_pairs.hpp"
 #include "rei/gpu/tests/shaders/gather.hpp"
 #include "rei/gpu/tests/shaders/post.hpp"
 #include "rei/gpu/tests/shaders/scale.hpp"
 #include "rei/gpu/tests/shaders/shift.hpp"
 #include "rei/gpu/tests/shaders/surface.hpp"
+#include "rei/gpu/tests/shaders/walk_links.hpp"
 #include "rei/gpu/tests/support.hpp"
 
 namespace rei::gpu::tests {
@@ -39,6 +47,16 @@ namespace rei::gpu::tests {
         static_assert(!vk::descriptor_block<shaders::surface::constants>);
         static_assert(sizeof(shaders::surface::constants) == 80);
         static_assert(sizeof(shaders::post::constants) == 16);
+
+        static_assert(std::is_same_v<decltype(shaders::fill_numbers::constants::target), std::uint64_t>);
+        static_assert(offsetof(shaders::fill_numbers::constants, factor) == 8);
+        static_assert(std::is_same_v<decltype(shaders::fill_pairs::constants::target), std::uint64_t>);
+        static_assert(offsetof(shaders::fill_pairs::constants, factor) == 8);
+        static_assert(std::is_same_v<decltype(shaders::walk_links::constants::first), std::uint64_t>);
+        static_assert(offsetof(shaders::walk_links::constants, count) == 8);
+
+        static_assert(std::to_underlying(shaders::divide::variant::whole) == 0);
+        static_assert(std::to_underlying(shaders::divide::variant::exact) == 1);
     } // namespace
 
     TEST(vulkan_interfaces, generated_headers_describe_what_glsl_and_slang_shaders_declare) {
@@ -339,5 +357,139 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(device().wait(*ticket));
 
         EXPECT_EQ(read<float>(*results), (std::vector<float>{0.25f, 2.5f, 0.75f, 3.5f, 4.5f, 7.0f}));
+    }
+
+    TEST_F(vulkan, variants_of_one_source_share_an_interface_and_compute_differently) {
+        const auto queue = device().queue();
+        auto source = vk::buffer::make(device(), {
+                                                     .size = 2 * sizeof(std::uint32_t),
+                                                     .usage = vk::buffer_usage::storage_buffer,
+                                                     .host = vk::host_access::write,
+                                                     .name = "source",
+                                                 });
+        const auto target = vk::buffer::make(device(), {
+                                                           .size = 2 * sizeof(float),
+                                                           .usage = vk::buffer_usage::storage_buffer,
+                                                           .host = vk::host_access::read_write,
+                                                           .name = "target",
+                                                       });
+        ASSERT_TRUE(source) << source.error();
+        ASSERT_TRUE(target) << target.error();
+        const auto dividends = std::array{7U, 9U};
+        ASSERT_TRUE(source->write(std::as_bytes(std::span{dividends})));
+
+        const auto layout =
+            vk::set_layout::make(device(), {.bindings = shaders::divide::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layout) << layout.error();
+
+        const auto expected = std::array{
+            std::pair{shaders::divide::variant::whole, std::vector<float>{3.0f, 4.0f}},
+            std::pair{shaders::divide::variant::exact, std::vector<float>{3.5f, 4.5f}},
+        };
+        for (const auto& [variant, quotients] : expected) {
+            const auto shader = shaders::divide::compute(variant);
+            ASSERT_TRUE(shader) << shader.error();
+            const auto pipeline = vk::compute_pipeline::make(
+                device(), {
+                              .shader = *shader,
+                              .sets = {*layout},
+                              .push_constant_size = sizeof(shaders::divide::constants),
+                          });
+            ASSERT_TRUE(pipeline) << pipeline.error();
+
+            auto commands = queue.record();
+            {
+                auto pass = commands.compute();
+                pass.bind(*pipeline);
+                pass.push_descriptors(shaders::divide::set_0{.source = *source, .target = *target});
+                pass.push_constants(shaders::divide::constants{.divisor = 2});
+                pass.dispatch(2);
+            }
+
+            const auto ticket = queue.submit(std::move(commands));
+            ASSERT_TRUE(ticket) << ticket.error();
+            ASSERT_TRUE(device().wait(*ticket));
+
+            EXPECT_EQ(read<float>(*target), quotients);
+        }
+
+        EXPECT_TRUE(has_error(shaders::divide::compute(std::bit_cast<shaders::divide::variant>(2U)),
+                              vk::error_code::invalid_argument, "shaders::divide has no variant 2"));
+    }
+
+    TEST_F(vulkan, a_kernel_writes_through_a_pointer_in_its_push_constants) {
+        const auto made = vk::device::make(instance(), {.require = {vk::feature::buffer_device_address}});
+        ASSERT_TRUE(made) << made.error();
+        auto memory = vk::buffer::make(
+            *made, {
+                       .size = 12 * sizeof(float),
+                       .usage = vk::buffer_usage::storage_buffer | vk::buffer_usage::shader_device_address,
+                       .host = vk::host_access::read_write,
+                       .name = "memory",
+                   });
+        ASSERT_TRUE(memory) << memory.error();
+        const auto address = memory->address();
+        ASSERT_TRUE(address);
+
+        const auto numbers = shaders::fill_numbers::compute();
+        const auto pairs = shaders::fill_pairs::compute();
+        const auto links = shaders::walk_links::compute();
+        ASSERT_TRUE(numbers) << numbers.error();
+        ASSERT_TRUE(pairs) << pairs.error();
+        ASSERT_TRUE(links) << links.error();
+
+        const auto run =
+            [&]<typename ConstantsType>(const vk::shader& shader,
+                                        const ConstantsType& constants) -> std::expected<void, rei::error> {
+            const auto pipeline = vk::compute_pipeline::make(
+                *made, {.shader = shader, .push_constant_size = sizeof(ConstantsType)});
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+
+            const auto queue = made->queue();
+            auto commands = queue.record();
+            {
+                auto pass = commands.compute();
+                pass.bind(*pipeline);
+                pass.push_constants(constants);
+                pass.dispatch(1);
+            }
+
+            return queue.submit(std::move(commands)).and_then([&](vk::ticket ticket) -> auto {
+                return made->wait(ticket);
+            });
+        };
+
+        const auto zeros = std::vector<float>(12);
+        ASSERT_TRUE(memory->write(std::as_bytes(std::span{zeros})));
+        const auto numbered =
+            run(*numbers, shaders::fill_numbers::constants{.target = *address, .factor = 0.5f});
+        ASSERT_TRUE(numbered) << numbered.error();
+        const auto paired = run(*pairs, shaders::fill_pairs::constants{
+                                            .target = *address + (4 * sizeof(float)),
+                                            .factor = 2.0f,
+                                        });
+        ASSERT_TRUE(paired) << paired.error();
+        EXPECT_EQ(read<float>(*memory), (std::vector<float>{0.0f, 0.5f, 1.0f, 1.5f, 0.0f, 0.0f, 0.0f, 2.0f,
+                                                            0.0f, 4.0f, 0.0f, 6.0f}));
+
+        struct link {
+            std::uint64_t next;
+            float value;
+        };
+
+        const auto chain = std::array{
+            link{.next = *address + (2 * sizeof(link)), .value = 0.0f},
+            link{.next = *address, .value = 0.0f},
+            link{.next = *address + sizeof(link), .value = 0.0f},
+        };
+        ASSERT_TRUE(memory->write(std::as_bytes(std::span{chain})));
+        const auto walked = run(*links, shaders::walk_links::constants{.first = *address, .count = 3});
+        ASSERT_TRUE(walked) << walked.error();
+        const auto visited = read<link>(*memory);
+        EXPECT_EQ(visited[0].value, 1.0f);
+        EXPECT_EQ(visited[2].value, 2.0f);
+        EXPECT_EQ(visited[1].value, 3.0f);
     }
 } // namespace rei::gpu::tests

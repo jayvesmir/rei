@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,6 +16,8 @@
 #include "rei/gpu/tests/shaders/doubling.hpp"
 #include "rei/gpu/tests/shaders/fill.hpp"
 #include "rei/gpu/tests/shaders/increment.hpp"
+#include "rei/gpu/tests/shaders/pinned.hpp"
+#include "rei/gpu/tests/shaders/specialized.hpp"
 #include "rei/gpu/tests/support.hpp"
 #include "rei/gpu/vk.hpp"
 
@@ -629,5 +632,131 @@ namespace rei::gpu::tests {
 
         ASSERT_TRUE(device().wait_idle());
         EXPECT_EQ(read<float>(*values), std::vector<float>(256, 1.0f));
+    }
+
+    TEST_F(vulkan, a_compute_pipeline_runs_at_a_pinned_subgroup_size_and_refuses_one_the_device_lacks) {
+        const auto queue = device().queue();
+        const auto lanes = vk::buffer::make(device(), {
+                                                          .size = 64 * sizeof(std::uint32_t),
+                                                          .usage = vk::buffer_usage::storage_buffer,
+                                                          .host = vk::host_access::read_write,
+                                                          .name = "lanes",
+                                                      });
+        ASSERT_TRUE(lanes) << lanes.error();
+        const auto shader = shaders::pinned::compute();
+        ASSERT_TRUE(shader) << shader.error();
+        const auto layout =
+            vk::set_layout::make(device(), {.bindings = shaders::pinned::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layout) << layout.error();
+
+        const auto pinned = [&](std::uint32_t size) -> std::expected<vk::compute_pipeline, rei::error> {
+            return vk::compute_pipeline::make(device(), {
+                                                            .shader = *shader,
+                                                            .subgroup_size = size,
+                                                            .sets = {*layout},
+                                                            .name = "pinned",
+                                                        });
+        };
+        const auto refused = [&](std::uint32_t size, std::string_view takes) -> testing::AssertionResult {
+            const auto sizes = device().subgroups();
+            return has_error(
+                pinned(size), vk::error_code::invalid_argument,
+                std::format("compute pipeline 'pinned': subgroup_size is {}, and '{}' {} from {} to {}", size,
+                            device().physical().name, takes, sizes.min, sizes.max));
+        };
+
+        const auto sizes = device().subgroups();
+        if (!sizes.selectable && sizes.min != sizes.max) {
+            EXPECT_TRUE(refused(sizes.min, "picks one itself,"));
+            GTEST_SKIP() << "the device picks the subgroup size of each pipeline itself";
+        }
+
+        for (auto size = sizes.min; size <= sizes.max; size *= 2) {
+            const auto pipeline = pinned(size);
+            ASSERT_TRUE(pipeline) << pipeline.error();
+
+            auto commands = queue.record();
+            {
+                auto pass = commands.compute();
+                pass.bind(*pipeline);
+                pass.push_descriptors(shaders::pinned::set_0{.lanes = *lanes});
+                pass.dispatch(1);
+            }
+            const auto ticket = queue.submit(std::move(commands));
+            ASSERT_TRUE(ticket) << ticket.error();
+            ASSERT_TRUE(device().wait(*ticket));
+
+            EXPECT_EQ(read<std::uint32_t>(*lanes), std::vector<std::uint32_t>(64, size));
+        }
+
+        EXPECT_TRUE(refused(sizes.min / 2, "takes a power of two"));
+        EXPECT_TRUE(refused(sizes.min + 1, "takes a power of two"));
+        EXPECT_TRUE(refused(sizes.max * 2, "takes a power of two"));
+    }
+
+    TEST_F(vulkan, a_specialization_constant_reaches_the_shader_and_an_unknown_id_is_refused) {
+        const auto queue = device().queue();
+        auto results = vk::buffer::make(device(), {
+                                                      .size = 8 * sizeof(float),
+                                                      .usage = vk::buffer_usage::storage_buffer,
+                                                      .host = vk::host_access::read_write,
+                                                      .name = "results",
+                                                  });
+        ASSERT_TRUE(results) << results.error();
+        const auto shader = shaders::specialized::compute();
+        ASSERT_TRUE(shader) << shader.error();
+        const auto layout = vk::set_layout::make(
+            device(), {.bindings = shaders::specialized::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layout) << layout.error();
+
+        const auto specialized = [&](std::vector<vk::specialization> constants)
+            -> std::expected<vk::compute_pipeline, rei::error> {
+            return vk::compute_pipeline::make(device(), {
+                                                            .shader = *shader,
+                                                            .specialize = std::move(constants),
+                                                            .sets = {*layout},
+                                                            .name = "specialized",
+                                                        });
+        };
+
+        const auto by_default = std::vector<float>{-4.5f, -3.0f, -1.5f, 0.0f, 9.0f, 9.0f, 9.0f, 9.0f};
+        const auto chosen = shaders::specialized::specializations{
+            .width = 8,
+            .shift = 2,
+            .factor = 0.5f,
+            .negated = true,
+        };
+        const auto runs = std::vector<std::pair<std::vector<vk::specialization>, std::vector<float>>>{
+            {std::vector<vk::specialization>{}, by_default},
+            {shaders::specialized::specializations{}.values(), by_default},
+            {chosen.values(), {-1.0f, -1.5f, -2.0f, -2.5f, -3.0f, -3.5f, -4.0f, -4.5f}},
+        };
+        for (const auto& [constants, expected] : runs) {
+            const auto untouched = std::vector<float>(8, 9.0f);
+            ASSERT_TRUE(results->write(std::as_bytes(std::span{untouched})));
+            const auto pipeline = specialized(constants);
+            ASSERT_TRUE(pipeline) << pipeline.error();
+
+            auto commands = queue.record();
+            {
+                auto pass = commands.compute();
+                pass.bind(*pipeline);
+                pass.push_descriptors(shaders::specialized::set_0{.results = *results});
+                pass.dispatch(1);
+            }
+            const auto ticket = queue.submit(std::move(commands));
+            ASSERT_TRUE(ticket) << ticket.error();
+            ASSERT_TRUE(device().wait(*ticket));
+
+            EXPECT_EQ(read<float>(*results), expected);
+        }
+
+        EXPECT_EQ(shader->local_size().width, 4U);
+        EXPECT_EQ(shaders::specialized::local_size.width, 4U);
+        EXPECT_TRUE(has_error(specialized({vk::specialization{3U, 1U}}), vk::error_code::layout_mismatch,
+                              "compute pipeline 'specialized': the shader has no specialization constant 3"));
+        EXPECT_TRUE(has_error(specialized({vk::specialization{0U, 4U}, vk::specialization{0U, 8U}}),
+                              vk::error_code::invalid_argument,
+                              "compute pipeline 'specialized': specialization constant 0 is given twice"));
     }
 } // namespace rei::gpu::tests
