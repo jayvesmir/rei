@@ -636,6 +636,8 @@ namespace rei::nsh::tests {
                 {.press = "play", .at_once = "loading at 12 of 60", .then = "playing at 12 of 60"},
             },
             "ended at 60 of 60");
+        run({{.press = "play", .at_once = "loading at 0 of 60", .then = "playing at 0 of 60"}},
+            "ended at 60 of 60");
         run(
             {
                 {.press = "seek", .at_once = "paused at 12 of 60", .then = "paused at 12 of 60"},
@@ -648,8 +650,9 @@ namespace rei::nsh::tests {
         ASSERT_TRUE(calls) << calls.error();
         using command = nsh::testing::audio_command;
         const auto expected = std::array{
-            command::open, command::pause,  command::resume, command::resume, command::pause,
-            command::seek, command::resume, command::seek,   command::set,    command::resume,
+            command::open,  command::pause, command::resume, command::resume,
+            command::pause, command::seek,  command::resume, command::resume,
+            command::seek,  command::set,   command::resume,
         };
         ASSERT_EQ(calls->size(), expected.size());
         for (auto i = 0uz; i < expected.size(); i++) {

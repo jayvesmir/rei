@@ -515,6 +515,16 @@ namespace rei::nsh {
                 return detail::call(rei_nsh_player_play, m_node)
                     .and_then(
                         [&] -> std::expected<void, rei::error> { return m_signals.error.set(std::nullopt); })
+                    .and_then([&] -> std::expected<nsh::player_state, rei::error> {
+                        return m_signals.state.get_untracked();
+                    })
+                    .and_then([&](nsh::player_state before) -> std::expected<void, rei::error> {
+                        if (before != nsh::player_state::ended) {
+                            return {};
+                        }
+
+                        return m_signals.position.set(std::chrono::nanoseconds::zero());
+                    })
                     .and_then([&] -> std::expected<void, rei::error> {
                         return detail::change_state(m_signals.state,
                                                     {
