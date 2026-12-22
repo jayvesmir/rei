@@ -85,12 +85,13 @@ ENGINE_TESTS = {
         "reductions.cpp",
     ],
     "matmul": ["matmul.cpp"],
+    "training": ["training.cpp"],
 }
 
 [
     cc_test(
         name = name,
-        size = "small",
+        size = "medium",
 
         srcs = srcs,
 
@@ -101,6 +102,7 @@ ENGINE_TESTS = {
             "//rei/ml",
             "//rei/ml:error",
             "//rei/ml:vk",
+            "@magic_enum//:magic_enum",
             "@googletest//:gtest_main",
         ],
 
