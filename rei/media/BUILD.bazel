@@ -2,6 +2,11 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
 load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
 
+NOT_ON_THE_WEB = select({
+    "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
 cc_library(
     name = "error",
     include_prefix = "media",
@@ -222,6 +227,22 @@ cc_library(
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "speaker_feed",
+    include_prefix = "media",
+
+    hdrs = ["speaker/output.hpp"],
+
+    deps = [
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = NOT_ON_THE_WEB,
+    visibility = ["//rei/media:__subpackages__"],
 )
 
 cc_library(
