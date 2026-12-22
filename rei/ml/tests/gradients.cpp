@@ -61,6 +61,13 @@ namespace rei::ml::tests {
         ASSERT_FALSE(slope.error()) << slope.error()->detail();
         EXPECT_EQ(slope.dtype(), ml::dtype::float32);
         EXPECT_EQ(slope.shape(), small.shape());
+
+        for (const auto dtype : {ml::dtype::bfloat16, ml::dtype::float16, ml::dtype::float64}) {
+            const auto typed = ml::full({2}, 1, dtype);
+            const auto own = ml::gradients(ml::sum(typed * typed), {typed}).front();
+            ASSERT_FALSE(own.error()) << own.error()->detail();
+            EXPECT_EQ(own.dtype(), dtype);
+        }
     }
 
     TEST(ml_gradients,

@@ -387,10 +387,12 @@ namespace {
 
     class ml_selection : public wrapping {
       protected:
-        template <typename HostType> auto check_comparisons(ml::dtype dtype) const -> void {
+        template <typename HostType>
+        auto check_comparisons(ml::dtype dtype, ml::path otherwise = ml::path::generic) const -> void {
             const auto levels = ml::vk::support(device(), dtype);
             const auto computes = levels.storage && levels.arithmetic;
-            if (!computes && dtype != ml::dtype::float16 && dtype != ml::dtype::bfloat16) {
+            if (!computes && otherwise == ml::path::generic && dtype != ml::dtype::float16 &&
+                dtype != ml::dtype::bfloat16) {
                 return;
             }
 
@@ -441,7 +443,7 @@ namespace {
 
                 const auto holds = each.on_arrays(left, right);
                 EXPECT_EQ(holds.dtype(), ml::dtype::boolean);
-                EXPECT_EQ(engine().path(holds), computes ? ml::path::hardware : ml::path::generic);
+                EXPECT_EQ(engine().path(holds), computes ? ml::path::hardware : otherwise);
 
                 auto expected = std::vector<std::uint8_t>(high.size());
                 for (auto i = 0uz; i < expected.size(); i++) {
@@ -500,6 +502,11 @@ namespace {
             ASSERT_TRUE(read) << read.error();
             EXPECT_EQ(words_of(*read), words_of(tensor_of(dtype, {2, 3, 4}, expected)));
         }
+
+        make_engine({gpu::vk::feature::shader_float16, gpu::vk::feature::shader_float64},
+                    {.narrow_float64 = true});
+        check_comparisons<double>(ml::dtype::float16);
+        check_comparisons<double>(ml::dtype::float64, ml::path::converted);
 
         make_engine({gpu::vk::feature::shader_int8});
         const auto numbers = ml::full({3, 1}, 1.0F);

@@ -333,8 +333,8 @@ namespace {
         EXPECT_EQ(slopes_of(ml::minimum(left, right), left), (std::vector{1.0F, 0.0F, 0.0F}));
         EXPECT_EQ(slopes_of(ml::minimum(left, right), right), (std::vector{0.0F, 1.0F, 1.0F}));
 
-        const auto tied = floats({5}, {1.0F, 3.0F, 3.0F, 2.0F, 3.0F});
-        EXPECT_EQ(slopes_of(ml::max(tied) * 6.0F, tied), (std::vector{0.0F, 2.0F, 2.0F, 0.0F, 2.0F}));
+        const auto tied = floats({6}, {1.0F, 3.0F, 3.0F, 2.0F, 3.0F, 3.0F});
+        EXPECT_EQ(slopes_of(ml::max(tied) * 8.0F, tied), (std::vector{0.0F, 2.0F, 2.0F, 0.0F, 2.0F, 2.0F}));
         EXPECT_EQ(slopes_of(ml::relu(left - 1.0F), left), (std::vector{0.0F, 1.0F, 1.0F}));
 
         const auto many = ml::full({65536}, 1, ml::dtype::float16);

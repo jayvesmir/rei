@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstdlib>
 #include <format>
 #include <initializer_list>
@@ -20,6 +21,7 @@
 #include "rei/core/tests.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
@@ -143,6 +145,40 @@ namespace rei::ml::tests {
 
             return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
                           : std::vector<ValueType>{};
+        }
+
+        template <typename HostType>
+        static auto numbers(ml::dtype dtype, ml::shape shape, const std::vector<HostType>& values)
+            -> ml::array {
+            if constexpr (std::same_as<HostType, double>) {
+                const auto view = ml::tensor_view::make(ml::dtype::float64, std::move(shape),
+                                                        std::as_bytes(std::span{values}));
+                return ml::array{*ml::convert(*view, dtype)};
+            } else {
+                return array_of<HostType>(dtype, std::move(shape), values);
+            }
+        }
+
+        template <typename HostType>
+        [[nodiscard]] auto read(const ml::array& array) const -> std::vector<HostType> {
+            const auto tensor = engine().read(array);
+            EXPECT_TRUE(tensor) << tensor.error();
+            if (!tensor) {
+                return {};
+            }
+
+            if constexpr (std::same_as<HostType, double>) {
+                const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
+                return std::ranges::to<std::vector>(*wide->template values<double>());
+            } else {
+                return std::ranges::to<std::vector>(*tensor->template values<HostType>());
+            }
+        }
+
+        template <typename HostType>
+        [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
+            -> std::vector<HostType> {
+            return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
         }
     };
 } // namespace rei::ml::tests

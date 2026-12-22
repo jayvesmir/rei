@@ -221,40 +221,6 @@ namespace {
 
     class ml_elementwise : public ml::tests::engines {
       protected:
-        template <typename HostType>
-        static auto numbers(ml::dtype dtype, ml::shape shape, const std::vector<HostType>& values)
-            -> ml::array {
-            if constexpr (std::same_as<HostType, double>) {
-                const auto view = ml::tensor_view::make(ml::dtype::float64, std::move(shape),
-                                                        std::as_bytes(std::span{values}));
-                return ml::array{*ml::convert(*view, dtype)};
-            } else {
-                return array_of<HostType>(dtype, std::move(shape), values);
-            }
-        }
-
-        template <typename HostType>
-        [[nodiscard]] auto read(const ml::array& array) const -> std::vector<HostType> {
-            const auto tensor = engine().read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-            if (!tensor) {
-                return {};
-            }
-
-            if constexpr (std::same_as<HostType, double>) {
-                const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
-                return std::ranges::to<std::vector>(*wide->template values<double>());
-            } else {
-                return std::ranges::to<std::vector>(*tensor->template values<HostType>());
-            }
-        }
-
-        template <typename HostType>
-        [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
-            -> std::vector<HostType> {
-            return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
-        }
-
         template <typename HostType> auto check_arithmetic(ml::dtype dtype) -> void {
             const auto levels = ml::vk::support(device(), dtype);
             const auto computes = levels.storage && levels.arithmetic;
@@ -402,6 +368,13 @@ namespace {
         const auto native = ml::tanh(left, ml::precision::native);
         EXPECT_EQ(engine().path(native), ml::path::generic);
         EXPECT_TRUE(values_of<std::uint16_t>(native) == values_of<std::uint16_t>(ml::tanh(left)));
+
+        make_engine({gpu::vk::feature::shader_int16});
+        const auto ones = ml::full({4}, 1, ml::dtype::float16);
+        const auto refused = engine().evaluate({ml::exp(ones)});
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+        EXPECT_EQ(engine().path(ml::exp(ones, ml::precision::native)), ml::path::hardware);
     }
 
     TEST_F(ml_elementwise, functions_stay_within_the_bounds_of_their_precision) {
@@ -446,7 +419,7 @@ namespace {
                 for (auto i = 0uz; i < count; i++) {
                     const auto exact = function.on_values(values[i]);
                     const auto unit = unit_of(dtype, exact);
-                    auto allowed = 1.5 * unit;
+                    auto allowed = 0.51 * unit;
                     if (dtype == ml::dtype::float32 || (hardware && !function.has_precision)) {
                         allowed = function.allowed(values[i], exact, unit);
                     } else if (hardware) {

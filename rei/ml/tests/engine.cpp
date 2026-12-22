@@ -142,9 +142,14 @@ namespace {
             EXPECT_TRUE(operation::of(*elsewhere).inputs().front().evaluated());
             EXPECT_TRUE(operation::of(result).inputs().empty());
 
+            const auto aside = floats({3}, counted(3));
+            ASSERT_TRUE(engine().evaluate({aside, held * 3.0F}));
+            EXPECT_EQ(values_of<float>(aside), counted(3));
+
+            const auto done = engine().evaluate({});
             const auto again = engine().evaluate({result, held});
             ASSERT_TRUE(again) << again.error();
-            EXPECT_EQ(again->value, first->value);
+            EXPECT_EQ(again->value, done->value);
 
             EXPECT_EQ(values_of<float>(start), numbers);
             EXPECT_EQ(values_of<float>(held),
@@ -243,6 +248,15 @@ namespace {
         const auto unread = engine().read(ml::broadcast(held, {1U << 24U, 1000}));
         ASSERT_FALSE(unread);
         EXPECT_EQ(unread.error().code(), ml::error_code::too_large);
+
+        const auto wrong = (held + floats({3}, counted(3))) * 2.0F;
+        ASSERT_TRUE(wrong.error());
+        const auto refused = engine().evaluate({result, wrong});
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().detail(), wrong.error()->detail());
+        EXPECT_EQ(refused.error().location().line(), wrong.error()->location().line());
+        EXPECT_FALSE(engine().read(wrong));
+        EXPECT_FALSE(result.evaluated());
 
         const auto done = engine().evaluate({result});
         ASSERT_TRUE(done) << done.error();
@@ -360,6 +374,7 @@ namespace {
             EXPECT_EQ(read[i], 2.0F * static_cast<float>(5 + (i % 4 * 50) + (i / 4)));
         }
         EXPECT_EQ(values_of<float>(wrapped), counted(200, 5.0F));
+        EXPECT_EQ(values_of<float>(ml::reshape(wrapped, {200})), counted(200, 5.0F));
 
         for (const auto& wrong : {
                  engine().wrap(buffer, ml::dtype::float32, {4, 50}, 22),
@@ -367,6 +382,17 @@ namespace {
                  engine().wrap(nullptr, ml::dtype::float32, {4, 50}),
              }) {
             EXPECT_TRUE(wrong.error());
+        }
+
+        if (const auto most = device().limits().maxStorageBufferRange; most <= 128 * mebibyte) {
+            auto large = gpu::vk::buffer::make(
+                device(), {.size = most + 64, .usage = gpu::vk::buffer_usage::storage_buffer});
+            ASSERT_TRUE(large) << large.error();
+
+            const auto over = engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*large)),
+                                            ml::dtype::float32, {most / 4}, 4);
+            ASSERT_TRUE(over.error());
+            EXPECT_EQ(over.error()->code(), ml::error_code::too_large);
         }
     }
 
