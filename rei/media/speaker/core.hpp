@@ -126,7 +126,7 @@ namespace rei::media::detail {
         media::ticks rate{};
         media::ticks asked{};
         media::ticks end{};
-        detail::recent<output_clock::piece, 8> pieces{};
+        detail::recent<output_clock::piece, 32> pieces{};
 
         auto hand_over(media::ticks first, media::ticks wanted, media::ticks given) noexcept -> void;
         [[nodiscard]] auto during(media::ticks taken) const noexcept -> detail::moment;
@@ -166,6 +166,7 @@ namespace rei::media::detail {
         std::optional<rei::error> m_error;
         output_state m_output{output_state::closed};
         bool m_changed{};
+        bool m_counted{};
         std::optional<media::ticks> m_next;
 
         std::uint64_t m_seeks{};

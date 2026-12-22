@@ -524,6 +524,16 @@ namespace rei::media::tests {
             once.core.looped(true);
             once.serve();
             EXPECT_EQ(once.block(40), then(counted(10, 20), counted(0, 20)));
+
+            auto early = bench{{.length = 100}};
+            early.core.looped(true);
+            early.core.seek(100ms, early.now);
+            EXPECT_EQ(early.play(), (tasks{speaker_task::open, speaker_task::start}));
+            early.core.looped(false);
+            EXPECT_EQ(early.serve(), tasks{speaker_task::stop});
+            EXPECT_EQ(early.state(), speaker_state::ended);
+            EXPECT_EQ(early.play(), (tasks{speaker_task::flush, speaker_task::start}));
+            EXPECT_EQ(early.block(20), counted(0, 20));
         }
 
         TEST(speaker_core, a_late_source_is_silence_and_a_failed_one_is_heard_up_to_its_failure) {
@@ -563,6 +573,16 @@ namespace rei::media::tests {
             damaged.source.seekable = true;
             damaged.play();
             EXPECT_EQ(damaged.block(20), counted(500, 20));
+
+            auto deep = bench{{.length = 10'000}};
+            deep.latency = 5s;
+            deep.play();
+            for (auto i = 0; i < 12; i++) {
+                deep.block(250);
+                deep.pass(250ms);
+            }
+            deep.now += 2'100ms;
+            EXPECT_EQ(deep.position(), 100ms);
         }
 
         TEST(speaker_core, a_volume_is_heard_soon_without_a_jump_and_only_from_0_to_1) {

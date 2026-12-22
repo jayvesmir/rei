@@ -371,7 +371,7 @@ namespace rei::media::detail {
             m_changed = false;
             return speaker_task::open;
         }
-        if (m_next && m_clock.load().asked > 0) {
+        if (m_next && m_counted) {
             return speaker_task::flush;
         }
         if (m_next) {
@@ -383,6 +383,7 @@ namespace rei::media::detail {
             return speaker_task::read;
         }
         if (m_output == output_state::stopped) {
+            m_counted = true;
             m_gate.open();
             return speaker_task::start;
         }
@@ -398,6 +399,7 @@ namespace rei::media::detail {
         }
 
         m_output = output_state::stopped;
+        m_counted = false;
         m_mixer.reset();
         if (*channels != m_source.info.channels) {
             auto mixer =
@@ -457,6 +459,7 @@ namespace rei::media::detail {
 
     auto speaker_core::flushed() -> void {
         const auto lock = std::scoped_lock{m_mutex};
+        m_counted = false;
         _run(*m_next);
     }
 
