@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <future>
+#include <initializer_list>
 #include <latch>
 #include <span>
 #include <thread>
@@ -145,27 +146,41 @@ namespace rei::gpu::tests {
         EXPECT_TRUE(has_error(timer->read(), vk::error_code::invalid_argument,
                               "read of timer 'pair': mark 1 has not been written"));
 
-        const auto mark = [&](std::uint32_t index) -> std::expected<void, rei::error> {
+        const auto mark =
+            [&](std::initializer_list<std::uint32_t> indices) -> std::expected<void, rei::error> {
             auto commands = queue.record();
-            commands.mark(*timer, index);
+            for (const auto index : indices) {
+                commands.mark(*timer, index);
+            }
 
             return queue.submit(std::move(commands)).and_then([&](vk::ticket ticket) -> auto {
                 return device().wait(ticket);
             });
         };
-        EXPECT_TRUE(has_error(mark(0), vk::error_code::invalid_argument,
+        EXPECT_TRUE(has_error(mark({0}), vk::error_code::invalid_argument,
                               "mark 0 of timer 'pair' is written already and has not been read"));
-        ASSERT_TRUE(mark(1));
+        ASSERT_TRUE(mark({1}));
         const auto forwards = timer->read();
         ASSERT_TRUE(forwards) << forwards.error();
         EXPECT_GT(forwards->back(), forwards->front());
 
-        ASSERT_TRUE(mark(1));
-        ASSERT_TRUE(mark(0));
+        ASSERT_TRUE(mark({1}));
+        ASSERT_TRUE(mark({0}));
         const auto backwards = timer->read();
         ASSERT_TRUE(backwards) << backwards.error();
         EXPECT_EQ(backwards->front(), std::chrono::nanoseconds{});
         EXPECT_LT(backwards->back(), backwards->front());
+
+        ASSERT_TRUE(mark({0, 1}));
+        const auto together = timer->read();
+        ASSERT_TRUE(together) << together.error();
+        EXPECT_GE(together->back(), together->front());
+
+        ASSERT_TRUE(mark({1}));
+        EXPECT_TRUE(has_error(mark({0, 1}), vk::error_code::invalid_argument,
+                              "mark 1 of timer 'pair' is written already and has not been read"));
+        EXPECT_TRUE(has_error(timer->read(), vk::error_code::invalid_argument,
+                              "read of timer 'pair': mark 0 has not been written"));
         ASSERT_TRUE(device().wait_idle());
     }
 
