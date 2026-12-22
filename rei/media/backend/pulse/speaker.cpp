@@ -11,6 +11,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <dlfcn.h>
@@ -33,7 +34,7 @@ namespace rei::media::pulse {
             }
 
             auto api = pulse::api{};
-            auto missing = std::string{};
+            auto missing = std::optional<std::string_view>{};
             const auto find = [&]<typename FunctionType>(FunctionType& function, const char* name) -> void {
                 function = reinterpret_cast<FunctionType>(dlsym(library, name));
                 if (function == nullptr) {
@@ -78,8 +79,8 @@ namespace rei::media::pulse {
             find(api.stream_update_timing_info, "pa_stream_update_timing_info");
             find(api.stream_get_timing_info, "pa_stream_get_timing_info");
             find(api.operation_unref, "pa_operation_unref");
-            if (!missing.empty()) {
-                return std::unexpected(std::format("{} has no {}", library_name, missing));
+            if (missing) {
+                return std::unexpected(std::format("{} has no {}", library_name, *missing));
             }
 
             return api;
