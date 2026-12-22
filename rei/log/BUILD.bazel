@@ -96,3 +96,58 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "system",
+
+    srcs = select({
+        "@platforms//os:linux": [
+            "system/datagram.cpp",
+            "system/datagram.hpp",
+            "system/journald.cpp",
+            "system/syslog.cpp",
+        ],
+        "@platforms//os:osx": [
+            "system/datagram.cpp",
+            "system/datagram.hpp",
+            "system/journald.cpp",
+            "system/oslog.cpp",
+            "system/syslog.cpp",
+        ],
+        "@platforms//os:windows": [],
+    }),
+
+    hdrs = select({
+        "@platforms//os:linux": [
+            "journald.hpp",
+            "syslog.hpp",
+        ],
+        "@platforms//os:osx": [
+            "journald.hpp",
+            "oslog.hpp",
+            "syslog.hpp",
+        ],
+        "@platforms//os:windows": [],
+    }),
+
+    linkopts = select({
+        "@platforms//os:windows": ["advapi32.lib"],
+        "//conditions:default": [],
+    }),
+
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:osx": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+
+    deps = [
+        ":log",
+        "//rei/core:ascii",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
