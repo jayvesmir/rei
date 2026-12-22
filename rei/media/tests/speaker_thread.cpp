@@ -96,7 +96,7 @@ namespace rei::media::tests {
           protected:
             tests::hand_desk& m_desk{tests::hand_desk::shared()};
 
-            void SetUp() override { m_desk.clear(); }
+            auto SetUp() -> void override { m_desk.clear(); }
 
             [[nodiscard]] auto _output(std::size_t number) const -> std::shared_ptr<tests::hand_output> {
                 EXPECT_TRUE(eventually([&] -> bool { return m_desk.outputs().size() > number; }));
