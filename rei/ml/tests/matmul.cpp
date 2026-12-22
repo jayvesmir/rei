@@ -229,6 +229,27 @@ namespace {
                 EXPECT_EQ(engine().path(product), path);
                 EXPECT_TRUE(std::ranges::equal(read->bytes(), expected.bytes()));
             }
+
+            const auto one = ml::array{tensor_of(dtype, 1, 1, {1})};
+            const auto left_ones = tensor_of(dtype, rows, inner, std::vector<std::int64_t>(rows * inner, 1));
+            const auto right_ones =
+                tensor_of(dtype, inner, columns, std::vector<std::int64_t>(inner * columns, 1));
+            for (const auto& [name, spread, dense] : {
+                     std::tuple{"the left one spread", ml::matmul(ml::broadcast(one, {rows, inner}), right),
+                                ml::matmul(left_ones, right)},
+                     std::tuple{"the right one spread",
+                                ml::matmul(left, ml::broadcast(one, {inner, columns})),
+                                ml::matmul(left, right_ones)},
+                 }) {
+                SCOPED_TRACE(name);
+                EXPECT_EQ(engine().path(spread), path);
+
+                const auto read = engine().read(spread);
+                ASSERT_TRUE(read) << read.error();
+                const auto same = engine().read(dense);
+                ASSERT_TRUE(same) << same.error();
+                EXPECT_TRUE(std::ranges::equal(read->bytes(), same->bytes()));
+            }
         }
     };
 
