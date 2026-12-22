@@ -82,6 +82,7 @@ ENGINE_TESTS = {
     "kernels": [
         "conversions.cpp",
         "elementwise.cpp",
+        "reductions.cpp",
     ],
 }
 
