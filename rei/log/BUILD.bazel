@@ -1,0 +1,36 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_library(
+    name = "log",
+
+    srcs = [
+        "detail/pack.cpp",
+        "detail/program_name.cpp",
+        "detail/thread_id.cpp",
+        "memory.cpp",
+    ],
+
+    hdrs = [
+        "detail/pack.hpp",
+        "detail/program_name.hpp",
+        "detail/thread_id.hpp",
+        "error_code.hpp",
+        "memory.hpp",
+        "record.hpp",
+        "sink.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/core:utf8",
+    ],
+
+    linkstatic = select({
+        "@platforms//cpu:wasm32": True,
+        "//conditions:default": False,
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
