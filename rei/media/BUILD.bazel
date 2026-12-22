@@ -246,6 +246,41 @@ cc_library(
 )
 
 cc_library(
+    name = "speaker_output",
+    include_prefix = "media",
+
+    srcs = select({
+        "@platforms//os:macos": ["backend/apple/speaker.cpp"],
+        "//conditions:default": [],
+    }),
+
+    hdrs = select({
+        "@platforms//os:macos": ["backend/apple/speaker.hpp"],
+        "//conditions:default": [],
+    }),
+
+    deps = [
+        ":error",
+        ":speaker_feed",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-Wl,-framework,AudioToolbox",
+            "-Wl,-framework,CoreAudio",
+            "-Wl,-framework,CoreFoundation",
+        ],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = NOT_ON_THE_WEB,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "wav",
     include_prefix = "media",
 
