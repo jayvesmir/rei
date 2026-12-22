@@ -36,11 +36,22 @@ public struct float16_bits : element {
         return both.x;
     }
     public static uint16_t narrow(float source) {
-        const float2 both = float2(source, 0.0);
-        const uint word = spirv_asm {
-            result:$$uint = OpExtInst glsl450 PackHalf2x16 $both
-        };
-        return uint16_t(word);
+        const uint bits = asuint(source);
+        const uint sign = (bits >> 16u) & 0x8000u;
+        const uint magnitude = bits & 0x7FFFFFFFu;
+        if (magnitude > 0x7F800000u) {
+            return uint16_t(0x7E00u);
+        }
+        if (magnitude >= 0x47800000u) {
+            return uint16_t(sign | 0x7C00u);
+        }
+        const uint exponent = magnitude >> 23u;
+        const bool is_normal = exponent > 112u;
+        const uint digits = is_normal ? magnitude - (112u << 23u) : (magnitude & 0x7FFFFFu) | 0x800000u;
+        const uint dropped = is_normal ? 13u : min(126u - exponent, 25u);
+        const uint kept = digits >> dropped;
+        const uint half_way = 1u << (dropped - 1u);
+        return uint16_t(sign | ((digits + half_way - 1u + (kept & 1u)) >> dropped));
     }
 }
 
