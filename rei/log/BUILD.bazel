@@ -98,6 +98,38 @@ cc_library(
 )
 
 cc_library(
+    name = "otlp",
+
+    srcs = [
+        "otlp/detail.hpp",
+        "otlp/environment.cpp",
+        "otlp/json.cpp",
+        "otlp/otlp.cpp",
+        "otlp/protobuf.cpp",
+        "otlp/retry.cpp",
+    ],
+
+    hdrs = ["otlp.hpp"],
+
+    deps = [
+        ":log",
+        "//rei/core:ascii",
+        "//rei/core:error",
+        "//rei/core:url",
+        "//rei/core:utf8",
+        "//rei/crypto:compression_deflate",
+        "//rei/formats:json",
+        "//rei/net:common",
+        "//rei/net:http",
+        "//rei/net:http_client",
+        "//rei/net:tls",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "system",
 
     srcs = select({
