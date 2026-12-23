@@ -53,6 +53,22 @@ namespace {
         return values;
     }
 
+    struct joined_part {
+        std::uint64_t begin;
+        std::uint64_t extent;
+        std::uint64_t before;
+        std::uint64_t after;
+    };
+
+    constexpr auto joined_parts = std::to_array<joined_part>({
+        {.begin = 0, .extent = 8, .before = 8, .after = 8},
+        {.begin = 1, .extent = 8, .before = 8, .after = 8},
+        {.begin = 0, .extent = 8, .before = 1, .after = 7},
+        {.begin = 4, .extent = 8, .before = 4, .after = 4},
+        {.begin = 0, .extent = 8, .before = 8, .after = 1},
+        {.begin = 0, .extent = 6, .before = 8, .after = 2},
+    });
+
     class ml_engine : public ml::tests::engines {
       protected:
         static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
@@ -60,35 +76,48 @@ namespace {
         }
 
         template <typename WordType> auto check_joined(ml::dtype dtype) const -> void {
-            const auto extents = std::vector<std::uint64_t>{3, 5, 7};
-            auto words = std::vector<WordType>(105);
-            std::ranges::iota(words, WordType{1});
-            const auto whole = array_of<WordType>(dtype, ml::shape{extents}, words);
+            const auto strides = std::array<std::uint64_t, 3>{408, 24, 1};
+            auto words = std::vector<WordType>(16 * 408);
+            std::iota(words.begin(), words.end(), WordType{1});
+            const auto whole = array_of<WordType>(dtype, {16, 17, 24}, words);
 
-            for (auto axis = 0; axis < 3; axis++) {
-                SCOPED_TRACE(std::format("{} on axis {}", dtype, axis));
+            auto order = ml::axes{0, 1, 2};
+            do {
+                const auto turned = ml::transpose(whole, order);
+                for (const auto axis : {0, 1, 2}) {
+                    for (const auto& [begin, extent, before, after] : joined_parts) {
+                        SCOPED_TRACE(
+                            std::format("{} in the order {}: {} from {} between {} and {} on axis {}", dtype,
+                                        order, extent, begin, before, after, axis));
+                        const auto zeros = [&](std::uint64_t width) -> ml::array {
+                            auto extents = std::ranges::to<std::vector>(turned.shape().extents());
+                            extents[axis] = width;
+                            return ml::full(ml::shape{extents}, 0, dtype);
+                        };
+                        const auto part = ml::slice(turned, axis, {.begin = begin, .end = begin + extent});
+                        const auto joined = ml::concatenate({zeros(before), part, zeros(after)}, axis);
 
-                const auto extent = extents[axis];
-                auto between = extents;
-                between[axis] = 2;
-                const auto joined = ml::concatenate(
-                    {
-                        ml::slice(whole, axis, {.begin = 0, .end = 1}),
-                        ml::full(ml::shape{between}, 0, dtype),
-                        ml::slice(whole, axis, {.begin = 1, .end = extent}),
-                    },
-                    axis);
-
-                const auto run = (*whole.shape().strides())[axis];
-                auto expected = std::vector<WordType>{};
-                for (auto i = 0uz; i < words.size(); i++) {
-                    expected.push_back(words[i]);
-                    if (i % (extent * run) == run - 1) {
-                        expected.resize(expected.size() + (2 * run));
+                        auto expected = std::vector<WordType>(*joined.shape().elements());
+                        for (auto i = 0uz; i < expected.size(); i++) {
+                            auto rest = i;
+                            auto from = 0uz;
+                            auto inside = true;
+                            for (const auto place : {2, 1, 0}) {
+                                const auto length = joined.shape().extents()[place];
+                                auto here = rest % length;
+                                rest /= length;
+                                if (place == axis) {
+                                    inside = here >= before && here < before + extent;
+                                    here += begin - before;
+                                }
+                                from += here * strides[order[place]];
+                            }
+                            expected[i] = inside ? words[from] : WordType{0};
+                        }
+                        EXPECT_EQ(values_of<WordType>(joined), expected);
                     }
                 }
-                EXPECT_EQ(values_of<WordType>(joined), expected);
-            }
+            } while (std::ranges::next_permutation(order).found);
         }
     };
 
