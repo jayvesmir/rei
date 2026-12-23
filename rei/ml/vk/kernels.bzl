@@ -77,6 +77,7 @@ KERNELS = {
         "float16_16": {"ELEMENT": "float16_t", "SIDE": "16"},
         "bfloat16_16": {"ELEMENT": "BFloat16", "SIDE": "16"},
     },
+    "largest_exponent": {"float32": {}},
     "matmul": {
         "float32": {"ELEMENT": "plain<float>"},
         "float16": {"ELEMENT": "float16_bits"},
@@ -103,7 +104,6 @@ KERNELS = {
         "uint8_16_narrow": _tiled("16", "uint8_t", "uint", "uint", "4", "4", "4"),
     },
     "reduce": _FLOATS | _INTEGERS | {
-        "exponent": {"ELEMENT": "exponent_of_float32"},
         "int8": {"ELEMENT": "widened<int8_t, int>"},
         "uint8": {"ELEMENT": "widened<uint8_t, uint>"},
         "int16": {"ELEMENT": "widened<int16_t, int>"},

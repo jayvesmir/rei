@@ -792,15 +792,16 @@ namespace rei::ml::vk::detail {
                        detail::multiplies(facts, tile, dtype, ml::dtype::float32, ml::dtype::float32) &&
                        sums && *sums <= facts.largest_buffer / sizeof(float);
             };
-            const auto found = std::ranges::find_if(slope_tilings, fits);
-            if (found == slope_tilings.end()) {
+            auto fitting = slope_tilings | std::views::filter(fits);
+            if (fitting.empty()) {
                 return std::nullopt;
             }
 
+            const auto& chosen = fitting.front();
             return detail::choice{
                 .path = ml::path::hardware,
-                .variant = std::to_underlying(found->variant),
-                .constants = {{lanes_id, lanes_of(*found)}},
+                .variant = std::to_underlying(chosen.variant),
+                .constants = {{lanes_id, lanes_of(chosen)}},
             };
         }
 
@@ -826,21 +827,21 @@ namespace rei::ml::vk::detail {
             const auto whole = sums_of(result.extents, tiling.side, share);
             const auto bands_down = whole[0] / share.rows;
             const auto bands_across = whole[1] / share.columns;
-            const auto parts_in = whole[2] / tiling.side / share.inputs;
-            const auto parts_out = whole[3] / tiling.side / share.outputs;
+            const auto pieces_in = whole[2] / tiling.side / share.inputs;
+            const auto pieces_out = whole[3] / tiling.side / share.outputs;
 
             const auto& limits = recorder.device().limits();
             const auto of_a_tile = std::uint64_t{tiling.side} * tiling.side * ml::bits(tiling.dtype) / 8;
             const auto box = share.rows * share.columns * share.inputs * of_a_tile;
-            const auto subgroups =
-                evenly(parts_out, std::min({
-                                      most_subgroups_of_a_slope,
-                                      std::uint64_t{limits.maxComputeWorkGroupInvocations / lanes},
-                                      std::uint64_t{limits.maxComputeWorkGroupSize[1]},
-                                      (limits.maxComputeSharedMemorySize - box) / (share.outputs * of_a_tile),
-                                  }));
+            const auto subgroups = evenly(
+                pieces_out, std::min({
+                                most_subgroups_of_a_slope,
+                                std::uint64_t{limits.maxComputeWorkGroupInvocations / lanes},
+                                std::uint64_t{limits.maxComputeWorkGroupSize[1]},
+                                (limits.maxComputeSharedMemorySize - box) / (share.outputs * of_a_tile),
+                            }));
 
-            const auto shares = bands_down * bands_across * parts_in * parts(parts_out, subgroups);
+            const auto shares = bands_down * bands_across * pieces_in * parts(pieces_out, subgroups);
             const auto height = small.extents[2];
             const auto strips = small.extents[0] * parts(small.extents[3], tiling.side);
             const auto wanted = parts(fewest_subgroups, shares * subgroups);
@@ -891,8 +892,8 @@ namespace rei::ml::vk::detail {
                 .chunks = static_cast<std::uint32_t>(chunks),
                 .lines = static_cast<std::uint32_t>(lines),
                 .walks = static_cast<std::uint32_t>(walks),
-                .parts_out = static_cast<std::uint32_t>(parts_out),
-                .parts_in = static_cast<std::uint32_t>(parts_in),
+                .parts_out = static_cast<std::uint32_t>(pieces_out),
+                .parts_in = static_cast<std::uint32_t>(pieces_in),
                 .bands_down = static_cast<std::uint32_t>(bands_down),
                 .bands_across = static_cast<std::uint32_t>(bands_across),
                 .small =
@@ -962,26 +963,40 @@ namespace rei::ml::vk::detail {
             return result;
         }
 
-        auto narrowed(detail::recorder& recorder, const detail::tensor& source, ml::dtype dtype,
-                      ml::path path, detail::scaling& scaling) -> std::expected<detail::tensor, rei::error> {
-            auto up = detail::scaling{};
+        auto narrow_operands(detail::recorder& recorder, std::span<detail::tensor> operands, ml::dtype dtype,
+                             ml::path path) -> std::expected<detail::scaling, rei::error> {
+            auto scaling = detail::scaling{};
             if (const auto top = exponent_of_the_top(dtype)) {
-                auto exponent = detail::largest_exponent(recorder, source);
-                if (!exponent) {
-                    return exponent;
+                auto exponents = detail::largest_exponents(recorder, operands);
+                if (!exponents) {
+                    return std::unexpected(std::move(exponents).error());
                 }
-                up = {.exponents = {std::move(*exponent)}, .top = *top};
+                scaling = {.exponents = std::move(*exponents), .top = *top, .back = true};
             }
 
-            auto result = converted(recorder, source, dtype, up);
-            if (!result || path == ml::path::hardware) {
-                scaling.exponents.append_range(up.exponents);
-                scaling.top = up.top;
-                return result;
+            const auto convert_to = [&](ml::dtype target, bool back) -> detail::recorded {
+                for (auto i = 0uz; i < operands.size(); i++) {
+                    auto own = detail::scaling{};
+                    if (!scaling.exponents.empty()) {
+                        own = {.exponents = {scaling.exponents[i]}, .top = scaling.top, .back = back};
+                    }
+                    auto held = converted(recorder, operands[i], target, own);
+                    if (!held) {
+                        return std::unexpected(std::move(held).error());
+                    }
+                    operands[i] = std::move(*held);
+                }
+
+                return {};
+            };
+            if (auto recorded = convert_to(dtype, false); !recorded) {
+                return std::unexpected(std::move(recorded).error());
+            }
+            if (path == ml::path::hardware) {
+                return scaling;
             }
 
-            up.back = true;
-            return converted(recorder, *result, source.dtype, up);
+            return convert_to(ml::dtype::float32, true).transform([] -> detail::scaling { return {}; });
         }
     } // namespace
 
@@ -1062,15 +1077,13 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        auto scaling = detail::scaling{.back = true};
+        auto scaling = detail::scaling{};
         if (narrow) {
-            for (auto& operand : operands | std::views::take(2)) {
-                auto held = narrowed(recorder, operand, *narrow, *choice.path, scaling);
-                if (!held) {
-                    return std::unexpected(std::move(held).error());
-                }
-                operand = std::move(*held);
+            auto taken_up = narrow_operands(recorder, std::span{operands}.first(2), *narrow, *choice.path);
+            if (!taken_up) {
+                return std::unexpected(std::move(taken_up).error());
             }
+            scaling = std::move(*taken_up);
         }
 
         const auto is_slope = node.target == nodes::role::second;

@@ -22,16 +22,20 @@
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/convert.hpp"
+#include "rei/ml/vk/kernels/largest_exponent.hpp"
 #include "rei/ml/vk/kernels/reduce.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
         namespace kernel = kernels::reduce;
+        namespace exponent = kernels::largest_exponent;
 
         constexpr auto operation_id = 0U;
         constexpr auto rank_id = 1U;
         constexpr auto most_id = 2U;
         constexpr auto most_for_one_lane = 128U;
+        constexpr auto exponents_of_a_burst = std::uint64_t{8};
+        constexpr auto most_turns = std::uint64_t{16};
         constexpr auto most_elements = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 
         auto total_of(ml::dtype dtype, const detail::choice& choice) -> ml::dtype {
@@ -104,6 +108,48 @@ namespace rei::ml::vk::detail {
 
             return {};
         }
+
+        auto search(detail::recorder& recorder, const detail::tensor& source, bool holds_exponents)
+            -> std::expected<detail::tensor, rei::error> {
+            const auto count = detail::elements(source.extents);
+            const auto of_a_turn = std::uint64_t{exponent::local_size.width} * exponents_of_a_burst;
+            const auto most_of_a_group = of_a_turn * most_turns;
+            const auto left = count <= most_of_a_group ? 1 : most_of_a_group;
+            const auto turns = (count + (left * of_a_turn) - 1) / (left * of_a_turn);
+            const auto groups = (count + (turns * of_a_turn) - 1) / (turns * of_a_turn);
+            auto target = recorder.scratch(ml::dtype::uint32, {groups});
+            if (!target) {
+                return target;
+            }
+
+            const auto layout = detail::merged({&source, 1});
+            const auto constants = exponent::specializations{
+                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+                .holds_exponents = holds_exponents,
+            };
+            const auto pipeline = detail::pipeline_of<exponent::set_0, exponent::constants>(
+                recorder, "largest_exponent", exponent::variant::float32, constants.values());
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+
+            const auto from = recorder.bind(source);
+            auto& pass = recorder.pass({&source, 1}, *target);
+            pass.bind(*pipeline);
+            pass.push_descriptors(exponent::set_0{
+                .source = from.range,
+                .result = recorder.bind(*target).range,
+            });
+            pass.push_constants(exponent::constants{
+                .count = static_cast<std::uint32_t>(count),
+                .turns = static_cast<std::uint32_t>(turns),
+                .extents = detail::words(layout.extents),
+                .source = {.offset = from.offset, .strides = detail::words(layout.strides.front())},
+            });
+            pass.dispatch(static_cast<std::uint32_t>(groups), 1, 1);
+
+            return target;
+        }
     } // namespace
 
     auto choose(const detail::facts& facts, const nodes::reduce& node, const ml::array& array)
@@ -174,29 +220,24 @@ namespace rei::ml::vk::detail {
         return total == result.dtype ? detail::recorded{} : detail::convert(recorder, source, result);
     }
 
-    auto largest_exponent(detail::recorder& recorder, const detail::tensor& source)
-        -> std::expected<detail::tensor, rei::error> {
-        const auto axes = std::views::iota(0U, static_cast<std::uint32_t>(source.extents.size()));
-        auto result = recorder.scratch(ml::dtype::uint32, std::vector(axes.size(), std::uint64_t{1}));
-        if (!result) {
-            return result;
+    auto largest_exponents(detail::recorder& recorder, std::span<const detail::tensor> sources)
+        -> std::expected<std::vector<detail::tensor>, rei::error> {
+        auto found = std::ranges::to<std::vector>(sources);
+        for (const auto holds_exponents : {false, true}) {
+            for (auto& source : found) {
+                if (holds_exponents && detail::elements(source.extents) == 1) {
+                    continue;
+                }
+
+                auto target = search(recorder, source, holds_exponents);
+                if (!target) {
+                    return std::unexpected(std::move(target).error());
+                }
+                source = std::move(*target);
+            }
         }
 
-        auto choice = choice_of(nodes::reduction::max, ml::dtype::uint32, ml::path::hardware);
-        choice.variant = std::to_underlying(kernel::variant::exponent);
-        const auto folded = detail::elements(source.extents) == 1
-                                ? fold(recorder, choice, source, 0, 1, *result)
-                                : detail::record(recorder,
-                                                 nodes::reduce{
-                                                     .kind = nodes::reduction::max,
-                                                     .axes = std::ranges::to<std::vector>(axes),
-                                                 },
-                                                 choice, {&source, 1}, *result);
-        if (!folded) {
-            return std::unexpected(folded.error());
-        }
-
-        return result;
+        return found;
     }
 
     auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
