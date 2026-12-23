@@ -69,7 +69,8 @@ namespace rei::ml::vk {
         template <typename NodeType>
         concept view_node =
             std::same_as<NodeType, nodes::broadcast> || std::same_as<NodeType, nodes::reshape> ||
-            std::same_as<NodeType, nodes::transpose> || std::same_as<NodeType, nodes::detach>;
+            std::same_as<NodeType, nodes::transpose> || std::same_as<NodeType, nodes::slice> ||
+            std::same_as<NodeType, nodes::detach>;
 
         auto extents_of(const ml::array& array) -> std::vector<std::uint64_t> {
             return std::ranges::to<std::vector>(array.shape().extents());
@@ -123,6 +124,8 @@ namespace rei::ml::vk {
                 }
 
                 return strides;
+            } else if constexpr (std::same_as<NodeType, nodes::slice>) {
+                return source.storage.strides;
             } else {
                 return reshaped(source, extents);
             }
@@ -141,6 +144,9 @@ namespace rei::ml::vk {
                 if (auto strides = viewed(node, source, extents)) {
                     auto view = source.storage;
                     view.strides = std::move(*strides);
+                    if constexpr (std::same_as<NodeType, nodes::slice>) {
+                        view.offset += node.begin * view.strides[node.axis];
+                    }
 
                     return view;
                 }

@@ -196,4 +196,22 @@ namespace rei::ml::vk::detail {
 
         return {};
     }
+
+    auto choose([[maybe_unused]] const detail::facts& facts, [[maybe_unused]] const nodes::concatenate& node,
+                const ml::array& array) -> detail::chosen {
+        return std::unexpected(rei::error{
+            ml::error_code::no_kernel,
+            std::format("no kernel computes it in {}", array.dtype()),
+        });
+    }
+
+    auto record([[maybe_unused]] detail::recorder& recorder, [[maybe_unused]] const nodes::concatenate& node,
+                [[maybe_unused]] const detail::choice& choice,
+                [[maybe_unused]] std::span<const detail::tensor> inputs, const detail::tensor& result)
+        -> detail::recorded {
+        return std::unexpected(rei::error{
+            ml::error_code::no_kernel,
+            std::format("no kernel computes it in {}", result.dtype),
+        });
+    }
 } // namespace rei::ml::vk::detail
