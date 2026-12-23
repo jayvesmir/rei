@@ -80,6 +80,7 @@ cc_test(
 )
 
 ENGINE_TESTS = {
+    "convolution": ["convolution.cpp"],
     "engine": ["engine.cpp"],
     "kernels": [
         "conversions.cpp",
