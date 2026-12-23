@@ -19,7 +19,12 @@ namespace rei::ml {
             auto made = detail::operation::make(
                 detail::nodes::random{.distribution = distribution, .key = key}, {}, dtype, shape, location);
 
-            return detail::refused_unless_floating(name, {made}, location).value_or(made);
+            if (!made.error() && detail::refused_unless_floating(name, {made}, location)) {
+                return detail::refused(name, {made}, ml::error_code::no_kernel,
+                                       "its numbers are float16, bfloat16, float32 or float64", location);
+            }
+
+            return made;
         }
     } // namespace
 
