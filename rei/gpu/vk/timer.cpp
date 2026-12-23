@@ -14,6 +14,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
+#include "rei/gpu/vk/detail/access.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/timer.hpp"
@@ -128,29 +129,29 @@ namespace rei::gpu::vk {
         }
 
         auto& target = *timer.m_state;
+        const auto what = std::format("mark {} of {}", index, detail::quoted(target.name, "timer"));
         if (index >= target.marks) {
-            self.fail(vk::error_code::invalid_argument,
-                      std::format("mark {} of {}, which has {}", index, detail::quoted(target.name, "timer"),
-                                  target.marks));
+            self.fail(vk::error_code::invalid_argument, std::format("{}, which has {}", what, target.marks));
             return;
         }
         if (self.queue != 0 && self.queue != self.device->compute) {
             self.fail(vk::error_code::invalid_argument,
-                      std::format("mark {} of {}: the {} takes no marks", index,
-                                  detail::quoted(target.name, "timer"),
-                                  self.device->queues[self.queue]->name));
+                      std::format("{}: the {} takes no marks", what, self.device->queues[self.queue]->name));
             return;
         }
 
         const auto mark = commands::state::mark{.timer = timer.m_state, .index = index};
         if (std::ranges::contains(self.marks, mark)) {
             self.fail(vk::error_code::invalid_argument,
-                      std::format("mark {} of {}: these commands mark it already", index,
-                                  detail::quoted(target.name, "timer")));
+                      std::format("{}: these commands mark it already", what));
             return;
         }
 
-        self.device->table.vkCmdWriteTimestamp2(self.pool.buffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        self.add(what, {.target = "memory", .from = detail::earlier_work, .to = detail::later_work});
+        self.flush(what);
+        // RADV (Mesa 26.3) writes a timestamp at ALL_COMMANDS on the compute queue late, often after the next
+        // dispatch too. The barrier above waits instead, and TOP_OF_PIPE is written right behind it.
+        self.device->table.vkCmdWriteTimestamp2(self.pool.buffer, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
                                                 target.handle, index);
         self.marks.push_back(mark);
     }
