@@ -10,10 +10,13 @@
 #include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk::detail {
+    enum class way : std::int32_t { back = -1, none, up };
+
     struct scaling {
         std::vector<detail::tensor> exponents{};
         std::uint32_t top{};
-        bool back{false};
+        detail::way way{detail::way::up};
+        bool hides_nan{false};
     };
 
     auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)

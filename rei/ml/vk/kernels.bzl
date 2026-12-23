@@ -41,6 +41,17 @@ def _tiled(size, element, total, result, rows, columns, unroll, **more):
         **more
     )
 
+def _convolved(side, lines, element, products, total, result, **more):
+    return dict(
+        ELEMENT = element,
+        SUM = products,
+        TOTAL = total,
+        RESULT = result,
+        SIDE = side,
+        LINES = lines,
+        **more
+    )
+
 KERNELS = {
     "binary": _FLOATS | _INTEGERS,
     "comparison": _FLOATS | _INTEGERS,
@@ -51,18 +62,32 @@ KERNELS = {
         "bfloat16": {"ELEMENT": "bfloat16_bits"},
         "float64": {"ELEMENT": "plain<double>"},
         "float64_narrowed": {"ELEMENT": "float64_bits"},
+        "int32": {"ELEMENT": "plain<int>"},
     },
     "convolve_tiles": {
-        "float16_8": {"ELEMENT": "half", "RESULT": "half", "SIDE": "8", "LINES": "1"},
-        "float16_16": {"ELEMENT": "half", "RESULT": "half", "SIDE": "16", "LINES": "1"},
-        "bfloat16_16": {"ELEMENT": "BFloat16", "RESULT": "BFloat16", "SIDE": "16", "LINES": "1", "NEAREST_BFLOAT16": "1"},
-        "float16_16_tall": {"ELEMENT": "half", "RESULT": "half", "SIDE": "16", "LINES": "4"},
-        "bfloat16_16_tall": {"ELEMENT": "BFloat16", "RESULT": "BFloat16", "SIDE": "16", "LINES": "4", "NEAREST_BFLOAT16": "1"},
-        "float16_8_to_float32": {"ELEMENT": "half", "RESULT": "float", "SIDE": "8", "LINES": "1"},
-        "float16_16_to_float32": {"ELEMENT": "half", "RESULT": "float", "SIDE": "16", "LINES": "1"},
-        "bfloat16_16_to_float32": {"ELEMENT": "BFloat16", "RESULT": "float", "SIDE": "16", "LINES": "1"},
-        "float16_16_tall_to_float32": {"ELEMENT": "half", "RESULT": "float", "SIDE": "16", "LINES": "4"},
-        "bfloat16_16_tall_to_float32": {"ELEMENT": "BFloat16", "RESULT": "float", "SIDE": "16", "LINES": "4"},
+        "float16_8": _convolved("8", "1", "half", "float", "float", "half"),
+        "int8_8": _convolved("8", "1", "int8_t", "int", "int", "int"),
+        "uint8_8": _convolved("8", "1", "uint8_t", "uint", "uint", "uint"),
+        "float16_16": _convolved("16", "1", "half", "float", "float", "half"),
+        "bfloat16_16": _convolved("16", "1", "BFloat16", "float", "float", "BFloat16", NEAREST_BFLOAT16 = "1"),
+        "float8_e4m3_16": _convolved("16", "1", "FloatE4M3", "float", "float", "float"),
+        "float8_e5m2_16": _convolved("16", "1", "FloatE5M2", "float", "float", "float"),
+        "int8_16": _convolved("16", "1", "int8_t", "int", "int", "int"),
+        "uint8_16": _convolved("16", "1", "uint8_t", "uint", "uint", "uint"),
+        "float16_16_tall": _convolved("16", "4", "half", "float", "float", "half"),
+        "bfloat16_16_tall": _convolved("16", "4", "BFloat16", "float", "float", "BFloat16", NEAREST_BFLOAT16 = "1"),
+        "float8_e4m3_16_tall": _convolved("16", "4", "FloatE4M3", "float", "float", "float"),
+        "float8_e5m2_16_tall": _convolved("16", "4", "FloatE5M2", "float", "float", "float"),
+        "int8_16_tall": _convolved("16", "4", "int8_t", "int", "int", "int"),
+        "uint8_16_tall": _convolved("16", "4", "uint8_t", "uint", "uint", "uint"),
+        "float16_8_to_float32": _convolved("8", "1", "half", "float", "float", "float"),
+        "int8_8_to_float32": _convolved("8", "1", "int8_t", "int", "float", "float"),
+        "float16_16_to_float32": _convolved("16", "1", "half", "float", "float", "float"),
+        "bfloat16_16_to_float32": _convolved("16", "1", "BFloat16", "float", "float", "float"),
+        "int8_16_to_float32": _convolved("16", "1", "int8_t", "int", "float", "float"),
+        "float16_16_tall_to_float32": _convolved("16", "4", "half", "float", "float", "float"),
+        "bfloat16_16_tall_to_float32": _convolved("16", "4", "BFloat16", "float", "float", "float"),
+        "int8_16_tall_to_float32": _convolved("16", "4", "int8_t", "int", "float", "float"),
     },
     "copy": _WORDS,
     "correlate": {
@@ -73,9 +98,13 @@ KERNELS = {
         "float64_narrowed": {"ELEMENT": "float64_bits"},
     },
     "correlate_tiles": {
-        "float16_8": {"ELEMENT": "float16_t", "SIDE": "8"},
-        "float16_16": {"ELEMENT": "float16_t", "SIDE": "16"},
-        "bfloat16_16": {"ELEMENT": "BFloat16", "SIDE": "16"},
+        "float16_8": {"ELEMENT": "float16_t", "SUM": "float", "SIDE": "8"},
+        "int8_8": {"ELEMENT": "int8_t", "SUM": "int", "SIDE": "8"},
+        "float16_16": {"ELEMENT": "float16_t", "SUM": "float", "SIDE": "16"},
+        "bfloat16_16": {"ELEMENT": "BFloat16", "SUM": "float", "SIDE": "16"},
+        "float8_e4m3_16": {"ELEMENT": "FloatE4M3", "SUM": "float", "SIDE": "16"},
+        "float8_e5m2_16": {"ELEMENT": "FloatE5M2", "SUM": "float", "SIDE": "16"},
+        "int8_16": {"ELEMENT": "int8_t", "SUM": "int", "SIDE": "16"},
     },
     "largest_exponent": {"float32": {}},
     "matmul": {

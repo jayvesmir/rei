@@ -27,6 +27,7 @@ using namespace linalg;
 [vk::constant_id(24)] const uint burst = 1u;
 [vk::constant_id(25)] const bool scaled = false;
 [vk::constant_id(26)] const uint top = 0u;
+[vk::constant_id(27)] const bool hides_nan = false;
 
 struct view {
     uint offset;
@@ -60,7 +61,8 @@ struct sizes {
 
 typealias value_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixA>;
 typealias weight_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixB>;
-typealias sum_tile = CoopMat<float, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
+typealias sum_tile = CoopMat<SUM, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
+typealias total_tile = CoopMat<TOTAL, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
 typealias result_tile = CoopMat<RESULT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
 
 StructuredBuffer<ELEMENT> value;
@@ -74,10 +76,11 @@ static const uint tile = SIDE * SIDE;
 static const uint pack = 8u;
 static const uint most_tiles = 2u;
 static const uint channels_of_a_unit = tiles * SIDE;
+static const uint of_no_number = 255u;
 
 groupshared ELEMENT box[steps * box_height * box_width * SIDE];
 groupshared RESULT staged[subgroups * LINES * tile];
-groupshared float biases[subgroups * channels_of_a_unit];
+groupshared TOTAL biases[subgroups * channels_of_a_unit];
 
 struct axis {
     uint taps;
@@ -155,7 +158,7 @@ void fill_biases(uint thread, uint first, uint parts) {
     for (uint job = thread; job < subgroups * channels_of_a_unit; job += lanes * subgroups) {
         const uint channel = (first + job / channels_of_a_unit) % parts * channels_of_a_unit + job % channels_of_a_unit;
         const uint held = min(channel, pushed.to.channels - 1u);
-        biases[job] = float(bias[pushed.bias + held * pushed.bias_stride]);
+        biases[job] = TOTAL(bias[pushed.bias + held * pushed.bias_stride]);
     }
 }
 
@@ -261,7 +264,7 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     for (uint k = 0u; k < most_tiles; k++) {
         [ForceUnroll]
         for (uint l = 0u; l < LINES; l++) {
-            sums[k][l] = sum_tile(0.0f);
+            sums[k][l] = sum_tile(SUM(0));
         }
     }
 
@@ -309,7 +312,7 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
                                     const weight_tile factors = weight_tile.Load<CoopMatMatrixLayout.ColumnMajor>(weight, at, SIDE);
                                     [ForceUnroll]
                                     for (uint l = 0u; l < LINES; l++) {
-                                        sums[k][l] = coopMatMulAdd<float, false>(values[l], factors, sums[k][l]);
+                                        sums[k][l] = coopMatMulAdd<SUM, false>(values[l], factors, sums[k][l]);
                                     }
                                 }
                             }
@@ -332,7 +335,8 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     float second_factor = 1.0f;
     if (scaled) {
         const int exponent = max(int(value_exponent[0] + weight_exponent[0]) - 2 * int(top), -252);
-        first_factor = power_of_two(exponent >> 1);
+        const bool is_lost = hides_nan && max(value_exponent[0], weight_exponent[0]) == of_no_number;
+        first_factor = is_lost ? asfloat(0x7FC00000u) : power_of_two(exponent >> 1);
         second_factor = power_of_two(exponent - (exponent >> 1));
     }
 
@@ -346,21 +350,23 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         }
 
         const uint channel = first_channel + k * SIDE;
-        sum_tile added = sum_tile(0.0f);
+        total_tile added = total_tile(TOTAL(0));
         if (biased) {
-            added = sum_tile.Load<CoopMatMatrixLayout.RowMajor>(biases, wave * channels_of_a_unit + k * SIDE, 0u);
+            added = total_tile.Load<CoopMatMatrixLayout.RowMajor>(biases, wave * channels_of_a_unit + k * SIDE, 0u);
         }
+        total_tile totals[LINES];
         [ForceUnroll]
         for (uint l = 0u; l < LINES; l++) {
+            totals[l] = total_tile(sums[k][l]);
             if (scaled) {
-                sums[k][l] = sums[k][l] * first_factor * second_factor;
+                totals[l] = totals[l] * TOTAL(first_factor) * TOTAL(second_factor);
             }
             if (biased) {
-                sums[k][l] = sums[k][l] + added;
+                totals[l] = totals[l] + added;
             }
 #if defined(NEAREST_BFLOAT16)
-            for (uint element = 0u; element < sum_tile.GetLength(); element++) {
-                sums[k][l][element] = nearest_bfloat16(sums[k][l][element]);
+            for (uint element = 0u; element < total_tile.GetLength(); element++) {
+                totals[l][element] = nearest_bfloat16(totals[l][element]);
             }
 #endif
         }
@@ -371,12 +377,12 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             [ForceUnroll]
             for (uint l = 0u; l < LINES; l++) {
                 const uint at = (plane + row + l) * pushed.to.width + column;
-                result_tile(sums[k][l]).Store<CoopMatMatrixLayout.ColumnMajor>(result, at, pushed.to.height * pushed.to.width);
+                result_tile(totals[l]).Store<CoopMatMatrixLayout.ColumnMajor>(result, at, pushed.to.height * pushed.to.width);
             }
         } else {
             [ForceUnroll]
             for (uint l = 0u; l < LINES; l++) {
-                result_tile(sums[k][l]).Store<CoopMatMatrixLayout.ColumnMajor>(staged, region + l * tile, SIDE);
+                result_tile(totals[l]).Store<CoopMatMatrixLayout.ColumnMajor>(staged, region + l * tile, SIDE);
             }
             GroupMemoryBarrierWithWaveSync();
             copy_out(picture, channel, row, column, next_row, next_column, region);

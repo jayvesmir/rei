@@ -18,7 +18,8 @@ enum encoding : uint {
 [vk::constant_id(6)] const uint to_exponent_bits = 0u;
 [vk::constant_id(7)] const uint scales = 0u;
 [vk::constant_id(8)] const uint top = 0u;
-[vk::constant_id(9)] const bool back = false;
+[vk::constant_id(9)] const int way = 1;
+[vk::constant_id(10)] const bool hides_nan = false;
 
 struct sizes {
     uint count;
@@ -209,10 +210,11 @@ uint2 to_float(number value, format to) {
     const uint mantissa_bits = to.mantissa_bits();
     const uint2 sign = value.negative ? shifted_left(one, to.bits - 1u) : uint2(0u, 0u);
     const uint2 infinity = shifted_left(uint2(to.top_exponent(), 0u), mantissa_bits);
+    const uint2 beyond = to.kind == encoding.finite ? low_bits(to.bits - 1u) : infinity;
 
     if (value.is_nan) {
         const uint2 payload = shifted_right(value.magnitude, 64u - mantissa_bits);
-        return sign | infinity | (is_zero(payload) ? shifted_left(one, mantissa_bits - 1u) : payload);
+        return sign | beyond | (is_zero(payload) ? shifted_left(one, mantissa_bits - 1u) : payload);
     }
     if (is_zero(value.magnitude)) {
         return sign;
@@ -226,8 +228,8 @@ uint2 to_float(number value, format to) {
 
     const uint steps = uint(unit - lowest);
     const uint2 field = sum(shifted_left(uint2(steps, 0u), mantissa_bits), digits);
-    const bool is_finite = steps <= to.top_exponent() && is_less(field, infinity);
-    return sign | (is_finite ? field : infinity);
+    const bool is_finite = steps <= to.top_exponent() && is_less(field, beyond);
+    return sign | (is_finite ? field : beyond);
 }
 
 uint2 wrapped(number value) {
@@ -240,10 +242,14 @@ uint2 clamped(number value, format to) {
         return uint2(0u, 0u);
     }
 
+    const bool is_scaled = scales > 0u;
     const uint2 largest = low_bits(is_signed ? to.bits - 1u : to.bits);
-    const uint2 limit = value.negative ? sum(largest, one) : largest;
-    const uint2 whole = value.unit < 0 ? shifted_right(value.magnitude, uint(-value.unit))
-                                       : shifted_left(value.magnitude, uint(value.unit));
+    const uint2 limit = value.negative && !is_scaled ? sum(largest, one) : largest;
+    uint2 whole = shifted_left(value.magnitude, uint(value.unit));
+    if (value.unit < 0) {
+        const uint dropped = uint(-value.unit);
+        whole = is_scaled ? rounded_right(value.magnitude, dropped) : shifted_right(value.magnitude, dropped);
+    }
     const bool is_beyond = value.unit + highest_bit(value.magnitude) >= 64 || is_less(limit, whole);
     value.magnitude = is_beyond ? limit : whole;
     return wrapped(value);
@@ -251,13 +257,14 @@ uint2 clamped(number value, format to) {
 
 number scaled(number value) {
     uint exponents = first_exponent[0];
+    uint largest = first_exponent[0];
     if (scales == 2u) {
         exponents += second_exponent[0];
+        largest = max(largest, second_exponent[0]);
     }
 
-    const int up = int(scales * top) - int(exponents);
-    value.unit += back ? -up : up;
-    value.is_nan = value.is_nan || (!back && exponents == of_no_number);
+    value.unit += way * (int(scales * top) - int(exponents));
+    value.is_nan = value.is_nan || ((way > 0 || hides_nan) && largest == of_no_number);
     return value;
 }
 

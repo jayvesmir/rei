@@ -53,11 +53,13 @@ namespace rei::ml::vk::detail {
         constexpr auto fewest_subgroups = std::uint64_t{384};
         constexpr auto most_subgroups_of_a_slope = std::uint64_t{2};
         constexpr auto fewest_lines = std::uint64_t{8};
+        constexpr auto most_chunks_for_a_full_one = std::uint64_t{4};
         constexpr auto most_outputs_of_a_subgroup = std::uint64_t{4};
         constexpr auto most_tiles_of_a_box = std::uint64_t{16};
         constexpr auto registers_of_sums = std::uint64_t{144};
         constexpr auto longest_axis = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
         constexpr auto longest_tile = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
+        constexpr auto most_products_in_int8 = longest_axis / (127 * 127);
 
         struct axis {
             std::uint32_t stride;
@@ -79,8 +81,9 @@ namespace rei::ml::vk::detail {
 
         struct tiling {
             tiled::variant variant;
-            tiled::variant to_float32;
             ml::dtype dtype;
+            ml::dtype sum;
+            ml::dtype result;
             std::uint32_t side;
             std::uint32_t lines;
             std::uint32_t lanes;
@@ -89,6 +92,7 @@ namespace rei::ml::vk::detail {
         struct slope_tiling {
             summed_tiles::variant variant;
             ml::dtype dtype;
+            ml::dtype sum;
             std::uint32_t side;
             std::uint32_t lanes;
         };
@@ -101,7 +105,6 @@ namespace rei::ml::vk::detail {
         };
 
         struct work {
-            ml::dtype result;
             detail::reach down;
             detail::reach across;
             std::uint64_t phases;
@@ -127,40 +130,207 @@ namespace rei::ml::vk::detail {
         constexpr auto tilings = std::array{
             tiling{
                 .variant = tiled::variant::float16_16_tall,
-                .to_float32 = tiled::variant::float16_16_tall_to_float32,
                 .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float16,
                 .side = 16,
                 .lines = 4,
                 .lanes = 64,
             },
             tiling{
                 .variant = tiled::variant::bfloat16_16_tall,
-                .to_float32 = tiled::variant::bfloat16_16_tall_to_float32,
                 .dtype = ml::dtype::bfloat16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::bfloat16,
+                .side = 16,
+                .lines = 4,
+                .lanes = 64,
+            },
+            tiling{
+                .variant = tiled::variant::float8_e4m3_16_tall,
+                .dtype = ml::dtype::float8_e4m3,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 4,
+                .lanes = 64,
+            },
+            tiling{
+                .variant = tiled::variant::float8_e5m2_16_tall,
+                .dtype = ml::dtype::float8_e5m2,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 4,
+                .lanes = 64,
+            },
+            tiling{
+                .variant = tiled::variant::int8_16_tall,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
+                .result = ml::dtype::int32,
+                .side = 16,
+                .lines = 4,
+                .lanes = 64,
+            },
+            tiling{
+                .variant = tiled::variant::uint8_16_tall,
+                .dtype = ml::dtype::uint8,
+                .sum = ml::dtype::uint32,
+                .result = ml::dtype::uint32,
+                .side = 16,
+                .lines = 4,
+                .lanes = 64,
+            },
+            tiling{
+                .variant = tiled::variant::float16_16_tall_to_float32,
+                .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 4,
+                .lanes = 64,
+            },
+            tiling{
+                .variant = tiled::variant::bfloat16_16_tall_to_float32,
+                .dtype = ml::dtype::bfloat16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 4,
+                .lanes = 64,
+            },
+            tiling{
+                .variant = tiled::variant::int8_16_tall_to_float32,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
+                .result = ml::dtype::float32,
                 .side = 16,
                 .lines = 4,
                 .lanes = 64,
             },
             tiling{
                 .variant = tiled::variant::float16_16,
-                .to_float32 = tiled::variant::float16_16_to_float32,
                 .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float16,
                 .side = 16,
                 .lines = 1,
                 .lanes = 32,
             },
             tiling{
                 .variant = tiled::variant::bfloat16_16,
-                .to_float32 = tiled::variant::bfloat16_16_to_float32,
                 .dtype = ml::dtype::bfloat16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::bfloat16,
+                .side = 16,
+                .lines = 1,
+                .lanes = 32,
+            },
+            tiling{
+                .variant = tiled::variant::float8_e4m3_16,
+                .dtype = ml::dtype::float8_e4m3,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 1,
+                .lanes = 32,
+            },
+            tiling{
+                .variant = tiled::variant::float8_e5m2_16,
+                .dtype = ml::dtype::float8_e5m2,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 1,
+                .lanes = 32,
+            },
+            tiling{
+                .variant = tiled::variant::int8_16,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
+                .result = ml::dtype::int32,
+                .side = 16,
+                .lines = 1,
+                .lanes = 32,
+            },
+            tiling{
+                .variant = tiled::variant::uint8_16,
+                .dtype = ml::dtype::uint8,
+                .sum = ml::dtype::uint32,
+                .result = ml::dtype::uint32,
+                .side = 16,
+                .lines = 1,
+                .lanes = 32,
+            },
+            tiling{
+                .variant = tiled::variant::float16_16_to_float32,
+                .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 1,
+                .lanes = 32,
+            },
+            tiling{
+                .variant = tiled::variant::bfloat16_16_to_float32,
+                .dtype = ml::dtype::bfloat16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 16,
+                .lines = 1,
+                .lanes = 32,
+            },
+            tiling{
+                .variant = tiled::variant::int8_16_to_float32,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
+                .result = ml::dtype::float32,
                 .side = 16,
                 .lines = 1,
                 .lanes = 32,
             },
             tiling{
                 .variant = tiled::variant::float16_8,
-                .to_float32 = tiled::variant::float16_8_to_float32,
                 .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float16,
+                .side = 8,
+                .lines = 1,
+                .lanes = 8,
+            },
+            tiling{
+                .variant = tiled::variant::int8_8,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
+                .result = ml::dtype::int32,
+                .side = 8,
+                .lines = 1,
+                .lanes = 8,
+            },
+            tiling{
+                .variant = tiled::variant::uint8_8,
+                .dtype = ml::dtype::uint8,
+                .sum = ml::dtype::uint32,
+                .result = ml::dtype::uint32,
+                .side = 8,
+                .lines = 1,
+                .lanes = 8,
+            },
+            tiling{
+                .variant = tiled::variant::float16_8_to_float32,
+                .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 8,
+                .lines = 1,
+                .lanes = 8,
+            },
+            tiling{
+                .variant = tiled::variant::int8_8_to_float32,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
+                .result = ml::dtype::float32,
                 .side = 8,
                 .lines = 1,
                 .lanes = 8,
@@ -171,18 +341,49 @@ namespace rei::ml::vk::detail {
             slope_tiling{
                 .variant = summed_tiles::variant::float16_16,
                 .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
                 .side = 16,
                 .lanes = 64,
             },
             slope_tiling{
                 .variant = summed_tiles::variant::bfloat16_16,
                 .dtype = ml::dtype::bfloat16,
+                .sum = ml::dtype::float32,
+                .side = 16,
+                .lanes = 64,
+            },
+            slope_tiling{
+                .variant = summed_tiles::variant::float8_e4m3_16,
+                .dtype = ml::dtype::float8_e4m3,
+                .sum = ml::dtype::float32,
+                .side = 16,
+                .lanes = 64,
+            },
+            slope_tiling{
+                .variant = summed_tiles::variant::float8_e5m2_16,
+                .dtype = ml::dtype::float8_e5m2,
+                .sum = ml::dtype::float32,
+                .side = 16,
+                .lanes = 64,
+            },
+            slope_tiling{
+                .variant = summed_tiles::variant::int8_16,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
                 .side = 16,
                 .lanes = 64,
             },
             slope_tiling{
                 .variant = summed_tiles::variant::float16_8,
                 .dtype = ml::dtype::float16,
+                .sum = ml::dtype::float32,
+                .side = 8,
+                .lanes = 8,
+            },
+            slope_tiling{
+                .variant = summed_tiles::variant::int8_8,
+                .dtype = ml::dtype::int8,
+                .sum = ml::dtype::int32,
                 .side = 8,
                 .lanes = 8,
             },
@@ -286,7 +487,7 @@ namespace rei::ml::vk::detail {
                          const detail::work& work) -> detail::portions {
             const auto& limits = device.limits();
             const auto width = std::uint64_t{ml::bits(tiling.dtype)} / 8;
-            const auto width_of_a_result = std::uint64_t{ml::bits(work.result)} / 8;
+            const auto width_of_a_result = std::uint64_t{ml::bits(tiling.result)} / 8;
             const auto shared = std::uint64_t{limits.maxComputeSharedMemorySize};
             const auto of_a_subgroup = tiling.side * ((tiling.lines * tiling.side * width_of_a_result) +
                                                       (work.tiles * sizeof(float)));
@@ -391,7 +592,6 @@ namespace rei::ml::vk::detail {
             const auto across = axis_of(node, 1, tiles[3], result.extents[3]);
             const auto tiles_of_a_unit = std::min(tiles[0], most_tiles);
             const auto work = detail::work{
-                .result = result.dtype,
                 .down = reach_of(down, is_transposed),
                 .across = reach_of(across, is_transposed),
                 .phases = std::uint64_t{down.phases} * across.phases,
@@ -430,10 +630,10 @@ namespace rei::ml::vk::detail {
                                       std::max(tiled_taps_of_a_burst / portions.down.band, 1U)),
                 .scaled = !scaling.exponents.empty(),
                 .top = scaling.top,
+                .hides_nan = scaling.hides_nan,
             };
             const auto pipeline = detail::pipeline_of<tiled::set_0, tiled::constants>(
-                recorder, "convolve_tiles", result.dtype == tiling.dtype ? tiling.variant : tiling.to_float32,
-                constants.values(), lanes);
+                recorder, "convolve_tiles", tiling.variant, constants.values(), lanes);
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
@@ -501,13 +701,21 @@ namespace rei::ml::vk::detail {
                 return std::nullopt;
             }
 
-            const auto dtype = options.multiply_in.value_or(array.dtype());
-            const auto result = options.multiply_in ? ml::dtype::float32 : dtype;
-            const auto weight = ml::detail::operation::of(array).inputs()[1].shape().extents();
+            const auto inputs = ml::detail::operation::of(array).inputs();
+            const auto dtype = options.multiply_in.value_or(inputs[0].dtype());
+            const auto result = options.multiply_in ? ml::dtype::float32 : array.dtype();
+            const auto weight = inputs[1].shape().extents();
             const auto extents = array.shape().extents();
-            const auto pixels = extents[0] * axis_of(node, 0, weight[2], extents[2]).pixels *
-                                axis_of(node, 1, weight[3], extents[3]).pixels;
+            const auto down = axis_of(node, 0, weight[2], extents[2]);
+            const auto across = axis_of(node, 1, weight[3], extents[3]);
+            const auto pixels = extents[0] * down.pixels * across.pixels;
             const auto is_transposed = node.target == nodes::role::first;
+            const auto taps = parts(down.taps, down.apart) * parts(across.taps, across.apart);
+            if (options.multiply_in == ml::dtype::int8 &&
+                taps * weight[is_transposed ? 0 : 1] > most_products_in_int8) {
+                return std::nullopt;
+            }
+
             const auto stride = std::uint64_t{std::ranges::max(options.stride)};
             const auto is_tall = pixels >= fewest_pixels_of_a_tall && (is_transposed || stride == 1);
             const auto fits = [&](const detail::tiling& tiling) -> bool {
@@ -518,9 +726,9 @@ namespace rei::ml::vk::detail {
                 };
                 const auto elements = ml::shape{tiles_of(node, weight, tiling.side)}.elements();
 
-                return tiling.dtype == dtype && (is_tall || tiling.lines == 1) &&
+                return tiling.dtype == dtype && tiling.result == result && (is_tall || tiling.lines == 1) &&
                        (!is_transposed || stride * tiling.side <= longest_tile) &&
-                       detail::multiplies(facts, tile, dtype, ml::dtype::float32, result) && elements &&
+                       detail::multiplies(facts, tile, dtype, tiling.sum, result) && elements &&
                        *elements <= facts.largest_buffer * 8 / ml::bits(dtype);
             };
             auto fitting = tilings | std::views::filter(fits);
@@ -532,12 +740,18 @@ namespace rei::ml::vk::detail {
             const auto lanes = std::clamp(chosen.lanes, facts.subgroups.min, facts.subgroups.max);
             return detail::choice{
                 .path = ml::path::hardware,
-                .variant = std::to_underlying(options.multiply_in ? chosen.to_float32 : chosen.variant),
+                .variant = std::to_underlying(chosen.variant),
                 .constants = {{lanes_id, lanes}},
             };
         }
 
         template <typename VariantType> auto plain_variant(ml::dtype dtype, ml::path path) -> VariantType {
+            if constexpr (requires { VariantType::int32; }) {
+                if (dtype == ml::dtype::int32 || dtype == ml::dtype::uint32) {
+                    return VariantType::int32;
+                }
+            }
+
             switch (dtype) {
             case ml::dtype::float16:
                 return VariantType::float16;
@@ -768,6 +982,10 @@ namespace rei::ml::vk::detail {
             };
         }
 
+        auto most_products(ml::dtype dtype) noexcept -> std::uint64_t {
+            return dtype == ml::dtype::int8 ? most_products_in_int8 : longest_axis;
+        }
+
         auto choose_slope_tiling(const detail::facts& facts, const nodes::convolve& node,
                                  const ml::array& array) -> std::optional<detail::choice> {
             if (node.options.groups != 1 ||
@@ -776,6 +994,7 @@ namespace rei::ml::vk::detail {
             }
 
             const auto dtype = node.options.multiply_in.value_or(array.dtype());
+            const auto small = ml::detail::operation::of(array).inputs()[0].shape().extents();
             const auto lanes_of = [&](const detail::slope_tiling& tiling) -> std::uint32_t {
                 return std::clamp(tiling.lanes, facts.subgroups.min, facts.subgroups.max);
             };
@@ -788,10 +1007,12 @@ namespace rei::ml::vk::detail {
                 const auto weight = array.shape().extents();
                 const auto share = share_of(weight, tiling.side, lanes_of(tiling));
                 const auto sums = ml::shape{sums_of(weight, tiling.side, share)}.elements();
+                const auto positions = small[0] * small[2] * parts(small[3], tiling.side) * tiling.side;
+                const auto chunks = parts(positions * most_chunks_for_a_full_one, most_products(dtype));
 
                 return tiling.dtype == dtype &&
-                       detail::multiplies(facts, tile, dtype, ml::dtype::float32, ml::dtype::float32) &&
-                       sums && *sums <= facts.largest_buffer / sizeof(float);
+                       detail::multiplies(facts, tile, dtype, tiling.sum, ml::dtype::float32) && sums &&
+                       *sums <= facts.largest_buffer / sizeof(float) / chunks;
             };
             auto fitting = slope_tilings | std::views::filter(fits);
             if (fitting.empty()) {
@@ -846,9 +1067,11 @@ namespace rei::ml::vk::detail {
             const auto height = small.extents[2];
             const auto strips = small.extents[0] * parts(small.extents[3], tiling.side);
             const auto wanted = parts(fewest_subgroups, shares * subgroups);
-            const auto lines = std::max(parts(height, parts(wanted, strips)), std::min(fewest_lines, height));
+            const auto most = most_products(tiling.dtype) / tiling.side;
+            const auto lines = std::min(
+                std::max(parts(height, parts(wanted, strips)), std::min(fewest_lines, height)), most);
             const auto walks = strips * parts(height, lines);
-            const auto chunks = parts(walks, parts(walks, wanted));
+            const auto chunks = parts(walks, std::min(parts(walks, wanted), most / lines));
 
             auto extents = whole;
             extents.insert(extents.begin(), chunks);
@@ -949,7 +1172,17 @@ namespace rei::ml::vk::detail {
         }
 
         auto exponent_of_the_top(ml::dtype dtype) noexcept -> std::optional<std::uint32_t> {
-            return dtype == ml::dtype::float16 ? std::optional{127U + 14} : std::nullopt;
+            switch (dtype) {
+            case ml::dtype::float16:
+            case ml::dtype::float8_e5m2:
+                return 127 + 14;
+            case ml::dtype::float8_e4m3:
+                return 127 + 7;
+            case ml::dtype::int8:
+                return 127 + 6;
+            default:
+                return std::nullopt;
+            }
         }
 
         auto converted(detail::recorder& recorder, const detail::tensor& source, ml::dtype dtype,
@@ -972,14 +1205,19 @@ namespace rei::ml::vk::detail {
                 if (!exponents) {
                     return std::unexpected(std::move(exponents).error());
                 }
-                scaling = {.exponents = std::move(*exponents), .top = *top, .back = true};
+                scaling = {
+                    .exponents = std::move(*exponents),
+                    .top = *top,
+                    .way = detail::way::back,
+                    .hides_nan = dtype == ml::dtype::int8,
+                };
             }
 
-            const auto convert_to = [&](ml::dtype target, bool back) -> detail::recorded {
+            const auto convert_to = [&](ml::dtype target, detail::way way) -> detail::recorded {
                 for (auto i = 0uz; i < operands.size(); i++) {
                     auto own = detail::scaling{};
                     if (!scaling.exponents.empty()) {
-                        own = {.exponents = {scaling.exponents[i]}, .top = scaling.top, .back = back};
+                        own = {.exponents = {scaling.exponents[i]}, .top = scaling.top, .way = way};
                     }
                     auto held = converted(recorder, operands[i], target, own);
                     if (!held) {
@@ -990,27 +1228,23 @@ namespace rei::ml::vk::detail {
 
                 return {};
             };
-            if (auto recorded = convert_to(dtype, false); !recorded) {
+            if (auto recorded = convert_to(dtype, detail::way::up); !recorded) {
                 return std::unexpected(std::move(recorded).error());
             }
             if (path == ml::path::hardware) {
                 return scaling;
             }
 
-            return convert_to(ml::dtype::float32, true).transform([] -> detail::scaling { return {}; });
+            return convert_to(ml::dtype::float32, detail::way::back).transform([&] -> detail::scaling {
+                scaling.way = detail::way::none;
+                return std::move(scaling);
+            });
         }
     } // namespace
 
     auto choose(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> detail::chosen {
         const auto narrow = node.options.multiply_in;
-        if (narrow && *narrow != ml::dtype::float16 && *narrow != ml::dtype::bfloat16) {
-            return std::unexpected(rei::error{
-                ml::error_code::no_kernel,
-                std::format("no kernel multiplies {} in {}", array.dtype(), *narrow),
-            });
-        }
-
         const auto inputs = ml::detail::operation::of(array).inputs();
         const auto is_slope = node.target == nodes::role::second;
         const auto& large = node.target == nodes::role::first ? array : inputs[is_slope ? 1 : 0];
@@ -1044,9 +1278,10 @@ namespace rei::ml::vk::detail {
         }
 
         const auto dtype = narrow ? ml::dtype::float32 : array.dtype();
+        const auto is_converted = narrow || inputs[0].dtype() != dtype;
         return detail::arithmetic(facts, dtype).transform([&](ml::path path) -> detail::choice {
             const auto taken =
-                narrow || path == ml::path::converted ? ml::path::converted : ml::path::generic;
+                is_converted || path == ml::path::converted ? ml::path::converted : ml::path::generic;
             return {
                 .path = taken,
                 .variant = is_slope ? std::to_underlying(plain_variant<summed::variant>(dtype, taken))
@@ -1058,17 +1293,23 @@ namespace rei::ml::vk::detail {
     auto record(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
         const auto narrow = node.options.multiply_in;
+        const auto dtype = narrow ? ml::dtype::float32 : result.dtype;
         auto operands = std::ranges::to<std::vector>(inputs);
-        if (narrow && result.dtype != ml::dtype::float32) {
+        if (narrow || choice.path != ml::path::hardware) {
             for (auto& operand : operands) {
-                auto held = converted(recorder, operand, ml::dtype::float32);
+                if (operand.dtype == dtype) {
+                    continue;
+                }
+
+                auto held = converted(recorder, operand, dtype);
                 if (!held) {
                     return std::unexpected(std::move(held).error());
                 }
                 operand = std::move(*held);
             }
-
-            const auto held = recorder.scratch(ml::dtype::float32, result.extents);
+        }
+        if (result.dtype != dtype) {
+            const auto held = recorder.scratch(dtype, result.extents);
             if (!held) {
                 return std::unexpected(held.error());
             }
@@ -1089,8 +1330,21 @@ namespace rei::ml::vk::detail {
 
         const auto is_slope = node.target == nodes::role::second;
         if (choice.path != ml::path::hardware) {
-            return is_slope ? correlate(recorder, node, choice, operands, result)
-                            : convolve(recorder, node, choice, operands, result);
+            const auto compute = [&](const detail::tensor& sums) -> detail::recorded {
+                return is_slope ? correlate(recorder, node, choice, operands, sums)
+                                : convolve(recorder, node, choice, operands, sums);
+            };
+            if (!scaling.hides_nan) {
+                return compute(result);
+            }
+
+            const auto held = recorder.scratch(dtype, result.extents);
+            if (!held) {
+                return std::unexpected(held.error());
+            }
+
+            return compute(*held).and_then(
+                [&] -> detail::recorded { return detail::convert(recorder, *held, result, scaling); });
         }
 
         const auto lanes = choice.constants[lanes_id].bits;
@@ -1101,8 +1355,7 @@ namespace rei::ml::vk::detail {
         }
 
         const auto variant = static_cast<tiled::variant>(choice.variant);
-        const auto& tiling =
-            *std::ranges::find(tilings, variant, narrow ? &tiling::to_float32 : &tiling::variant);
+        const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
         auto weight = cut(recorder, node, operands[1], tiling.side);
         if (!weight) {
             return std::unexpected(std::move(weight).error());

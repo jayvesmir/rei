@@ -50,9 +50,14 @@ namespace rei::ml {
             ml::dtype::int32,   ml::dtype::uint32,   ml::dtype::int64,   ml::dtype::uint64,
         };
 
+        constexpr auto convolved_dtypes = std::array{
+            ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float32,     ml::dtype::float64,
+            ml::dtype::int8,    ml::dtype::uint8,    ml::dtype::float8_e4m3, ml::dtype::float8_e5m2,
+        };
+
         constexpr auto narrow_dtypes = std::array{
-            ml::dtype::float16,
-            ml::dtype::bfloat16,
+            ml::dtype::float16,     ml::dtype::bfloat16, ml::dtype::float8_e4m3,
+            ml::dtype::float8_e5m2, ml::dtype::int8,
         };
 
         constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
@@ -312,6 +317,29 @@ namespace rei::ml {
                                    value.dtype(), std::move(shape), location);
         }
 
+        auto product_dtype(ml::dtype dtype) -> std::optional<ml::dtype> {
+            switch (dtype) {
+            case ml::dtype::float16:
+            case ml::dtype::bfloat16:
+            case ml::dtype::float32:
+            case ml::dtype::float64:
+            case ml::dtype::int32:
+            case ml::dtype::uint32:
+                return dtype;
+            case ml::dtype::int8:
+            case ml::dtype::int16:
+                return ml::dtype::int32;
+            case ml::dtype::uint8:
+            case ml::dtype::uint16:
+                return ml::dtype::uint32;
+            case ml::dtype::float8_e4m3:
+            case ml::dtype::float8_e5m2:
+                return ml::dtype::float32;
+            default:
+                return std::nullopt;
+            }
+        }
+
         auto contract(std::string_view name, nodes::role target, const ml::array& value,
                       const ml::array& weight, const std::optional<ml::array>& bias,
                       const ml::convolution_options& options, std::source_location location) -> ml::array {
@@ -328,17 +356,21 @@ namespace rei::ml {
             const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
                 return refused(name, {value, weight}, code, reason, location);
             };
-            const auto dtype = value.dtype();
-            if (!std::ranges::contains(floating_dtypes, dtype)) {
-                return refuse(ml::error_code::no_kernel, missing_kernel(dtype));
+            if (!std::ranges::contains(convolved_dtypes, value.dtype())) {
+                return refuse(ml::error_code::no_kernel, missing_kernel(value.dtype()));
             }
-            if (weight.dtype() != dtype || (bias && bias->dtype() != dtype)) {
+            if (weight.dtype() != value.dtype()) {
                 return refuse(ml::error_code::shape_mismatch,
                               "the element types differ, convert one of them");
             }
+            const auto dtype = *product_dtype(value.dtype());
+            if (bias && bias->dtype() != dtype) {
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("the bias is {} and the result {}", bias->dtype(), dtype));
+            }
             if (const auto narrow = options.multiply_in;
-                narrow &&
-                (!std::ranges::contains(narrow_dtypes, *narrow) || ml::bits(*narrow) >= ml::bits(dtype))) {
+                narrow && (!std::ranges::contains(narrow_dtypes, *narrow) ||
+                           ml::bits(*narrow) >= ml::bits(value.dtype()))) {
                 return refuse(ml::error_code::invalid_argument,
                               std::format("{} is no narrower type to multiply in", *narrow));
             }
@@ -660,29 +692,9 @@ namespace rei::ml {
             return refuse(ml::error_code::shape_mismatch, "the element types differ, convert one of them");
         }
 
-        auto dtype = left.dtype();
-        switch (dtype) {
-        case ml::dtype::float16:
-        case ml::dtype::bfloat16:
-        case ml::dtype::float32:
-        case ml::dtype::float64:
-        case ml::dtype::int32:
-        case ml::dtype::uint32:
-            break;
-        case ml::dtype::int8:
-        case ml::dtype::int16:
-            dtype = ml::dtype::int32;
-            break;
-        case ml::dtype::uint8:
-        case ml::dtype::uint16:
-            dtype = ml::dtype::uint32;
-            break;
-        case ml::dtype::float8_e4m3:
-        case ml::dtype::float8_e5m2:
-            dtype = ml::dtype::float32;
-            break;
-        default:
-            return refuse(ml::error_code::no_kernel, missing_kernel(dtype));
+        const auto dtype = product_dtype(left.dtype());
+        if (!dtype) {
+            return refuse(ml::error_code::no_kernel, missing_kernel(left.dtype()));
         }
 
         const auto rows = left.shape().extents();
@@ -695,7 +707,7 @@ namespace rei::ml {
                           std::format("{} columns do not fit {} rows", rows[1], columns[0]));
         }
 
-        return operation::make(nodes::matmul{}, {left, right}, dtype, {rows[0], columns[1]}, location);
+        return operation::make(nodes::matmul{}, {left, right}, *dtype, {rows[0], columns[1]}, location);
     }
 
     auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)

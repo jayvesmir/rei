@@ -113,7 +113,8 @@ namespace rei::ml::vk::detail {
             .to_exponent_bits = result_format.exponent_bits,
             .scales = static_cast<std::uint32_t>(scaling.exponents.size()),
             .top = scaling.top,
-            .back = scaling.back,
+            .way = std::to_underlying(scaling.way),
+            .hides_nan = scaling.hides_nan,
         };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
             recorder, "convert", *variant, constants.values());

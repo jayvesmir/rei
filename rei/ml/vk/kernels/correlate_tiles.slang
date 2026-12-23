@@ -46,7 +46,8 @@ struct sizes {
 
 typealias small_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixA>;
 typealias large_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixB>;
-typealias sum_tile = CoopMat<float, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
+typealias sum_tile = CoopMat<SUM, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
+typealias result_tile = CoopMat<float, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
 
 StructuredBuffer<ELEMENT> small;
 StructuredBuffer<ELEMENT> large;
@@ -170,7 +171,7 @@ void correlate_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     sum_tile sums[outputs * inputs * taps];
     [unroll]
     for (uint i = 0u; i < outputs * inputs * taps; i++) {
-        sums[i] = sum_tile(0.0f);
+        sums[i] = sum_tile(SUM(0));
     }
 
     const uint before = band_down * rows * pushed.dilation_down - pushed.padding_down;
@@ -212,7 +213,7 @@ void correlate_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             const large_tile right = large_tile.Load<CoopMatMatrixLayout.ColumnMajor>(large_box, (slot * inputs + i % inputs) * tile, SIDE);
             [unroll]
             for (uint k = 0u; k < outputs; k++) {
-                sums[i * outputs + k] = coopMatMulAdd<float, false>(lefts[k], right, sums[i * outputs + k]);
+                sums[i * outputs + k] = coopMatMulAdd<SUM, false>(lefts[k], right, sums[i * outputs + k]);
             }
         }
         GroupMemoryBarrierWithGroupSync();
@@ -236,7 +237,7 @@ void correlate_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         [unroll]
         for (uint k = 0u; k < outputs; k++) {
             const uint at = start + ((first_part + wave) * outputs + k) * SIDE;
-            sums[i * outputs + k].Store<CoopMatMatrixLayout.ColumnMajor>(result, at, channels_out);
+            result_tile(sums[i * outputs + k]).Store<CoopMatMatrixLayout.ColumnMajor>(result, at, channels_out);
         }
     }
 }
