@@ -111,6 +111,7 @@ cc_library(
         "vk/detail/kernels.hpp",
         "vk/detail/matrices.hpp",
         "vk/detail/recorder.hpp",
+        "vk/detail/scaling.hpp",
         "vk/engine.hpp",
         "vk/model.hpp",
         "vk/support.hpp",

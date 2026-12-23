@@ -20,6 +20,7 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/reduce.hpp"
 
@@ -48,6 +49,18 @@ namespace rei::ml::vk::detail {
             default:
                 return dtype;
             }
+        }
+
+        auto choice_of(nodes::reduction kind, ml::dtype dtype, ml::path path) -> detail::choice {
+            return {
+                .path = path,
+                .variant = std::to_underlying(detail::variant_of<kernel::variant>(dtype, path)),
+                .constants =
+                    {
+                        {operation_id, std::uint32_t{std::to_underlying(kind)}},
+                        {most_id, most_for_one_lane},
+                    },
+            };
         }
 
         auto fold(detail::recorder& recorder, const detail::choice& choice, const detail::tensor& source,
@@ -110,17 +123,8 @@ namespace rei::ml::vk::detail {
                        .transform([](auto) -> ml::path { return ml::path::generic; });
         }
 
-        return path.transform([&](ml::path chosen) -> detail::choice {
-            return {
-                .path = chosen,
-                .variant = std::to_underlying(detail::variant_of<kernel::variant>(dtype, chosen)),
-                .constants =
-                    {
-                        {operation_id, std::uint32_t{std::to_underlying(node.kind)}},
-                        {most_id, most_for_one_lane},
-                    },
-            };
-        });
+        return path.transform(
+            [&](ml::path chosen) -> detail::choice { return choice_of(node.kind, dtype, chosen); });
     }
 
     auto record(detail::recorder& recorder, const nodes::reduce& node, const detail::choice& choice,
@@ -168,5 +172,18 @@ namespace rei::ml::vk::detail {
         }
 
         return total == result.dtype ? detail::recorded{} : detail::convert(recorder, source, result);
+    }
+
+    auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
+        -> detail::recorded {
+        auto choice = choice_of(nodes::reduction::sum, parts.dtype, ml::path::hardware);
+        if (parts.dtype != result.dtype) {
+            choice.path = ml::path::converted;
+        }
+        result.extents.insert(result.extents.begin(), 1);
+        result.storage.strides.insert(result.storage.strides.begin(), 0);
+
+        return detail::record(recorder, nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, choice,
+                              {&parts, 1}, result);
     }
 } // namespace rei::ml::vk::detail

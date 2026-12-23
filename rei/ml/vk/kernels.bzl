@@ -60,6 +60,13 @@ KERNELS = {
         "bfloat16_16_tall": {"ELEMENT": "BFloat16", "SIDE": "16", "LINES": "4", "NEAREST_BFLOAT16": "1"},
     },
     "copy": _WORDS,
+    "correlate": {
+        "float32": {"ELEMENT": "plain<float>"},
+        "float16": {"ELEMENT": "float16_bits"},
+        "bfloat16": {"ELEMENT": "bfloat16_bits"},
+        "float64": {"ELEMENT": "plain<double>"},
+        "float64_narrowed": {"ELEMENT": "float64_bits"},
+    },
     "matmul": {
         "float32": {"ELEMENT": "plain<float>"},
         "float16": {"ELEMENT": "float16_bits"},
