@@ -740,8 +740,9 @@ namespace rei::ml::vk::detail {
 
         auto share_of(std::span<const std::uint64_t> weight, std::uint32_t side, std::uint32_t lanes)
             -> detail::share {
-            const auto most = registers_of_sums * lanes / (std::uint64_t{side} * side);
-            const auto outputs = evenly(parts(weight[0], side), most_outputs_of_a_subgroup);
+            const auto most =
+                std::max(registers_of_sums * lanes / (std::uint64_t{side} * side), std::uint64_t{1});
+            const auto outputs = evenly(parts(weight[0], side), std::min(most, most_outputs_of_a_subgroup));
             const auto tiles = std::min(most / outputs, most_tiles_of_a_box);
             const auto columns = evenly(weight[3], tiles);
             const auto rows = evenly(weight[2], tiles / columns);

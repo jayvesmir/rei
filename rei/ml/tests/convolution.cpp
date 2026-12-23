@@ -1001,6 +1001,13 @@ namespace {
         }
         expect_choice(choose_slope(lavapipe, ml::dtype::float16, {2, 18, 6, 7}, {2, 34, 8, 9}, {}),
                       ml::path::hardware, summed_tiles::float16_8, {8});
+        auto four_lanes = rdna4;
+        four_lanes.subgroups = {.min = 4, .max = 4, .selectable = false};
+        expect_choice(choose_slope(four_lanes, ml::dtype::float16, {2, 40, 6, 7}, {2, 34, 8, 9}, {}),
+                      ml::path::hardware, summed_tiles::float16_16, {4});
+        four_lanes.matrices.clear();
+        expect_choice(choose_slope(four_lanes, ml::dtype::float16, {2, 40, 6, 7}, {2, 34, 8, 9}, {}),
+                      ml::path::generic, summed::float16, {});
 
         constexpr auto many = std::uint64_t{1} << 16U;
         EXPECT_TRUE(choose_slope(rdna4, ml::dtype::float32, {1, 1, many - 1, many / 2},
