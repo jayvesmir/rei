@@ -642,6 +642,13 @@ namespace {
         EXPECT_EQ(values_of<float>(ml::convert(engine().from_image(image), ml::dtype::float32)),
                   std::vector<float>(4 * count, 5.0F));
 
+        const auto other = image_of(gpu::vk::format::r8g8b8a8_unorm, {.width = side, .height = side},
+                                    std::as_bytes(std::span{sevens}));
+        const auto early = engine().from_image(image);
+        keep_graphics_busy();
+        const auto late = engine().from_image(other);
+        EXPECT_EQ(values_of<std::uint8_t>((early * 10) + late), std::vector<std::uint8_t>(4 * count, 57));
+
         engine().trim();
         auto read_late = std::optional{plus(8.0F)};
         ASSERT_TRUE(engine().evaluate({*read_late}));
