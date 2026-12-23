@@ -56,6 +56,12 @@ namespace rei::ml {
                 _append(name, inner.parameters());
             }
 
+            template <ml::part PartType> item(std::string_view name, std::optional<PartType>& inner) {
+                if (inner) {
+                    _append(name, inner->parameters());
+                }
+            }
+
             template <std::ranges::input_range RangeType>
                 requires ml::part<std::ranges::range_value_t<RangeType>>
             item(std::string_view name, RangeType& parts) {
