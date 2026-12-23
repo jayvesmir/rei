@@ -631,6 +631,47 @@ namespace rei::ml::vk {
         return m_state->choose(array).value_or(detail::choice{}).path;
     }
 
+    auto engine::explain(std::initializer_list<ml::array> arrays) const
+        -> std::expected<std::vector<ml::engine_step>, rei::error> {
+        return explain(std::span{arrays.begin(), arrays.size()});
+    }
+
+    auto engine::explain(std::span<const ml::array> arrays) const
+        -> std::expected<std::vector<ml::engine_step>, rei::error> {
+        for (const auto& array : arrays) {
+            if (const auto& error = array.error()) {
+                return std::unexpected(*error);
+            }
+        }
+
+        const auto lock = std::scoped_lock{m_state->mutex};
+        auto steps = std::vector<ml::engine_step>{};
+        for (const auto& array : ml::detail::reachable(arrays)) {
+            const auto chosen = m_state->choose(array);
+            if (!chosen) {
+                return std::unexpected(chosen.error());
+            }
+
+            const auto& source = operation::of(array);
+            const auto computed = std::visit(
+                []<typename NodeType>(const NodeType&) -> bool {
+                    return !value_node<NodeType> && !view_node<NodeType>;
+                },
+                source.node());
+            if (computed && !array.evaluated()) {
+                steps.push_back({
+                    .operation = ml::detail::name_of(source.node()),
+                    .dtype = array.dtype(),
+                    .shape = array.shape(),
+                    .path = chosen->path,
+                    .location = source.location(),
+                });
+            }
+        }
+
+        return steps;
+    }
+
     auto engine::memory() const -> ml::engine_memory {
         return m_state->resources.pool->memory();
     }
