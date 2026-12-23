@@ -132,6 +132,7 @@ KERNELS = {
         "int8_16_narrow": _tiled("16", "int8_t", "int", "int", "4", "4", "4"),
         "uint8_16_narrow": _tiled("16", "uint8_t", "uint", "uint", "4", "4", "4"),
     },
+    "random": {"float32": {}},
     "reduce": _FLOATS | _INTEGERS | {
         "int8": {"ELEMENT": "widened<int8_t, int>"},
         "uint8": {"ELEMENT": "widened<uint8_t, uint>"},
