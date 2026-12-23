@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <latch>
 #include <span>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -74,6 +75,35 @@ namespace rei::gpu::tests {
         }
 
         EXPECT_EQ(read<float>(*numbers), std::vector<float>(256, 4.0f));
+    }
+
+    TEST_F(vulkan, a_mark_stands_between_the_work_before_it_and_the_work_after_it) {
+        const auto queue = device().queue();
+        const auto source = vk::buffer::make(
+            device(), {.size = 1024, .usage = vk::buffer_usage::transfer_src, .name = "source"});
+        const auto copied = vk::buffer::make(
+            device(), {.size = 1024, .usage = vk::buffer_usage::transfer_dst, .name = "copied"});
+        ASSERT_TRUE(source) << source.error();
+        ASSERT_TRUE(copied) << copied.error();
+        const auto timer = vk::timer::make(device(), {.marks = 2, .name = "pair"});
+        ASSERT_TRUE(timer) << timer.error();
+
+        auto commands = queue.record("timed");
+        commands.mark(*timer, 0);
+        commands.copy(*source, *copied);
+        commands.mark(*timer, 1);
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+
+        EXPECT_EQ(take_trace(),
+                  (std::vector<std::string>{
+                      "timed: mark 0 of timer 'pair': barrier memory: earlier work → later work",
+                      "timed: copy source → copied: barrier copied: home → transfer_dst",
+                      "timed: mark 1 of timer 'pair': barrier copied: transfer_dst → home; memory: earlier "
+                      "work → later work",
+                      "submit timed: ticket 1",
+                  }));
     }
 
     TEST_F(vulkan, what_a_timer_refuses_is_named) {
