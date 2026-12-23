@@ -1105,8 +1105,8 @@ namespace {
                                         });
 
         auto wide = drawn({
-            .value = {1, 1024, 1, 1},
-            .weight = {4097, 1024, 1, 1},
+            .value = {1, 1025, 1, 1},
+            .weight = {4097, 1025, 1, 1},
         });
         wide.bias.reset();
         wide.weight.values.back() = 1024;
