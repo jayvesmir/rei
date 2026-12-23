@@ -164,6 +164,24 @@ namespace rei::ml::tests {
         EXPECT_EQ(encoder->size(), 3U);
     }
 
+    TEST(ml_parameters, a_part_that_is_not_there_adds_no_names) {
+        auto branch = std::optional<ml::batch_norm>{};
+        auto norm = ml::batch_norm::make(3);
+        const auto names = [&] -> std::vector<std::string> {
+            return names_of({{"branch", branch}, {"norm", norm.weight}});
+        };
+        EXPECT_EQ(names(), std::vector<std::string>{"norm"});
+
+        branch = ml::batch_norm::make(3);
+        EXPECT_EQ(names(), (std::vector<std::string>{
+                               "branch.weight",
+                               "branch.bias",
+                               "branch.running_mean",
+                               "branch.running_var",
+                               "norm",
+                           }));
+    }
+
     TEST(ml_parameters, kept_arrays_are_saved_and_get_no_slope) {
         auto norm = ml::batch_norm::make(3);
         const auto parameters = ml::parameters{{"norm", norm}};
