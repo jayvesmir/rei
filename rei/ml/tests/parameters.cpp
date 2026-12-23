@@ -71,7 +71,7 @@ namespace rei::ml::tests {
 
         auto file_for(const ml::parameters& parameters) -> ml::model {
             auto model = ml::model{};
-            for (const auto& [name, array] : parameters.entries()) {
+            for (const auto& [name, array, kind] : parameters.entries()) {
                 EXPECT_TRUE(model.add(name, *ml::tensor::make(array.get().dtype(), array.get().shape())));
             }
 

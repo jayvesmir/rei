@@ -108,7 +108,7 @@ namespace {
 
         [[nodiscard]] auto saved(training& run) const -> std::vector<std::byte> {
             auto file = ml::model{};
-            for (const auto& [name, array] : run.parameters().entries()) {
+            for (const auto& [name, array, kind] : run.parameters().entries()) {
                 EXPECT_TRUE(file.add(name, *engine().read(array)));
             }
 
