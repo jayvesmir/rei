@@ -534,17 +534,23 @@ namespace {
         }
     }
 
-    TEST_F(ml_pictures, a_device_without_float_atomics_refuses_the_scatter) {
-        make_engine({feature::shader_buffer_float32_atomic_add_ext});
-        if (!ready()) {
-            return;
-        }
+    TEST_F(ml_pictures, a_device_without_float_atomics_or_their_scope_refuses_the_scatter) {
+        for (const auto missing : {
+                 feature::shader_buffer_float32_atomic_add_ext,
+                 feature::vulkan_memory_model_device_scope,
+             }) {
+            SCOPED_TRACE(gpu::vk::to_string(missing));
+            make_engine({missing});
+            if (!ready()) {
+                return;
+            }
 
-        const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 2, 2}, {1, 2, 5, 6});
-        const auto place = ml::full({1, 2, 1, 1}, 0.5F);
-        const auto slopes = ml::gradients(ml::sum(ml::sample(picture, place)), {picture, place});
-        expect_refusal(slopes[0], ml::error_code::no_kernel);
-        EXPECT_EQ(read<double>(slopes[1]), (std::vector<double>{1, 4}));
+            const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 2, 2}, {1, 2, 5, 6});
+            const auto place = ml::full({1, 2, 1, 1}, 0.5F);
+            const auto slopes = ml::gradients(ml::sum(ml::sample(picture, place)), {picture, place});
+            expect_refusal(slopes[0], ml::error_code::no_kernel);
+            EXPECT_EQ(read<double>(slopes[1]), (std::vector<double>{1, 4}));
+        }
     }
 
     TEST_F(ml_pictures, a_position_that_is_no_number_reads_inside_the_picture) {

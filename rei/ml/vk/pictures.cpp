@@ -302,11 +302,16 @@ namespace rei::ml::vk::detail {
             break;
         }
 
-        if (!std::ranges::contains(facts.features, gpu::vk::feature::shader_buffer_float32_atomic_add_ext)) {
+        const auto has = [&](gpu::vk::feature feature) -> bool {
+            return std::ranges::contains(facts.features, feature);
+        };
+        if (!has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
+            (has(gpu::vk::feature::vulkan_memory_model) &&
+             !has(gpu::vk::feature::vulkan_memory_model_device_scope))) {
             return std::unexpected(rei::error{
                 ml::error_code::no_kernel,
-                "the slope for a sampled picture is a sum of atomic additions to float32, which the device "
-                "does not have",
+                "the slope for a sampled picture is a sum of atomic additions to float32 in the scope of the "
+                "device, which the device does not have",
             });
         }
         if (dtype == ml::dtype::float64 && !facts.narrow_float64) {
