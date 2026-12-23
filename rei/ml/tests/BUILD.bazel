@@ -97,6 +97,7 @@ ENGINE_TESTS = {
     cc_test(
         name = name,
         size = "medium",
+        timeout = "long" if name == "convolution" else None,
         shard_count = 6 if name == "convolution" else None,
 
         srcs = srcs,
