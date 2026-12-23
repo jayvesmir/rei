@@ -5,43 +5,20 @@
 #include <source_location>
 #include <utility>
 
-#include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convolution.hpp"
-#include "rei/ml/detail/graph.hpp"
-#include "rei/ml/dtype.hpp"
+#include "rei/ml/detail/first_values.hpp"
 #include "rei/ml/parameters.hpp"
-#include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 
 namespace rei::ml {
     namespace {
-        auto drawn(std::mt19937& random, ml::shape shape, double bound, std::source_location location)
-            -> ml::array {
-            constexpr auto half = 0x1p31;
-
-            auto tensor = ml::tensor::make(ml::dtype::float32, std::move(shape));
-            if (!tensor) {
-                return detail::operation::failed(rei::error{
-                    tensor.error().code(),
-                    tensor.error().detail(),
-                    location,
-                });
-            }
-            for (auto& value : *tensor->values<float>()) {
-                value = static_cast<float>(((static_cast<double>(random()) / half) - 1) * bound);
-            }
-
-            return ml::array{std::move(*tensor), location};
-        }
-
         auto bias_for(const ml::array& weight, std::mt19937& random, const ml::convolution_shape& shape,
                       double bound, std::source_location location) -> std::optional<ml::array> {
             if (!shape.bias) {
                 return std::nullopt;
             }
 
-            return weight.error() ? weight : drawn(random, {shape.outputs}, bound, location);
+            return weight.error() ? weight : detail::drawn_within(random, {shape.outputs}, bound, location);
         }
 
         auto channels_of_a_group(std::uint64_t channels, std::uint32_t groups) -> std::uint64_t {
@@ -55,8 +32,8 @@ namespace rei::ml {
         const auto inputs = channels_of_a_group(shape.inputs, options.groups);
         const auto bound = 1 / std::sqrt(static_cast<double>(inputs * shape.kernel[0] * shape.kernel[1]));
 
-        auto weight =
-            drawn(random, {shape.outputs, inputs, shape.kernel[0], shape.kernel[1]}, bound, location);
+        auto weight = detail::drawn_within(random, {shape.outputs, inputs, shape.kernel[0], shape.kernel[1]},
+                                           bound, location);
         auto bias = bias_for(weight, random, shape, bound, location);
         return {
             .weight = std::move(weight),
@@ -79,8 +56,8 @@ namespace rei::ml {
         const auto outputs = channels_of_a_group(shape.outputs, options.groups);
         const auto bound = 1 / std::sqrt(static_cast<double>(outputs * shape.kernel[0] * shape.kernel[1]));
 
-        auto weight =
-            drawn(random, {shape.inputs, outputs, shape.kernel[0], shape.kernel[1]}, bound, location);
+        auto weight = detail::drawn_within(random, {shape.inputs, outputs, shape.kernel[0], shape.kernel[1]},
+                                           bound, location);
         auto bias = bias_for(weight, random, shape, bound, location);
         return {
             .weight = std::move(weight),

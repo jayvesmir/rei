@@ -26,6 +26,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
+#include "rei/ml/detail/composition.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
@@ -34,7 +35,9 @@
 
 namespace rei::ml {
     namespace {
+        using detail::missing_kernel;
         using detail::operation;
+        using detail::refused;
         namespace nodes = detail::nodes;
 
         constexpr auto floating_dtypes = std::array{
@@ -61,35 +64,6 @@ namespace rei::ml {
         };
 
         constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
-
-        auto refused(std::string_view name, std::initializer_list<ml::operand> operands, ml::error_code code,
-                     std::string_view reason, std::source_location location) -> ml::array {
-            const auto described = [](const ml::operand& operand) -> std::string {
-                if (const auto* const array = std::get_if<ml::array>(&operand.value())) {
-                    return std::format("{} {}", array->dtype(), array->shape());
-                }
-
-                return std::visit([](auto number) -> std::string { return std::format("{}", number); },
-                                  std::get<detail::plain_number>(operand.value()));
-            };
-
-            return operation::failed(rei::error{
-                code,
-                std::format("{} of {}: {}", name,
-                            operands | std::views::transform(described) |
-                                std::views::join_with(std::string_view{" and "}) |
-                                std::ranges::to<std::string>(),
-                            reason),
-                location,
-            });
-        }
-
-        auto missing_kernel(ml::dtype dtype) -> std::string {
-            const auto exact_in_float32 = ml::bits(dtype) <= 16 && dtype != ml::dtype::float8_e8m0;
-
-            return std::format("no kernel computes it in {}{}", dtype,
-                               exact_in_float32 ? ", convert to float32 first, which loses nothing" : "");
-        }
 
         template <std::integral TargetType>
         auto held(detail::plain_number value) -> std::optional<std::uint64_t> {
