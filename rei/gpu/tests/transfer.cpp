@@ -398,4 +398,26 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(second->read(read));
         EXPECT_EQ(read, twos);
     }
+
+    TEST_F(vulkan, a_buffer_tells_its_usage_and_device_and_a_submit_takes_a_span_of_tickets) {
+        const auto usage = vk::buffer_usage::transfer_src | vk::buffer_usage::transfer_dst;
+        const auto buffer = vk::buffer::make(device(), {.size = 64, .usage = usage, .name = "told"});
+        ASSERT_TRUE(buffer) << buffer.error();
+        EXPECT_EQ(buffer->usage(), usage);
+        EXPECT_EQ(buffer->device().handle(), device().handle());
+
+        const auto queue = device().queue();
+        auto tickets = std::vector<vk::ticket>{};
+        for (const auto* const name : {"first", "second", "third"}) {
+            const auto ticket = queue.submit(queue.record(name), tickets);
+            ASSERT_TRUE(ticket) << ticket.error();
+            tickets.push_back(*ticket);
+        }
+        ASSERT_TRUE(device().wait(tickets.back()));
+
+        tickets.push_back({.queue = tickets.back().queue, .value = tickets.back().value + 1});
+        const auto refused = queue.submit(queue.record("early"), tickets);
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), vk::error_code::invalid_argument);
+    }
 } // namespace rei::gpu::tests
