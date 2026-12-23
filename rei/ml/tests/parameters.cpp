@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <any>
 #include <array>
 #include <cmath>
@@ -134,6 +135,13 @@ namespace rei::ml::tests {
             EXPECT_EQ(unfit.error().code(), ml::error_code::shape_mismatch);
         }
         EXPECT_EQ(operation::id_of(network.encoder.layers[0].weight), before);
+
+        const auto file = file_for(parameters);
+        network.last.weight = ml::sum(network.last.weight, {7});
+        const auto broken = ml::assign(parameters, file);
+        ASSERT_FALSE(broken);
+        EXPECT_EQ(broken.error().detail(), network.last.weight.error()->detail());
+        EXPECT_EQ(operation::id_of(network.encoder.layers[0].weight), before);
     }
 
     TEST(ml_parameters, assign_replaces_the_arrays_and_returns_the_names_nobody_took) {
@@ -166,6 +174,37 @@ namespace rei::ml::tests {
         }
         const auto first = std::array{values[0], values[1], values[2], values[3]};
         EXPECT_EQ(first, (std::array{-0.226991624F, -0.363193899F, 0.302701652F, 0.270528048F}));
+    }
+
+    TEST(ml_parameters, layers_convolve_with_their_options_bias_and_callers_line) {
+        constexpr auto options = ml::convolution_options{.stride = {2, 3}, .padding = {1, 0}, .groups = 2};
+        auto random = std::mt19937{5};
+        const auto shape = ml::convolution_shape{.inputs = 4, .outputs = 6, .kernel = {3, 3}};
+        const auto forward = ml::convolution::make(random, shape, options);
+        const auto transposed = ml::transposed_convolution::make(random, shape, options);
+
+        const auto pictures = ml::full({1, 4, 8, 9}, 1);
+        const auto check = [&](const auto& layer, const ml::array& expected) -> void {
+            ASSERT_FALSE(expected.error()) << *expected.error();
+            const auto result = layer(pictures);
+            EXPECT_EQ(result.shape(), expected.shape());
+            EXPECT_EQ(operation::of(result).inputs().size(), 3U);
+
+            const auto refused = layer(ml::full({1, 5, 8, 9}, 1));
+            const auto line = std::source_location::current().line() - 1;
+            ASSERT_TRUE(refused.error());
+            EXPECT_EQ(refused.error()->location().line(), line);
+        };
+        check(forward, ml::convolve(pictures, forward.weight, forward.bias, options));
+        check(transposed, ml::convolve_transposed(pictures, transposed.weight, transposed.bias, options));
+
+        const auto* const weight = std::any_cast<ml::tensor>(&operation::output_of(transposed.weight).value);
+        ASSERT_NE(weight, nullptr);
+        const auto largest =
+            std::ranges::max(*weight->values<float>() |
+                             std::views::transform([](float value) -> float { return std::abs(value); }));
+        EXPECT_LE(largest, 1 / std::sqrt(27.0F));
+        EXPECT_GT(largest, 0.9F / std::sqrt(27.0F));
     }
 
     TEST(ml_parameters, sizes_that_no_weight_has_are_errors_at_the_callers_line) {
