@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <source_location>
 #include <string_view>
@@ -18,6 +19,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/core/tests.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -35,6 +37,13 @@ namespace rei::ml::tests {
 
         auto zeros(ml::dtype dtype, ml::shape shape) -> ml::array {
             return ml::array{*ml::tensor::make(dtype, std::move(shape))};
+        }
+
+        auto indices(ml::shape shape, const std::vector<std::int32_t>& values) -> ml::array {
+            auto tensor = *ml::tensor::make(ml::dtype::int32, std::move(shape));
+            std::ranges::copy(values, tensor.values<std::int32_t>()->begin());
+
+            return ml::array{std::move(tensor)};
         }
 
         auto refusal(const ml::array& array) -> std::optional<std::error_code> {
@@ -246,6 +255,77 @@ namespace rei::ml::tests {
         EXPECT_EQ(operation::id_of(ml::resize(pictures, {9, 8})), operation::id_of(pictures));
         EXPECT_EQ(operation::id_of(ml::slice(pictures, 1, {.begin = 0, .end = 6})),
                   operation::id_of(pictures));
+    }
+
+    TEST(ml_array, stacks_of_matrices_broadcast_in_front_of_their_last_two_axes) {
+        struct product {
+            ml::shape left;
+            ml::shape right;
+            ml::shape result;
+            std::size_t axes_of_the_kernel;
+        };
+
+        const auto table = std::array{
+            product{.left = {3, 4}, .right = {4, 5}, .result = {3, 5}, .axes_of_the_kernel = 2},
+            product{.left = {2, 3, 4}, .right = {4, 5}, .result = {2, 3, 5}, .axes_of_the_kernel = 2},
+            product{.left = {3, 4}, .right = {2, 4, 5}, .result = {2, 3, 5}, .axes_of_the_kernel = 3},
+            product{.left = {2, 3, 4}, .right = {2, 4, 5}, .result = {2, 3, 5}, .axes_of_the_kernel = 3},
+            product{
+                .left = {6, 1, 3, 4},
+                .right = {2, 4, 5},
+                .result = {6, 2, 3, 5},
+                .axes_of_the_kernel = 4,
+            },
+        };
+        for (const auto& [left, right, result, axes] : table) {
+            const auto made = ml::matmul(ml::full(left, 1), ml::full(right, 1));
+            ASSERT_FALSE(made.error()) << *made.error();
+            EXPECT_EQ(made.shape(), result);
+
+            const auto needed = detail::reachable(std::array{made});
+            const auto kernel = std::ranges::find_if(needed, [](const ml::array& array) -> bool {
+                return std::holds_alternative<nodes::matmul>(operation::of(array).node());
+            });
+            ASSERT_NE(kernel, needed.end());
+            EXPECT_EQ(kernel->shape().extents().size(), axes) << std::format("{}", result);
+            for (const auto& input : operation::of(*kernel).inputs()) {
+                EXPECT_EQ(input.shape().extents().size(), axes) << std::format("{}", result);
+            }
+        }
+
+        const auto refused = [](const ml::shape& left, const ml::shape& right,
+                                std::string_view wrong) -> void {
+            const auto made = ml::matmul(ml::full(left, 1), ml::full(right, 1));
+            ASSERT_TRUE(made.error());
+            EXPECT_EQ(made.error()->code(), ml::error_code::shape_mismatch);
+            EXPECT_TRUE(made.error()->detail().contains(wrong)) << made.error()->detail();
+        };
+        refused({4}, {4, 5}, "two matrices or stacks of them");
+        refused({2, 3, 4}, {2, 5, 4}, "4 columns do not fit 5 rows");
+        refused({2, 3, 4}, {3, 4, 5}, "the stacks do not broadcast");
+    }
+
+    TEST(ml_array, a_lookup_names_an_index_of_the_host_outside_its_table) {
+        const auto rows = ml::full({5, 2, 3}, 1);
+        EXPECT_EQ(ml::take(rows, indices({2, 2}, {0, 4, 4, 1})).shape(), (ml::shape{2, 2, 2, 3}));
+        EXPECT_EQ(ml::take(ml::full({5}, 1), indices({}, {4})).shape(), ml::shape{});
+
+        for (const auto outside : {5, -1, std::numeric_limits<std::int32_t>::min()}) {
+            const auto refused = ml::take(rows, indices({3}, {0, outside, 1}));
+            const auto line = std::source_location::current().line() - 1;
+            ASSERT_TRUE(refused.error()) << outside;
+            EXPECT_EQ(refused.error()->code(), ml::error_code::invalid_argument);
+            EXPECT_EQ(refused.error()->location().line(), line);
+            EXPECT_TRUE(refused.error()->detail().contains(
+                std::format("float32 [5, 2, 3] and int32 [3]: the index {} is outside the 5 rows", outside)))
+                << refused.error()->detail();
+        }
+
+        const auto computed = ml::convert(ml::full({3}, 9), ml::dtype::uint32);
+        EXPECT_FALSE(ml::take(rows, computed).error());
+        EXPECT_EQ(refusal(ml::take(rows, ml::full({3}, 1))), make_error_code(ml::error_code::no_kernel));
+        EXPECT_EQ(refusal(ml::take(ml::full({}, 1), computed)),
+                  make_error_code(ml::error_code::shape_mismatch));
     }
 
     TEST(ml_array, the_first_error_travels_through_every_operator) {
