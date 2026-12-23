@@ -55,6 +55,19 @@ public struct float16_bits : element {
     }
 }
 
+public struct float16_nearest : element {
+    public typealias stored = half;
+    public typealias value = float;
+    public static float widen(half source) { return float(source); }
+    public static half narrow(float source) {
+        return spirv_asm {
+            %rounded:$$half = OpFConvert $source;
+            OpDecorate %rounded FPRoundingMode 0;
+            result:$$half = OpCopyObject %rounded
+        };
+    }
+}
+
 public struct float64_bits : element {
     public typealias stored = uint2;
     public typealias value = float;
