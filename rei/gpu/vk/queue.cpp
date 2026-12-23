@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -59,6 +60,11 @@ namespace rei::gpu::vk {
     }
 
     auto queue::submit(vk::commands commands, std::initializer_list<vk::ticket> after) const
+        -> std::expected<vk::ticket, rei::error> {
+        return submit(std::move(commands), std::span{after.begin(), after.size()});
+    }
+
+    auto queue::submit(vk::commands commands, std::span<const vk::ticket> after) const
         -> std::expected<vk::ticket, rei::error> {
         auto& queue = *m_state;
         auto& device = queue.device;

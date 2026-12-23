@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -138,6 +139,8 @@ namespace rei::gpu::vk {
       public:
         [[nodiscard]] auto record(std::string_view name = {}) const -> vk::commands;
         auto submit(vk::commands commands, std::initializer_list<vk::ticket> after = {}) const
+            -> std::expected<vk::ticket, rei::error>;
+        auto submit(vk::commands commands, std::span<const vk::ticket> after) const
             -> std::expected<vk::ticket, rei::error>;
 
         [[nodiscard]] auto family() const noexcept -> std::uint32_t;
