@@ -204,6 +204,24 @@ namespace {
         EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
     }
 
+    TEST_F(ml_reductions, a_mean_adds_in_32_bits_and_divides_by_the_elements_it_added) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto array =
+            numbers<double>(ml::dtype::float32, {2, 4}, {1.0, 2.0, 6.0, -4.0, 0.5, 5.0, 3.0, 2.5});
+        EXPECT_EQ(read<double>(ml::mean(array)), std::vector{2.0});
+        EXPECT_EQ(read<double>(ml::mean(array, {0})), (std::vector{0.75, 3.5, 4.5, -0.75}));
+        EXPECT_EQ(read<double>(ml::mean(array, {1})), (std::vector{1.25, 2.75}));
+
+        const auto large =
+            ml::mean(numbers<double>(ml::dtype::float16, {4}, {40960.0, 40960.0, 40960.0, 0.0}));
+        EXPECT_EQ(large.dtype(), ml::dtype::float16);
+        EXPECT_EQ(read<double>(large), std::vector{30720.0});
+    }
+
     TEST_F(ml_reductions, a_sum_of_16_million_elements_is_exact) {
         make_engine();
         if (!ready()) {
