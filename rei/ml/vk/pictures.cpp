@@ -157,8 +157,8 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto from = recorder.bind(source);
-            const auto by = recorder.bind(positions);
+            const auto from_source = recorder.bind(source);
+            const auto from_positions = recorder.bind(positions);
             const auto across = detail::parts(width, kernel::local_size.width);
             const auto down = detail::parts(height, kernel::local_size.height);
             const auto layers = batches * detail::parts(channels, constants.depth);
@@ -167,8 +167,8 @@ namespace rei::ml::vk::detail {
             auto& pass = recorder.pass(std::array{source, positions}, result);
             pass.bind(*pipeline);
             pass.push_descriptors(kernel::set_0{
-                .source = from.range,
-                .positions = by.range,
+                .source = from_source.range,
+                .positions = from_positions.range,
                 .result = recorder.bind(result).range,
             });
             pass.push_constants(kernel::constants{
@@ -181,8 +181,8 @@ namespace rei::ml::vk::detail {
                 .down = static_cast<std::uint32_t>(down),
                 .source_height = static_cast<std::uint32_t>(picture.extents[2]),
                 .source_width = static_cast<std::uint32_t>(picture.extents[3]),
-                .source = operand_of<kernel::operand>(source, from),
-                .positions = operand_of<kernel::operand>(positions, by),
+                .source = operand_of<kernel::operand>(source, from_source),
+                .positions = operand_of<kernel::operand>(positions, from_positions),
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
@@ -208,7 +208,7 @@ namespace rei::ml::vk::detail {
 
         const auto& source = inputs[0];
         if (node.target == nodes::role::first) {
-            using variant = kernels::resize_slope::variant;
+            using kernels::resize_slope::variant;
 
             const auto kind = static_cast<variant>(choice.variant);
             const auto total = kind == variant::float64 ? ml::dtype::float64 : ml::dtype::float32;
@@ -386,9 +386,9 @@ namespace rei::ml::vk::detail {
             return std::unexpected(pipeline.error());
         }
 
-        const auto of = recorder.bind(slopes);
-        const auto from = recorder.bind(source);
-        const auto by = recorder.bind(positions);
+        const auto from_slopes = recorder.bind(slopes);
+        const auto from_source = recorder.bind(source);
+        const auto from_positions = recorder.bind(positions);
         const auto across = detail::parts(result.extents[3], kernel::local_size.width);
         const auto down = detail::parts(result.extents[2], kernel::local_size.height);
         const auto grid = detail::grid_over(recorder.device(), turns * batches * down, across);
@@ -396,9 +396,9 @@ namespace rei::ml::vk::detail {
         auto& pass = recorder.pass(inputs, *target);
         pass.bind(*pipeline);
         pass.push_descriptors(kernel::set_0{
-            .slopes = of.range,
-            .source = from.range,
-            .positions = by.range,
+            .slopes = from_slopes.range,
+            .source = from_source.range,
+            .positions = from_positions.range,
             .result = recorder.bind(*target).range,
         });
         pass.push_constants(kernel::constants{
@@ -411,9 +411,9 @@ namespace rei::ml::vk::detail {
             .down = static_cast<std::uint32_t>(down),
             .source_height = static_cast<std::uint32_t>(source.extents[2]),
             .source_width = static_cast<std::uint32_t>(source.extents[3]),
-            .slopes = operand_of<kernel::operand>(slopes, of),
-            .source = operand_of<kernel::operand>(source, from),
-            .positions = operand_of<kernel::operand>(positions, by),
+            .slopes = operand_of<kernel::operand>(slopes, from_slopes),
+            .source = operand_of<kernel::operand>(source, from_source),
+            .positions = operand_of<kernel::operand>(positions, from_positions),
         });
         pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
