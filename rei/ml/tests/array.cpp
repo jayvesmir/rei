@@ -221,6 +221,12 @@ namespace rei::ml::tests {
         const auto half = ml::full({1, 4, 3, 3}, 1, ml::dtype::float16);
         EXPECT_FALSE(ml::convolve(half, half, {}).error());
         EXPECT_TRUE(ml::convolve(half, half, {}, {.multiply_in = ml::dtype::bfloat16}).error());
+        EXPECT_FALSE(ml::convolve(half, half, {}, {.multiply_in = ml::dtype::int8}).error());
+
+        const auto small = ml::full({1, 4, 3, 3}, 1, ml::dtype::int8);
+        EXPECT_FALSE(ml::convolve(small, small, ml::full({1}, 1, ml::dtype::int32)).error());
+        EXPECT_TRUE(ml::convolve(small, small, ml::full({1}, 1, ml::dtype::int8)).error());
+        EXPECT_TRUE(ml::convolve(small, small, {}, {.multiply_in = ml::dtype::float8_e4m3}).error());
 
         const auto endless = ml::full({1, 1, huge, 1}, 1);
         EXPECT_EQ(refusal(ml::convolve(endless, ml::full({1, 1, 1, 1}, 1), {})),
@@ -323,6 +329,12 @@ namespace rei::ml::tests {
             {ml::dtype::int32, ml::dtype::int32},         {ml::dtype::uint32, ml::dtype::uint32},
             {ml::dtype::float8_e4m3, ml::dtype::float32}, {ml::dtype::float8_e5m2, ml::dtype::float32},
         };
+        const auto multiplied_only = std::set{
+            ml::dtype::int16,
+            ml::dtype::uint16,
+            ml::dtype::int32,
+            ml::dtype::uint32,
+        };
         const auto inconvertible = std::set{ml::dtype::complex64, ml::dtype::float8_e8m0};
 
         const auto mask = ml::full({8, 1}, 1) > 0;
@@ -353,6 +365,14 @@ namespace rei::ml::tests {
             EXPECT_EQ(refusal(product), products.contains(dtype) ? std::nullopt : no_kernel) << name;
             if (!product.error()) {
                 EXPECT_EQ(product.dtype(), products.at(dtype)) << name;
+            }
+
+            const auto picture = ml::reshape(array, {1, 1, 8, 8});
+            const auto convolved = ml::convolve(picture, picture, {});
+            EXPECT_EQ(refusal(convolved), multiplied_only.contains(dtype) ? no_kernel : refusal(product))
+                << name;
+            if (!convolved.error()) {
+                EXPECT_EQ(convolved.dtype(), products.at(dtype)) << name;
             }
 
             const auto turned = ml::reshape(ml::transpose(array, {1, 0}), {4, 16});

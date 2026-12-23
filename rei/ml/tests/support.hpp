@@ -2,11 +2,11 @@
 
 #include <algorithm>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <initializer_list>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -208,8 +208,9 @@ namespace rei::ml::tests {
             for (auto axis = 0; axis < rank; axis++) {
                 auto extents = std::ranges::to<std::vector>(larger.shape().extents());
                 extents[axis] = 1;
-                const auto around = ml::full(ml::shape{std::move(extents)},
-                                             std::numeric_limits<float>::infinity(), value.dtype());
+                auto filled = *ml::tensor::make(value.dtype(), ml::shape{std::move(extents)});
+                std::ranges::fill(filled.bytes(), std::byte{0xFF});
+                const auto around = ml::array{std::move(filled)};
                 larger = ml::concatenate({around, larger, around}, axis);
             }
 

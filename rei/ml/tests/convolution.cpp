@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <iostream>
 #include <limits>
@@ -186,6 +188,25 @@ namespace {
         return sloped(std::move(result));
     }
 
+    auto fitted_to(ml::dtype dtype, problem given) -> problem {
+        if (ml::bits(dtype) != 8) {
+            return given;
+        }
+
+        const auto raise = [](std::vector<double>& values, double step) -> void {
+            std::ranges::for_each(values, [&](double& value) -> void { value += step; });
+        };
+        if (dtype == ml::dtype::uint8) {
+            raise(given.value.values, 250);
+            raise(given.weight.values, 250);
+        }
+        if (given.bias) {
+            raise(*given.bias, 70000);
+        }
+
+        return solved(std::move(given));
+    }
+
     auto times_powers_of_two(problem given, std::int32_t of_the_value, std::int32_t of_the_weight)
         -> problem {
         const auto multiply = [](std::vector<double>& values, std::int32_t power) -> void {
@@ -239,9 +260,34 @@ namespace {
         }
 
       protected:
+        static auto array_of(ml::dtype dtype, ml::shape shape, const std::vector<double>& values)
+            -> ml::array {
+            constexpr auto in_e4m3 = std::array{0x00U, 0x38U, 0x40U, 0x44U, 0x48U, 0x4AU};
+            constexpr auto in_e5m2 = std::array{0x00U, 0x3CU, 0x40U, 0x42U, 0x44U, 0x45U};
+            const auto is_float8 = dtype == ml::dtype::float8_e4m3 || dtype == ml::dtype::float8_e5m2;
+            if (!is_float8 && dtype != ml::dtype::int8 && dtype != ml::dtype::uint8 &&
+                dtype != ml::dtype::int32 && dtype != ml::dtype::uint32) {
+                return numbers<double>(dtype, std::move(shape), values);
+            }
+
+            auto tensor = *ml::tensor::make(dtype, std::move(shape));
+            const auto width = ml::bits(dtype) / 8;
+            for (auto i = 0uz; i < values.size(); i++) {
+                auto bits = static_cast<std::uint32_t>(static_cast<std::int64_t>(values[i]));
+                if (is_float8) {
+                    const auto& up_to_five = dtype == ml::dtype::float8_e4m3 ? in_e4m3 : in_e5m2;
+                    const auto sign = values[i] < 0 ? 0x80U : 0U;
+                    bits = up_to_five[static_cast<std::size_t>(std::abs(values[i]))] | sign;
+                }
+                std::memcpy(&tensor.bytes()[i * width], &bits, width);
+            }
+
+            return ml::array{std::move(tensor)};
+        }
+
         static auto array_of(ml::dtype dtype, const figures& given) -> ml::array {
             const auto [pictures, channels, rows, columns] = given.extents;
-            return numbers<double>(dtype, {pictures, channels, rows, columns}, given.values);
+            return array_of(dtype, {pictures, channels, rows, columns}, given.values);
         }
 
         static auto convolved(const problem& given, const ml::array& value, const ml::array& weight,
@@ -285,31 +331,33 @@ namespace {
             return result;
         }
 
-        [[nodiscard]] auto convolved_on_matrices() const -> std::vector<ml::dtype> {
-            auto listed = built_matrices();
-            std::erase_if(listed, [](ml::dtype dtype) -> bool {
-                return dtype != ml::dtype::float16 && dtype != ml::dtype::bfloat16;
-            });
-
-            return listed;
-        }
-
         [[nodiscard]] auto path_of(ml::dtype dtype, const problem& given) const -> ml::path {
             const auto narrow = given.options.multiply_in;
             if (device().has(feature::cooperative_matrix_khr) && given.options.groups == 1 &&
                 std::ranges::max(given.options.stride) < (1U << 28U) &&
-                std::ranges::contains(convolved_on_matrices(), narrow.value_or(dtype))) {
+                std::ranges::contains(built_matrices(), narrow.value_or(dtype))) {
                 return ml::path::hardware;
             }
 
-            return narrow ? ml::path::converted : ml::path::generic;
+            return narrow || ml::bits(dtype) == 8 ? ml::path::converted : ml::path::generic;
+        }
+
+        [[nodiscard]] auto numbers_in(const ml::array& array) const -> std::vector<double> {
+            switch (array.dtype()) {
+            case ml::dtype::int32:
+                return std::ranges::to<std::vector<double>>(values_of<std::int32_t>(array));
+            case ml::dtype::uint32:
+                return std::ranges::to<std::vector<double>>(values_of<std::uint32_t>(array));
+            default:
+                return read<double>(array);
+            }
         }
 
         auto expect(const ml::array& result, const std::vector<double>& values, ml::path path) const -> void {
             EXPECT_EQ(engine().path(result), path);
 
-            const auto found = read<double>(result);
-            const auto expected = rounded<double>(result.dtype(), values);
+            const auto found = numbers_in(result);
+            const auto expected = numbers_in(array_of(result.dtype(), {values.size()}, values));
             ASSERT_EQ(found.size(), expected.size());
             const auto wrong = std::ranges::mismatch(found, expected, [](double left, double right) -> bool {
                 return left == right || (std::isnan(left) && std::isnan(right));
@@ -322,7 +370,7 @@ namespace {
             const auto value = array_of(dtype, given.value);
             const auto weight = array_of(dtype, given.weight);
             const auto bias = given.bias.transform([&](const std::vector<double>& values) -> ml::array {
-                return numbers<double>(dtype, {values.size()}, values);
+                return array_of(convolved(given, value, weight, {}).dtype(), {values.size()}, values);
             });
             {
                 SCOPED_TRACE("behind other elements");
@@ -418,16 +466,35 @@ namespace {
             }
 
             for (auto index = 0uz; index < problems.size(); index++) {
-                for (const auto dtype :
-                     {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64}) {
+                for (const auto dtype : {
+                         ml::dtype::float32,
+                         ml::dtype::float16,
+                         ml::dtype::bfloat16,
+                         ml::dtype::float64,
+                         ml::dtype::int8,
+                         ml::dtype::uint8,
+                         ml::dtype::float8_e4m3,
+                         ml::dtype::float8_e5m2,
+                     }) {
                     if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
                         continue;
                     }
 
                     SCOPED_TRACE(std::format("case {} in {}", index, dtype));
-                    check(dtype, problems[index], path_of(dtype, problems[index]));
+                    const auto given = fitted_to(dtype, problems[index]);
+                    check(dtype, given, path_of(dtype, given));
                 }
             }
+
+            SCOPED_TRACE("a sum past the end of an int32");
+            const auto lowest = figures{
+                .extents = {1, 139, 31, 31},
+                .values = std::vector<double>(139uz * 31 * 31, -128),
+            };
+            const auto wrapped = solved({.value = lowest, .weight = lowest});
+            const auto operand = array_of(ml::dtype::int8, lowest);
+            expect(convolved(wrapped, operand, operand, {}), wrapped.result.values,
+                   path_of(ml::dtype::int8, wrapped));
         }
 
         make_engine({feature::shader_float64}, {.narrow_float64 = true});
@@ -462,6 +529,16 @@ namespace {
 
                     SCOPED_TRACE(std::format("case {} in {}", index, dtype));
                     check_slopes(dtype, problems[index], path_of(dtype, problems[index]));
+                }
+                for (const auto& [dtype, narrow] : {
+                         std::pair{ml::dtype::float32, ml::dtype::float8_e4m3},
+                         std::pair{ml::dtype::bfloat16, ml::dtype::float8_e5m2},
+                         std::pair{ml::dtype::float16, ml::dtype::int8},
+                     }) {
+                    SCOPED_TRACE(std::format("case {} of {} in {}", index, dtype, narrow));
+                    auto given = problems[index];
+                    given.options.multiply_in = narrow;
+                    check_slopes(dtype, given, path_of(dtype, given));
                 }
             }
         }
@@ -500,6 +577,15 @@ namespace {
                     check_slopes(dtype, given, path_of(dtype, given));
                 }
             }
+
+            if (with_matrices && std::ranges::contains(built_matrices(), ml::dtype::int8)) {
+                SCOPED_TRACE("more products than an int32 holds");
+                const auto value = ml::full({1, 1, 8575, 32}, 127, ml::dtype::float32);
+                const auto weight = ml::full({1, 1, 192, 17}, 1, ml::dtype::float32);
+                const auto result = ml::convolve(value, weight, {}, {.multiply_in = ml::dtype::int8});
+                expect(ml::gradients(ml::sum(result * 127), {weight})[0],
+                       std::vector<double>(192uz * 17, 127.0 * 127 * 8384 * 16), ml::path::hardware);
+            }
         }
     }
 
@@ -517,8 +603,8 @@ namespace {
             .value = {1, 1, 2, 5000},
             .weight = {1, 1, 1, 1},
         }));
-        late.value.values.back() = 1024;
-        late.slope.values.back() = 1024;
+        late.value.values.back() = 64;
+        late.slope.values.back() = 64;
         late = sloped(solved(std::move(late)));
         auto& nothing = problems.emplace_back(problems.front());
         std::ranges::fill(nothing.value.values, 0.0);
@@ -530,10 +616,38 @@ namespace {
             .weight = {.extents = {1, 1, 1, 1}, .values = {3}},
         });
         beyond = times_powers_of_two(std::move(beyond), 100, 60);
-        const auto rounded_up = problem{
-            .value = {.extents = {1, 1, 1, 1}, .values = {8191}},
-            .weight = {.extents = {1, 1, 1, 1}, .values = {3}},
-            .result = {.extents = {1, 1, 1, 1}, .values = {3 * 8192}},
+
+        struct rounding {
+            ml::dtype narrow;
+            std::vector<double> value;
+            std::vector<double> becomes;
+        };
+        const auto roundings = std::array{
+            rounding{
+                .narrow = ml::dtype::float16,
+                .value = {8191, -8191, 2049, 2051, -2053, 0x3p-26},
+                .becomes = {8192, -8192, 2048, 2052, -2052, 0x3p-26},
+            },
+            rounding{
+                .narrow = ml::dtype::bfloat16,
+                .value = {8191, -8191, 257, 259, -261, 0x3p-26},
+                .becomes = {8192, -8192, 256, 260, -260, 0x3p-26},
+            },
+            rounding{
+                .narrow = ml::dtype::float8_e4m3,
+                .value = {8191, -8191, 17, 19, -21, 0x3p-4},
+                .becomes = {8192, -8192, 16, 20, -20, 0x3p-4},
+            },
+            rounding{
+                .narrow = ml::dtype::float8_e5m2,
+                .value = {8191, -8191, 9, 11, -13, 0x3p-18},
+                .becomes = {8192, -8192, 8, 12, -12, 0x3p-18},
+            },
+            rounding{
+                .narrow = ml::dtype::int8,
+                .value = {8191, -8191, 160, 224, -161, 192},
+                .becomes = {8128, -8128, 128, 256, -192, 192},
+            },
         };
 
         for (const auto with_matrices : {true, false}) {
@@ -546,6 +660,9 @@ namespace {
                 for (const auto& [dtype, narrow] : {
                          std::pair{ml::dtype::float32, ml::dtype::float16},
                          std::pair{ml::dtype::float32, ml::dtype::bfloat16},
+                         std::pair{ml::dtype::float32, ml::dtype::float8_e4m3},
+                         std::pair{ml::dtype::float32, ml::dtype::float8_e5m2},
+                         std::pair{ml::dtype::float32, ml::dtype::int8},
                          std::pair{ml::dtype::float64, ml::dtype::float16},
                      }) {
                     if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
@@ -560,9 +677,14 @@ namespace {
                 }
             }
 
-            for (const auto narrow : {ml::dtype::float16, ml::dtype::bfloat16}) {
+            for (const auto& [narrow, value, becomes] : roundings) {
                 SCOPED_TRACE(std::format("the ends of the range in {}", narrow));
-                for (auto given : {vanishing, beyond, rounded_up}) {
+                auto rounded_once = solved({
+                    .value = {.extents = {1, 1, 1, 6}, .values = becomes},
+                    .weight = {.extents = {1, 1, 1, 1}, .values = {3}},
+                });
+                rounded_once.value.values = value;
+                for (auto given : {vanishing, beyond, rounded_once}) {
                     given.options.multiply_in = narrow;
                     expect(convolved(given, array_of(ml::dtype::float32, given.value),
                                      array_of(ml::dtype::float32, given.weight), {}),
@@ -575,17 +697,17 @@ namespace {
     TEST_F(ml_convolution, multiply_in_keeps_nan_and_infinity) {
         constexpr auto outlines = std::array{
             outline{
-                .name = "forward",
-                .value = {1, 17, 9, 19},
+                .name = "forward, two rows of taps beside the picture",
+                .value = {1, 17, 5, 19},
                 .weight = {3, 17, 3, 3},
-                .options = {.stride = {2, 2}, .padding = {1, 1}},
+                .options = {.stride = {1, 2}, .padding = {3, 1}, .dilation = {4, 1}},
             },
             outline{
                 .name = "transposed",
                 .is_transposed = true,
                 .value = {1, 17, 5, 6},
-                .weight = {17, 3, 4, 4},
-                .options = {.stride = {2, 2}, .padding = {1, 1}},
+                .weight = {17, 3, 4, 7},
+                .options = {.stride = {5, 2}, .padding = {1, 1}},
             },
         };
 
@@ -605,25 +727,36 @@ namespace {
                         continue;
                     }
 
-                    for (const auto narrow : {ml::dtype::float16, ml::dtype::bfloat16}) {
+                    for (const auto narrow : {
+                             ml::dtype::float16,
+                             ml::dtype::bfloat16,
+                             ml::dtype::float8_e4m3,
+                             ml::dtype::float8_e5m2,
+                             ml::dtype::int8,
+                         }) {
                         SCOPED_TRACE(
                             std::format("{} with a {} of {} in {}", outline.name, given, dtype, narrow));
                         auto problem = drawn(outline);
                         problem.options.multiply_in = narrow;
-                        const auto value = [&](double broken) -> figures {
-                            const auto [pictures, channels, rows, columns] = outline.value;
-                            auto result = problem.value;
-                            result.values[(((16 * rows) + 2) * columns) + 3] = broken;
-                            return result;
-                        };
-                        const auto from = array_of(dtype, value(given));
-                        problem.value = value(becomes);
-                        if (narrow == ml::dtype::float16) {
-                            std::ranges::fill(problem.value.values, no_number);
+                        const auto is_scaled = narrow != ml::dtype::bfloat16;
+                        const auto in_the_weight = is_scaled && outline.is_transposed;
+                        auto& operand = in_the_weight ? problem.weight : problem.value;
+                        const auto [pictures, channels, rows, columns] = operand.extents;
+                        const auto place = (((16 * rows) + 2) * columns) + 3;
+                        operand.values[place] = given;
+                        const auto from = array_of(dtype, problem.value);
+                        const auto weight = array_of(dtype, problem.weight);
+                        operand.values[place] = becomes;
+                        if (is_scaled) {
+                            std::ranges::fill(operand.values, no_number);
                         }
                         problem = sloped(solved(std::move(problem)));
+                        if (narrow == ml::dtype::int8) {
+                            auto& slope = in_the_weight ? problem.value_slope : problem.weight_slope;
+                            std::ranges::fill(problem.result.values, no_number);
+                            std::ranges::fill(slope.values, no_number);
+                        }
 
-                        const auto weight = array_of(dtype, problem.weight);
                         const auto bias = numbers<double>(dtype, {problem.bias->size()}, *problem.bias);
                         const auto result = convolved(problem, from, weight, bias);
                         const auto slopes =
@@ -737,17 +870,33 @@ namespace {
         if (!ready()) {
             return;
         }
-        const auto listed = convolved_on_matrices();
+        const auto listed = built_matrices();
         if (listed.empty()) {
             GTEST_SKIP() << "the device lists no matrices in a shape that was built";
         }
 
+        const auto has_sixteen = std::ranges::contains(*device().cooperative_matrices(), 16U,
+                                                       &gpu::vk::cooperative_matrix_properties::rows);
         for (const auto& outline : outlines) {
             const auto given = drawn(outline);
+            const auto is_first = outline.name == outlines.front().name;
             for (const auto dtype : listed) {
+                if (ml::bits(dtype) == 8 && !has_sixteen && !is_first) {
+                    continue;
+                }
+
                 SCOPED_TRACE(std::format("{} in {}", outline.name, dtype));
-                check(dtype, given, ml::path::hardware);
-                check_slopes(dtype, given, ml::path::hardware);
+                check(dtype, fitted_to(dtype, given), ml::path::hardware);
+                if (dtype == ml::dtype::uint8) {
+                    continue;
+                }
+
+                auto multiplied = given;
+                if (ml::bits(dtype) == 8) {
+                    multiplied.options.multiply_in = dtype;
+                }
+                check_slopes(multiplied.options.multiply_in ? ml::dtype::float32 : dtype, multiplied,
+                             ml::path::hardware);
             }
         }
         for (const auto dtype : listed) {
@@ -779,7 +928,9 @@ namespace {
         const auto choose = [](const ml::vk::detail::facts& facts, ml::dtype dtype,
                                const outline& given) -> ml::vk::detail::chosen {
             const auto zeros = [&](const std::array<std::uint64_t, 4>& extents) -> ml::array {
-                return ml::full({extents[0], extents[1], extents[2], extents[3]}, 0, dtype);
+                return ml::detail::operation::make(ml::detail::nodes::full{.bits = 0}, {}, dtype,
+                                                   {extents[0], extents[1], extents[2], extents[3]},
+                                                   std::source_location::current());
             };
             const auto node = ml::detail::nodes::convolve{
                 .target = given.is_transposed ? role::first : role::result,
@@ -812,6 +963,10 @@ namespace {
             rdna4.matrices.push_back(entry(16, element, element));
             rdna4.matrices.push_back(entry(16, element, component_type::float32));
         }
+        rdna4.matrices.push_back(entry(16, component_type::float8_e4m3, component_type::float32));
+        rdna4.matrices.push_back(entry(16, component_type::float8_e5m2, component_type::float32));
+        rdna4.matrices.push_back(entry(16, component_type::sint8, component_type::sint32));
+        rdna4.matrices.push_back(entry(16, component_type::uint8, component_type::uint32));
 
         constexpr auto small = outline{
             .name = "2016 pixels",
@@ -829,8 +984,15 @@ namespace {
                  std::tuple{ml::dtype::float16, tiled::float16_16, tiled::float16_16_tall, plain::float16},
                  std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16, tiled::bfloat16_16_tall,
                             plain::bfloat16},
+                 std::tuple{ml::dtype::float8_e4m3, tiled::float8_e4m3_16, tiled::float8_e4m3_16_tall,
+                            plain::float32},
+                 std::tuple{ml::dtype::float8_e5m2, tiled::float8_e5m2_16, tiled::float8_e5m2_16_tall,
+                            plain::float32},
+                 std::tuple{ml::dtype::int8, tiled::int8_16, tiled::int8_16_tall, plain::int32},
+                 std::tuple{ml::dtype::uint8, tiled::uint8_16, tiled::uint8_16_tall, plain::int32},
              }) {
             SCOPED_TRACE(ml::to_string(dtype));
+            const auto off_matrices = ml::bits(dtype) == 8 ? ml::path::converted : ml::path::generic;
             for (const auto& [given, variant, lanes] : {
                      std::tuple{small, low, 32U},
                      std::tuple{large, tall, 64U},
@@ -875,21 +1037,21 @@ namespace {
                 auto without = rdna4;
                 std::erase(without.features, missing);
                 const auto chosen = choose(without, dtype, large);
-                EXPECT_TRUE(!chosen || chosen->path == ml::path::generic);
+                EXPECT_TRUE(!chosen || chosen->path == off_matrices);
             }
 
             auto unscoped = rdna4;
             std::erase(unscoped.features, feature::vulkan_memory_model_device_scope);
-            expect_choice(choose(unscoped, dtype, large), ml::path::generic, without_matrices, {});
+            expect_choice(choose(unscoped, dtype, large), off_matrices, without_matrices, {});
             auto unlisted = rdna4;
             unlisted.matrices.clear();
-            expect_choice(choose(unlisted, dtype, large), ml::path::generic, without_matrices, {});
+            expect_choice(choose(unlisted, dtype, large), off_matrices, without_matrices, {});
             const auto two_groups = outline{
                 .value = {1, 6, 32, 64},
                 .weight = {4, 3, 3, 3},
                 .options = {.groups = 2},
             };
-            expect_choice(choose(rdna4, dtype, two_groups), ml::path::generic, without_matrices, {});
+            expect_choice(choose(rdna4, dtype, two_groups), off_matrices, without_matrices, {});
         }
 
         for (const auto axis : {0uz, 1uz}) {
@@ -911,11 +1073,13 @@ namespace {
                 .value = {1, 5, 8, 8},
                 .weight = {outputs, 5, 3, 3},
             };
-            auto facts = rdna4;
-            facts.largest_buffer = std::uint64_t{tiles} * 3 * 3 * 16 * 16 * 2;
-            EXPECT_EQ(choose(facts, ml::dtype::float16, given)->path, ml::path::hardware);
-            facts.largest_buffer--;
-            EXPECT_EQ(choose(facts, ml::dtype::float16, given)->path, ml::path::generic);
+            for (const auto dtype : {ml::dtype::float16, ml::dtype::int8}) {
+                auto facts = rdna4;
+                facts.largest_buffer = std::uint64_t{tiles} * 3 * 3 * 16 * 16 * ml::bits(dtype) / 8;
+                EXPECT_EQ(choose(facts, dtype, given)->path, ml::path::hardware);
+                facts.largest_buffer--;
+                EXPECT_NE(choose(facts, dtype, given)->path, ml::path::hardware);
+            }
         }
 
         auto narrow = rdna4;
@@ -930,9 +1094,22 @@ namespace {
         lavapipe.matrices = {
             entry(8, component_type::float16, component_type::float16),
             entry(8, component_type::float16, component_type::float32),
+            entry(8, component_type::sint8, component_type::sint32),
+            entry(8, component_type::uint8, component_type::uint32),
         };
         expect_choice(choose(lavapipe, ml::dtype::float16, large), ml::path::hardware, tiled::float16_8, {8});
         expect_choice(choose(lavapipe, ml::dtype::bfloat16, large), ml::path::generic, plain::bfloat16, {});
+        expect_choice(choose(lavapipe, ml::dtype::int8, large), ml::path::hardware, tiled::int8_8, {8});
+        expect_choice(choose(lavapipe, ml::dtype::uint8, large), ml::path::hardware, tiled::uint8_8, {8});
+        auto both_sizes = lavapipe;
+        both_sizes.matrices.append_range(rdna4.matrices);
+        for (const auto& [dtype, variant] : {
+                 std::pair{ml::dtype::float16, tiled::float16_16},
+                 std::pair{ml::dtype::int8, tiled::int8_16},
+                 std::pair{ml::dtype::uint8, tiled::uint8_16},
+             }) {
+            expect_choice(choose(both_sizes, dtype, small), ml::path::hardware, variant, {8});
+        }
 
         expect_choice(choose(rdna4, ml::dtype::float32, large), ml::path::generic, plain::float32, {});
         expect_choice(choose(rdna4, ml::dtype::float64, large), ml::path::generic, plain::float64, {});
@@ -942,9 +1119,14 @@ namespace {
         const auto refuses = [](const ml::vk::detail::chosen& chosen, ml::error_code code) -> bool {
             return !chosen && chosen.error().code() == code;
         };
-        for (const auto& [narrow, tall, on_lavapipe] : {
-                 std::tuple{ml::dtype::float16, tiled::float16_16_tall_to_float32, true},
-                 std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16_tall_to_float32, false},
+        for (const auto& [narrow, tall, of_eight] : {
+                 std::tuple{ml::dtype::float16, tiled::float16_16_tall_to_float32,
+                            std::optional{tiled::float16_8_to_float32}},
+                 std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16_tall_to_float32, std::optional<tiled>{}},
+                 std::tuple{ml::dtype::float8_e4m3, tiled::float8_e4m3_16_tall, std::optional<tiled>{}},
+                 std::tuple{ml::dtype::float8_e5m2, tiled::float8_e5m2_16_tall, std::optional<tiled>{}},
+                 std::tuple{ml::dtype::int8, tiled::int8_16_tall_to_float32,
+                            std::optional{tiled::int8_8_to_float32}},
              }) {
             auto multiplied = large;
             multiplied.options.multiply_in = narrow;
@@ -952,14 +1134,55 @@ namespace {
                 SCOPED_TRACE(std::format("{} in {}", dtype, narrow));
                 expect_choice(choose(rdna4, dtype, multiplied), ml::path::hardware, tall, {64});
                 const auto on_eight = choose(lavapipe, dtype, multiplied);
-                on_lavapipe ? expect_choice(on_eight, ml::path::hardware, tiled::float16_8_to_float32, {8})
-                            : expect_choice(on_eight, ml::path::converted, plain::float32, {});
+                of_eight ? expect_choice(on_eight, ml::path::hardware, *of_eight, {8})
+                         : expect_choice(on_eight, ml::path::converted, plain::float32, {});
+                expect_choice(choose(both_sizes, dtype, multiplied), ml::path::hardware, tall, {8});
 
                 auto unlisted = rdna4;
                 unlisted.matrices.clear();
                 expect_choice(choose(unlisted, dtype, multiplied), ml::path::converted, plain::float32, {});
                 EXPECT_TRUE(refuses(choose({}, dtype, multiplied), ml::error_code::no_kernel));
             }
+        }
+        for (const auto& [given, fits] : {
+                 std::pair{outline{
+                               .name = "132,618 products",
+                               .value = {1, 138, 31, 31},
+                               .weight = {1, 138, 31, 31},
+                           },
+                           true},
+                 std::pair{outline{
+                               .name = "133,579 products",
+                               .value = {1, 139, 31, 31},
+                               .weight = {1, 139, 31, 31},
+                           },
+                           false},
+                 std::pair{outline{
+                               .name = "133,144 products in one of four phases",
+                               .is_transposed = true,
+                               .value = {1, 979, 1, 1},
+                               .weight = {979, 1, 16, 33},
+                               .options = {.stride = {2, 2}},
+                           },
+                           true},
+                 std::pair{outline{
+                               .name = "133,145 products in one of four phases",
+                               .is_transposed = true,
+                               .value = {1, 859, 1, 1},
+                               .weight = {859, 1, 9, 62},
+                               .options = {.stride = {2, 2}},
+                           },
+                           false},
+             }) {
+            SCOPED_TRACE(given.name);
+            auto multiplied = given;
+            multiplied.options.multiply_in = ml::dtype::int8;
+            const auto chosen = choose(rdna4, ml::dtype::float32, multiplied);
+            fits ? expect_choice(chosen, ml::path::hardware, tiled::int8_16_to_float32, {32})
+                 : expect_choice(chosen, ml::path::converted, plain::float32, {});
+            multiplied.options.multiply_in = ml::dtype::float8_e5m2;
+            EXPECT_EQ(choose(rdna4, ml::dtype::float32, multiplied)->path, ml::path::hardware);
+            EXPECT_EQ(choose(rdna4, ml::dtype::int8, given)->path, ml::path::hardware);
         }
 
         const auto choose_slope = [&](const ml::vk::detail::facts& facts, ml::dtype dtype,
@@ -980,6 +1203,12 @@ namespace {
                  std::tuple{ml::dtype::float32, std::optional{ml::dtype::float16}, summed_tiles::float16_16,
                             summed::float32},
                  std::tuple{ml::dtype::float64, std::optional{ml::dtype::bfloat16}, summed_tiles::bfloat16_16,
+                            summed::float32},
+                 std::tuple{ml::dtype::float32, std::optional{ml::dtype::float8_e4m3},
+                            summed_tiles::float8_e4m3_16, summed::float32},
+                 std::tuple{ml::dtype::float16, std::optional{ml::dtype::float8_e5m2},
+                            summed_tiles::float8_e5m2_16, summed::float32},
+                 std::tuple{ml::dtype::float32, std::optional{ml::dtype::int8}, summed_tiles::int8_16,
                             summed::float32},
              }) {
             SCOPED_TRACE(std::format("the slope of a weight in {}", dtype));
@@ -1007,8 +1236,31 @@ namespace {
             exact.largest_buffer--;
             expect_choice(choose_in(exact, 1), off_matrices, plain_slope, {});
         }
-        expect_choice(choose_slope(lavapipe, ml::dtype::float16, {2, 18, 6, 7}, {2, 34, 8, 9}, {}),
-                      ml::path::hardware, summed_tiles::float16_8, {8});
+        for (const auto& [narrow, of_eight, of_sixteen] : {
+                 std::tuple{ml::dtype::float16, summed_tiles::float16_8, summed_tiles::float16_16},
+                 std::tuple{ml::dtype::int8, summed_tiles::int8_8, summed_tiles::int8_16},
+             }) {
+            SCOPED_TRACE(ml::to_string(narrow));
+            for (const auto& [facts, variant] :
+                 {std::pair{lavapipe, of_eight}, std::pair{both_sizes, of_sixteen}}) {
+                expect_choice(choose_slope(facts, ml::dtype::float32, {2, 18, 6, 7}, {2, 34, 8, 9},
+                                           {.multiply_in = narrow}),
+                              ml::path::hardware, variant, {8});
+            }
+        }
+        for (const auto& [narrow, chunks] :
+             {std::pair{ml::dtype::float8_e4m3, 1U}, std::pair{ml::dtype::int8, 26U}}) {
+            SCOPED_TRACE(std::format("840,000 positions in {}", narrow));
+            auto facts = rdna4;
+            facts.largest_buffer = std::uint64_t{chunks} * 32 * 48 * 3 * 3 * 4;
+            const auto choose_in = [&] -> ml::vk::detail::chosen {
+                return choose_slope(facts, ml::dtype::float32, {2, 18, 600, 700}, {2, 34, 602, 702},
+                                    {.multiply_in = narrow});
+            };
+            EXPECT_EQ(choose_in()->path, ml::path::hardware);
+            facts.largest_buffer--;
+            EXPECT_EQ(choose_in()->path, ml::path::converted);
+        }
         auto four_lanes = rdna4;
         four_lanes.subgroups = {.min = 4, .max = 4, .selectable = false};
         expect_choice(choose_slope(four_lanes, ml::dtype::float16, {2, 40, 6, 7}, {2, 34, 8, 9}, {}),
@@ -1127,7 +1379,9 @@ namespace {
         wide.options.multiply_in = ml::dtype::float16;
         expect(convolved(wide, value, weight, {}), wide.result.values, path_of(ml::dtype::float32, wide));
 
-        for (const auto dtype : convolved_on_matrices()) {
+        for (const auto dtype : built_matrices() | std::views::filter([](ml::dtype listed) -> bool {
+                                    return ml::bits(listed) == 16;
+                                })) {
             check_dense(dtype, {
                                    .is_transposed = true,
                                    .value = {2, 1, 2, 2},
