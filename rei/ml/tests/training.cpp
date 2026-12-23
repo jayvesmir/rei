@@ -236,7 +236,8 @@ namespace {
                 {
                     .name = "slices that overlap",
                     .output = [=](operand input) -> ml::array {
-                        return squared(ml::slice(input, 1, {.begin = 0, .end = 3})) *
+                        return ml::slice(input, 1, {.begin = 0, .end = 3}) *
+                               ml::slice(input, 1, {.begin = 0, .end = 3}) *
                                ml::slice(input, 1, {.begin = 2, .end = 5});
                     },
                 },
@@ -412,6 +413,21 @@ namespace {
             expect_slopes_match_differences(
                 rule, [&](const ml::array& input) -> ml::array { return slope_of(rule.output, input); });
         }
+    }
+
+    TEST_F(ml_training, slopes_at_a_kink_are_those_of_pytorch) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto input = floats({3}, {-2.0F, 0.0F, 3.0F});
+        const auto slope_through = [&](const ml::array& output) -> std::vector<float> {
+            return values_of<float>(ml::gradients(ml::sum(output), {input}).front());
+        };
+        EXPECT_EQ(slope_through(ml::relu(input)), (std::vector{0.0F, 0.0F, 1.0F}));
+        EXPECT_EQ(slope_through(ml::leaky_relu(input, 0.25)), (std::vector{0.25F, 0.25F, 1.0F}));
+        EXPECT_EQ(slope_through(ml::absolute(input)), (std::vector{-1.0F, 0.0F, 1.0F}));
     }
 
     TEST_F(ml_training, a_two_layer_network_learns_its_target) {
