@@ -52,6 +52,13 @@ KERNELS = {
         "float64": {"ELEMENT": "plain<double>"},
         "float64_narrowed": {"ELEMENT": "float64_bits"},
     },
+    "convolve_tiles": {
+        "float16_8": {"ELEMENT": "half", "SIDE": "8", "LINES": "1"},
+        "float16_16": {"ELEMENT": "half", "SIDE": "16", "LINES": "1"},
+        "bfloat16_16": {"ELEMENT": "BFloat16", "SIDE": "16", "LINES": "1", "NEAREST_BFLOAT16": "1"},
+        "float16_16_tall": {"ELEMENT": "half", "SIDE": "16", "LINES": "4"},
+        "bfloat16_16_tall": {"ELEMENT": "BFloat16", "SIDE": "16", "LINES": "4", "NEAREST_BFLOAT16": "1"},
+    },
     "copy": _WORDS,
     "matmul": {
         "float32": {"ELEMENT": "plain<float>"},
