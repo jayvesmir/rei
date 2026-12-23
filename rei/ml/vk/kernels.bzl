@@ -147,6 +147,11 @@ KERNELS = {
     },
     "sample_positions": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
     "select": _WORDS,
+    "take": _WORDS,
+    "take_slope": {
+        "float32": {"TOTAL": "float"},
+        "whole": {"TOTAL": "int64_t", "WHOLE": "1"},
+    },
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
     },
