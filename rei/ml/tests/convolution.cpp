@@ -481,8 +481,8 @@ namespace {
                 .weight = {2, 2, 2, 3},
             },
             outline{
-                .name = "two strips a chunk and one in the last",
-                .value = {23, 3, 11, 41},
+                .name = "small pictures, several a chunk and fewer in the last",
+                .value = {50, 3, 10, 25},
                 .weight = {2, 3, 9, 9},
             },
         };
@@ -696,7 +696,7 @@ namespace {
                 .name = "phases whose last band has no columns of taps left",
                 .is_transposed = true,
                 .value = {1, 17, 3, 3},
-                .weight = {17, 1, 35, 65},
+                .weight = {17, 1, 2, 2101},
                 .options = {.stride = {1, 2}, .dilation = {1, 2}},
             },
             outline{
@@ -706,7 +706,7 @@ namespace {
             },
             outline{
                 .name = "rows of a stride that the dilation does not divide",
-                .value = {1, 3, 40, 21},
+                .value = {1, 3, 40, 32},
                 .weight = {5, 3, 3, 3},
                 .options = {.stride = {3, 1}, .padding = {2, 1}, .dilation = {2, 1}},
             },
@@ -1061,16 +1061,21 @@ namespace {
                 }
             }
 
-            auto problem = drawn({
-                .value = {1, 17, 9, 19},
-                .weight = {3, 17, 3, 3},
-                .options = {.stride = {2, 2}},
-            });
-            problem.slope.values.back() = infinity;
-            problem = sloped(std::move(problem));
-            for (const auto dtype : {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16}) {
-                SCOPED_TRACE(std::format("a slope in {}", dtype));
-                check_slopes(dtype, problem, path_of(dtype, problem));
+            for (const auto& [name, picture] : {
+                     std::pair{std::string_view{"an infinite value"}, &problem::value},
+                     std::pair{std::string_view{"an infinite slope"}, &problem::slope},
+                 }) {
+                auto given = drawn({
+                    .value = {1, 17, 9, 19},
+                    .weight = {3, 17, 3, 3},
+                    .options = {.stride = {2, 2}},
+                });
+                (given.*picture).values.back() = infinity;
+                given = sloped(std::move(given));
+                for (const auto dtype : {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16}) {
+                    SCOPED_TRACE(std::format("slopes of {} in {}", name, dtype));
+                    check_slopes(dtype, given, path_of(dtype, given));
+                }
             }
         }
     }
