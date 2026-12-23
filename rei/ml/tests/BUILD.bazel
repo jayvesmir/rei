@@ -88,6 +88,7 @@ ENGINE_TESTS = {
         "reductions.cpp",
     ],
     "matmul": ["matmul.cpp"],
+    "pictures": ["pictures.cpp"],
     "training": ["training.cpp"],
 }
 
