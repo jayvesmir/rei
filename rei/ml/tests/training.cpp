@@ -90,6 +90,8 @@ namespace {
                 .dilation = {1, 2},
                 .groups = 2,
             };
+            const auto picture = constant({2, 2, 4, 3}, -3.0F) * 0.25F;
+            const auto features = constant({2, 4, 3, 2}, -3.0F) * 0.25F;
 
             return {
                 {
@@ -260,6 +262,27 @@ namespace {
                     .shape = {1, 4, 3, 2},
                     .output = [=](operand input) -> ml::array {
                         return squared(ml::convolve_transposed(input, weight, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the weight",
+                    .shape = {4, 1, 2, 2},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve(picture, input, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the weight, transposed",
+                    .shape = {4, 1, 2, 2},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve_transposed(features, input, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the bias",
+                    .shape = {4},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve(picture, weight, input, uneven));
                     },
                 },
             };
