@@ -18,10 +18,21 @@
 
 namespace rei::ml::detail {
     namespace nodes {
-        enum class function : std::uint8_t { exp, log, sqrt, reciprocal, tanh, sigmoid, relu };
+        enum class function : std::uint8_t {
+            exp,
+            log,
+            sqrt,
+            reciprocal,
+            tanh,
+            sigmoid,
+            relu,
+            leaky_relu,
+            absolute,
+        };
         enum class binary : std::uint8_t { add, subtract, multiply, divide, maximum, minimum };
         enum class comparison : std::uint8_t { equal, not_equal, less, less_equal };
         enum class reduction : std::uint8_t { sum, max };
+        enum class role : std::uint8_t { result, first, second };
 
         struct leaf {};
         struct full {
@@ -30,6 +41,7 @@ namespace rei::ml::detail {
         struct unary {
             nodes::function function;
             ml::precision precision{ml::precision::full};
+            double parameter{};
         };
         struct select {};
         struct convert {};
@@ -38,17 +50,35 @@ namespace rei::ml::detail {
             std::vector<std::uint32_t> axes;
         };
         struct matmul {};
+        struct convolve {
+            nodes::role target;
+            ml::convolution_options options;
+        };
+        struct resize {
+            nodes::role target;
+        };
+        struct sample {
+            nodes::role target;
+        };
         struct broadcast {};
         struct reshape {};
         struct transpose {
             std::vector<std::uint32_t> order;
         };
+        struct slice {
+            std::uint32_t axis;
+            std::uint64_t begin;
+        };
+        struct concatenate {
+            std::uint32_t axis;
+        };
         struct detach {};
     } // namespace nodes
 
     using node = std::variant<nodes::leaf, nodes::full, nodes::unary, nodes::binary, nodes::comparison,
-                              nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::broadcast,
-                              nodes::reshape, nodes::transpose, nodes::detach>;
+                              nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
+                              nodes::resize, nodes::sample, nodes::broadcast, nodes::reshape,
+                              nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach>;
 
     struct output {
         ml::dtype dtype{ml::dtype::float32};

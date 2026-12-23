@@ -50,6 +50,13 @@ namespace rei::ml {
             ml::dtype::int32,   ml::dtype::uint32,   ml::dtype::int64,   ml::dtype::uint64,
         };
 
+        constexpr auto narrow_dtypes = std::array{
+            ml::dtype::float16,
+            ml::dtype::bfloat16,
+        };
+
+        constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
+
         auto refused(std::string_view name, std::initializer_list<ml::operand> operands, ml::error_code code,
                      std::string_view reason, std::source_location location) -> ml::array {
             const auto described = [](const ml::operand& operand) -> std::string {
@@ -305,6 +312,85 @@ namespace rei::ml {
                                    value.dtype(), std::move(shape), location);
         }
 
+        auto contract(std::string_view name, nodes::role target, const ml::array& value,
+                      const ml::array& weight, const std::optional<ml::array>& bias,
+                      const ml::convolution_options& options, std::source_location location) -> ml::array {
+            auto operands = std::vector{value, weight};
+            if (bias) {
+                operands.push_back(*bias);
+            }
+            for (const auto& operand : operands) {
+                if (operand.error()) {
+                    return operand;
+                }
+            }
+
+            const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+                return refused(name, {value, weight}, code, reason, location);
+            };
+            const auto dtype = value.dtype();
+            if (!std::ranges::contains(floating_dtypes, dtype)) {
+                return refuse(ml::error_code::no_kernel, missing_kernel(dtype));
+            }
+            if (weight.dtype() != dtype || (bias && bias->dtype() != dtype)) {
+                return refuse(ml::error_code::shape_mismatch,
+                              "the element types differ, convert one of them");
+            }
+            if (const auto narrow = options.multiply_in;
+                narrow &&
+                (!std::ranges::contains(narrow_dtypes, *narrow) || ml::bits(*narrow) >= ml::bits(dtype))) {
+                return refuse(ml::error_code::invalid_argument,
+                              std::format("{} is no narrower type to multiply in", *narrow));
+            }
+
+            const auto given = value.shape().extents();
+            const auto kernel = weight.shape().extents();
+            if (given.size() != 4 || kernel.size() != 4) {
+                return refuse(ml::error_code::shape_mismatch,
+                              "it takes a batch of pictures and its weights, 4 axes each");
+            }
+            if (std::max(std::ranges::max(given), std::ranges::max(kernel)) > largest_picture) {
+                return refuse(ml::error_code::too_large,
+                              std::format("an axis has more than {} elements", largest_picture));
+            }
+            if (options.groups == 0 || std::ranges::contains(options.stride, 0U) ||
+                std::ranges::contains(options.dilation, 0U)) {
+                return refuse(ml::error_code::invalid_argument,
+                              "strides, dilations and groups are 1 or more");
+            }
+
+            const auto is_forward = target == nodes::role::result;
+            const auto taken = is_forward ? kernel[1] * options.groups : kernel[0];
+            const auto channels = is_forward ? kernel[0] : kernel[1] * options.groups;
+            if (given[1] != taken || kernel[0] % options.groups != 0) {
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("{} channels in {} groups do not fit these weights", given[1],
+                                          options.groups));
+            }
+            if (bias && bias->shape() != ml::shape{channels}) {
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("the bias is {} and not {}", bias->shape(), ml::shape{channels}));
+            }
+
+            auto extents = std::vector{given[0], channels};
+            for (auto axis = 0uz; axis < options.stride.size(); axis++) {
+                const auto size = given[axis + 2];
+                const auto reach = (options.dilation[axis] * (kernel[axis + 2] - 1)) + 1;
+                const auto padding = 2 * std::uint64_t{options.padding[axis]};
+                const auto stride = std::uint64_t{options.stride[axis]};
+                const auto whole = is_forward ? size + padding : ((size - 1) * stride) + reach;
+                const auto lost = is_forward ? reach - 1 : padding;
+                if (whole <= lost) {
+                    return refuse(ml::error_code::shape_mismatch, "nothing is left of the picture");
+                }
+
+                extents.push_back(is_forward ? ((whole - reach) / stride) + 1 : whole - padding);
+            }
+
+            return operation::make(nodes::convolve{.target = target, .options = options}, std::move(operands),
+                                   dtype, ml::shape{std::move(extents)}, location);
+        }
+
         auto every_axis(const ml::array& value) -> ml::axes {
             return std::views::iota(0, static_cast<std::int32_t>(value.shape().extents().size())) |
                    std::ranges::to<std::vector>();
@@ -441,6 +527,15 @@ namespace rei::ml {
         return apply("relu", {.function = nodes::function::relu}, value, location);
     }
 
+    auto leaky_relu(const ml::array& value, double slope, std::source_location location) -> ml::array {
+        return apply("leaky_relu", {.function = nodes::function::leaky_relu, .parameter = slope}, value,
+                     location);
+    }
+
+    auto absolute(const ml::array& value, std::source_location location) -> ml::array {
+        return apply("absolute", {.function = nodes::function::absolute}, value, location);
+    }
+
     auto sum(const ml::array& value, std::source_location location) -> ml::array {
         return fold("sum", nodes::reduction::sum, value, every_axis(value), location);
     }
@@ -455,6 +550,99 @@ namespace rei::ml {
 
     auto max(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
         return fold("max", nodes::reduction::max, value, axes, location);
+    }
+
+    auto mean(const ml::array& value, std::source_location location) -> ml::array {
+        return ml::mean(value, every_axis(value), location);
+    }
+
+    auto mean(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
+        if (value.error()) {
+            return value;
+        }
+        if (!std::ranges::contains(floating_dtypes, value.dtype())) {
+            return refused("mean", {value}, ml::error_code::no_kernel, missing_kernel(value.dtype()),
+                           location);
+        }
+
+        const auto wide = ml::bits(value.dtype()) < 32 ? ml::dtype::float32 : value.dtype();
+        auto total = fold("mean", nodes::reduction::sum, ml::convert(value, wide, location), axes, location);
+        if (total.error()) {
+            return total;
+        }
+
+        const auto count = *value.shape().elements() / *total.shape().elements();
+        return ml::convert(ml::operand{total, location} / ml::operand{count, location}, value.dtype(),
+                           location);
+    }
+
+    auto convolve(const ml::array& value, const ml::array& weight, const std::optional<ml::array>& bias,
+                  const ml::convolution_options& options, std::source_location location) -> ml::array {
+        return contract("convolve", nodes::role::result, value, weight, bias, options, location);
+    }
+
+    auto convolve_transposed(const ml::array& value, const ml::array& weight,
+                             const std::optional<ml::array>& bias, const ml::convolution_options& options,
+                             std::source_location location) -> ml::array {
+        return contract("convolve_transposed", nodes::role::first, value, weight, bias, options, location);
+    }
+
+    auto resize(const ml::array& value, std::array<std::uint64_t, 2> size, std::source_location location)
+        -> ml::array {
+        if (value.error()) {
+            return value;
+        }
+
+        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            return refused("resize", {value}, code, reason, location);
+        };
+        if (!std::ranges::contains(floating_dtypes, value.dtype())) {
+            return refuse(ml::error_code::no_kernel, missing_kernel(value.dtype()));
+        }
+
+        const auto given = value.shape().extents();
+        if (given.size() != 4) {
+            return refuse(ml::error_code::shape_mismatch, "it takes a batch of pictures, 4 axes");
+        }
+        if (std::ranges::contains(size, std::uint64_t{})) {
+            return refuse(ml::error_code::invalid_argument, "a picture has a height and a width");
+        }
+        if (given[2] == size[0] && given[3] == size[1]) {
+            return value;
+        }
+
+        return operation::make(nodes::resize{nodes::role::result}, {value}, value.dtype(),
+                               {given[0], given[1], size[0], size[1]}, location);
+    }
+
+    auto sample(const ml::array& value, const ml::array& positions, std::source_location location)
+        -> ml::array {
+        if (value.error()) {
+            return value;
+        }
+        if (positions.error()) {
+            return positions;
+        }
+
+        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            return refused("sample", {value, positions}, code, reason, location);
+        };
+        if (!std::ranges::contains(floating_dtypes, value.dtype())) {
+            return refuse(ml::error_code::no_kernel, missing_kernel(value.dtype()));
+        }
+        if (positions.dtype() != ml::dtype::float32) {
+            return refuse(ml::error_code::no_kernel, "positions are counted in float32");
+        }
+
+        const auto given = value.shape().extents();
+        const auto places = positions.shape().extents();
+        if (given.size() != 4 || places.size() != 4 || places[0] != given[0] || places[1] != 2) {
+            return refuse(ml::error_code::shape_mismatch,
+                          "it takes a batch of pictures, and an x and a y for each result");
+        }
+
+        return operation::make(nodes::sample{nodes::role::result}, {value, positions}, value.dtype(),
+                               {given[0], given[1], places[2], places[3]}, location);
     }
 
     auto matmul(const ml::array& left, const ml::array& right, std::source_location location) -> ml::array {
@@ -553,6 +741,89 @@ namespace rei::ml {
         }) | std::ranges::to<std::vector>();
         return operation::make(nodes::transpose{std::move(*axes)}, {value}, value.dtype(),
                                ml::shape{std::move(moved)}, location);
+    }
+
+    auto slice(const ml::array& value, std::int32_t axis, ml::range range, std::source_location location)
+        -> ml::array {
+        if (value.error()) {
+            return value;
+        }
+
+        auto extents = std::ranges::to<std::vector>(value.shape().extents());
+        const auto found = resolved({axis}, extents.size());
+        if (!found) {
+            return refused("slice", {value}, ml::error_code::invalid_argument,
+                           std::format("it has no axis {}", axis), location);
+        }
+
+        const auto along = found->front();
+        if (range.begin >= range.end || range.end > extents[along]) {
+            return refused("slice", {value}, ml::error_code::invalid_argument,
+                           std::format("axis {} has no elements {} to {}", axis, range.begin, range.end),
+                           location);
+        }
+        if (range.end - range.begin == extents[along]) {
+            return value;
+        }
+
+        extents[along] = range.end - range.begin;
+        return operation::make(nodes::slice{.axis = along, .begin = range.begin}, {value}, value.dtype(),
+                               ml::shape{std::move(extents)}, location);
+    }
+
+    auto concatenate(std::initializer_list<ml::array> values, std::int32_t axis,
+                     std::source_location location) -> ml::array {
+        return ml::concatenate(std::span{values.begin(), values.size()}, axis, location);
+    }
+
+    auto concatenate(std::span<const ml::array> values, std::int32_t axis, std::source_location location)
+        -> ml::array {
+        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            return operation::failed(rei::error{
+                code,
+                std::format("concatenate of {} arrays on axis {}: {}", values.size(), axis, reason),
+                location,
+            });
+        };
+
+        if (values.empty()) {
+            return refuse(ml::error_code::invalid_argument, "there is nothing to join");
+        }
+        for (const auto& value : values) {
+            if (value.error()) {
+                return value;
+            }
+        }
+
+        const auto& first = values.front();
+        auto extents = std::ranges::to<std::vector>(first.shape().extents());
+        const auto found = resolved({axis}, extents.size());
+        if (!found) {
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("{} has no such axis", first.shape()));
+        }
+
+        const auto along = found->front();
+        for (const auto& value : values.subspan(1)) {
+            auto others = std::ranges::to<std::vector>(value.shape().extents());
+            const auto more = others.size() == extents.size() ? others[along] : 0;
+            if (more != 0) {
+                others[along] = extents[along];
+            }
+            if (others != extents || value.dtype() != first.dtype()) {
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("{} {} does not fit {} {}", value.dtype(), value.shape(),
+                                          first.dtype(), first.shape()));
+            }
+
+            extents[along] += more;
+        }
+        if (values.size() == 1) {
+            return first;
+        }
+
+        return operation::make(nodes::concatenate{along}, std::ranges::to<std::vector>(values), first.dtype(),
+                               ml::shape{std::move(extents)}, location);
     }
 
     auto convert(const ml::array& value, ml::dtype target, std::source_location location) -> ml::array {
