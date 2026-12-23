@@ -22,6 +22,13 @@ struct sizes {
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
 
+struct exponent_of_float32 : element {
+    typealias stored = uint;
+    typealias value = uint;
+    static uint widen(uint source) { return (source >> 23u) & 0xFFu; }
+    static uint narrow(uint source) { return source; }
+}
+
 typealias kind = ELEMENT;
 
 StructuredBuffer<kind.stored> source;

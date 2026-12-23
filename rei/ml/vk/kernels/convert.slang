@@ -16,6 +16,9 @@ enum encoding : uint {
 [vk::constant_id(4)] const uint to_encoding = 1u;
 [vk::constant_id(5)] const uint to_bits = 32u;
 [vk::constant_id(6)] const uint to_exponent_bits = 0u;
+[vk::constant_id(7)] const uint scales = 0u;
+[vk::constant_id(8)] const uint top = 0u;
+[vk::constant_id(9)] const bool back = false;
 
 struct sizes {
     uint count;
@@ -55,10 +58,13 @@ extension uint2 : target {
 }
 
 StructuredBuffer<uint> source;
+StructuredBuffer<uint> first_exponent;
+StructuredBuffer<uint> second_exponent;
 RWStructuredBuffer<WORD> result;
 
 static const uint2 one = uint2(1u, 0u);
 static const int beyond_every_format = 4096;
+static const uint of_no_number = 255u;
 
 struct format {
     encoding kind;
@@ -243,8 +249,23 @@ uint2 clamped(number value, format to) {
     return wrapped(value);
 }
 
+number scaled(number value) {
+    uint exponents = first_exponent[0];
+    if (scales == 2u) {
+        exponents += second_exponent[0];
+    }
+
+    const int up = int(scales * top) - int(exponents);
+    value.unit += back ? -up : up;
+    value.is_nan = value.is_nan || (!back && exponents == of_no_number);
+    return value;
+}
+
 uint2 converted(uint2 bits, format from, format to) {
-    const number value = from.is_integer() ? from_integer(bits, from) : from_float(bits, from);
+    number value = from.is_integer() ? from_integer(bits, from) : from_float(bits, from);
+    if (scales > 0u) {
+        value = scaled(value);
+    }
     if (!to.is_integer()) {
         return to_float(value, to);
     }

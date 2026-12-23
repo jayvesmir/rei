@@ -174,6 +174,31 @@ namespace rei::ml::vk::detail {
         return total == result.dtype ? detail::recorded{} : detail::convert(recorder, source, result);
     }
 
+    auto largest_exponent(detail::recorder& recorder, const detail::tensor& source)
+        -> std::expected<detail::tensor, rei::error> {
+        const auto axes = std::views::iota(0U, static_cast<std::uint32_t>(source.extents.size()));
+        auto result = recorder.scratch(ml::dtype::uint32, std::vector(axes.size(), std::uint64_t{1}));
+        if (!result) {
+            return result;
+        }
+
+        auto choice = choice_of(nodes::reduction::max, ml::dtype::uint32, ml::path::hardware);
+        choice.variant = std::to_underlying(kernel::variant::exponent);
+        const auto folded = detail::elements(source.extents) == 1
+                                ? fold(recorder, choice, source, 0, 1, *result)
+                                : detail::record(recorder,
+                                                 nodes::reduce{
+                                                     .kind = nodes::reduction::max,
+                                                     .axes = std::ranges::to<std::vector>(axes),
+                                                 },
+                                                 choice, {&source, 1}, *result);
+        if (!folded) {
+            return std::unexpected(folded.error());
+        }
+
+        return result;
+    }
+
     auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
         -> detail::recorded {
         auto choice = choice_of(nodes::reduction::sum, parts.dtype, ml::path::hardware);
