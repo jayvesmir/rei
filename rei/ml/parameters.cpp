@@ -52,6 +52,10 @@ namespace rei::ml {
         }
 
         for (const auto& [name, array] : parameters.entries()) {
+            if (const auto& error = array.get().error()) {
+                return std::unexpected(*error);
+            }
+
             const auto tensor = model.find(name);
             if (!tensor) {
                 return std::unexpected(rei::error{
