@@ -26,7 +26,6 @@
 #include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -258,23 +257,6 @@ namespace rei::ml::vk::detail {
             };
         }
 
-        auto plain_variant(ml::dtype dtype, ml::path path) -> matmul::variant {
-            switch (dtype) {
-            case ml::dtype::float16:
-                return matmul::variant::float16;
-            case ml::dtype::bfloat16:
-                return matmul::variant::bfloat16;
-            case ml::dtype::float64:
-                return path == ml::path::converted ? matmul::variant::float64_narrowed
-                                                   : matmul::variant::float64;
-            case ml::dtype::int32:
-            case ml::dtype::uint32:
-                return matmul::variant::int32;
-            default:
-                return matmul::variant::float32;
-            }
-        }
-
         auto multiply(detail::recorder& recorder, const detail::choice& choice,
                       std::span<const detail::tensor> operands, const detail::tensor& result)
             -> detail::recorded {
@@ -458,7 +440,7 @@ namespace rei::ml::vk::detail {
         const auto chosen = [&](ml::path path) -> detail::choice {
             return {
                 .path = path,
-                .variant = std::to_underlying(plain_variant(array.dtype(), path)),
+                .variant = std::to_underlying(detail::plain_variant<matmul::variant>(array.dtype(), path)),
             };
         };
         if (dtype != array.dtype()) {

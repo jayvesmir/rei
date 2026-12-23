@@ -149,6 +149,7 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, detail::max_axes>;
+    [[nodiscard]] auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes>;
     [[nodiscard]] auto merged(std::span<const detail::tensor> operands) -> detail::layout;
     [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid;
     [[nodiscard]] auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool;
@@ -194,6 +195,39 @@ namespace rei::ml::vk::detail {
         }
 
         return VariantType::float32;
+    }
+
+    template <typename OperandType>
+    auto operand_of(const detail::tensor& tensor, const detail::binding& bound) -> OperandType {
+        const auto steps = detail::steps_of(tensor);
+
+        return {
+            .offset = bound.offset,
+            .batch = steps[0],
+            .channel = steps[1],
+            .row = steps[2],
+            .column = steps[3],
+        };
+    }
+
+    template <typename VariantType>
+    constexpr auto plain_variant(ml::dtype dtype, ml::path path) noexcept -> VariantType {
+        if constexpr (requires { VariantType::int32; }) {
+            if (dtype == ml::dtype::int32 || dtype == ml::dtype::uint32) {
+                return VariantType::int32;
+            }
+        }
+
+        switch (dtype) {
+        case ml::dtype::float16:
+            return VariantType::float16;
+        case ml::dtype::bfloat16:
+            return VariantType::bfloat16;
+        case ml::dtype::float64:
+            return path == ml::path::converted ? VariantType::float64_narrowed : VariantType::float64;
+        default:
+            return VariantType::float32;
+        }
     }
 
     template <typename VariantType>

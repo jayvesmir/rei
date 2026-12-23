@@ -4,7 +4,6 @@
 #include <random>
 #include <source_location>
 #include <utility>
-#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"

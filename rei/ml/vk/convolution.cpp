@@ -677,14 +677,7 @@ namespace rei::ml::vk::detail {
                 .padding_across = across.padding,
                 .low_down = static_cast<std::uint32_t>(work.down.low),
                 .low_across = static_cast<std::uint32_t>(work.across.low),
-                .value =
-                    {
-                        .offset = value.offset,
-                        .picture = static_cast<std::uint32_t>(operands[0].storage.strides[0]),
-                        .channel = static_cast<std::uint32_t>(operands[0].storage.strides[1]),
-                        .row = static_cast<std::uint32_t>(operands[0].storage.strides[2]),
-                        .column = static_cast<std::uint32_t>(operands[0].storage.strides[3]),
-                    },
+                .value = detail::operand_of<tiled::operand>(operands[0], value),
                 .bias = bias.offset,
                 .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
             });
@@ -743,25 +736,6 @@ namespace rei::ml::vk::detail {
                 .variant = std::to_underlying(chosen.variant),
                 .constants = {{lanes_id, lanes}},
             };
-        }
-
-        template <typename VariantType> auto plain_variant(ml::dtype dtype, ml::path path) -> VariantType {
-            if constexpr (requires { VariantType::int32; }) {
-                if (dtype == ml::dtype::int32 || dtype == ml::dtype::uint32) {
-                    return VariantType::int32;
-                }
-            }
-
-            switch (dtype) {
-            case ml::dtype::float16:
-                return VariantType::float16;
-            case ml::dtype::bfloat16:
-                return VariantType::bfloat16;
-            case ml::dtype::float64:
-                return path == ml::path::converted ? VariantType::float64_narrowed : VariantType::float64;
-            default:
-                return VariantType::float32;
-            }
         }
 
         auto convolve(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
@@ -838,14 +812,7 @@ namespace rei::ml::vk::detail {
                     },
                 .padding_down = down.padding,
                 .padding_across = across.padding,
-                .value =
-                    {
-                        .offset = value.offset,
-                        .picture = static_cast<std::uint32_t>(operands[0].storage.strides[0]),
-                        .channel = static_cast<std::uint32_t>(operands[0].storage.strides[1]),
-                        .row = static_cast<std::uint32_t>(operands[0].storage.strides[2]),
-                        .column = static_cast<std::uint32_t>(operands[0].storage.strides[3]),
-                    },
+                .value = detail::operand_of<plain::operand>(operands[0], value),
                 .weight = factors.offset,
                 .bias = bias.offset,
                 .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
@@ -930,22 +897,8 @@ namespace rei::ml::vk::detail {
                 .padding_across = options.padding[1],
                 .dilation_down = options.dilation[0],
                 .dilation_across = options.dilation[1],
-                .small =
-                    {
-                        .offset = from_small.offset,
-                        .picture = static_cast<std::uint32_t>(small.storage.strides[0]),
-                        .channel = static_cast<std::uint32_t>(small.storage.strides[1]),
-                        .row = static_cast<std::uint32_t>(small.storage.strides[2]),
-                        .column = static_cast<std::uint32_t>(small.storage.strides[3]),
-                    },
-                .large =
-                    {
-                        .offset = from_large.offset,
-                        .picture = static_cast<std::uint32_t>(large.storage.strides[0]),
-                        .channel = static_cast<std::uint32_t>(large.storage.strides[1]),
-                        .row = static_cast<std::uint32_t>(large.storage.strides[2]),
-                        .column = static_cast<std::uint32_t>(large.storage.strides[3]),
-                    },
+                .small = detail::operand_of<summed::operand>(small, from_small),
+                .large = detail::operand_of<summed::operand>(large, from_large),
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
@@ -1284,8 +1237,8 @@ namespace rei::ml::vk::detail {
                 is_converted || path == ml::path::converted ? ml::path::converted : ml::path::generic;
             return {
                 .path = taken,
-                .variant = is_slope ? std::to_underlying(plain_variant<summed::variant>(dtype, taken))
-                                    : std::to_underlying(plain_variant<plain::variant>(dtype, taken)),
+                .variant = is_slope ? std::to_underlying(detail::plain_variant<summed::variant>(dtype, taken))
+                                    : std::to_underlying(detail::plain_variant<plain::variant>(dtype, taken)),
             };
         });
     }

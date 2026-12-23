@@ -63,6 +63,12 @@ namespace rei::ml::tests {
         EXPECT_EQ(slope.dtype(), ml::dtype::float32);
         EXPECT_EQ(slope.shape(), small.shape());
 
+        const auto picture = ml::reshape(small, {1, 1, 2, 2});
+        const auto of_picture = ml::gradients(ml::sum(ml::convolve(picture, picture, {})), {picture}).front();
+        ASSERT_FALSE(of_picture.error()) << of_picture.error()->detail();
+        EXPECT_EQ(of_picture.dtype(), ml::dtype::float32);
+        EXPECT_EQ(of_picture.shape(), picture.shape());
+
         for (const auto dtype : {ml::dtype::bfloat16, ml::dtype::float16, ml::dtype::float64}) {
             const auto typed = ml::full({2}, 1, dtype);
             const auto own = ml::gradients(ml::sum(typed * typed), {typed}).front();

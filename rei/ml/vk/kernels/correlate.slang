@@ -1,15 +1,8 @@
 import rei.ml.vk.kernels.element;
+import rei.ml.vk.kernels.pictures;
 
 [vk::constant_id(0)] const uint outputs = 1u;
 [vk::constant_id(1)] const uint inputs = 1u;
-
-struct view {
-    uint offset;
-    uint picture;
-    uint channel;
-    uint row;
-    uint column;
-}
 
 struct sizes {
     uint row;
@@ -31,8 +24,8 @@ struct sizes {
     uint padding_across;
     uint dilation_down;
     uint dilation_across;
-    view small;
-    view large;
+    operand small;
+    operand large;
 }
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
@@ -103,8 +96,8 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         const uint held_row = min(from_row, pushed.large_height - 1u);
         const uint held_column = min(from_column, pushed.large_width - 1u);
         const bool inside = from_row == held_row && from_column == held_column;
-        const uint at_small = picture * pushed.small.picture + row * pushed.small.row + column * pushed.small.column;
-        const uint at_large = picture * pushed.large.picture + held_row * pushed.large.row + held_column * pushed.large.column;
+        const uint at_small = picture * pushed.small.batch + row * pushed.small.row + column * pushed.small.column;
+        const uint at_large = picture * pushed.large.batch + held_row * pushed.large.row + held_column * pushed.large.column;
 
         kind.value lefts[most_channels];
         kind.value rights[most_channels];

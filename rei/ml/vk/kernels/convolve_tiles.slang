@@ -1,3 +1,5 @@
+import rei.ml.vk.kernels.pictures;
+
 using namespace linalg;
 
 [vk::constant_id(0)] const uint lanes = 32u;
@@ -29,14 +31,6 @@ using namespace linalg;
 [vk::constant_id(26)] const uint top = 0u;
 [vk::constant_id(27)] const bool hides_nan = false;
 
-struct view {
-    uint offset;
-    uint picture;
-    uint channel;
-    uint row;
-    uint column;
-}
-
 struct extents {
     uint channels;
     uint height;
@@ -52,7 +46,7 @@ struct sizes {
     uint padding_across;
     uint low_down;
     uint low_across;
-    view value;
+    operand value;
     uint bias;
     uint bias_stride;
 }
@@ -104,15 +98,6 @@ axis axis_of(uint kernel, uint stride, uint dilation, uint apart, uint band, boo
     return made;
 }
 
-uint first_tap(uint phase, uint padding, uint stride, uint dilation, uint apart, uint most) {
-    for (uint tap = 0u; tap < min(apart, most); tap++) {
-        if (tap * dilation % stride == (phase + padding) % stride) {
-            return tap;
-        }
-    }
-    return most;
-}
-
 uint first_cell(uint phase, uint tap, uint padding, uint stride, uint dilation, const axis along) {
     return (phase + padding) / stride - tap * dilation / stride - (along.taps - 1u) * along.gap;
 }
@@ -138,7 +123,7 @@ void fill_box(uint thread, uint picture, uint row, uint column, uint first, uint
         const uint held_column = min(from_column, pushed.from.width - 1u);
         const bool inside = from_row == held_row && from_column == held_column;
         const uint channel = (first + job / cells) * SIDE;
-        const uint pixel = picture * pushed.value.picture + held_row * pushed.value.row + held_column * pushed.value.column;
+        const uint pixel = picture * pushed.value.batch + held_row * pushed.value.row + held_column * pushed.value.column;
         const uint at = pushed.value.offset + pixel + channel * pushed.value.channel;
         ELEMENT found[SIDE];
         [ForceUnroll]

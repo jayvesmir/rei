@@ -396,6 +396,15 @@ namespace rei::ml::vk::detail {
         return result;
     }
 
+    auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes> {
+        auto strides = tensor.storage.strides;
+        for (auto i = 0uz; i < strides.size(); i++) {
+            strides[i] = tensor.extents[i] == 1 ? 0 : strides[i];
+        }
+
+        return detail::words(strides);
+    }
+
     auto merged(std::span<const detail::tensor> operands) -> detail::layout {
         const auto& extents = operands.front().extents;
         auto result = detail::layout{.strides = std::vector<std::vector<std::uint64_t>>(operands.size())};

@@ -32,3 +32,12 @@ public struct operand {
     public uint row;
     public uint column;
 }
+
+public uint first_tap(uint phase, uint padding, uint stride, uint dilation, uint apart, uint most) {
+    for (uint tap = 0u; tap < min(apart, most); tap++) {
+        if (tap * dilation % stride == (phase + padding) % stride) {
+            return tap;
+        }
+    }
+    return most;
+}

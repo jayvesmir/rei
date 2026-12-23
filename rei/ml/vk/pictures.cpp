@@ -48,15 +48,6 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes> {
-            auto strides = tensor.storage.strides;
-            for (auto i = 0uz; i < strides.size(); i++) {
-                strides[i] = tensor.extents[i] == 1 ? 0 : strides[i];
-            }
-
-            return detail::words(strides);
-        }
-
         auto gather(detail::recorder& recorder, kernels::resize_slope::variant variant,
                     const detail::tensor& source, std::size_t axis, ml::dtype total,
                     const detail::tensor& result) -> detail::recorded {
@@ -88,7 +79,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto steps = steps_of(source);
+            const auto steps = detail::steps_of(source);
             const auto from = recorder.bind(source);
             const auto planes = result.extents[0] * result.extents[1];
             const auto pieces = detail::parts(result.extents[3], constants.pack);
@@ -123,19 +114,6 @@ namespace rei::ml::vk::detail {
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
             return is_done ? detail::recorded{} : detail::add_up(recorder, *target, result);
-        }
-
-        template <typename OperandType>
-        auto operand_of(const detail::tensor& tensor, const detail::binding& bound) -> OperandType {
-            const auto steps = steps_of(tensor);
-
-            return {
-                .offset = bound.offset,
-                .batch = steps[0],
-                .channel = steps[1],
-                .row = steps[2],
-                .column = steps[3],
-            };
         }
 
         auto sample(detail::recorder& recorder, kernels::sample::variant variant,
@@ -181,8 +159,8 @@ namespace rei::ml::vk::detail {
                 .down = static_cast<std::uint32_t>(down),
                 .source_height = static_cast<std::uint32_t>(picture.extents[2]),
                 .source_width = static_cast<std::uint32_t>(picture.extents[3]),
-                .source = operand_of<kernel::operand>(source, from_source),
-                .positions = operand_of<kernel::operand>(positions, from_positions),
+                .source = detail::operand_of<kernel::operand>(source, from_source),
+                .positions = detail::operand_of<kernel::operand>(positions, from_positions),
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
@@ -226,7 +204,7 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        const auto steps = steps_of(source);
+        const auto steps = detail::steps_of(source);
         const auto columns = source.extents[3];
         const auto width = result.extents[3];
 
@@ -416,9 +394,9 @@ namespace rei::ml::vk::detail {
             .down = static_cast<std::uint32_t>(down),
             .source_height = static_cast<std::uint32_t>(source.extents[2]),
             .source_width = static_cast<std::uint32_t>(source.extents[3]),
-            .slopes = operand_of<kernel::operand>(slopes, from_slopes),
-            .source = operand_of<kernel::operand>(source, from_source),
-            .positions = operand_of<kernel::operand>(positions, from_positions),
+            .slopes = detail::operand_of<kernel::operand>(slopes, from_slopes),
+            .source = detail::operand_of<kernel::operand>(source, from_source),
+            .positions = detail::operand_of<kernel::operand>(positions, from_positions),
         });
         pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 

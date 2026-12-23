@@ -1,4 +1,5 @@
 import rei.ml.vk.kernels.element;
+import rei.ml.vk.kernels.pictures;
 
 [vk::constant_id(0)] const bool transposed = false;
 [vk::constant_id(1)] const bool biased = false;
@@ -14,14 +15,6 @@ import rei.ml.vk.kernels.element;
 [vk::constant_id(11)] const uint apart_down = 1u;
 [vk::constant_id(12)] const uint apart_across = 1u;
 
-struct view {
-    uint offset;
-    uint picture;
-    uint channel;
-    uint row;
-    uint column;
-}
-
 struct extents {
     uint channels;
     uint height;
@@ -36,7 +29,7 @@ struct sizes {
     extents to;
     uint padding_down;
     uint padding_across;
-    view value;
+    operand value;
     uint weight;
     uint bias;
     uint bias_stride;
@@ -58,15 +51,6 @@ static const uint most_taps = 16u;
 static const uint taps = rows * columns;
 static const uint taps_down = (rows - 1u) / apart_down + 1u;
 static const uint taps_across = (columns - 1u) / apart_across + 1u;
-
-uint first_tap(uint phase, uint padding, uint stride, uint dilation, uint apart, uint most) {
-    for (uint tap = 0u; tap < min(apart, most); tap++) {
-        if (tap * dilation % stride == (phase + padding) % stride) {
-            return tap;
-        }
-    }
-    return most;
-}
 
 uint place_of(uint pixel, uint phase, uint tap, uint padding, uint stride, uint dilation) {
     if (transposed) {
@@ -115,7 +99,7 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
 
     const uint top = transposed ? first_tap(phase_down, pushed.padding_down, stride_down, dilation_down, apart_down, rows) : 0u;
     const uint start = transposed ? first_tap(phase_across, pushed.padding_across, stride_across, dilation_across, apart_across, columns) : 0u;
-    const uint corner = pushed.value.offset + picture * pushed.value.picture + split * pushed.from.channels * pushed.value.channel;
+    const uint corner = pushed.value.offset + picture * pushed.value.batch + split * pushed.from.channels * pushed.value.channel;
     const uint next_output = (transposed ? 1u : pushed.from.channels) * taps;
     const uint next_input = (transposed ? pushed.to.channels : 1u) * taps;
     const uint weights = pushed.weight + split * pushed.from.channels * pushed.to.channels * taps + block * outputs * next_output;

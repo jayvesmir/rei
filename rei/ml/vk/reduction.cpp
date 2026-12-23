@@ -19,6 +19,7 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/convert.hpp"
@@ -115,8 +116,8 @@ namespace rei::ml::vk::detail {
             const auto of_a_turn = std::uint64_t{exponent::local_size.width} * exponents_of_a_burst;
             const auto most_of_a_group = of_a_turn * most_turns;
             const auto left = count <= most_of_a_group ? 1 : most_of_a_group;
-            const auto turns = (count + (left * of_a_turn) - 1) / (left * of_a_turn);
-            const auto groups = (count + (turns * of_a_turn) - 1) / (turns * of_a_turn);
+            const auto turns = detail::parts(count, left * of_a_turn);
+            const auto groups = detail::parts(count, turns * of_a_turn);
             auto target = recorder.scratch(ml::dtype::uint32, {groups});
             if (!target) {
                 return target;
