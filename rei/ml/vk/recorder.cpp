@@ -109,7 +109,8 @@ namespace rei::ml::vk::detail {
                 host == gpu::vk::host_access::none ? spare.pass < m_pass : spare.submission <= m_finished;
 
             if (spare.host == host && free && held >= size && held <= 2 * size &&
-                (!best || held <= m_spare[*best].buffer.size())) {
+                (!best || held <= m_spare[*best].buffer.size()) &&
+                (!spare.held_until || m_device.done(*spare.held_until))) {
                 best = i;
             }
         }
@@ -145,6 +146,7 @@ namespace rei::ml::vk::detail {
 
     auto pool::_take_back(gpu::vk::buffer buffer, gpu::vk::host_access host) -> void {
         const auto lock = std::scoped_lock{m_mutex};
+        const auto held = m_held.extract(buffer.handle());
 
         m_memory.used -= buffer.size();
         m_memory.spare += buffer.size();
@@ -154,6 +156,7 @@ namespace rei::ml::vk::detail {
             .pass = m_pass,
             .submission = m_submitted,
             .evaluation = m_evaluation,
+            .held_until = held ? std::optional{held.mapped()} : std::nullopt,
         });
     }
 
@@ -174,6 +177,11 @@ namespace rei::ml::vk::detail {
         }
 
         return detail::shared_buffer{*lease, &(*lease)->buffer};
+    }
+
+    auto pool::hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void {
+        const auto lock = std::scoped_lock{m_mutex};
+        m_held.insert_or_assign(buffer.handle(), until);
     }
 
     auto pool::next_evaluation() -> void {

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <any>
+#include <array>
 #include <atomic>
 #include <concepts>
 #include <cstddef>
@@ -27,6 +28,8 @@
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/error_code.hpp"
+#include "rei/gpu/vk/format.hpp"
+#include "rei/gpu/vk/image.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -72,8 +75,71 @@ namespace rei::ml::vk {
             std::same_as<NodeType, nodes::transpose> || std::same_as<NodeType, nodes::slice> ||
             std::same_as<NodeType, nodes::detach>;
 
+        struct texel {
+            ml::dtype dtype;
+            std::uint64_t channels;
+            std::array<gpu::vk::format, 3> formats;
+        };
+
+        struct picture {
+            ml::dtype dtype;
+            ml::shape shape;
+        };
+
+        auto picture_of(const gpu::vk::image& image) -> std::expected<picture, rei::error> {
+            using enum gpu::vk::format;
+            using enum ml::dtype;
+            static constexpr auto texels = std::to_array<texel>({
+                {.dtype = uint8, .channels = 1, .formats = {r8_unorm, r8_uint, r8_srgb}},
+                {.dtype = uint8, .channels = 2, .formats = {r8g8_unorm, r8g8_uint, r8g8_srgb}},
+                {.dtype = uint8, .channels = 3, .formats = {r8g8b8_unorm, r8g8b8_uint, r8g8b8_srgb}},
+                {.dtype = uint8, .channels = 3, .formats = {b8g8r8_unorm, b8g8r8_uint, b8g8r8_srgb}},
+                {.dtype = uint8, .channels = 4, .formats = {r8g8b8a8_unorm, r8g8b8a8_uint, r8g8b8a8_srgb}},
+                {.dtype = uint8, .channels = 4, .formats = {b8g8r8a8_unorm, b8g8r8a8_uint, b8g8r8a8_srgb}},
+                {.dtype = uint16, .channels = 1, .formats = {r16_unorm, r16_uint}},
+                {.dtype = uint16, .channels = 2, .formats = {r16g16_unorm, r16g16_uint}},
+                {.dtype = uint16, .channels = 3, .formats = {r16g16b16_unorm, r16g16b16_uint}},
+                {.dtype = uint16, .channels = 4, .formats = {r16g16b16a16_unorm, r16g16b16a16_uint}},
+                {.dtype = float16, .channels = 1, .formats = {r16_sfloat}},
+                {.dtype = float16, .channels = 2, .formats = {r16g16_sfloat}},
+                {.dtype = float16, .channels = 3, .formats = {r16g16b16_sfloat}},
+                {.dtype = float16, .channels = 4, .formats = {r16g16b16a16_sfloat}},
+                {.dtype = float32, .channels = 1, .formats = {r32_sfloat}},
+                {.dtype = float32, .channels = 2, .formats = {r32g32_sfloat}},
+                {.dtype = float32, .channels = 3, .formats = {r32g32b32_sfloat}},
+                {.dtype = float32, .channels = 4, .formats = {r32g32b32a32_sfloat}},
+            });
+
+            const auto found = std::ranges::find_if(texels, [&](const texel& each) -> bool {
+                return std::ranges::contains(each.formats, image.format());
+            });
+            const auto extent = image.extent();
+            if (found == texels.end() || extent.depth != 1 || image.array_layers() != 1) {
+                return std::unexpected(rei::error{
+                    ml::error_code::invalid_argument,
+                    "the image needs one layer, and 1 to 4 channels of uint8, uint16, float16 or float32",
+                });
+            }
+
+            return picture{.dtype = found->dtype, .shape = {extent.height, extent.width, found->channels}};
+        }
+
         auto extents_of(const ml::array& array) -> std::vector<std::uint64_t> {
             return std::ranges::to<std::vector>(array.shape().extents());
+        }
+
+        auto tensor_of(const ml::array& array) -> detail::tensor {
+            return {
+                .dtype = array.dtype(),
+                .extents = extents_of(array),
+                .storage = std::any_cast<const detail::storage&>(operation::output_of(array).value),
+            };
+        }
+
+        auto contiguous(const detail::tensor& tensor) -> bool {
+            const auto layout = detail::merged({&tensor, 1});
+            return layout.extents.size() == 1 &&
+                   (layout.strides.front().front() == 1 || layout.extents.front() == 1);
         }
 
         auto reshaped(const detail::tensor& source, std::span<const std::uint64_t> extents)
@@ -247,6 +313,7 @@ namespace rei::ml::vk {
         std::mutex mutex{};
         std::vector<gpu::vk::ticket> running{};
         gpu::vk::ticket last{};
+        gpu::vk::ticket awaited{};
 
         [[nodiscard]] auto choose(const ml::array& array) const -> detail::chosen {
             const auto& value = operation::output_of(array).value;
@@ -288,7 +355,7 @@ namespace rei::ml::vk {
             return {};
         }
 
-        auto submit(detail::recorder& recorder, std::initializer_list<gpu::vk::ticket> after)
+        auto submit(detail::recorder& recorder, std::span<const gpu::vk::ticket> after)
             -> std::expected<gpu::vk::ticket, rei::error> {
             auto ticket = resources.queue.submit(std::move(recorder.commands()), after);
             if (ticket) {
@@ -357,6 +424,7 @@ namespace rei::ml::vk {
 
             const auto order = ml::detail::reachable(arrays);
             auto steps = plan{};
+            auto filled = awaited;
             for (const auto& array : order) {
                 auto chosen = choose(array);
                 if (!chosen) {
@@ -368,6 +436,9 @@ namespace rei::ml::vk {
                 if (const auto* const stored =
                         std::any_cast<detail::storage>(&operation::output_of(array).value)) {
                     step.storage = *stored;
+                    if (stored->filled_by && stored->filled_by->value > filled.value) {
+                        filled = *stored->filled_by;
+                    }
                 }
                 for (const auto& input : operation::of(array).inputs()) {
                     steps[operation::id_of(input)].readers++;
@@ -378,7 +449,11 @@ namespace rei::ml::vk {
                 step.kept = operation::references_to(array) > step.readers + 1;
             }
 
-            if (after.size() == 0 && std::ranges::all_of(order, &ml::array::evaluated)) {
+            auto waits = std::ranges::to<std::vector>(after);
+            if (filled.value > awaited.value) {
+                waits.push_back(filled);
+            }
+            if (waits.empty() && std::ranges::all_of(order, &ml::array::evaluated)) {
                 return last;
             }
             if (auto caught = catch_up(); !caught) {
@@ -398,10 +473,11 @@ namespace rei::ml::vk {
                 return std::unexpected(std::move(computed).error());
             }
 
-            auto ticket = submit(recorder, after);
+            auto ticket = submit(recorder, waits);
             if (!ticket) {
                 return ticket;
             }
+            awaited = filled;
 
             for (const auto& array : order) {
                 auto& step = steps[operation::id_of(array)];
@@ -422,17 +498,10 @@ namespace rei::ml::vk {
                 return std::unexpected(std::move(caught).error());
             }
 
-            const auto source = detail::tensor{
-                .dtype = array.dtype(),
-                .extents = extents_of(array),
-                .storage = std::any_cast<const detail::storage&>(operation::output_of(array).value),
-            };
+            const auto source = tensor_of(array);
             const auto width = std::uint64_t{ml::bits(source.dtype)} / 8;
             const auto size = detail::elements(source.extents) * width;
-            const auto layout = detail::merged({&source, 1});
-            const auto contiguous = layout.extents.size() == 1 &&
-                                    (layout.strides.front().front() == 1 || layout.extents.front() == 1);
-            const auto transferred = contiguous && !source.storage.wrapped;
+            const auto transferred = contiguous(source) && !source.storage.wrapped;
             if (const auto bound = resources.pool->size_of(source.dtype, array.shape());
                 !transferred && !bound) {
                 return std::unexpected(
@@ -476,6 +545,87 @@ namespace rei::ml::vk {
             return submit(recorder, {}).transform([&](gpu::vk::ticket ticket) -> readback {
                 return {.buffer = target, .ticket = ticket};
             });
+        }
+
+        auto fill(const ml::array& array, const gpu::vk::image& image,
+                  std::initializer_list<gpu::vk::ticket> after)
+            -> std::expected<detail::storage, rei::error> {
+            auto buffer =
+                resources.pool->size_of(array.dtype(), array.shape())
+                    .and_then([&](std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
+                        return resources.pool->lend(size);
+                    });
+            if (!buffer) {
+                return std::unexpected(std::move(buffer).error());
+            }
+
+            const auto graphics = resources.device.queue();
+            auto commands = graphics.record("from an image");
+            commands.copy(image, **buffer);
+            auto waits = std::ranges::to<std::vector>(after);
+            waits.push_back(last);
+            const auto ticket = graphics.submit(std::move(commands), waits);
+            if (!ticket) {
+                return std::unexpected(ticket.error());
+            }
+            resources.pool->hold(**buffer, *ticket);
+
+            return detail::storage{
+                .engine = resources.engine,
+                .buffer = std::move(*buffer),
+                .strides = *array.shape().strides(),
+                .filled_by = *ticket,
+            };
+        }
+
+        auto copy_into(const gpu::vk::image& image, const ml::array& texels)
+            -> std::expected<gpu::vk::ticket, rei::error> {
+            const auto graphics = resources.device.queue();
+            const auto refused = [&](const rei::error& error) -> rei::error {
+                return ml::detail::error_of(texels, error.code(), error.detail());
+            };
+            if (const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(texels).value)) {
+                auto commands = graphics.record("to an image");
+                commands.upload(image, host->bytes());
+                return graphics.submit(std::move(commands)).transform_error(refused);
+            }
+
+            auto computed = evaluate({&texels, 1}, {});
+            if (!computed) {
+                return computed;
+            }
+
+            auto source = tensor_of(texels);
+            if (source.storage.wrapped || !contiguous(source) ||
+                source.storage.offset % source.extents.back() != 0) {
+                if (auto caught = catch_up(); !caught) {
+                    return std::unexpected(std::move(caught).error());
+                }
+
+                auto recorder = detail::recorder{resources, "to an image"};
+                auto packed = recorder.scratch(source.dtype, source.extents);
+                if (!packed) {
+                    return std::unexpected(refused(packed.error()));
+                }
+                if (const auto copied = detail::copy(recorder, source, *packed); !copied) {
+                    return std::unexpected(refused(copied.error()));
+                }
+                computed = submit(recorder, {});
+                if (!computed) {
+                    return computed;
+                }
+                source = std::move(*packed);
+            }
+
+            auto commands = graphics.record("to an image");
+            commands.copy(*source.storage.buffer, image,
+                          {.buffer_offset = source.storage.offset * ml::bits(source.dtype) / 8});
+            auto ticket = graphics.submit(std::move(commands), {*computed}).transform_error(refused);
+            if (ticket) {
+                resources.pool->hold(*source.storage.buffer, *ticket);
+            }
+
+            return ticket;
         }
     };
 
@@ -622,6 +772,53 @@ namespace rei::ml::vk {
         };
 
         return made;
+    }
+
+    auto engine::from_image(const gpu::vk::image& image, std::initializer_list<gpu::vk::ticket> after,
+                            std::source_location location) const -> ml::array {
+        const auto picture = picture_of(image);
+        if (!picture) {
+            return operation::failed(rei::error{picture.error().code(), picture.error().detail(), location});
+        }
+
+        auto made = operation::make(nodes::leaf{}, {}, picture->dtype, picture->shape, location);
+        if (made.error()) {
+            return made;
+        }
+
+        const auto lock = std::scoped_lock{m_state->mutex};
+        auto filled = m_state->with_room(
+            [&] -> std::expected<detail::storage, rei::error> { return m_state->fill(made, image, after); });
+        if (!filled) {
+            return operation::failed(
+                ml::detail::error_of(made, filled.error().code(), filled.error().detail()));
+        }
+        operation::output_of(made).value = std::move(*filled);
+
+        return made;
+    }
+
+    auto engine::to_image(const ml::array& texels, const gpu::vk::image& image) const
+        -> std::expected<gpu::vk::ticket, rei::error> {
+        if (const auto& error = texels.error()) {
+            return std::unexpected(*error);
+        }
+
+        const auto picture = picture_of(image);
+        if (!picture) {
+            return std::unexpected(
+                ml::detail::error_of(texels, picture.error().code(), picture.error().detail()));
+        }
+        if (texels.dtype() != picture->dtype || texels.shape() != picture->shape) {
+            return std::unexpected(
+                ml::detail::error_of(texels, ml::error_code::invalid_argument,
+                                     std::format("the image takes {} {}", picture->dtype, picture->shape)));
+        }
+
+        const auto lock = std::scoped_lock{m_state->mutex};
+
+        return m_state->with_room(
+            [&] -> std::expected<gpu::vk::ticket, rei::error> { return m_state->copy_into(image, texels); });
     }
 
     auto engine::path(const ml::array& array) const -> std::optional<ml::path> {

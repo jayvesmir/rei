@@ -14,8 +14,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include <vulkan/vulkan_core.h>
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
@@ -66,6 +69,7 @@ namespace rei::ml::vk::detail {
             std::uint64_t pass;
             std::uint64_t submission;
             std::uint64_t evaluation;
+            std::optional<gpu::vk::ticket> held_until;
         };
 
         gpu::vk::device m_device;
@@ -74,6 +78,7 @@ namespace rei::ml::vk::detail {
 
         mutable std::mutex m_mutex{};
         std::vector<pool::spare_buffer> m_spare{};
+        std::unordered_map<VkBuffer, gpu::vk::ticket> m_held{};
         ml::engine_memory m_memory{};
         std::uint64_t m_pass{};
         std::uint64_t m_evaluation{};
@@ -89,6 +94,7 @@ namespace rei::ml::vk::detail {
 
         auto lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error>;
         auto lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error>;
+        auto hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void;
 
         auto next_evaluation() -> void;
         auto next_pass() -> void;
