@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <numeric>
 #include <span>
 #include <utility>
 #include <vector>
@@ -177,7 +178,7 @@ namespace rei::ml::vk::detail {
         -> detail::recorded {
         namespace kernel = kernels::copy;
 
-        const auto variant = detail::word_variant_of<kernel::variant>(recorder.facts(), source.dtype);
+        auto variant = detail::word_variant_of<kernel::variant>(recorder.facts(), source.dtype);
         if (!variant) {
             return std::unexpected(variant.error());
         }
@@ -190,37 +191,89 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        const auto layout = padded
-                                ? detail::layout{.extents = source.extents,
-                                                 .strides = {result.storage.strides, source.storage.strides}}
-                                : detail::merged(std::array{result, source});
-        const auto constants = kernel::specializations{
-            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+        auto layout = padded ? detail::layout{.extents = source.extents,
+                                              .strides = {result.storage.strides, source.storage.strides}}
+                             : detail::merged(std::array{result, source});
+        auto& extents = layout.extents;
+        auto& onto = layout.strides[0];
+        auto& from = layout.strides[1];
+        const auto last = extents.size() - 1;
+        const auto run = static_cast<std::size_t>(std::ranges::find(from, 1) - from.begin());
+        const auto bits = std::uint64_t{ml::bits(source.dtype)};
+        const auto divisor = [&](std::uint64_t most, std::size_t axes) -> std::uint64_t {
+            most = std::gcd(most, std::gcd(source.storage.offset, result.storage.offset));
+            for (auto axis = 0uz; axis < axes; axis++) {
+                most = std::gcd(most, std::gcd(onto[axis], from[axis]));
+            }
+
+            return most;
+        };
+
+        auto constants = kernel::specializations{
+            .rank = static_cast<std::uint32_t>(extents.size()),
             .padded = padded,
         };
+        auto source_step = std::uint64_t{};
+        auto result_step = std::uint64_t{};
+        auto word = std::uint64_t{1};
+
+        if (!padded && onto[last] == 1 && run < last) {
+            constexpr auto max_side = std::uint64_t{8};
+            const auto wide = std::gcd(max_side, extents[run]);
+            const auto tall = std::gcd(max_side, extents[last]);
+            source_step = from[last];
+            result_step = onto[run];
+
+            for (const auto& [axis, side] : {std::pair{run, wide}, std::pair{last, tall}}) {
+                extents[axis] /= side;
+                onto[axis] *= side;
+                from[axis] *= side;
+            }
+            const auto together = std::max(std::uint64_t{32} / bits, std::uint64_t{1});
+            constants.wide = static_cast<std::uint32_t>(wide);
+            constants.tall = static_cast<std::uint32_t>(tall);
+            constants.unit = static_cast<std::uint32_t>(
+                std::gcd(divisor(together, extents.size()), std::gcd(source_step, result_step)));
+        } else if (!padded && onto[last] == 1 && run == last && bits < 32) {
+            const auto widest = divisor(std::gcd(64 / bits, extents[last]), last);
+            if (widest * bits >= 32) {
+                word = widest;
+                variant = word * bits == 64 ? kernel::variant::bits64 : kernel::variant::bits32;
+                extents[last] /= word;
+                for (auto axis = 0uz; axis < last; axis++) {
+                    onto[axis] /= word;
+                    from[axis] /= word;
+                }
+            }
+        }
+
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
             recorder, "copy", *variant, constants.values());
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
 
-        const auto from = recorder.bind(source);
-        const auto onto = recorder.bind(result);
-        const auto count = detail::elements(result.extents);
+        const auto bound_source = recorder.bind(source);
+        const auto bound_result = recorder.bind(result);
+        const auto count = detail::elements(padded ? result.extents : extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
         auto& pass = recorder.pass({&source, 1}, result);
         pass.bind(*pipeline);
         pass.push_descriptors(kernel::set_0{
-            .source = from.range,
-            .result = onto.range,
+            .source = bound_source.range,
+            .result = bound_result.range,
         });
         pass.push_constants(kernel::constants{
             .count = static_cast<std::uint32_t>(count),
             .row = grid.row,
-            .extents = detail::words(layout.extents),
-            .source = {.offset = from.offset, .strides = detail::words(layout.strides[1])},
-            .result = {.offset = onto.offset, .strides = detail::words(layout.strides[0])},
+            .extents = detail::words(extents),
+            .source = {.offset = static_cast<std::uint32_t>(bound_source.offset / word),
+                       .strides = detail::words(from)},
+            .result = {.offset = static_cast<std::uint32_t>(bound_result.offset / word),
+                       .strides = detail::words(onto)},
+            .source_step = static_cast<std::uint32_t>(source_step),
+            .result_step = static_cast<std::uint32_t>(result_step),
         });
         pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
