@@ -5,8 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -55,6 +57,38 @@ namespace {
       protected:
         static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
             return array_of<float>(ml::dtype::float32, std::move(shape), values);
+        }
+
+        template <typename WordType> auto check_joined(ml::dtype dtype) const -> void {
+            const auto extents = std::vector<std::uint64_t>{3, 5, 7};
+            auto words = std::vector<WordType>(105);
+            std::ranges::iota(words, WordType{1});
+            const auto whole = array_of<WordType>(dtype, ml::shape{extents}, words);
+
+            for (auto axis = 0; axis < 3; axis++) {
+                SCOPED_TRACE(std::format("{} on axis {}", dtype, axis));
+
+                const auto extent = extents[axis];
+                auto between = extents;
+                between[axis] = 2;
+                const auto joined = ml::concatenate(
+                    {
+                        ml::slice(whole, axis, {.begin = 0, .end = 1}),
+                        ml::full(ml::shape{between}, 0, dtype),
+                        ml::slice(whole, axis, {.begin = 1, .end = extent}),
+                    },
+                    axis);
+
+                const auto run = (*whole.shape().strides())[axis];
+                auto expected = std::vector<WordType>{};
+                for (auto i = 0uz; i < words.size(); i++) {
+                    expected.push_back(words[i]);
+                    if (i % (extent * run) == run - 1) {
+                        expected.resize(expected.size() + (2 * run));
+                    }
+                }
+                EXPECT_EQ(values_of<WordType>(joined), expected);
+            }
         }
     };
 
@@ -216,6 +250,44 @@ namespace {
         for (auto i = 0uz; i < widened.size(); i++) {
             EXPECT_EQ(widened[i], static_cast<float>((i % 72 / 18 * 6) + (i % 6)));
         }
+    }
+
+    TEST_F(ml_engine, a_slice_is_free_and_a_concatenation_copies_once) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto base = floats({4, 6}, counted(24)) + 0.0F;
+        ASSERT_TRUE(engine().evaluate({base}));
+        engine().trim();
+        const auto one_buffer = engine().memory().used;
+
+        const auto rows = ml::slice(base, 0, {.begin = 1, .end = 4});
+        const auto block = ml::slice(rows, 1, {.begin = 2, .end = 5});
+        const auto turned = ml::slice(ml::transpose(block, {1, 0}), 0, {.begin = 1, .end = 3});
+        const auto split = ml::slice(ml::reshape(rows, {3, 2, 3}), 1, {.begin = 1, .end = 2});
+        ASSERT_TRUE(engine().evaluate({rows, block, turned, split}));
+        EXPECT_EQ(engine().memory().used, one_buffer);
+        EXPECT_EQ(engine().memory().spare, 0U);
+
+        EXPECT_EQ(values_of<float>(rows), counted(18, 6.0F));
+        EXPECT_EQ(values_of<float>(block),
+                  (std::vector{8.0F, 9.0F, 10.0F, 14.0F, 15.0F, 16.0F, 20.0F, 21.0F, 22.0F}));
+        EXPECT_EQ(values_of<float>(turned), (std::vector{9.0F, 15.0F, 21.0F, 10.0F, 16.0F, 22.0F}));
+        EXPECT_EQ(values_of<float>(split),
+                  (std::vector{9.0F, 10.0F, 11.0F, 15.0F, 16.0F, 17.0F, 21.0F, 22.0F, 23.0F}));
+
+        const auto joined = ml::concatenate({rows, base}, 0);
+        ASSERT_TRUE(engine().evaluate({joined}));
+        EXPECT_EQ(engine().memory().used, 2 * one_buffer);
+        EXPECT_EQ(engine().memory().spare, 0U);
+        EXPECT_EQ(engine().path(joined), std::nullopt);
+
+        check_joined<std::uint8_t>(ml::dtype::uint8);
+        check_joined<std::uint16_t>(ml::dtype::uint16);
+        check_joined<std::uint32_t>(ml::dtype::uint32);
+        check_joined<std::uint64_t>(ml::dtype::uint64);
     }
 
     TEST_F(ml_engine, a_failure_leaves_every_array_as_it_was) {
