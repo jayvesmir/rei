@@ -1,0 +1,744 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <functional>
+#include <initializer_list>
+#include <numbers>
+#include <ranges>
+#include <source_location>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include "gtest/gtest.h"
+
+#include "rei/gpu/vk.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/engine.hpp"
+#include "rei/ml/error_code.hpp"
+#include "rei/ml/gradients.hpp"
+#include "rei/ml/loss.hpp"
+#include "rei/ml/norm.hpp"
+#include "rei/ml/parameters.hpp"
+#include "rei/ml/pool.hpp"
+#include "rei/ml/sgd.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/support.hpp"
+
+namespace ml = rei::ml;
+namespace gpu = rei::gpu;
+
+namespace {
+    using ml::detail::operation;
+
+    using layer = std::function<auto(std::span<const ml::array>)->ml::array>;
+
+    struct sample {
+        std::string name;
+        std::vector<std::string> inputs;
+        std::vector<std::string> constants{};
+        double factor{1};
+        double error{0x1p-20};
+        ::layer layer;
+    };
+
+    constexpr auto dtypes =
+        std::array{ml::dtype::float32, ml::dtype::float64, ml::dtype::float16, ml::dtype::bfloat16};
+
+    class ml_layers : public ml::tests::engines {
+      protected:
+        [[nodiscard]] auto error_in(ml::dtype dtype, std::span<const ml::array> arrays, double error) const
+            -> double {
+            const auto steps = engine().explain(arrays);
+            EXPECT_TRUE(steps) << steps.error();
+            const auto is_narrowed =
+                steps && std::ranges::contains(*steps, ml::path::converted, &ml::engine_step::path);
+
+            return dtype == ml::dtype::float64 && !is_narrowed ? error * 0x1p-29 : error;
+        }
+
+        auto make_narrowing_engine() -> void { make_engine({}, {.narrow_float64 = true}); }
+
+        static auto numbers_of(const std::string& name) -> std::vector<double> {
+            const auto& tensor = reference().find(name)->get();
+            if (const auto small = tensor.values<std::int8_t>()) {
+                return std::ranges::to<std::vector<double>>(*small);
+            }
+            if (const auto whole = tensor.values<std::int16_t>()) {
+                return std::ranges::to<std::vector<double>>(*whole);
+            }
+
+            return std::ranges::to<std::vector>(*tensor.values<double>());
+        }
+
+        static auto stored(ml::dtype dtype, const std::string& name) -> ml::array {
+            return numbers<double>(dtype, reference().find(name)->get().shape(), numbers_of(name));
+        }
+
+        static auto turned(const ml::array& value) -> ml::array {
+            const auto rank = static_cast<std::int32_t>(value.shape().extents().size());
+            const auto order = std::views::iota(0, rank) | std::views::reverse | std::ranges::to<ml::axes>();
+            return part_of_a_larger_one(value, order);
+        }
+
+        static auto with_slopes(const layer& layer, std::span<const ml::array> given, std::size_t count,
+                                const ml::array& slope) -> std::vector<ml::array> {
+            const auto result = layer(given);
+            auto arrays = ml::gradients(ml::sum(result * slope), given.first(count));
+            arrays.insert(arrays.begin(), result);
+
+            return arrays;
+        }
+
+        [[nodiscard]] auto read_all(std::span<const ml::array> arrays) const
+            -> std::vector<std::vector<double>> {
+            const auto done = engine().evaluate(arrays);
+            EXPECT_TRUE(done) << done.error();
+
+            return arrays | std::views::transform([&](const ml::array& array) -> std::vector<double> {
+                       return read<double>(array);
+                   }) |
+                   std::ranges::to<std::vector>();
+        }
+
+        auto expect_near(ml::dtype dtype, const std::vector<double>& found, const std::vector<double>& exact,
+                         double error) const -> void {
+            ASSERT_EQ(found.size(), exact.size());
+            ASSERT_FALSE(exact.empty());
+
+            const auto size_of = [](double value) -> double { return std::abs(value); };
+            const auto distance = error * std::ranges::max(exact | std::views::transform(size_of));
+            const auto rounded_beside = [&](double moved) -> std::vector<double> {
+                return rounded<double>(dtype, exact | std::views::transform([=](double value) -> double {
+                                                  return value + moved;
+                                              }) | std::ranges::to<std::vector>());
+            };
+            const auto lowest = rounded_beside(-distance);
+            const auto highest = rounded_beside(distance);
+            for (auto i = 0uz; i < found.size(); i++) {
+                EXPECT_TRUE(found[i] >= lowest[i] && found[i] <= highest[i]) << std::format(
+                    "element {} is {} and not from {} to {}", i, found[i], lowest[i], highest[i]);
+            }
+        }
+
+        auto expect_reference(const sample& sample) const -> void {
+            SCOPED_TRACE(sample.name);
+            const auto count = sample.inputs.size();
+            const auto times = [&](std::span<const ml::array> given,
+                                   double factor) -> std::vector<ml::array> {
+                auto grown = std::ranges::to<std::vector>(given);
+                if (factor != 1) {
+                    grown.front() = grown.front() * factor;
+                }
+
+                return grown;
+            };
+
+            for (const auto dtype : dtypes) {
+                SCOPED_TRACE(ml::to_string(dtype));
+                const auto is_narrow = ml::bits(dtype) < 32;
+                const auto factor = is_narrow ? 1.0 : sample.factor;
+                const auto widened = [&](const ml::array& array) -> ml::array {
+                    return ml::convert(array, is_narrow ? ml::dtype::float32 : dtype);
+                };
+
+                auto given = std::vector<ml::array>{};
+                for (const auto& input : sample.inputs) {
+                    given.push_back(stored(dtype, std::format("{}.{}", sample.name, input)));
+                }
+                for (const auto& constant : sample.constants) {
+                    given.push_back(stored(dtype, constant));
+                }
+                const auto wide = given | std::views::transform(widened) | std::ranges::to<std::vector>();
+                const auto slope = stored(dtype, sample.name + ".slope");
+
+                const auto dense = [&](std::span<const ml::array> inputs) -> ml::array {
+                    return sample.layer(times(inputs, factor));
+                };
+                const auto from_views = [&](std::span<const ml::array> inputs) -> ml::array {
+                    return sample.layer(times(inputs, factor) | std::views::transform(turned) |
+                                        std::ranges::to<std::vector>());
+                };
+
+                const auto arrays = with_slopes(dense, given, count, slope);
+                const auto allowed = error_in(dtype, arrays, sample.error);
+                const auto found = read_all(arrays);
+                const auto found_from_views = read_all(with_slopes(from_views, given, count, slope));
+                const auto in_float32 =
+                    is_narrow ? read_all(with_slopes(dense, wide, count, widened(slope))) : found;
+
+                for (auto place = 0uz; place < found.size(); place++) {
+                    const auto part = place == 0 ? "result" : sample.inputs[place - 1] + "_slope";
+                    SCOPED_TRACE(part);
+                    if (is_narrow) {
+                        expect_near(dtype, found[place], in_float32[place], 0);
+                    } else {
+                        expect_near(dtype, found[place], numbers_of(std::format("{}.{}", sample.name, part)),
+                                    allowed);
+                    }
+                    expect_near(dtype, found_from_views[place], in_float32[place], allowed);
+                }
+
+                const auto part = ml::slice(given.front(), 0, {.begin = 0, .end = 1});
+                const auto spread = ml::broadcast(part, given.front().shape());
+                const auto result_of = [&](const ml::array& value) -> std::vector<double> {
+                    auto inputs = given;
+                    inputs.front() = value;
+                    return read<double>(sample.layer(inputs));
+                };
+                expect_near(dtype, result_of(spread), result_of(spread * 1), allowed);
+            }
+        }
+
+        static auto options_of(const std::string& name) -> ml::pool_options {
+            const auto options = *reference().find(name + ".options")->get().values<std::uint32_t>();
+
+            return {
+                .window = {options[0], options[1]},
+                .stride = std::array{options[2], options[3]},
+                .padding = {options[4], options[5]},
+            };
+        }
+    };
+
+    TEST_F(ml_layers, pools_equal_pytorch_in_every_dtype) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto index : {0, 1, 2}) {
+            const auto name = std::format("max_pool.{}", index);
+            const auto options = index == 0 ? ml::pool_options{} : options_of(name);
+            expect_reference({
+                .name = name,
+                .inputs = {"value"},
+                .error = 0,
+                .layer = [=](std::span<const ml::array> given) -> ml::array {
+                    return ml::max_pool(given[0], options);
+                },
+            });
+        }
+        for (const auto index : {0, 1}) {
+            const auto name = std::format("average_pool.{}", index);
+            const auto options = index == 0 ? ml::pool_options{} : options_of(name);
+            expect_reference({
+                .name = name,
+                .inputs = {"value"},
+                .layer = [=](std::span<const ml::array> given) -> ml::array {
+                    return ml::average_pool(given[0], options);
+                },
+            });
+        }
+    }
+
+    TEST_F(ml_layers, equal_values_share_a_slope_across_windows) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto slopes_of = [&](ml::dtype dtype, const std::vector<double>& values,
+                                   const ml::pool_options& options) -> std::vector<double> {
+            const auto value = numbers<double>(dtype, {1, 1, 3, 3}, values);
+            const auto slope = numbers<double>(dtype, {1, 1, 2, 2}, {12, 24, 36, 48});
+            return read<double>(
+                ml::gradients(ml::sum(ml::max_pool(value, options) * slope), {value}).front());
+        };
+
+        for (const auto dtype : dtypes) {
+            SCOPED_TRACE(ml::to_string(dtype));
+            for (const auto& options : {
+                     ml::pool_options{.window = {2, 2}, .stride = std::array{1U, 1U}},
+                     ml::pool_options{.window = {3, 3}, .stride = std::array{2U, 2U}, .padding = {1, 1}},
+                 }) {
+                EXPECT_EQ(slopes_of(dtype, std::vector(9, -7.0), options),
+                          (std::vector<double>{3, 9, 6, 12, 30, 18, 9, 21, 12}));
+                EXPECT_EQ(slopes_of(dtype, {5, 1, 1, 5, 1, 2, 5, 1, 2}, options),
+                          (std::vector<double>{6, 0, 0, 24, 0, 48, 18, 0, 24}));
+            }
+        }
+    }
+
+    TEST_F(ml_layers, norms_equal_pytorch_in_every_dtype) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto batch_norm_of = [](std::span<const ml::array> given) -> ml::batch_norm {
+            return {
+                .weight = given[1],
+                .bias = given[2],
+                .statistics = {.mean = given[3], .variance = given[4]},
+            };
+        };
+        for (const auto index : {0, 1}) {
+            const auto name = std::format("batch_norm.{}", index);
+            expect_reference({
+                .name = name + ".used",
+                .inputs = {"value", "weight", "bias"},
+                .constants = {name + ".mean", name + ".variance"},
+                .layer = [=](std::span<const ml::array> given) -> ml::array {
+                    return batch_norm_of(given)(given[0]);
+                },
+            });
+            expect_reference({
+                .name = name + ".trained",
+                .inputs = {"value", "weight", "bias"},
+                .constants = {name + ".mean", name + ".variance"},
+                .layer = [=](std::span<const ml::array> given) -> ml::array {
+                    return batch_norm_of(given).train(given[0]);
+                },
+            });
+        }
+
+        expect_reference({
+            .name = "group_norm",
+            .inputs = {"value", "weight", "bias"},
+            .layer = [](std::span<const ml::array> given) -> ml::array {
+                return ml::group_norm{.weight = given[1], .bias = given[2], .groups = 2}(given[0]);
+            },
+        });
+        expect_reference({
+            .name = "layer_norm",
+            .inputs = {"value", "weight", "bias"},
+            .layer = [](std::span<const ml::array> given) -> ml::array {
+                return ml::layer_norm{.weight = given[1], .bias = given[2]}(given[0]);
+            },
+        });
+        expect_reference({
+            .name = "rms_norm",
+            .inputs = {"value", "weight"},
+            .layer = [](std::span<const ml::array> given) -> ml::array {
+                return ml::rms_norm{.weight = given[1]}(given[0]);
+            },
+        });
+    }
+
+    TEST_F(ml_layers, running_statistics_equal_pytorch_and_serve_inference) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto index : {0, 1}) {
+            const auto name = std::format("batch_norm.{}", index);
+            SCOPED_TRACE(name);
+            const auto begun = [&](ml::dtype dtype, ml::dtype stored_in) -> ml::batch_norm {
+                return {
+                    .weight = ml::convert(stored(stored_in, name + ".used.weight"), dtype),
+                    .bias = ml::convert(stored(stored_in, name + ".used.bias"), dtype),
+                    .statistics =
+                        {
+                            .mean = ml::convert(stored(stored_in, name + ".mean"), dtype),
+                            .variance = ml::convert(stored(stored_in, name + ".variance"), dtype),
+                        },
+                };
+            };
+            const auto statistics_of = [&](const ml::batch_norm& layer) -> std::vector<std::vector<double>> {
+                return read_all(std::array{layer.statistics.mean, layer.statistics.variance});
+            };
+
+            for (const auto dtype : {ml::dtype::float32, ml::dtype::float64}) {
+                SCOPED_TRACE(ml::to_string(dtype));
+                auto layer = begun(dtype, dtype);
+                const auto value = stored(dtype, name + ".trained.value");
+                const auto before = statistics_of(layer);
+                const auto once =
+                    std::array{numbers_of(name + ".new_mean"), numbers_of(name + ".new_variance")};
+
+                static_cast<void>(layer.train(value));
+                const auto after_one = layer;
+                const auto served = layer(value);
+                static_cast<void>(layer.train((value * 2) + 3));
+
+                const auto error = error_in(dtype, std::array{layer.statistics.variance}, 0x1p-20);
+                const auto twice = statistics_of(layer);
+                const auto found = statistics_of(after_one);
+                for (const auto& [place, factor, moved] :
+                     {std::tuple{0uz, 2.0, 3.0}, std::tuple{1uz, 4.0, 0.0}}) {
+                    expect_near(dtype, found[place], once[place], error);
+
+                    const auto expected = std::views::zip(before[place], once[place]) |
+                                          std::views::transform([&](const auto& pair) -> double {
+                                              const auto [start, next] = pair;
+                                              const auto of_batch = (next - (0.9 * start)) / 0.1;
+                                              return (0.9 * next) + (0.1 * ((factor * of_batch) + moved));
+                                          }) |
+                                          std::ranges::to<std::vector>();
+                    expect_near(dtype, twice[place], expected, error);
+                }
+
+                auto known = begun(dtype, dtype);
+                known.statistics = {
+                    .mean = stored(dtype, name + ".new_mean"),
+                    .variance = stored(dtype, name + ".new_variance"),
+                };
+                expect_near(dtype, read<double>(served), read<double>(known(value)), error);
+            }
+
+            for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
+                SCOPED_TRACE(ml::to_string(dtype));
+                const auto value = stored(dtype, name + ".trained.value");
+                const auto computed = [&](const ml::array& batch,
+                                          const ml::batch_norm& layer) -> std::vector<std::vector<double>> {
+                    const auto& [result, moved] = ml::normalize_batch(batch, layer.statistics);
+                    return read_all(std::array{result, moved.mean, moved.variance});
+                };
+
+                const auto found = computed(value, begun(dtype, dtype));
+                const auto exact =
+                    computed(ml::convert(value, ml::dtype::float32), begun(ml::dtype::float32, dtype));
+                for (auto place = 0uz; place < found.size(); place++) {
+                    EXPECT_EQ(found[place], rounded<double>(dtype, exact[place]));
+                }
+            }
+        }
+    }
+
+    TEST_F(ml_layers, activations_and_losses_equal_pytorch) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        expect_reference({
+            .name = "gelu",
+            .inputs = {"value"},
+            .factor = 3,
+            .layer = [](std::span<const ml::array> given) -> ml::array { return ml::gelu(given[0]); },
+        });
+        expect_reference({
+            .name = "softmax",
+            .inputs = {"value"},
+            .factor = 3,
+            .layer = [](std::span<const ml::array> given) -> ml::array { return ml::softmax(given[0], 1); },
+        });
+        expect_reference({
+            .name = "log_softmax",
+            .inputs = {"value"},
+            .factor = 3,
+            .layer = [](std::span<const ml::array> given) -> ml::array {
+                return ml::log_softmax(given[0], -1);
+            },
+        });
+        expect_reference({
+            .name = "binary_cross_entropy",
+            .inputs = {"scores"},
+            .constants = {"binary_cross_entropy.targets"},
+            .layer = [](std::span<const ml::array> given) -> ml::array {
+                return ml::binary_cross_entropy(given[0], given[1]);
+            },
+        });
+
+        const auto classes = ml::array{ml::tensor{reference().find("cross_entropy.targets")->get()}};
+        const auto computed = ml::convert(ml::convert(classes, ml::dtype::float32), ml::dtype::uint32);
+        for (const auto& targets : {classes, computed}) {
+            SCOPED_TRACE(ml::to_string(targets.dtype()));
+            expect_reference({
+                .name = "cross_entropy",
+                .inputs = {"scores"},
+                .layer = [=](std::span<const ml::array> given) -> ml::array {
+                    return ml::cross_entropy(given[0], targets);
+                },
+            });
+        }
+
+        const auto scores = numbers<double>(ml::dtype::float32, {3, 2}, {0, 0, 5, 7, 5, 7});
+        const auto outside =
+            ml::convert(numbers<double>(ml::dtype::float32, {3}, {1, 2, -1}), ml::dtype::int32);
+        const auto loss = ml::cross_entropy(scores, outside);
+        const auto slope = ml::gradients(loss, {scores}).front();
+        expect_near(ml::dtype::float32, read<double>(loss), {std::numbers::ln2 / 3}, 0x1p-20);
+        expect_near(ml::dtype::float32, read<double>(slope), {1.0 / 6, -1.0 / 6, 0, 0, 0, 0}, 0x1p-20);
+    }
+
+    TEST_F(ml_layers, large_scores_stay_finite_in_every_dtype) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto dtype : dtypes) {
+            SCOPED_TRACE(ml::to_string(dtype));
+            const auto expect = [&](const ml::array& result, const ml::array& value,
+                                    const std::vector<double>& expected,
+                                    const std::vector<double>& slopes) -> void {
+                EXPECT_EQ(result.dtype(), dtype);
+                const auto found =
+                    read_all(std::array{result, ml::gradients(ml::sum(result), {value}).front()});
+                expect_near(dtype, found[0], expected, 0x1p-20);
+                expect_near(dtype, found[1], slopes, 0x1p-20);
+            };
+
+            const auto size = dtype == ml::dtype::float16 ? 0x1.8p14 : 0x1p126;
+            const auto scores = numbers<double>(dtype, {1, 3}, {size, -size, 0});
+            const auto second = array_of<std::int32_t>(ml::dtype::int32, {1}, std::array{1});
+            expect(ml::softmax(scores, 1), scores, {1, 0, 0}, {0, 0, 0});
+            expect(ml::log_softmax(scores, 1), scores, {0, -2 * size, -size}, {-2, 1, 1});
+            expect(ml::cross_entropy(scores, second), scores, {2 * size}, {1, -1, 0});
+
+            const auto chances = numbers<double>(dtype, {4}, {1, 0, 0, 1});
+            const auto signs = numbers<double>(dtype, {4}, {size, -size, size, -size});
+            expect(ml::binary_cross_entropy(signs, chances), signs, {size / 2}, {0, 0, 0.25, -0.25});
+
+            const auto values = numbers<double>(dtype, {4}, {0xEp12, -0xEp12, 256, -256});
+            expect(ml::gelu(values), values, {0xEp12, 0, 256, 0}, {1, 0, 1, 0});
+
+            const auto pair = ml::slice(values, 0, {.begin = 0, .end = 2});
+            for (const auto& unit : {
+                     ml::normalize(pair, {0}),
+                     ml::rms_norm{.weight = ml::full({2}, 1, dtype)}(pair),
+                 }) {
+                EXPECT_EQ(unit.dtype(), dtype);
+                expect_near(dtype, read<double>(unit), {1, -1}, 0x1p-20);
+            }
+            EXPECT_EQ(read<double>(ml::average_pool(ml::full({1, 1, 2, 2}, 0xEp12, dtype))),
+                      std::vector{0xEp12});
+        }
+    }
+
+    TEST_F(ml_layers, padding_and_pixel_shuffle_put_every_element_in_its_place) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto dtype : {
+                 ml::dtype::boolean,
+                 ml::dtype::int8,
+                 ml::dtype::uint8,
+                 ml::dtype::int16,
+                 ml::dtype::uint16,
+                 ml::dtype::int32,
+                 ml::dtype::uint32,
+                 ml::dtype::int64,
+                 ml::dtype::uint64,
+                 ml::dtype::float16,
+                 ml::dtype::bfloat16,
+                 ml::dtype::float32,
+                 ml::dtype::float64,
+             }) {
+            SCOPED_TRACE(ml::to_string(dtype));
+            const auto shape = ml::shape{2, 8, 2, 3};
+            const auto width = ml::bits(dtype) / 8;
+            auto tensor = *ml::tensor::make(dtype, shape);
+            for (auto i = 0uz; i < tensor.bytes().size(); i++) {
+                tensor.bytes()[i] =
+                    static_cast<std::byte>(dtype == ml::dtype::boolean ? i % 3 % 2 : i / width);
+            }
+            const auto value = ml::array{tensor};
+            const auto bytes_of = [&](const ml::array& array) -> std::vector<std::byte> {
+                const auto read = engine().read(array);
+                EXPECT_TRUE(read) << read.error();
+                return read ? std::ranges::to<std::vector>(read->bytes()) : std::vector<std::byte>{};
+            };
+            const auto one = bytes_of(ml::full({}, 1, dtype));
+
+            auto expected = std::vector<std::byte>{};
+            const auto append = [&](std::initializer_list<std::uint64_t> index) -> void {
+                const auto begin = *shape.offset(index) * width;
+                expected.append_range(std::span{tensor.bytes()}.subspan(begin, width));
+            };
+            for (auto i = 0U; i < 2 * 8 * 5 * 3; i++) {
+                const auto row = i / 3 % 5;
+                if (row < 1 || row > 2) {
+                    expected.append_range(one);
+                } else {
+                    append({i / 120, i / 15 % 8, row - 1, i % 3});
+                }
+            }
+            for (const auto& given : {value, turned(value)}) {
+                EXPECT_EQ(bytes_of(ml::pad(given, -2, {.before = 1, .after = 2}, 1)), expected);
+            }
+
+            expected.clear();
+            for (auto i = 0U; i < 2 * 2 * 4 * 6; i++) {
+                const auto row = i / 6 % 4;
+                const auto column = i % 6;
+                append({i / 48, (i / 24 % 2 * 4) + (row % 2 * 2) + (column % 2), row / 2, column / 2});
+            }
+            for (const auto& given : {value, turned(value)}) {
+                EXPECT_EQ(bytes_of(ml::pixel_shuffle(given, 2)), expected);
+            }
+        }
+
+        const auto counted = [](const ml::shape& shape) -> ml::array {
+            const auto values = std::views::iota(std::uint64_t{0}, *shape.elements()) |
+                                std::views::transform([](auto index) -> double { return index; }) |
+                                std::ranges::to<std::vector>();
+            return numbers<double>(ml::dtype::float32, shape, values);
+        };
+        const auto picture = counted({1, 4, 2, 3});
+        const auto shuffled = ml::pixel_shuffle(picture, 2);
+        const auto padded = ml::pad(picture, 1, {.before = 2, .after = 1}, 9);
+        const auto weights = counted(padded.shape());
+        EXPECT_EQ(read<double>(ml::gradients(ml::sum(shuffled * ml::detach(shuffled)), {picture}).front()),
+                  read<double>(picture));
+        EXPECT_EQ(read<double>(ml::gradients(ml::sum(padded * weights), {picture}).front()),
+                  read<double>(ml::slice(weights, 1, {.begin = 2, .end = 6})));
+    }
+
+    TEST_F(ml_layers, layers_refuse_what_does_not_fit_by_name) {
+        using enum ml::error_code;
+
+        const auto expect = [](std::string_view name, const ml::array& refused, ml::error_code code) -> void {
+            ASSERT_TRUE(refused.error()) << name;
+            EXPECT_EQ(refused.error()->code(), code) << *refused.error();
+            EXPECT_TRUE(refused.error()->detail().starts_with(std::format("{} of ", name)))
+                << refused.error()->detail();
+            EXPECT_STREQ(refused.error()->location().file_name(),
+                         std::source_location::current().file_name());
+        };
+
+        const auto picture = ml::full({2, 6, 5, 4}, 1);
+        const auto rows = ml::full({2, 6}, 1);
+        const auto whole = ml::full({2, 6}, 1, ml::dtype::int32);
+        const auto exact = ml::full({2, 6}, 1, ml::dtype::float64);
+
+        expect("gelu", ml::gelu(whole), no_kernel);
+        expect("softmax", ml::softmax(whole, 1), no_kernel);
+        expect("softmax", ml::softmax(rows, 2), invalid_argument);
+        expect("log_softmax", ml::log_softmax(whole, 1), no_kernel);
+        expect("log_softmax", ml::log_softmax(rows, -3), invalid_argument);
+        expect("pad", ml::pad(rows, 2, {.before = 1}), invalid_argument);
+        expect("pixel_shuffle", ml::pixel_shuffle(rows, 2), shape_mismatch);
+        for (const auto factor : {std::uint64_t{0}, std::uint64_t{2}, std::uint64_t{1} << 32U}) {
+            expect("pixel_shuffle", ml::pixel_shuffle(picture, factor), shape_mismatch);
+        }
+
+        expect("max_pool", ml::max_pool(ml::convert(picture, ml::dtype::int32)), no_kernel);
+        expect("average_pool", ml::average_pool(ml::convert(picture, ml::dtype::int8)), no_kernel);
+        expect("max_pool", ml::max_pool(rows), shape_mismatch);
+        expect("max_pool", ml::max_pool(picture, {.window = {2, 0}}), invalid_argument);
+        expect("max_pool", ml::max_pool(picture, {.stride = std::array{0U, 1U}}), invalid_argument);
+        expect("average_pool", ml::average_pool(picture, {.window = {5, 5}}), shape_mismatch);
+        expect("average_pool", ml::average_pool(picture, {.window = {3, 3}, .padding = {0, 2}}),
+               shape_mismatch);
+
+        expect("normalize", ml::normalize(whole, {1}), no_kernel);
+        expect("normalize", ml::normalize(rows, {1, -1}), invalid_argument);
+        expect("group_norm", ml::group_norm::make(6, 4)(picture), shape_mismatch);
+        expect("group_norm", ml::group_norm::make(6, 0)(picture), shape_mismatch);
+        expect("group_norm", ml::group_norm::make(4, 2)(picture), shape_mismatch);
+        expect("layer_norm", ml::layer_norm::make(6)(picture), shape_mismatch);
+        expect("layer_norm", ml::layer_norm::make(6)(exact), shape_mismatch);
+        expect("layer_norm", ml::layer_norm::make(1)(ml::full({}, 1)), shape_mismatch);
+        expect("rms_norm", ml::rms_norm::make(5)(rows), shape_mismatch);
+
+        const auto kept = ml::batch_norm::make(6);
+        const auto serial_of = [](const ml::batch_norm& layer) -> std::array<std::uint64_t, 2> {
+            return {operation::id_of(layer.statistics.mean), operation::id_of(layer.statistics.variance)};
+        };
+        const auto expect_kept = [&](std::string_view name, ml::batch_norm layer, const ml::array& value,
+                                     ml::error_code code) -> void {
+            const auto before = serial_of(layer);
+            expect(name, layer.train(value), code);
+            EXPECT_EQ(serial_of(layer), before);
+        };
+        expect_kept("batch_norm", kept, whole, no_kernel);
+        expect_kept("batch_norm", kept, exact, shape_mismatch);
+        expect_kept("batch_norm", kept, ml::full({6}, 1), shape_mismatch);
+        expect_kept("batch_norm", kept, ml::full({2, 5}, 1), shape_mismatch);
+        expect_kept("normalize_batch", kept, ml::full({1, 6}, 1), invalid_argument);
+        const auto mean = kept.statistics.mean;
+        const auto variance = kept.statistics.variance;
+        for (const auto& statistics : {
+                 ml::batch_statistics{.mean = ml::full({}, 0), .variance = variance},
+                 ml::batch_statistics{.mean = mean, .variance = ml::full({1}, 1)},
+                 ml::batch_statistics{.mean = ml::convert(mean, ml::dtype::float64), .variance = variance},
+                 ml::batch_statistics{.mean = mean, .variance = ml::convert(variance, ml::dtype::float64)},
+             }) {
+            auto wrong = kept;
+            wrong.statistics = statistics;
+            expect_kept("normalize_batch", wrong, rows, shape_mismatch);
+            expect("batch_norm", wrong(rows), shape_mismatch);
+        }
+
+        const auto classes = array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{5, 6});
+        expect("cross_entropy", ml::cross_entropy(whole, classes), no_kernel);
+        expect("cross_entropy", ml::cross_entropy(rows, rows), no_kernel);
+        expect("cross_entropy", ml::cross_entropy(rows, whole), shape_mismatch);
+        expect("cross_entropy", ml::cross_entropy(ml::full({}, 1), classes), shape_mismatch);
+        const auto outside = ml::cross_entropy(rows, classes);
+        expect("cross_entropy", outside, invalid_argument);
+        EXPECT_TRUE(outside.error()->detail().contains("the target 6 is outside the 6 classes"));
+        expect("binary_cross_entropy", ml::binary_cross_entropy(rows, exact), shape_mismatch);
+        expect("binary_cross_entropy", ml::binary_cross_entropy(rows, ml::full({6}, 1)), shape_mismatch);
+        expect("binary_cross_entropy", ml::binary_cross_entropy(whole, whole), no_kernel);
+
+        const auto failed = ml::gelu(whole);
+        for (const auto& result : {
+                 ml::softmax(failed, 1),
+                 ml::pad(failed, 0, {.before = 1}),
+                 ml::pixel_shuffle(failed, 2),
+                 ml::max_pool(failed),
+                 ml::average_pool(failed),
+                 ml::normalize(failed, {1}),
+                 kept(failed),
+                 ml::cross_entropy(rows, failed),
+                 ml::binary_cross_entropy(rows, failed),
+             }) {
+            expect("gelu", result, no_kernel);
+        }
+    }
+
+    TEST_F(ml_layers, sgd_equals_pytorch_over_five_steps) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto dtype : {ml::dtype::float32, ml::dtype::float64}) {
+            if (dtype == ml::dtype::float64 && !device().has(gpu::vk::feature::shader_float64)) {
+                continue;
+            }
+
+            SCOPED_TRACE(ml::to_string(dtype));
+            auto weights = std::array{stored(dtype, "sgd.0.start"), stored(dtype, "sgd.1.start")};
+            const auto parameters = ml::parameters{{"first", weights[0]}, {"second", weights[1]}};
+            auto state = ml::sgd_state::make(parameters);
+
+            for (auto step = 0; step < 5; step++) {
+                SCOPED_TRACE(step);
+                const auto slopes = std::array{
+                    stored(dtype, std::format("sgd.0.slope.{}", step)),
+                    stored(dtype, std::format("sgd.1.slope.{}", step)),
+                };
+                const auto wanted =
+                    ml::sgd(parameters, slopes, state,
+                            {.rate = 1e-2 / (step + 1), .momentum = 0.9, .weight_decay = 0.1});
+                const auto done = engine().evaluate(wanted);
+                ASSERT_TRUE(done) << done.error();
+                EXPECT_EQ(wanted | std::views::transform(operation::id_of) | std::ranges::to<std::vector>(),
+                          (std::vector{
+                              operation::id_of(state.velocities),
+                              operation::id_of(weights[0]),
+                              operation::id_of(weights[1]),
+                          }));
+
+                for (auto place = 0uz; place < weights.size(); place++) {
+                    EXPECT_TRUE(weights[place].evaluated());
+                    expect_near(dtype, read<double>(weights[place]),
+                                numbers_of(std::format("sgd.{}.result.{}", place, step)),
+                                dtype == ml::dtype::float64 ? 0x1p-49 : 0x1p-20);
+                }
+            }
+
+            const auto before = operation::id_of(state.velocities);
+            const auto refused = ml::sgd(parameters, std::array{weights[0]}, state);
+            ASSERT_EQ(refused.size(), 1U);
+            EXPECT_TRUE(refused.front().error());
+            EXPECT_EQ(operation::id_of(state.velocities), before);
+        }
+    }
+} // namespace
