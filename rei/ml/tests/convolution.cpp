@@ -188,6 +188,12 @@ namespace {
                                        : ml::convolve(value, weight, bias, given.options);
         }
 
+        static auto behind_others(const ml::array& value) -> ml::array {
+            const auto others = ml::slice(value, 0, {.begin = 0, .end = 1});
+            const auto longer = ml::concatenate({others, value}, 0);
+            return ml::slice(longer, 0, {.begin = 1, .end = longer.shape().extents()[0]});
+        }
+
         static auto problem_of(std::uint32_t index) -> problem {
             const auto name = std::format("convolve.{}", index);
             const auto given = reference().find(name + ".options");
@@ -225,6 +231,7 @@ namespace {
         [[nodiscard]] auto path_of(ml::dtype dtype, const problem& given) const -> ml::path {
             const auto on_matrices = device().has(feature::cooperative_matrix_khr) &&
                                      given.options.groups == 1 &&
+                                     std::ranges::max(given.options.stride) < (1U << 28U) &&
                                      std::ranges::contains(convolved_on_matrices(), dtype);
             return on_matrices ? ml::path::hardware : ml::path::generic;
         }
@@ -247,8 +254,10 @@ namespace {
                 return numbers<double>(dtype, {values.size()}, values);
             });
             {
-                SCOPED_TRACE("dense");
-                expect(convolved(given, value, weight, bias), given.result.values, path);
+                SCOPED_TRACE("behind other elements");
+                expect(convolved(given, behind_others(value), behind_others(weight),
+                                 bias.transform(behind_others)),
+                       given.result.values, path);
             }
 
             for (const auto& order : {ml::axes{0, 1, 2, 3}, ml::axes{1, 0, 3, 2}}) {
@@ -284,6 +293,13 @@ namespace {
             EXPECT_EQ(solved(given).result.values, given.result.values) << index;
         }
 
+        problems.push_back(drawn({
+            .is_transposed = true,
+            .value = {1, 4, 1, 1},
+            .weight = {4, 8, 4, 4},
+            .options = {.stride = {1U << 29U, 1U << 29U}, .padding = {1, 1}},
+        }));
+
         for (const auto with_matrices : {true, false}) {
             with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
             if (!ready()) {
@@ -313,14 +329,14 @@ namespace {
     TEST_F(ml_convolution, every_matrix_type_the_device_lists_takes_the_hardware_path) {
         constexpr auto outlines = std::array{
             outline{
-                .name = "rows of 32 pixels",
-                .value = {1, 5, 3, 32},
+                .name = "rows of 24 pixels",
+                .value = {2, 5, 3, 24},
                 .weight = {18, 5, 3, 3},
                 .options = {.padding = {1, 1}},
             },
             outline{
-                .name = "2048 pixels and more in rows of 48",
-                .value = {1, 3, 45, 48},
+                .name = "2048 pixels and more in rows of 56",
+                .value = {1, 3, 45, 56},
                 .weight = {18, 3, 3, 3},
                 .options = {.padding = {1, 1}},
             },
@@ -336,6 +352,13 @@ namespace {
                 .value = {1, 18, 46, 45},
                 .weight = {18, 3, 4, 4},
                 .options = {.stride = {2, 2}, .padding = {1, 1}},
+            },
+            outline{
+                .name = "35 phases, some of them without a tap",
+                .is_transposed = true,
+                .value = {1, 3, 6, 5},
+                .weight = {3, 18, 4, 4},
+                .options = {.stride = {5, 7}, .padding = {1, 1}},
             },
             outline{
                 .name = "taps further apart than the pixels of a tile",
@@ -357,7 +380,7 @@ namespace {
                 .name = "phases too far apart for one box in shared memory",
                 .is_transposed = true,
                 .value = {1, 3, 2, 3},
-                .weight = {3, 2, 2, 2},
+                .weight = {3, 33, 2, 2},
                 .options = {.stride = {2, 3}, .padding = {150, 150}, .dilation = {301, 302}},
             },
         };
@@ -516,6 +539,19 @@ namespace {
                 .options = {.groups = 2},
             };
             expect_choice(choose(rdna4, dtype, two_groups), ml::path::generic, without_matrices, {});
+        }
+
+        for (const auto axis : {0uz, 1uz}) {
+            auto given = outline{
+                .is_transposed = true,
+                .value = {1, 3, 1, 1},
+                .weight = {3, 5, 4, 4},
+            };
+            given.options.stride[axis] = (1U << 28U) - 1;
+            expect_choice(choose(rdna4, ml::dtype::float16, given), ml::path::hardware, tiled::float16_16,
+                          {32});
+            given.options.stride[axis]++;
+            expect_choice(choose(rdna4, ml::dtype::float16, given), ml::path::generic, plain::float16, {});
         }
 
         for (const auto& [outputs, tiles] : {std::pair{16U, 1U}, std::pair{17U, 2U}, std::pair{33U, 4U}}) {
