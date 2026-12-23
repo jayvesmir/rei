@@ -64,7 +64,10 @@ cc_library(
         src = "vk/kernels/" + kernel + ".slang",
         out = "vk/kernels/" + kernel + "_" + variant + ".spv",
 
-        deps = ["vk/kernels/element.slang"],
+        deps = [
+            "vk/kernels/element.slang",
+            "vk/kernels/pictures.slang",
+        ],
         defines = defines,
     )
     for kernel, variants in KERNELS.items()

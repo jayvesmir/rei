@@ -1,4 +1,5 @@
 import rei.ml.vk.kernels.element;
+import rei.ml.vk.kernels.pictures;
 
 [vk::constant_id(0)] const uint pack = 4u;
 [vk::constant_id(1)] const uint reach = 0u;
@@ -34,25 +35,6 @@ RWStructuredBuffer<kind.stored> result;
 static const uint lanes = 64u;
 static const uint most = 8u;
 
-struct place {
-    uint corner;
-    float part;
-}
-
-float position_of(uint target, axis along) {
-    return clamp((float(target) + 0.5) * along.ratio - 0.5, 0.0, float(along.size - 1u));
-}
-
-place place_of(float position, uint last) {
-    const uint corner = min(uint(position), last);
-    return { corner, position - float(corner) };
-}
-
-kind.value mix(kind.value left, kind.value right, float part) {
-    const kind.value weight = kind.value(part);
-    return left * (kind.value(1.0) - weight) + right * weight;
-}
-
 uint within(uint column) {
     return whole ? column : min(column, pushed.width - 1u);
 }
@@ -73,14 +55,14 @@ void resize(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint batch = plane / pushed.channels;
     const uint channel = plane - batch * pushed.channels;
     const uint right = adjacent ? 1u : columns.stride;
-    const place high = place_of(position_of(line - plane * pushed.height, rows), rows.size - 2u);
+    const place high = place_of(position_of(line - plane * pushed.height, rows.size, rows.ratio), rows.size - 2u);
     const uint upper = pushed.offset + batch * pushed.batch + channel * pushed.channel + high.corner * rows.stride;
     const uint lower = upper + rows.stride;
 
     float positions[most];
     [unroll]
     for (uint i = 0u; i < pack; i++) {
-        positions[i] = position_of(within(first + i), columns);
+        positions[i] = position_of(within(first + i), columns.size, columns.ratio);
     }
 
     kind.value values[most];

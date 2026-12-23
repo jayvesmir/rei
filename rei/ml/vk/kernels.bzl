@@ -99,7 +99,12 @@ KERNELS = {
         "uint16": {"ELEMENT": "widened<uint16_t, uint>"},
     },
     "resize": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
-    "sample": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
+    "resize_slope": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
+    "sample": _FLOATS | {
+        "float16": {"ELEMENT": "float16_nearest"},
+        "scatter": {"ELEMENT": "plain<float>", "SCATTER": "1"},
+    },
+    "sample_positions": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
     "select": _WORDS,
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
