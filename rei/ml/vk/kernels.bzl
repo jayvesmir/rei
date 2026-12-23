@@ -91,6 +91,8 @@ KERNELS = {
         "int16": {"ELEMENT": "widened<int16_t, int>"},
         "uint16": {"ELEMENT": "widened<uint16_t, uint>"},
     },
+    "resize": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
+    "sample": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
     "select": _WORDS,
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
