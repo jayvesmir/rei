@@ -220,6 +220,11 @@ namespace {
             ml::mean(numbers<double>(ml::dtype::float16, {4}, {40960.0, 40960.0, 40960.0, 0.0}));
         EXPECT_EQ(large.dtype(), ml::dtype::float16);
         EXPECT_EQ(read<double>(large), std::vector{30720.0});
+
+        if (device().has(gpu::vk::feature::shader_float64)) {
+            const auto fine = ml::mean(numbers<double>(ml::dtype::float64, {2}, {1.0, 0x1p-40}));
+            EXPECT_EQ(read<double>(fine), std::vector{0.5 + 0x1p-41});
+        }
     }
 
     TEST_F(ml_reductions, a_sum_of_16_million_elements_is_exact) {
