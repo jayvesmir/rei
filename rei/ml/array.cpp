@@ -371,8 +371,13 @@ namespace rei::ml {
             if (const auto narrow = options.multiply_in;
                 narrow && (!std::ranges::contains(narrow_dtypes, *narrow) ||
                            ml::bits(*narrow) >= ml::bits(value.dtype()))) {
+                const auto name_of = [](ml::dtype each) -> std::string_view { return ml::to_string(each); };
+                const auto names = narrow_dtypes | std::views::transform(name_of) |
+                                   std::views::join_with(std::string_view{", "}) |
+                                   std::ranges::to<std::string>();
                 return refuse(ml::error_code::invalid_argument,
-                              std::format("{} is no narrower type to multiply in", *narrow));
+                              std::format("{} is not one of [{}] with fewer bits than {}", *narrow, names,
+                                          value.dtype()));
             }
 
             const auto given = value.shape().extents();
@@ -388,7 +393,8 @@ namespace rei::ml {
             if (options.groups == 0 || std::ranges::contains(options.stride, 0U) ||
                 std::ranges::contains(options.dilation, 0U)) {
                 return refuse(ml::error_code::invalid_argument,
-                              "strides, dilations and groups are 1 or more");
+                              std::format("strides {}, dilations {} and groups {} have to be 1 or more",
+                                          options.stride, options.dilation, options.groups));
             }
 
             const auto is_forward = target == nodes::role::result;
@@ -413,7 +419,10 @@ namespace rei::ml {
                 const auto whole = is_forward ? size + padding : ((size - 1) * stride) + reach;
                 const auto lost = is_forward ? reach - 1 : padding;
                 if (whole <= lost) {
-                    return refuse(ml::error_code::shape_mismatch, "nothing is left of the picture");
+                    return refuse(ml::error_code::shape_mismatch,
+                                  std::format("nothing is left of the picture with strides {}, dilations {} "
+                                              "and a padding of {}",
+                                              options.stride, options.dilation, options.padding));
                 }
 
                 extents.push_back(is_forward ? ((whole - reach) / stride) + 1 : whole - padding);
@@ -637,7 +646,8 @@ namespace rei::ml {
             return refuse(ml::error_code::shape_mismatch, "it takes a batch of pictures, 4 axes");
         }
         if (std::ranges::contains(size, std::uint64_t{})) {
-            return refuse(ml::error_code::invalid_argument, "a picture has a height and a width");
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("a picture of {} has no pixels", size));
         }
         if (given[2] == size[0] && given[3] == size[1]) {
             return value;

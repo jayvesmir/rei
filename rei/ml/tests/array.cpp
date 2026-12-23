@@ -192,9 +192,11 @@ namespace rei::ml::tests {
             ml::convolve_transposed(ml::full({2, 4, 4, 3}, 1), weights, ml::full({6}, 1), options).shape(),
             (ml::shape{2, 6, 9, 8}));
 
-        const auto refused = [&](const ml::array& made, ml::error_code code) -> void {
+        const auto refused = [&](const ml::array& made, ml::error_code code,
+                                 std::string_view wrong = {}) -> void {
             ASSERT_TRUE(made.error());
             EXPECT_EQ(made.error()->code(), code);
+            EXPECT_TRUE(made.error()->detail().contains(wrong)) << made.error()->detail();
             EXPECT_TRUE(made.error()->detail().contains(
                 std::format("float32 {} and float32 {}: ", pictures.shape(), weights.shape())))
                 << made.error()->detail();
@@ -205,11 +207,12 @@ namespace rei::ml::tests {
         const auto mismatch = ml::error_code::shape_mismatch;
         const auto invalid = ml::error_code::invalid_argument;
         refused(with({}), mismatch);
-        refused(with({.groups = 0}), invalid);
-        refused(with({.stride = {1, 0}, .groups = 2}), invalid);
-        refused(with({.dilation = {5, 1}, .groups = 2}), mismatch);
+        refused(with({.groups = 0}), invalid, "groups 0");
+        refused(with({.stride = {1, 0}, .groups = 2}), invalid, "strides [1, 0]");
+        refused(with({.dilation = {5, 1}, .groups = 2}), mismatch, "dilations [5, 1]");
         refused(with({.groups = 2, .multiply_in = ml::dtype::float32}), invalid);
-        refused(with({.groups = 2, .multiply_in = ml::dtype::uint8}), invalid);
+        refused(with({.groups = 2, .multiply_in = ml::dtype::uint8}), invalid,
+                "uint8 is not one of [float16, bfloat16, float8_e4m3, float8_e5m2, int8]");
         refused(ml::convolve(pictures, weights, ml::full({6}, 1), options), mismatch);
         refused(ml::convolve(pictures, weights, ml::full({4}, 1, ml::dtype::float16), options), mismatch);
         refused(ml::convolve_transposed(pictures, weights, {}, {.groups = 2}), mismatch);
@@ -237,7 +240,9 @@ namespace rei::ml::tests {
         EXPECT_TRUE(ml::sample(pictures, ml::full({1, 2, 5, 7}, 1)).error());
         EXPECT_TRUE(ml::sample(pictures, ml::convert(positions, ml::dtype::float16)).error());
         EXPECT_EQ(ml::resize(pictures, {3, 16}).shape(), (ml::shape{2, 6, 3, 16}));
-        EXPECT_TRUE(ml::resize(pictures, {0, 16}).error());
+        const auto flat = ml::resize(pictures, {0, 16});
+        ASSERT_TRUE(flat.error());
+        EXPECT_TRUE(flat.error()->detail().contains("[0, 16]")) << flat.error()->detail();
         EXPECT_EQ(operation::id_of(ml::resize(pictures, {9, 8})), operation::id_of(pictures));
         EXPECT_EQ(operation::id_of(ml::slice(pictures, 1, {.begin = 0, .end = 6})),
                   operation::id_of(pictures));
