@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <limits>
 #include <numeric>
+#include <random>
 #include <ranges>
 #include <source_location>
 #include <span>
@@ -480,13 +481,20 @@ namespace {
                     const auto place = index % (37 * 51);
                     return index == place ? place % 51 : place / 51;
                 }) | std::ranges::to<std::vector>());
-            const auto picture = whole_numbers({2, 5, 40, 60}, 11);
-            const auto slope = whole_numbers({2, 5, 37, 51}, 13);
-            for (const auto& moved :
-                 {ml::full({2, 2, 37, 51}, 0.25F), whole_numbers({2, 2, 37, 51}, 7) * 0.25F}) {
-                const auto result = slopes_of(slope, picture, grid + moved)[0];
-                EXPECT_EQ(read<double>(ml::sum(result * picture, {2, 3})),
-                          read<double>(ml::sum(slope * ml::sample(picture, grid + moved), {2, 3})));
+            auto random = std::mt19937_64{7};
+            auto drawn = std::vector<double>(4 * 37 * 51);
+            std::ranges::generate(drawn, [&] -> double { return static_cast<double>(random() % 12) / 4; });
+            for (const auto& [picture, positions] : {
+                     std::pair{whole_numbers({2, 5, 40, 60}, 11),
+                               ml::broadcast(grid + 0.25F, {2, 2, 37, 51})},
+                     std::pair{whole_numbers({2, 5, 4, 4}, 11),
+                               numbers<double>(ml::dtype::float32, {2, 2, 37, 51}, drawn)},
+                 }) {
+                const auto slope = whole_numbers({2, 5, 37, 51}, 13);
+                const auto sampled = ml::sample(picture, positions);
+                const auto scattered = slopes_of(slope, picture, positions)[0];
+                EXPECT_EQ(read<double>(ml::sum(scattered * picture, {2, 3})),
+                          read<double>(ml::sum(slope * sampled, {2, 3})));
             }
 
             auto one_slope = std::vector<double>(37 * 51);
@@ -515,6 +523,14 @@ namespace {
                 ml::broadcast(numbers<double>(ml::dtype::float32, {1, 2, 1, 1}, {2, 1}), {2, 2, 40, 70});
             EXPECT_EQ(read<double>(slopes_of(pile, spread, place)[0]), on_one);
             EXPECT_EQ(read<double>(slopes_of(pile, spread, place + 0.5F)[0]), on_four);
+        }
+
+        make_engine({}, {.narrow_float64 = true});
+        if (device().has(feature::shader_buffer_float32_atomic_add_ext)) {
+            const auto picture = numbers<double>(ml::dtype::float64, {1, 1, 2, 2}, {1, 2, 5, 6});
+            const auto scattered = slopes_of(picture, picture, ml::full({1, 2, 2, 2}, 0.5F))[0];
+            EXPECT_EQ(engine().path(scattered), ml::path::converted);
+            EXPECT_EQ(read<double>(scattered), (std::vector<double>{3.5, 3.5, 3.5, 3.5}));
         }
     }
 
