@@ -319,6 +319,48 @@ namespace {
         check_joined<std::uint64_t>(ml::dtype::uint64);
     }
 
+    TEST_F(ml_engine, explain_lists_what_evaluate_would_compute) {
+        make_engine({gpu::vk::feature::shader_float64});
+        if (!ready()) {
+            return;
+        }
+
+        const auto base = floats({2, 3}, counted(6)) + 1.0F;
+        ASSERT_TRUE(engine().evaluate({base}));
+        const auto used = engine().memory().used;
+
+        const auto here = std::source_location::current();
+        const auto product = ml::matmul(ml::transpose(base, {1, 0}), base, here);
+        const auto joined = ml::concatenate({product, ml::full({1, 3}, 2)}, 0);
+        const auto halves = ml::convert(joined, ml::dtype::float16);
+        const auto total = ml::sum(ml::reshape(halves, {12}));
+        const auto computed = std::vector{product, joined, halves, total};
+
+        const auto steps = engine().explain({total});
+        ASSERT_TRUE(steps) << steps.error();
+        EXPECT_FALSE(total.evaluated());
+        EXPECT_EQ(engine().memory().used, used);
+        ASSERT_TRUE(engine().evaluate(computed));
+        const auto names = std::vector<std::string>{"matmul", "concatenate", "convert", "sum"};
+        ASSERT_EQ(steps->size(), names.size());
+        for (const auto& [step, name, array] : std::views::zip(*steps, names, computed)) {
+            EXPECT_EQ(step.operation, name);
+            EXPECT_EQ(step.dtype, array.dtype());
+            EXPECT_EQ(step.shape, array.shape());
+            EXPECT_EQ(step.path, engine().path(array));
+        }
+        EXPECT_EQ(steps->front().location.line(), here.line());
+        EXPECT_TRUE(engine().explain({total})->empty());
+
+        const auto refused = ml::full({2}, 1, ml::dtype::float64) + 1;
+        const auto explained = engine().explain({refused});
+        const auto evaluated = engine().evaluate({refused});
+        ASSERT_FALSE(explained);
+        ASSERT_FALSE(evaluated);
+        EXPECT_EQ(explained.error().code(), evaluated.error().code());
+        EXPECT_EQ(explained.error().detail(), evaluated.error().detail());
+    }
+
     TEST_F(ml_engine, a_failure_leaves_every_array_as_it_was) {
         make_engine();
         if (!ready()) {
