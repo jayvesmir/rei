@@ -269,7 +269,10 @@ namespace {
 
             const auto whole = numbers<HostType>(dtype, {2, 3, 5}, high);
             const auto partly = numbers<HostType>(dtype, {2, 1, 5}, {high.begin(), high.begin() + 10});
-            const auto turned = ml::transpose(numbers<HostType>(dtype, {5, 3}, low), {1, 0});
+            auto behind_others = std::vector<HostType>(3, high.back());
+            behind_others.append_range(low);
+            const auto longer = numbers<HostType>(dtype, {6, 3}, behind_others);
+            const auto turned = ml::transpose(ml::slice(longer, 0, {.begin = 1, .end = 6}), {1, 0});
 
             const auto columns = read<HostType>(turned);
             ASSERT_EQ(columns.size(), low.size());
