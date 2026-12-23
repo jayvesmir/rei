@@ -312,9 +312,7 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             }
         }
     }
-    if (unit >= end) {
-        return;
-    }
+    const bool is_idle = unit >= end;
 
     float first_factor = 1.0f;
     float second_factor = 1.0f;
@@ -361,6 +359,10 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             const uint plane = (picture * pushed.to.channels + channel) * pushed.to.height;
             [ForceUnroll]
             for (uint l = 0u; l < LINES; l++) {
+                if (is_idle) {
+                    continue;
+                }
+
                 const uint at = (plane + row + l) * pushed.to.width + column;
                 result_tile(totals[l]).Store<CoopMatMatrixLayout.ColumnMajor>(result, at, pushed.to.height * pushed.to.width);
             }
@@ -370,7 +372,9 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
                 result_tile(totals[l]).Store<CoopMatMatrixLayout.ColumnMajor>(staged, region + l * tile, SIDE);
             }
             GroupMemoryBarrierWithWaveSync();
-            copy_out(picture, channel, row, column, next_row, next_column, region);
+            if (!is_idle) {
+                copy_out(picture, channel, row, column, next_row, next_column, region);
+            }
             GroupMemoryBarrierWithWaveSync();
         }
     }
