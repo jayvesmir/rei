@@ -1144,6 +1144,13 @@ namespace {
                 expect_choice(choose(unlisted, dtype, multiplied), ml::path::converted, plain::float32, {});
                 EXPECT_TRUE(refuses(choose({}, dtype, multiplied), ml::error_code::no_kernel));
             }
+
+            if (ml::bits(narrow) == 8) {
+                auto wordless = rdna4;
+                std::erase(wordless.features, feature::storage_buffer16_bit_access);
+                EXPECT_TRUE(
+                    refuses(choose(wordless, ml::dtype::float16, multiplied), ml::error_code::no_kernel));
+            }
         }
         for (const auto& [given, fits] : {
                  std::pair{outline{

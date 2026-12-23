@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -117,6 +116,7 @@ namespace {
             const auto refused = engine().evaluate({array});
             ASSERT_FALSE(refused);
             EXPECT_EQ(refused.error().code(), code) << refused.error();
+            EXPECT_EQ(engine().path(array), std::nullopt);
         }
 
         static auto views_of(const ml::array& value) -> std::vector<std::pair<std::string, ml::array>> {
@@ -540,7 +540,7 @@ namespace {
         }
     }
 
-    TEST_F(ml_pictures, a_device_without_float_atomics_or_their_scope_refuses_the_scatter) {
+    TEST_F(ml_pictures, a_device_that_cannot_add_up_a_slope_refuses_it) {
         for (const auto missing : {
                  feature::shader_buffer_float32_atomic_add_ext,
                  feature::vulkan_memory_model_device_scope,
@@ -556,6 +556,13 @@ namespace {
             const auto slopes = ml::gradients(ml::sum(ml::sample(picture, place)), {picture, place});
             expect_refusal(slopes[0], ml::error_code::no_kernel);
             EXPECT_EQ(read<double>(slopes[1]), (std::vector<double>{1, 4}));
+        }
+
+        make_engine({feature::shader_int16});
+        const auto half = ml::full({1, 1, 2, 2}, 1, ml::dtype::float16);
+        const auto place = ml::full({1, 2, 1, 1}, 0.5F);
+        for (const auto& made : {ml::resize(half, {3, 5}), ml::sample(half, place)}) {
+            expect_refusal(ml::gradients(ml::sum(made), {half}).front(), ml::error_code::no_kernel);
         }
     }
 

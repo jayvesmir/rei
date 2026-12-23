@@ -1220,14 +1220,14 @@ namespace rei::ml::vk::detail {
                 });
             }
         }
+        for (const auto written : {array.dtype(), narrow.value_or(array.dtype())}) {
+            if (const auto words = detail::word_variant_of<kernels::copy::variant>(facts, written); !words) {
+                return std::unexpected(words.error());
+            }
+        }
         if (auto tiled =
                 is_slope ? choose_slope_tiling(facts, node, array) : choose_tiling(facts, node, array)) {
             return std::move(*tiled);
-        }
-        if (const auto words =
-                detail::word_variant_of<kernels::copy::variant>(facts, narrow.value_or(array.dtype()));
-            !words) {
-            return std::unexpected(words.error());
         }
 
         const auto dtype = narrow ? ml::dtype::float32 : array.dtype();

@@ -20,6 +20,7 @@
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/resize.hpp"
 #include "rei/ml/vk/kernels/resize_slope.hpp"
 #include "rei/ml/vk/kernels/sample.hpp"
@@ -175,9 +176,14 @@ namespace rei::ml::vk::detail {
 
         const auto side = std::max({source[2], source[3], result[2], result[3]});
 
-        return node.target == nodes::role::result
-                   ? interpolation<kernels::resize::variant>(facts, array.dtype(), side)
-                   : interpolation<kernels::resize_slope::variant>(facts, array.dtype(), side);
+        if (node.target == nodes::role::result) {
+            return interpolation<kernels::resize::variant>(facts, array.dtype(), side);
+        }
+
+        return detail::word_variant_of<kernels::convert::variant>(facts, array.dtype())
+            .and_then([&](auto) -> detail::chosen {
+                return interpolation<kernels::resize_slope::variant>(facts, array.dtype(), side);
+            });
     }
 
     auto record(detail::recorder& recorder, const nodes::resize& node, const detail::choice& choice,
@@ -300,7 +306,10 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        return interpolation<kernels::sample::variant>(facts, dtype, longest_of(array))
+        return detail::word_variant_of<kernels::convert::variant>(facts, dtype)
+            .and_then([&](auto) -> detail::chosen {
+                return interpolation<kernels::sample::variant>(facts, dtype, longest_of(array));
+            })
             .transform([&](detail::choice choice) -> detail::choice {
                 choice.path = dtype == ml::dtype::float64 ? ml::path::converted : *choice.path;
                 choice.variant = std::to_underlying(kernels::sample::variant::scatter);
