@@ -1,13 +1,14 @@
 import rei.ml.vk.kernels.element;
 
 [vk::constant_id(1)] const uint rank = 1u;
+[vk::constant_id(2)] const bool padded = false;
 
 struct sizes {
     uint count;
     uint row;
     uint extents[max_rank];
-    uint held[max_rank];
     placement source;
+    placement result;
 }
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
@@ -23,18 +24,21 @@ void copy(uint3 thread : SV_DispatchThreadID) {
         return;
     }
 
-    uint rest = index;
-    uint at = pushed.source.offset;
-    bool inside = true;
-    for (uint axis = rank - 1u; axis > 0u; axis--) {
-        const uint outer = rest / pushed.extents[axis];
-        const uint here = rest - outer * pushed.extents[axis];
-        inside = inside && here < pushed.held[axis];
-        at += here * pushed.source.strides[axis];
-        rest = outer;
+    if (!padded) {
+        const pair at = place(index, rank, pushed.extents, pushed.source, pushed.result);
+        result[at.second] = source[at.first];
+        return;
     }
-    inside = inside && rest < pushed.held[0];
-    at += rest * pushed.source.strides[0];
 
-    result[index] = inside ? source[at] : WORD(0);
+    uint rest = index;
+    uint from = pushed.source.offset;
+    bool inside = true;
+    for (uint axis = 0u; axis < rank; axis++) {
+        const uint here = rest / pushed.result.strides[axis];
+        inside = inside && here < pushed.extents[axis];
+        from += here * pushed.source.strides[axis];
+        rest -= here * pushed.result.strides[axis];
+    }
+
+    result[pushed.result.offset + index] = inside ? source[from] : WORD(0);
 }

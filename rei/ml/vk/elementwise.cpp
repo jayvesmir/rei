@@ -1,6 +1,8 @@
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
-#include <format>
+#include <functional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -12,6 +14,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/binary.hpp"
@@ -165,17 +168,30 @@ namespace rei::ml::vk::detail {
             return std::unexpected(variant.error());
         }
 
-        const auto whole = source.extents == result.extents;
-        const auto layout =
-            whole ? detail::merged({&source, 1})
-                  : detail::layout{.extents = result.extents, .strides = {source.storage.strides}};
+        const auto padded = !std::ranges::equal(result.extents, source.extents, std::ranges::less_equal{});
+        if (padded && result.storage.strides != *ml::shape{result.extents}.strides()) {
+            return std::unexpected(rei::error{
+                ml::error_code::invalid_argument,
+                "a copy adds zeros around its source only in a result without gaps",
+            });
+        }
+
+        const auto layout = padded
+                                ? detail::layout{.extents = source.extents,
+                                                 .strides = {result.storage.strides, source.storage.strides}}
+                                : detail::merged(std::array{result, source});
+        const auto constants = kernel::specializations{
+            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .padded = padded,
+        };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "copy", *variant, with_rank({}, layout));
+            recorder, "copy", *variant, constants.values());
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
 
         const auto from = recorder.bind(source);
+        const auto onto = recorder.bind(result);
         const auto count = detail::elements(result.extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
@@ -183,35 +199,38 @@ namespace rei::ml::vk::detail {
         pass.bind(*pipeline);
         pass.push_descriptors(kernel::set_0{
             .source = from.range,
-            .result = recorder.bind(result).range,
+            .result = onto.range,
         });
         pass.push_constants(kernel::constants{
             .count = static_cast<std::uint32_t>(count),
             .row = grid.row,
             .extents = detail::words(layout.extents),
-            .held = detail::words(whole ? layout.extents : source.extents),
-            .source = {.offset = from.offset, .strides = detail::words(layout.strides[0])},
+            .source = {.offset = from.offset, .strides = detail::words(layout.strides[1])},
+            .result = {.offset = onto.offset, .strides = detail::words(layout.strides[0])},
         });
         pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
         return {};
     }
 
-    auto choose([[maybe_unused]] const detail::facts& facts, [[maybe_unused]] const nodes::concatenate& node,
+    auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::concatenate& node,
                 const ml::array& array) -> detail::chosen {
-        return std::unexpected(rei::error{
-            ml::error_code::no_kernel,
-            std::format("no kernel computes it in {}", array.dtype()),
-        });
+        return detail::word_variant_of<kernels::copy::variant>(facts, array.dtype())
+            .transform([](auto) -> detail::choice { return {}; });
     }
 
-    auto record([[maybe_unused]] detail::recorder& recorder, [[maybe_unused]] const nodes::concatenate& node,
-                [[maybe_unused]] const detail::choice& choice,
-                [[maybe_unused]] std::span<const detail::tensor> inputs, const detail::tensor& result)
-        -> detail::recorded {
-        return std::unexpected(rei::error{
-            ml::error_code::no_kernel,
-            std::format("no kernel computes it in {}", result.dtype),
-        });
+    auto record(detail::recorder& recorder, const nodes::concatenate& node,
+                [[maybe_unused]] const detail::choice& choice, std::span<const detail::tensor> inputs,
+                const detail::tensor& result) -> detail::recorded {
+        auto part = result;
+        for (const auto& input : inputs) {
+            part.extents = input.extents;
+            if (auto copied = detail::copy(recorder, input, part); !copied) {
+                return copied;
+            }
+            part.storage.offset += input.extents[node.axis] * result.storage.strides[node.axis];
+        }
+
+        return {};
     }
 } // namespace rei::ml::vk::detail

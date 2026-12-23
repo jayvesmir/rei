@@ -12,7 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -233,9 +233,14 @@ namespace rei::ml::vk::detail {
     }
 
     struct recorder::state {
+        struct written {
+            std::uint64_t begin;
+            std::uint64_t end;
+        };
+
         struct open_pass {
             gpu::vk::compute_pass pass;
-            std::unordered_set<VkBuffer> writes{};
+            std::unordered_multimap<VkBuffer, state::written> writes{};
 
             explicit open_pass(gpu::vk::commands& commands)
                 : pass(commands.compute({.concurrent = true, .name = "kernels"})) {}
@@ -310,10 +315,15 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto recorder::ready(std::span<const detail::tensor> reads) -> void {
+    auto recorder::ready(std::span<const detail::tensor> operands) -> void {
         const auto& open = m_state->open;
-        if (open && std::ranges::any_of(reads, [&](const detail::tensor& read) -> bool {
-                return open->writes.contains(read.storage.buffer->handle());
+        if (open && std::ranges::any_of(operands, [&](const detail::tensor& operand) -> bool {
+                const auto range = bind(operand).range;
+                const auto [first, last] = open->writes.equal_range(range.buffer.handle());
+
+                return std::any_of(first, last, [&](const auto& write) -> bool {
+                    return range.offset < write.second.end && write.second.begin < range.offset + *range.size;
+                });
             })) {
             m_state->close();
         }
@@ -324,10 +334,13 @@ namespace rei::ml::vk::detail {
         auto& open = m_state->open;
 
         ready(reads);
+        ready({&writes, 1});
         if (!open) {
             open.emplace(m_state->commands);
         }
-        open->writes.insert(writes.storage.buffer->handle());
+        const auto range = bind(writes).range;
+        open->writes.emplace(range.buffer.handle(),
+                             state::written{.begin = range.offset, .end = range.offset + *range.size});
 
         return open->pass;
     }

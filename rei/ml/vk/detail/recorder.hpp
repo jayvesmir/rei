@@ -132,7 +132,7 @@ namespace rei::ml::vk::detail {
             -> std::expected<gpu::vk::compute_pipeline, rei::error>;
         auto scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
             -> std::expected<detail::tensor, rei::error>;
-        auto ready(std::span<const detail::tensor> reads) -> void;
+        auto ready(std::span<const detail::tensor> operands) -> void;
         auto pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
             -> gpu::vk::compute_pass&;
         auto commands() -> gpu::vk::commands&;
