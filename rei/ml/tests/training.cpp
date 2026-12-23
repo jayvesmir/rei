@@ -17,6 +17,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -28,6 +29,7 @@
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
+namespace gpu = rei::gpu;
 
 namespace {
     using ml::detail::operation;
@@ -42,6 +44,7 @@ namespace {
         ml::shape shape{3, 5};
         float lowest{-0.9375F};
         bool has_second_order{true};
+        bool scatters{false};
         graph output;
     };
 
@@ -296,6 +299,7 @@ namespace {
                 {
                     .name = "sample the value",
                     .shape = {2, 1, 2, 3},
+                    .scatters = true,
                     .output = [=](operand input) -> ml::array {
                         return squared(ml::sample(input, positions));
                     },
@@ -395,9 +399,12 @@ namespace {
             return;
         }
 
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
         auto differentiated = std::set<std::string_view>{};
         for (const auto& rule : rules()) {
-            expect_slopes_match_differences(rule, rule.output);
+            if (!rule.scatters || adds) {
+                expect_slopes_match_differences(rule, rule.output);
+            }
 
             const auto output = rule.output(constant(rule.shape, 1.0F));
             for (const auto& array : ml::detail::reachable(std::array{output})) {
@@ -455,7 +462,12 @@ namespace {
             return;
         }
 
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
         for (const auto& rule : rules()) {
+            if (rule.scatters && !adds) {
+                continue;
+            }
+
             const auto slope = [&](const ml::array& input) -> ml::array {
                 return slope_of(rule.output, input);
             };

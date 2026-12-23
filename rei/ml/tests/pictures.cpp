@@ -48,10 +48,14 @@ namespace {
     class ml_pictures : public ml::tests::engines {
       protected:
         auto make_engine_on(ml::path path) -> void {
-            if (path == ml::path::hardware) {
-                make_engine();
-            } else {
+            if (path != ml::path::hardware) {
                 make_engine({feature::shader_float16, feature::shader_float64}, {.narrow_float64 = true});
+                return;
+            }
+
+            make_engine();
+            if (ready() && !device().has(feature::shader_float64)) {
+                make_engine({}, {.narrow_float64 = true});
             }
         }
 
@@ -330,10 +334,11 @@ namespace {
         const auto line = ml::broadcast(ml::full({1, 1, 1, 1}, 1), {1, 1, 1, side_too_long});
         const auto place = ml::full({1, 2, 1, 1}, 0.5F);
         const auto sampled = ml::sample(line, place);
+        const auto slopes = ml::gradients(ml::sum(sampled), {line, place});
+        const auto adds = device().has(feature::shader_buffer_float32_atomic_add_ext);
         expect_refusal(sampled, ml::error_code::too_large);
-        for (const auto& slope : ml::gradients(ml::sum(sampled), {line, place})) {
-            expect_refusal(slope, ml::error_code::too_large);
-        }
+        expect_refusal(slopes[0], adds ? ml::error_code::too_large : ml::error_code::no_kernel);
+        expect_refusal(slopes[1], ml::error_code::too_large);
     }
 
     TEST_F(ml_pictures, slopes_of_sampling_equal_pytorch) {
@@ -364,7 +369,8 @@ namespace {
             const auto adds = device().has(feature::shader_buffer_float32_atomic_add_ext);
 
             for (const auto dtype : dtypes) {
-                const auto scatters = adds && (dtype != ml::dtype::float64 || path == ml::path::generic);
+                const auto scatters =
+                    adds && (dtype != ml::dtype::float64 || path_of(dtype) == ml::path::converted);
                 const auto expect_slopes = [&](std::span<const ml::array> slopes, const ml::array& of_value,
                                                const ml::array& of_positions) -> void {
                     EXPECT_EQ(engine().path(slopes[1]), path_of(dtype));

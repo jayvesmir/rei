@@ -548,6 +548,10 @@ namespace {
                          std::pair{ml::dtype::float32, ml::dtype::bfloat16},
                          std::pair{ml::dtype::float64, ml::dtype::float16},
                      }) {
+                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                        continue;
+                    }
+
                     SCOPED_TRACE(std::format("case {} of {} in {}", index, dtype, narrow));
                     auto given = problems[index];
                     given.options.multiply_in = narrow;
@@ -597,6 +601,10 @@ namespace {
                          std::tuple{ml::dtype::float32, no_number, no_number},
                          std::tuple{ml::dtype::float64, 1e300, infinity},
                      }) {
+                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                        continue;
+                    }
+
                     for (const auto narrow : {ml::dtype::float16, ml::dtype::bfloat16}) {
                         SCOPED_TRACE(
                             std::format("{} with a {} of {} in {}", outline.name, given, dtype, narrow));
