@@ -97,7 +97,7 @@ namespace {
         template <typename WordType> auto check_joined(ml::dtype dtype) const -> void {
             const auto strides = std::array<std::uint64_t, 3>{408, 24, 1};
             auto words = std::vector<WordType>(16 * 408);
-            std::iota(words.begin(), words.end(), WordType{1});
+            std::ranges::iota(words, WordType{1});
             const auto whole = array_of<WordType>(dtype, {16, 17, 24}, words);
 
             auto order = ml::axes{0, 1, 2};
@@ -501,7 +501,7 @@ namespace {
         };
         const auto extent = gpu::vk::extent{.width = 5, .height = 3};
         auto numbers = std::vector<std::uint8_t>(240);
-        std::iota(numbers.begin(), numbers.end(), std::uint8_t{1});
+        std::ranges::iota(numbers, std::uint8_t{1});
         const auto bytes = std::as_bytes(std::span{numbers});
         for (const auto& [format, dtype, channels] : std::vector<layout>{
                  {.format = gpu::vk::format::r8_unorm, .dtype = ml::dtype::uint8, .channels = 1},
@@ -523,9 +523,14 @@ namespace {
         const auto host = array_of<std::uint8_t>(ml::dtype::uint8, {3, 5, 4}, numbers);
         const auto values = ml::convert(host, ml::dtype::float32);
         const auto turned = ml::convert(ml::transpose(values, {1, 0, 2}), ml::dtype::uint8);
-        const auto padded = ml::concatenate({ml::full({22}, 0, ml::dtype::uint8), ml::reshape(host, {60}),
-                                             ml::full({2}, 0, ml::dtype::uint8), ml::reshape(host, {60})},
-                                            0);
+        const auto padded = ml::concatenate(
+            {
+                ml::full({22}, 0, ml::dtype::uint8),
+                ml::reshape(host, {60}),
+                ml::full({2}, 0, ml::dtype::uint8),
+                ml::reshape(host, {60}),
+            },
+            0);
         const auto part = [&](std::uint64_t begin) -> ml::array {
             return ml::reshape(ml::slice(padded, 0, {.begin = begin, .end = begin + 60}), {3, 5, 4});
         };
@@ -540,8 +545,14 @@ namespace {
                                            ml::dtype::uint8, {3, 5, 4});
 
         const auto nothing = std::vector<std::uint8_t>(60);
-        for (const auto& texels : {host, ml::convert(values, ml::dtype::uint8),
-                                   ml::transpose(turned, {1, 0, 2}), part(22), part(84), wrapped}) {
+        for (const auto& texels : {
+                 host,
+                 ml::convert(values, ml::dtype::uint8),
+                 ml::transpose(turned, {1, 0, 2}),
+                 part(22),
+                 part(84),
+                 wrapped,
+             }) {
             const auto image =
                 image_of(gpu::vk::format::r8g8b8a8_unorm, extent, std::as_bytes(std::span{nothing}));
             const auto copied = engine().to_image(texels, image);
@@ -554,16 +565,22 @@ namespace {
         EXPECT_FALSE(engine().to_image(values, image));
         EXPECT_FALSE(engine().to_image(turned, image));
         for (const auto& options : std::vector<gpu::vk::image_options>{
-                 {.format = gpu::vk::format::d16_unorm,
-                  .extent = extent,
-                  .usage = gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled},
-                 {.format = gpu::vk::format::r8_unorm,
-                  .extent = extent,
-                  .usage = gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled,
-                  .array_layers = 2},
-                 {.format = gpu::vk::format::r8_unorm,
-                  .extent = extent,
-                  .usage = gpu::vk::image_usage::sampled},
+                 {
+                     .format = gpu::vk::format::d16_unorm,
+                     .extent = extent,
+                     .usage = gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled,
+                 },
+                 {
+                     .format = gpu::vk::format::r8_unorm,
+                     .extent = extent,
+                     .usage = gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled,
+                     .array_layers = 2,
+                 },
+                 {
+                     .format = gpu::vk::format::r8_unorm,
+                     .extent = extent,
+                     .usage = gpu::vk::image_usage::sampled,
+                 },
              }) {
             const auto unreadable = gpu::vk::image::make(device(), options);
             ASSERT_TRUE(unreadable) << unreadable.error();
@@ -590,9 +607,11 @@ namespace {
 
         auto blocks = std::vector<gpu::vk::buffer>{};
         for (auto i = 0; i < 2; i++) {
-            auto block = gpu::vk::buffer::make(device(), {.size = 64 * mebibyte,
-                                                          .usage = gpu::vk::buffer_usage::transfer_src |
-                                                                   gpu::vk::buffer_usage::transfer_dst});
+            auto block = gpu::vk::buffer::make(device(), {
+                                                             .size = 64 * mebibyte,
+                                                             .usage = gpu::vk::buffer_usage::transfer_src |
+                                                                      gpu::vk::buffer_usage::transfer_dst,
+                                                         });
             ASSERT_TRUE(block) << block.error();
             blocks.push_back(std::move(*block));
         }
