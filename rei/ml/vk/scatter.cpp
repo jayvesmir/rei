@@ -21,18 +21,6 @@ namespace rei::ml::vk::detail {
     namespace {
         constexpr auto bits_of_a_total = 62U;
         constexpr auto exponent_below_one = 126U;
-
-        auto in_float32(detail::recorder& recorder, const detail::tensor& source,
-                        const detail::scaling& scaling = {}) -> std::expected<detail::tensor, rei::error> {
-            auto result = recorder.scratch(ml::dtype::float32, source.extents);
-            if (result) {
-                if (auto converted = detail::convert(recorder, source, *result, scaling); !converted) {
-                    return std::unexpected(std::move(converted).error());
-                }
-            }
-
-            return result;
-        }
     } // namespace
 
     auto choose_summing(const detail::facts& facts, std::string_view what, ml::dtype dtype,
@@ -97,8 +85,9 @@ namespace rei::ml::vk::detail {
             return std::unexpected(std::move(copied).error());
         }
 
-        auto held = shares.dtype == ml::dtype::float32 ? std::expected<detail::tensor, rei::error>{shares}
-                                                       : in_float32(recorder, shares);
+        auto held = shares.dtype == ml::dtype::float32
+                        ? std::expected<detail::tensor, rei::error>{shares}
+                        : detail::converted(recorder, shares, ml::dtype::float32);
         if (!held) {
             return std::unexpected(std::move(held).error());
         }
@@ -110,12 +99,12 @@ namespace rei::ml::vk::detail {
         if (!exponents) {
             return std::unexpected(std::move(exponents).error());
         }
-        auto scaled = in_float32(recorder, shares,
-                                 {
-                                     .exponents = *exponents,
-                                     .top = exponent_below_one,
-                                     .way = detail::way::up,
-                                 });
+        auto scaled = detail::converted(recorder, shares, ml::dtype::float32,
+                                        {
+                                            .exponents = *exponents,
+                                            .top = exponent_below_one,
+                                            .way = detail::way::up,
+                                        });
         if (!scaled) {
             return std::unexpected(std::move(scaled).error());
         }

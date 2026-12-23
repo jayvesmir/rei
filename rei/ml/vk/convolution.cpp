@@ -1138,18 +1138,6 @@ namespace rei::ml::vk::detail {
             }
         }
 
-        auto converted(detail::recorder& recorder, const detail::tensor& source, ml::dtype dtype,
-                       const detail::scaling& scaling = {}) -> std::expected<detail::tensor, rei::error> {
-            auto result = recorder.scratch(dtype, source.extents);
-            if (result) {
-                if (auto recorded = detail::convert(recorder, source, *result, scaling); !recorded) {
-                    return std::unexpected(std::move(recorded).error());
-                }
-            }
-
-            return result;
-        }
-
         auto narrow_operands(detail::recorder& recorder, std::span<detail::tensor> operands, ml::dtype dtype,
                              ml::path path) -> std::expected<detail::scaling, rei::error> {
             auto scaling = detail::scaling{};

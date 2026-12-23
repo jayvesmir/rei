@@ -147,4 +147,16 @@ namespace rei::ml::vk::detail {
 
         return {};
     }
+
+    auto converted(detail::recorder& recorder, const detail::tensor& source, ml::dtype dtype,
+                   const detail::scaling& scaling) -> std::expected<detail::tensor, rei::error> {
+        auto result = recorder.scratch(dtype, source.extents);
+        if (result) {
+            if (auto recorded = detail::convert(recorder, source, *result, scaling); !recorded) {
+                return std::unexpected(std::move(recorded).error());
+            }
+        }
+
+        return result;
+    }
 } // namespace rei::ml::vk::detail
