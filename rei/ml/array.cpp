@@ -683,15 +683,44 @@ namespace rei::ml {
 
         const auto rows = left.shape().extents();
         const auto columns = right.shape().extents();
-        if (rows.size() != 2 || columns.size() != 2) {
-            return refuse(ml::error_code::shape_mismatch, "it takes two matrices");
-        }
-        if (rows[1] != columns[0]) {
-            return refuse(ml::error_code::shape_mismatch,
-                          std::format("{} columns do not fit {} rows", rows[1], columns[0]));
+        if (rows.size() < 2 || columns.size() < 2) {
+            return refuse(ml::error_code::shape_mismatch, "it takes two matrices or stacks of them");
         }
 
-        return operation::make(nodes::matmul{}, {left, right}, *dtype, {rows[0], columns[1]}, location);
+        const auto inner = rows.back();
+        const auto width = columns.back();
+        if (inner != columns[columns.size() - 2]) {
+            return refuse(ml::error_code::shape_mismatch,
+                          std::format("{} columns do not fit {} rows", inner, columns[columns.size() - 2]));
+        }
+        if (rows.size() == 2 && columns.size() == 2) {
+            return operation::make(nodes::matmul{}, {left, right}, *dtype, {rows[0], width}, location);
+        }
+
+        const auto height = rows[rows.size() - 2];
+        const auto stack =
+            common_shape(ml::shape{std::ranges::to<std::vector>(rows.first(rows.size() - 2))},
+                         ml::shape{std::ranges::to<std::vector>(columns.first(columns.size() - 2))});
+        if (!stack) {
+            return refuse(ml::error_code::shape_mismatch, "the stacks do not broadcast");
+        }
+
+        const auto stacked = [&](std::uint64_t down, std::uint64_t across) -> ml::shape {
+            auto extents = std::ranges::to<std::vector>(stack->extents());
+            extents.append_range(std::array{down, across});
+            return ml::shape{std::move(extents)};
+        };
+        if (columns.size() == 2) {
+            const auto joined = ml::reshape(left, {*left.shape().elements() / inner, inner}, location);
+            return ml::reshape(ml::matmul(joined, right, location), stacked(height, width), location);
+        }
+
+        return operation::make(nodes::matmul{},
+                               {
+                                   ml::broadcast(left, stacked(height, inner), location),
+                                   ml::broadcast(right, stacked(inner, width), location),
+                               },
+                               *dtype, stacked(height, width), location);
     }
 
     auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)

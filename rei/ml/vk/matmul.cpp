@@ -418,6 +418,9 @@ namespace rei::ml::vk::detail {
                 const ml::array& array) -> detail::chosen {
         const auto operands = ml::detail::operation::of(array).inputs();
         const auto dtype = operands[0].dtype();
+        if (array.shape().extents().size() != 2) {
+            return std::unexpected(rei::error{ml::error_code::no_kernel, "it has no kernel for stacks"});
+        }
         const auto size = product_size{
             .rows = array.shape().extents()[0],
             .columns = array.shape().extents()[1],
