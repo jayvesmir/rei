@@ -21,6 +21,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
+#include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
@@ -40,6 +41,7 @@ namespace {
         std::string_view name;
         ml::shape shape{3, 5};
         float lowest{-0.9375F};
+        bool has_second_order{true};
         graph output;
     };
 
@@ -92,6 +94,7 @@ namespace {
             };
             const auto picture = constant({2, 2, 4, 3}, -3.0F) * 0.25F;
             const auto features = constant({2, 4, 3, 2}, -3.0F) * 0.25F;
+            const auto positions = constant({2, 2, 2, 3}, -0.9375F);
 
             return {
                 {
@@ -285,6 +288,26 @@ namespace {
                         return squared(ml::convolve(picture, weight, input, uneven));
                     },
                 },
+                {
+                    .name = "resize one axis down and one up",
+                    .shape = {1, 2, 4, 3},
+                    .output = [=](operand input) -> ml::array { return squared(ml::resize(input, {3, 5})); },
+                },
+                {
+                    .name = "sample the value",
+                    .shape = {2, 1, 2, 3},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::sample(input, positions));
+                    },
+                },
+                {
+                    .name = "sample the positions",
+                    .shape = {2, 2, 2, 3},
+                    .has_second_order = false,
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::sample(ml::slice(picture, 3, {.begin = 0, .end = 2}), input));
+                    },
+                },
             };
         }
 
@@ -433,8 +456,17 @@ namespace {
         }
 
         for (const auto& rule : rules()) {
-            expect_slopes_match_differences(
-                rule, [&](const ml::array& input) -> ml::array { return slope_of(rule.output, input); });
+            const auto slope = [&](const ml::array& input) -> ml::array {
+                return slope_of(rule.output, input);
+            };
+            if (rule.has_second_order) {
+                expect_slopes_match_differences(rule, slope);
+                continue;
+            }
+
+            const auto refused = slope_of(slope, constant(rule.shape, rule.lowest));
+            ASSERT_TRUE(refused.error()) << rule.name;
+            EXPECT_EQ(refused.error()->code(), ml::error_code::no_kernel);
         }
     }
 
