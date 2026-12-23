@@ -191,9 +191,13 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        auto layout = padded ? detail::layout{.extents = source.extents,
-                                              .strides = {result.storage.strides, source.storage.strides}}
-                             : detail::merged(std::array{result, source});
+        auto layout = detail::layout{
+            .extents = source.extents,
+            .strides = {result.storage.strides, source.storage.strides},
+        };
+        if (!padded) {
+            layout = detail::merged(std::array{result, source});
+        }
         auto& extents = layout.extents;
         auto& onto = layout.strides[0];
         auto& from = layout.strides[1];
@@ -268,10 +272,16 @@ namespace rei::ml::vk::detail {
             .count = static_cast<std::uint32_t>(count),
             .row = grid.row,
             .extents = detail::words(extents),
-            .source = {.offset = static_cast<std::uint32_t>(bound_source.offset / word),
-                       .strides = detail::words(from)},
-            .result = {.offset = static_cast<std::uint32_t>(bound_result.offset / word),
-                       .strides = detail::words(onto)},
+            .source =
+                {
+                    .offset = static_cast<std::uint32_t>(bound_source.offset / word),
+                    .strides = detail::words(from),
+                },
+            .result =
+                {
+                    .offset = static_cast<std::uint32_t>(bound_result.offset / word),
+                    .strides = detail::words(onto),
+                },
             .source_step = static_cast<std::uint32_t>(source_step),
             .result_step = static_cast<std::uint32_t>(result_step),
         });

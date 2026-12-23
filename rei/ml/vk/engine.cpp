@@ -110,18 +110,18 @@ namespace rei::ml::vk {
                 {.dtype = float32, .channels = 4, .formats = {r32g32b32a32_sfloat}},
             });
 
-            const auto found = std::ranges::find_if(texels, [&](const texel& each) -> bool {
-                return std::ranges::contains(each.formats, image.format());
-            });
             const auto extent = image.extent();
-            if (found == texels.end() || extent.depth != 1 || image.array_layers() != 1) {
-                return std::unexpected(rei::error{
-                    ml::error_code::invalid_argument,
-                    "the image needs one layer, and 1 to 4 channels of uint8, uint16, float16 or float32",
-                });
+            for (const auto& [dtype, channels, formats] : texels) {
+                if (std::ranges::contains(formats, image.format()) && extent.depth == 1 &&
+                    image.array_layers() == 1) {
+                    return picture{.dtype = dtype, .shape = {extent.height, extent.width, channels}};
+                }
             }
 
-            return picture{.dtype = found->dtype, .shape = {extent.height, extent.width, found->channels}};
+            return std::unexpected(rei::error{
+                ml::error_code::invalid_argument,
+                "the image needs one layer, and 1 to 4 channels of uint8, uint16, float16 or float32",
+            });
         }
 
         auto extents_of(const ml::array& array) -> std::vector<std::uint64_t> {
