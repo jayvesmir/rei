@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -11,10 +12,12 @@
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/binary.hpp"
@@ -125,9 +128,8 @@ namespace rei::ml::vk::detail {
         });
     }
 
-    auto record(detail::recorder& recorder, [[maybe_unused]] const nodes::unary& node,
-                const detail::choice& choice, std::span<const detail::tensor> inputs,
-                const detail::tensor& result) -> detail::recorded {
+    auto record(detail::recorder& recorder, const nodes::unary& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
         namespace kernel = kernels::unary;
 
         const auto layout = detail::merged(inputs);
@@ -136,6 +138,17 @@ namespace rei::ml::vk::detail {
             with_rank(choice.constants, layout));
         if (!pipeline) {
             return std::unexpected(pipeline.error());
+        }
+
+        const auto parameter =
+            ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&node.parameter, 1}));
+        const auto slope =
+            ml::convert(*parameter, result.dtype)
+                .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
+                    return ml::convert(rounded.view(), ml::dtype::float64);
+                });
+        if (!slope) {
+            return std::unexpected(slope.error());
         }
 
         const auto source = recorder.bind(inputs[0]);
@@ -153,6 +166,7 @@ namespace rei::ml::vk::detail {
             .row = grid.row,
             .extents = detail::words(layout.extents),
             .source = {.offset = source.offset, .strides = detail::words(layout.strides[0])},
+            .slope = std::bit_cast<std::array<std::uint32_t, 2>>(slope->values<double>()->front()),
         });
         pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
