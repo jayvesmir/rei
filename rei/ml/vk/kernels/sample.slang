@@ -29,9 +29,17 @@ static const uint lanes_across = 16u;
 static const uint lanes_down = 4u;
 static const uint most = 4u;
 
+#if defined(SCATTER)
+static const uint lanes = lanes_across * lanes_down;
+
+groupshared uint corners[lanes];
+groupshared float2 to_right[most][lanes];
+groupshared float2 to_lower[most][lanes];
+#endif
+
 [shader("compute")]
 [numthreads(lanes_across, lanes_down, 1)]
-void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
+void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self : SV_GroupIndex) {
     const uint order = group.y * pushed.row + group.x;
     const uint band = order / pushed.across;
     const uint layer = band / pushed.down;
@@ -40,12 +48,15 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint channel = (layer - batch * blocks) * depth;
     const uint row = (band - layer * pushed.down) * lanes_down + thread.y;
     const uint column = (order - band * pushed.across) * lanes_across + thread.x;
-    if (batch >= pushed.batches || row >= pushed.height || column >= pushed.width) {
+    const bool is_outside = batch >= pushed.batches || row >= pushed.height || column >= pushed.width;
+#if !defined(SCATTER)
+    if (is_outside) {
         return;
     }
+#endif
 
     const operand by = pushed.positions;
-    const uint at = by.offset + batch * by.batch + row * by.row + column * by.column;
+    const uint at = is_outside ? by.offset : by.offset + batch * by.batch + row * by.row + column * by.column;
     const place wide = place_within(positions[at], pushed.source_width);
     const place high = place_within(positions[at + by.channel], pushed.source_height);
     const bool has_right = wide.corner + 1u < pushed.source_width;
@@ -57,22 +68,50 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint side = pushed.source_width;
     const uint plane = pushed.source_height * side;
     const uint corner = (batch * pushed.channels + channel) * plane + high.corner * side + wide.corner;
+    float4 shares[most];
+    corners[self] = corner;
     [unroll]
     for (uint i = 0u; i < depth; i++) {
-        if (channel + i < pushed.channels) {
+        shares[i] = float4(0.0);
+        if (!is_outside && channel + i < pushed.channels) {
             const float slope = kind.widen(source[start + i * from.channel + row * from.row + column * from.column]);
             const float above = slope * (1.0 - high.part);
-            const float below = slope * high.part;
-            const uint onto = corner + i * plane;
-            InterlockedAdd(result[onto], above * (1.0 - wide.part));
-            if (has_right) {
-                InterlockedAdd(result[onto + 1u], above * wide.part);
-            }
-            if (has_lower) {
-                InterlockedAdd(result[onto + side], below * (1.0 - wide.part));
-            }
-            if (has_right && has_lower) {
-                InterlockedAdd(result[onto + side + 1u], below * wide.part);
+            const float below = has_lower ? slope * high.part : 0.0;
+            shares[i].xz = float2(above, below) * (1.0 - wide.part);
+            shares[i].yw = has_right ? float2(above, below) * wide.part : float2(0.0);
+        }
+        to_right[i][self] = shares[i].yw;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const bool takes_left = thread.x > 0u && corners[self - 1u] + 1u == corner;
+    const bool gives_right = thread.x + 1u < lanes_across && corners[self + 1u] == corner + 1u;
+    [unroll]
+    for (uint i = 0u; i < depth; i++) {
+        if (takes_left) {
+            shares[i].xz += to_right[i][self - 1u];
+        }
+        if (gives_right) {
+            shares[i].yw = float2(0.0);
+        }
+        to_lower[i][self] = shares[i].zw;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const bool takes_upper = thread.y > 0u && corners[self - lanes_across] + side == corner;
+    const bool gives_lower = thread.y + 1u < lanes_down && corners[self + lanes_across] == corner + side;
+    [unroll]
+    for (uint i = 0u; i < depth; i++) {
+        if (takes_upper) {
+            shares[i].xy += to_lower[i][self - lanes_across];
+        }
+        if (gives_lower) {
+            shares[i].zw = float2(0.0);
+        }
+        [unroll]
+        for (uint j = 0u; j < 4u; j++) {
+            if (shares[i][j] != 0.0) {
+                InterlockedAdd(result[corner + i * plane + j / 2u * side + j % 2u], shares[i][j]);
             }
         }
     }
