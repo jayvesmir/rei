@@ -3,6 +3,7 @@
 #include <functional>
 #include <initializer_list>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,12 +20,16 @@
 namespace rei::ml {
     auto parameters::item::_append(std::string_view name, const ml::parameters& inner) -> void {
         for (const auto& entry : inner.entries()) {
-            m_entries.push_back({.name = std::format("{}.{}", name, entry.name), .array = entry.array});
+            m_entries.push_back({
+                .name = std::format("{}.{}", name, entry.name),
+                .array = entry.array,
+                .kind = entry.kind,
+            });
         }
     }
 
-    parameters::item::item(std::string name, ml::array& array) {
-        m_entries.push_back({.name = std::move(name), .array = array});
+    parameters::item::item(std::string name, ml::array& array, parameters::kind kind) {
+        m_entries.push_back({.name = std::move(name), .array = array, .kind = kind});
     }
 
     parameters::item::item(std::string name, std::optional<ml::array>& array) {
@@ -43,6 +48,13 @@ namespace rei::ml {
         return m_entries;
     }
 
+    auto parameters::trained() const -> std::vector<parameters::entry> {
+        return m_entries | std::views::filter([](const parameters::entry& entry) -> bool {
+                   return entry.kind == parameters::kind::trained;
+               }) |
+               std::ranges::to<std::vector>();
+    }
+
     auto assign(const ml::parameters& parameters, const ml::model& model)
         -> std::expected<std::vector<std::string>, rei::error> {
         auto found = std::vector<std::reference_wrapper<const ml::tensor_view>>{};
@@ -51,7 +63,7 @@ namespace rei::ml {
             left.push_back(entry.name);
         }
 
-        for (const auto& [name, array] : parameters.entries()) {
+        for (const auto& [name, array, kind] : parameters.entries()) {
             if (const auto& error = array.get().error()) {
                 return std::unexpected(*error);
             }

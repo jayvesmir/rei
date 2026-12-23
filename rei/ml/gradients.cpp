@@ -467,7 +467,7 @@ namespace rei::ml {
 
     auto gradients(const ml::array& loss, const ml::parameters& parameters, std::source_location location)
         -> std::vector<ml::array> {
-        const auto arrays = parameters.entries() |
+        const auto arrays = parameters.trained() |
                             std::views::transform([](const ml::parameters::entry& entry) -> const ml::array& {
                                 return entry.array;
                             }) |

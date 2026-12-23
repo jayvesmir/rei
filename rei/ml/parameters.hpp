@@ -2,6 +2,7 @@
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <format>
 #include <functional>
@@ -27,9 +28,12 @@ namespace rei::ml {
 
     class parameters {
       public:
+        enum class kind : std::uint8_t { trained, kept };
+
         struct entry {
             std::string name;
             std::reference_wrapper<ml::array> array;
+            parameters::kind kind{parameters::kind::trained};
         };
 
       private:
@@ -45,7 +49,7 @@ namespace rei::ml {
             auto _append(std::string_view name, const ml::parameters& inner) -> void;
 
           public:
-            item(std::string name, ml::array& array);
+            item(std::string name, ml::array& array, parameters::kind kind = parameters::kind::trained);
             item(std::string name, std::optional<ml::array>& array);
 
             template <ml::part PartType> item(std::string_view name, PartType& inner) {
@@ -67,6 +71,7 @@ namespace rei::ml {
         parameters(std::initializer_list<parameters::item> items);
 
         [[nodiscard]] auto entries() const noexcept -> std::span<const parameters::entry>;
+        [[nodiscard]] auto trained() const -> std::vector<parameters::entry>;
     };
 
     auto assign(const ml::parameters& parameters, const ml::model& model)
