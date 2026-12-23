@@ -25,6 +25,8 @@ using namespace linalg;
 [vk::constant_id(22)] const uint box_width = 1u;
 [vk::constant_id(23)] const bool gathered = true;
 [vk::constant_id(24)] const uint burst = 1u;
+[vk::constant_id(25)] const bool scaled = false;
+[vk::constant_id(26)] const uint top = 0u;
 
 struct view {
     uint offset;
@@ -59,12 +61,14 @@ struct sizes {
 typealias value_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixA>;
 typealias weight_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixB>;
 typealias sum_tile = CoopMat<float, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
-typealias result_tile = CoopMat<ELEMENT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
+typealias result_tile = CoopMat<RESULT, MemoryScope.Subgroup, SIDE, SIDE, CoopMatMatrixUse.MatrixAccumulator>;
 
 StructuredBuffer<ELEMENT> value;
 StructuredBuffer<ELEMENT> weight;
-StructuredBuffer<ELEMENT> bias;
-RWStructuredBuffer<ELEMENT> result;
+StructuredBuffer<uint> value_exponent;
+StructuredBuffer<uint> weight_exponent;
+StructuredBuffer<RESULT> bias;
+RWStructuredBuffer<RESULT> result;
 
 static const uint tile = SIDE * SIDE;
 static const uint pack = 8u;
@@ -72,7 +76,7 @@ static const uint most_tiles = 2u;
 static const uint channels_of_a_unit = tiles * SIDE;
 
 groupshared ELEMENT box[steps * box_height * box_width * SIDE];
-groupshared ELEMENT staged[subgroups * LINES * tile];
+groupshared RESULT staged[subgroups * LINES * tile];
 groupshared float biases[subgroups * channels_of_a_unit];
 
 struct axis {
@@ -108,6 +112,10 @@ uint first_tap(uint phase, uint padding, uint stride, uint dilation, uint apart,
 
 uint first_cell(uint phase, uint tap, uint padding, uint stride, uint dilation, const axis along) {
     return (phase + padding) / stride - tap * dilation / stride - (along.taps - 1u) * along.gap;
+}
+
+float power_of_two(int exponent) {
+    return asfloat(uint(exponent + 127) << 23u);
 }
 
 float nearest_bfloat16(float value) {
@@ -162,7 +170,7 @@ void copy_out(uint picture, uint channel, uint row, uint column, uint next_row, 
 
         const uint line = (picture * pushed.to.channels + plane) * pushed.to.height + to_row;
         const uint start = line * pushed.to.width + to_column;
-        ELEMENT values[pack];
+        RESULT values[pack];
         [ForceUnroll]
         for (uint i = 0u; i < pack; i++) {
             values[i] = staged[region + piece * pack + i];
@@ -320,6 +328,14 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         return;
     }
 
+    float first_factor = 1.0f;
+    float second_factor = 1.0f;
+    if (scaled) {
+        const int exponent = max(int(value_exponent[0] + weight_exponent[0]) - 2 * int(top), -252);
+        first_factor = power_of_two(exponent >> 1);
+        second_factor = power_of_two(exponent - (exponent >> 1));
+    }
+
     const uint row = y * next_row + phase_down;
     const uint column = x * next_column + phase_across;
     const uint region = wave * LINES * tile;
@@ -336,6 +352,9 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         }
         [ForceUnroll]
         for (uint l = 0u; l < LINES; l++) {
+            if (scaled) {
+                sums[k][l] = sums[k][l] * first_factor * second_factor;
+            }
             if (biased) {
                 sums[k][l] = sums[k][l] + added;
             }
