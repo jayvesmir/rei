@@ -354,11 +354,17 @@ namespace {
                 .options = {.stride = {2, 2}, .padding = {1, 1}},
             },
             outline{
-                .name = "35 phases, some of them without a tap",
+                .name = "a stride wider than the kernel",
+                .value = {1, 17, 9, 71},
+                .weight = {18, 17, 1, 2},
+                .options = {.stride = {2, 4}},
+            },
+            outline{
+                .name = "225 phases, 15 of them with a tap",
                 .is_transposed = true,
                 .value = {1, 3, 6, 5},
-                .weight = {3, 18, 4, 4},
-                .options = {.stride = {5, 7}, .padding = {1, 1}},
+                .weight = {3, 18, 3, 5},
+                .options = {.stride = {9, 25}, .padding = {1, 1}, .dilation = {3, 5}},
             },
             outline{
                 .name = "taps further apart than the pixels of a tile",
@@ -381,7 +387,7 @@ namespace {
                 .is_transposed = true,
                 .value = {1, 3, 2, 3},
                 .weight = {3, 33, 2, 2},
-                .options = {.stride = {2, 3}, .padding = {150, 150}, .dilation = {301, 302}},
+                .options = {.stride = {2, 3}, .padding = {1, 2}, .dilation = {101, 101}},
             },
         };
 
@@ -642,33 +648,34 @@ namespace {
     }
 
     TEST_F(ml_convolution, more_pixels_than_one_axis_of_groups_takes_are_all_computed) {
-        constexpr auto most_groups = std::uint64_t{65535};
-
         make_engine();
         if (!ready()) {
             return;
         }
 
         const auto check_dense = [&](ml::dtype dtype, const outline& outline) -> void {
-            SCOPED_TRACE(std::format("{} pixels in {}", outline.value[3], dtype));
+            SCOPED_TRACE(std::format("{} by {} pixels in {}", outline.value[2], outline.value[3], dtype));
             const auto given = drawn(outline);
             const auto bias = numbers<double>(dtype, {given.bias->size()}, *given.bias);
             expect(convolved(given, array_of(dtype, given.value), array_of(dtype, given.weight), bias),
                    given.result.values, path_of(dtype, given));
         };
         check_dense(ml::dtype::float32, {
-                                            .value = {1, 1, 1, (most_groups * 64) + 8},
+                                            .value = {1, 1, 1, (65535 * 64) + 8},
                                             .weight = {1, 1, 1, 2},
+                                        });
+        check_dense(ml::dtype::float32, {
+                                            .is_transposed = true,
+                                            .value = {33, 1, 2, 2},
+                                            .weight = {1, 1, 1, 1},
+                                            .options = {.stride = {255, 258}},
                                         });
         for (const auto dtype : convolved_on_matrices()) {
             check_dense(dtype, {
-                                   .value = {1, 1, 1, (most_groups * 16) + 8},
-                                   .weight = {1, 1, 1, 2},
-                               });
-            check_dense(dtype, {
-                                   .value = {1, 1, 1, (most_groups * 32) + 8},
-                                   .weight = {1, 1, 1, 2},
-                                   .options = {.stride = {1, 2}},
+                                   .is_transposed = true,
+                                   .value = {2, 1, 2, 2},
+                                   .weight = {1, 1, 1, 1},
+                                   .options = {.stride = {1449, 1451}},
                                });
         }
     }
