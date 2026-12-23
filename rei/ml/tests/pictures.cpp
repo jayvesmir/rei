@@ -68,23 +68,6 @@ namespace {
             return ml::array{*ml::convert(tensor, dtype)};
         }
 
-        static auto part_of_a_larger_one(const ml::array& value, const ml::axes& order) -> ml::array {
-            auto larger = ml::transpose(value, order);
-            for (auto axis = 0; axis < 4; axis++) {
-                auto extents = std::ranges::to<std::vector>(larger.shape().extents());
-                extents[axis] = 1;
-                const auto around = ml::full(ml::shape{std::move(extents)}, infinity, value.dtype());
-                larger = ml::concatenate({around, larger, around}, axis);
-            }
-
-            auto result = ml::transpose(larger, order);
-            for (auto axis = 0; axis < 4; axis++) {
-                result = ml::slice(result, axis, {.begin = 1, .end = 1 + value.shape().extents()[axis]});
-            }
-
-            return result;
-        }
-
         auto expect_refusal(const ml::array& array, ml::error_code code) const -> void {
             const auto refused = engine().evaluate({array});
             ASSERT_FALSE(refused);

@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <concepts>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -12,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -197,6 +200,56 @@ namespace rei::ml::tests {
         [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
             -> std::vector<HostType> {
             return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
+        }
+
+        static auto part_of_a_larger_one(const ml::array& value, const ml::axes& order) -> ml::array {
+            const auto rank = static_cast<std::int32_t>(order.size());
+            auto larger = ml::transpose(value, order);
+            for (auto axis = 0; axis < rank; axis++) {
+                auto extents = std::ranges::to<std::vector>(larger.shape().extents());
+                extents[axis] = 1;
+                const auto around = ml::full(ml::shape{std::move(extents)},
+                                             std::numeric_limits<float>::infinity(), value.dtype());
+                larger = ml::concatenate({around, larger, around}, axis);
+            }
+
+            auto result = ml::transpose(larger, order);
+            for (auto axis = 0; axis < rank; axis++) {
+                result = ml::slice(result, axis, {.begin = 1, .end = 1 + value.shape().extents()[axis]});
+            }
+
+            return result;
+        }
+
+        [[nodiscard]] auto built_matrices() const -> std::vector<ml::dtype> {
+            using gpu::vk::component_type;
+
+            const auto entries = device().cooperative_matrices();
+            EXPECT_TRUE(entries) << entries.error();
+
+            auto listed = std::vector<ml::dtype>{};
+            for (const auto& [dtype, element, total, smallest] : {
+                     std::tuple{ml::dtype::float16, component_type::float16, component_type::float32, 8U},
+                     std::tuple{ml::dtype::bfloat16, component_type::bfloat16, component_type::float32, 16U},
+                     std::tuple{ml::dtype::float8_e4m3, component_type::float8_e4m3, component_type::float32,
+                                16U},
+                     std::tuple{ml::dtype::float8_e5m2, component_type::float8_e5m2, component_type::float32,
+                                16U},
+                     std::tuple{ml::dtype::int8, component_type::sint8, component_type::sint32, 8U},
+                     std::tuple{ml::dtype::uint8, component_type::uint8, component_type::uint32, 8U},
+                 }) {
+                if (std::ranges::any_of(
+                        *entries, [&](const gpu::vk::cooperative_matrix_properties& entry) -> bool {
+                            return entry.left == element && entry.right == element && entry.addend == total &&
+                                   entry.result == total && !entry.saturating &&
+                                   entry.scope == gpu::vk::scope::subgroup && entry.rows == entry.columns &&
+                                   entry.rows == entry.inner && (entry.rows == smallest || entry.rows == 16);
+                        })) {
+                    listed.push_back(dtype);
+                }
+            }
+
+            return listed;
         }
     };
 } // namespace rei::ml::tests
