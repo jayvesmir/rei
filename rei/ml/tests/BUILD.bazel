@@ -19,6 +19,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/formats:safetensors",
         "//rei/gpu:vk",
         "//rei/ml",
         "//rei/ml:vk",
@@ -38,6 +39,7 @@ cc_test(
         "convert.cpp",
         "gradients.cpp",
         "model.cpp",
+        "parameters.cpp",
         "tensor.cpp",
     ],
 
@@ -94,6 +96,8 @@ ENGINE_TESTS = {
         size = "medium",
 
         srcs = srcs,
+        data = ["data/reference.safetensors"],
+        env = {"ML_REFERENCE": "$(rootpath data/reference.safetensors)"},
 
         deps = [
             ":support",

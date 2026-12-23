@@ -19,10 +19,12 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
+#include "rei/formats/safetensors.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/model.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/engine.hpp"
@@ -145,6 +147,22 @@ namespace rei::ml::tests {
 
             return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
                           : std::vector<ValueType>{};
+        }
+
+        static auto reference() -> const ml::model& {
+            static const auto model = [] -> ml::model {
+                const auto* const file = std::getenv("ML_REFERENCE");
+                if (file == nullptr) {
+                    ADD_FAILURE() << "ML_REFERENCE should name reference.safetensors";
+                    return {};
+                }
+
+                auto opened = rei::formats::safetensors::open(file);
+                EXPECT_TRUE(opened) << opened.error();
+                return opened ? std::move(*opened) : ml::model{};
+            }();
+
+            return model;
         }
 
         template <typename HostType>
