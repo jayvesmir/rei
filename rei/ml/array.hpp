@@ -86,6 +86,11 @@ namespace rei::ml {
         std::uint64_t end{};
     };
 
+    struct margins {
+        std::uint64_t before{};
+        std::uint64_t after{};
+    };
+
     struct convolution_options {
         std::array<std::uint32_t, 2> stride{1, 1};
         std::array<std::uint32_t, 2> padding{};
@@ -131,6 +136,13 @@ namespace rei::ml {
         -> ml::array;
     [[nodiscard]] auto absolute(const ml::array& value,
                                 std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto gelu(const ml::array& value,
+                            std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto softmax(const ml::array& value, std::int32_t axis,
+                               std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto log_softmax(const ml::array& value, std::int32_t axis,
+                                   std::source_location location = std::source_location::current())
+        -> ml::array;
 
     [[nodiscard]] auto sum(const ml::array& value,
                            std::source_location location = std::source_location::current()) -> ml::array;
@@ -176,6 +188,11 @@ namespace rei::ml {
         -> ml::array;
     [[nodiscard]] auto concatenate(std::span<const ml::array> values, std::int32_t axis,
                                    std::source_location location = std::source_location::current())
+        -> ml::array;
+    [[nodiscard]] auto pad(const ml::array& value, std::int32_t axis, ml::margins margins, double number = 0,
+                           std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto pixel_shuffle(const ml::array& value, std::uint64_t factor,
+                                     std::source_location location = std::source_location::current())
         -> ml::array;
     [[nodiscard]] auto take(const ml::array& table, const ml::array& indices,
                             std::source_location location = std::source_location::current()) -> ml::array;
