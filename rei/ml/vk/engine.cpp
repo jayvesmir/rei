@@ -587,6 +587,13 @@ namespace rei::ml::vk {
         if (!buffer) {
             return refused(ml::error_code::invalid_argument, "there is no buffer to wrap");
         }
+        if (buffer->device().handle() != m_state->resources.device.handle()) {
+            return refused(ml::error_code::invalid_argument, "the buffer belongs to another device");
+        }
+        if (!gpu::vk::has(buffer->usage(), gpu::vk::buffer_usage::storage_buffer)) {
+            return refused(ml::error_code::invalid_argument,
+                           "the buffer was made without storage_buffer usage");
+        }
         if (!size) {
             return refused(size.error().code(), size.error().detail());
         }
