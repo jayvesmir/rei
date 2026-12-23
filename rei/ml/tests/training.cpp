@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <set>
@@ -82,6 +83,13 @@ namespace {
             const auto other = constant({3, 5}, -1.0F);
             const auto positive = constant({3, 5}, 0.875F);
             const auto matrix = constant({5, 4}, -1.0F);
+            const auto weight = constant({4, 1, 2, 2}, -1.0F);
+            const auto uneven = ml::convolution_options{
+                .stride = {2, 1},
+                .padding = {1, 1},
+                .dilation = {1, 2},
+                .groups = 2,
+            };
 
             return {
                 {
@@ -213,6 +221,34 @@ namespace {
                     .shape = {2, 3, 4},
                     .output = [=](operand input) -> ml::array {
                         return squared(ml::transpose(input, {2, 0, 1}));
+                    },
+                },
+                {
+                    .name = "slices that overlap",
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::slice(input, 1, {.begin = 0, .end = 3})) *
+                               ml::slice(input, 1, {.begin = 2, .end = 5});
+                    },
+                },
+                {
+                    .name = "concatenate",
+                    .output = [=](operand input) -> ml::array {
+                        const auto column = ml::slice(input, 1, {.begin = 1, .end = 2});
+                        return squared(ml::concatenate({input, squared(input), column}, 1));
+                    },
+                },
+                {
+                    .name = "convolve the input",
+                    .shape = {1, 2, 4, 3},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve(input, weight, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the input, transposed",
+                    .shape = {1, 4, 3, 2},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve_transposed(input, weight, std::nullopt, uneven));
                     },
                 },
             };
