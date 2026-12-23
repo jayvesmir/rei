@@ -69,6 +69,11 @@ namespace rei::ml {
             return std::nullopt;
         }
 
+        auto pull([[maybe_unused]] const nodes::random& node, [[maybe_unused]] const step& step)
+            -> std::optional<ml::array> {
+            return std::nullopt;
+        }
+
         auto pull(const nodes::unary& node, const step& step) -> std::optional<ml::array> {
             const auto input = step.here(step.inputs[0]);
             const auto result = step.here(step.result);
@@ -220,6 +225,15 @@ namespace rei::ml {
             const auto& positions = step.inputs[1];
             return step.input == 0 ? pull_role(node, step, {positions})
                                    : pull_role(node, step, {step.inputs[0], positions});
+        }
+
+        auto pull(const nodes::take& node, const step& step) -> std::optional<ml::array> {
+            const auto is_lookup = node.target == nodes::role::result;
+            const auto& input = step.inputs[0];
+
+            return operation::make(nodes::take{is_lookup ? nodes::role::first : nodes::role::result},
+                                   {step.slope, step.inputs[1]}, *slope_dtype(input.dtype()), input.shape(),
+                                   step.location);
         }
 
         auto pull([[maybe_unused]] const nodes::broadcast& node, const step& step)

@@ -60,24 +60,9 @@ namespace rei::ml::detail {
             "less_equal",
         });
         constexpr auto node_names = std::to_array<std::string_view>({
-            "array",
-            "full",
-            "unary",
-            "binary",
-            "comparison",
-            "select",
-            "convert",
-            "reduce",
-            "matmul",
-            "convolve",
-            "resize",
-            "sample",
-            "broadcast",
-            "reshape",
-            "transpose",
-            "slice",
-            "concatenate",
-            "detach",
+            "array",     "full",    "random",    "unary",    "binary",      "comparison", "select",
+            "convert",   "reduce",  "matmul",    "convolve", "resize",      "sample",     "take",
+            "broadcast", "reshape", "transpose", "slice",    "concatenate", "detach",
         });
 
         static_assert(function_names.size() == std::to_underlying(nodes::function::absolute) + 1uz);
@@ -95,6 +80,9 @@ namespace rei::ml::detail {
         }
         if (const auto* const comparison = std::get_if<nodes::comparison>(&node)) {
             return comparison_names[std::to_underlying(*comparison)];
+        }
+        if (const auto* const random = std::get_if<nodes::random>(&node)) {
+            return random->distribution == nodes::distribution::uniform ? "uniform" : "normal";
         }
         if (const auto* const reduce = std::get_if<nodes::reduce>(&node)) {
             return reduce->kind == nodes::reduction::sum ? "sum" : "max";

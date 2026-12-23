@@ -723,6 +723,36 @@ namespace rei::ml {
                                *dtype, stacked(height, width), location);
     }
 
+    auto take(const ml::array& table, const ml::array& indices, std::source_location location) -> ml::array {
+        if (table.error()) {
+            return table;
+        }
+        if (indices.error()) {
+            return indices;
+        }
+
+        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            return refused("take", {table, indices}, code, reason, location);
+        };
+        if (indices.dtype() != ml::dtype::int32 && indices.dtype() != ml::dtype::uint32) {
+            return refuse(ml::error_code::no_kernel, "an index is int32 or uint32");
+        }
+
+        const auto rows = table.shape().extents();
+        if (rows.empty()) {
+            return refuse(ml::error_code::shape_mismatch, "one number has no rows");
+        }
+        if (const auto outside = detail::index_outside(indices, rows[0])) {
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("the index {} is outside the {} rows", *outside, rows[0]));
+        }
+
+        auto extents = std::ranges::to<std::vector>(indices.shape().extents());
+        extents.append_range(rows.subspan(1));
+        return operation::make(nodes::take{nodes::role::result}, {table, indices}, table.dtype(),
+                               ml::shape{std::move(extents)}, location);
+    }
+
     auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)
         -> ml::array {
         if (value.error() || value.shape() == shape) {

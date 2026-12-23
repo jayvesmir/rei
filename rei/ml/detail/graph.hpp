@@ -1,6 +1,7 @@
 #pragma once
 
 #include <any>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -33,10 +34,15 @@ namespace rei::ml::detail {
         enum class comparison : std::uint8_t { equal, not_equal, less, less_equal };
         enum class reduction : std::uint8_t { sum, max };
         enum class role : std::uint8_t { result, first, second };
+        enum class distribution : std::uint8_t { uniform, normal };
 
         struct leaf {};
         struct full {
             std::uint64_t bits;
+        };
+        struct random {
+            nodes::distribution distribution;
+            std::array<std::uint32_t, 2> key;
         };
         struct unary {
             nodes::function function;
@@ -60,6 +66,9 @@ namespace rei::ml::detail {
         struct sample {
             nodes::role target;
         };
+        struct take {
+            nodes::role target;
+        };
         struct broadcast {};
         struct reshape {};
         struct transpose {
@@ -75,10 +84,11 @@ namespace rei::ml::detail {
         struct detach {};
     } // namespace nodes
 
-    using node = std::variant<nodes::leaf, nodes::full, nodes::unary, nodes::binary, nodes::comparison,
-                              nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
-                              nodes::resize, nodes::sample, nodes::broadcast, nodes::reshape,
-                              nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach>;
+    using node =
+        std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary, nodes::comparison,
+                     nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
+                     nodes::resize, nodes::sample, nodes::take, nodes::broadcast, nodes::reshape,
+                     nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach>;
 
     struct output {
         ml::dtype dtype{ml::dtype::float32};
