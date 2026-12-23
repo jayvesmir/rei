@@ -20,6 +20,7 @@
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/detail/scatter.hpp"
 #include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/resize.hpp"
 #include "rei/ml/vk/kernels/resize_slope.hpp"
@@ -119,7 +120,8 @@ namespace rei::ml::vk::detail {
 
         auto sample(detail::recorder& recorder, kernels::sample::variant variant,
                     const detail::tensor& source, const detail::tensor& positions,
-                    const detail::tensor& picture, const detail::tensor& result) -> detail::recorded {
+                    const detail::tensor& picture, const detail::tensor& result, float unit = 1)
+            -> detail::recorded {
             namespace kernel = kernels::sample;
 
             constexpr auto most_channels = std::uint64_t{4};
@@ -162,6 +164,7 @@ namespace rei::ml::vk::detail {
                 .source_width = static_cast<std::uint32_t>(picture.extents[3]),
                 .source = detail::operand_of<kernel::operand>(source, from_source),
                 .positions = detail::operand_of<kernel::operand>(positions, from_positions),
+                .unit = unit,
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
@@ -286,33 +289,19 @@ namespace rei::ml::vk::detail {
             break;
         }
 
-        const auto has = [&](gpu::vk::feature feature) -> bool {
-            return std::ranges::contains(facts.features, feature);
-        };
-        if (!has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
-            (has(gpu::vk::feature::vulkan_memory_model) &&
-             !has(gpu::vk::feature::vulkan_memory_model_device_scope))) {
-            return std::unexpected(rei::error{
-                ml::error_code::no_kernel,
-                "the slope for a sampled picture is a sum of atomic additions to float32 in the scope of the "
-                "device, which the device does not have",
-            });
-        }
-        if (dtype == ml::dtype::float64 && !facts.narrow_float64) {
-            return std::unexpected(rei::error{
-                ml::error_code::no_kernel,
-                "the slope for a sampled picture is a sum in float32, and engine_options::narrow_float64 is "
-                "off",
-            });
+        const auto summing = detail::choose_summing(facts, "the slope for a sampled picture", dtype,
+                                                    detail::elements(array.shape().extents()));
+        if (!summing) {
+            return std::unexpected(summing.error());
         }
 
-        return detail::word_variant_of<kernels::convert::variant>(facts, dtype)
-            .and_then([&](auto) -> detail::chosen {
-                return interpolation<kernels::sample::variant>(facts, dtype, longest_of(array));
-            })
+        using kernels::sample::variant;
+
+        return interpolation<variant>(facts, dtype, longest_of(array))
             .transform([&](detail::choice choice) -> detail::choice {
-                choice.path = dtype == ml::dtype::float64 ? ml::path::converted : *choice.path;
-                choice.variant = std::to_underlying(kernels::sample::variant::scatter);
+                choice.path = detail::path_of(*summing, dtype);
+                choice.variant = std::to_underlying(
+                    *summing == detail::summing::whole ? variant::scatter_whole : variant::scatter);
                 return choice;
             });
     }
@@ -326,34 +315,19 @@ namespace rei::ml::vk::detail {
             return sample(recorder, variant, inputs[0], inputs[1], inputs[0], result);
         }
         if (node.target == nodes::role::first) {
-            const auto is_direct = result.dtype == ml::dtype::float32;
-            const auto in_float32 =
-                [&](const detail::tensor& tensor) -> std::expected<detail::tensor, rei::error> {
-                return is_direct ? tensor : recorder.scratch(ml::dtype::float32, tensor.extents);
-            };
-            const auto slopes = in_float32(inputs[0]);
-            const auto totals = in_float32(result);
-            if (!slopes || !totals) {
-                return std::unexpected(!slopes ? slopes.error() : totals.error());
+            const auto summing = variant == kernels::sample::variant::scatter_whole
+                                     ? detail::summing::whole
+                                     : detail::summing::floating;
+            const auto& positions = inputs[1];
+            const auto sums = detail::begin_sums(recorder, summing, inputs[0],
+                                                 positions.extents[2] * positions.extents[3], result);
+            if (!sums) {
+                return std::unexpected(sums.error());
             }
 
-            auto nothing = inputs[1];
-            nothing.extents.assign(4, 0);
-            nothing.storage.strides.assign(4, 0);
-            nothing.storage.offset = 0;
-            if (auto cleared = detail::copy(recorder, nothing, *totals); !cleared) {
-                return cleared;
-            }
-            if (!is_direct) {
-                if (auto converted = detail::convert(recorder, inputs[0], *slopes); !converted) {
-                    return converted;
-                }
-            }
-            if (auto added = sample(recorder, variant, *slopes, inputs[1], result, *totals); !added) {
-                return added;
-            }
-
-            return is_direct ? detail::recorded{} : detail::convert(recorder, *totals, result);
+            return sample(recorder, variant, sums->shares, positions, result, sums->totals, sums->unit)
+                .and_then(
+                    [&] -> detail::recorded { return detail::end_sums(recorder, summing, *sums, result); });
         }
 
         constexpr auto most_for_one_lane = 1024U;

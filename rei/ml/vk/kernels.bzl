@@ -143,6 +143,7 @@ KERNELS = {
     "sample": _FLOATS | {
         "float16": {"ELEMENT": "float16_nearest"},
         "scatter": {"ELEMENT": "plain<float>", "SCATTER": "1"},
+        "scatter_whole": {"ELEMENT": "plain<float>", "SCATTER": "1", "WHOLE": "1"},
     },
     "sample_positions": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
     "select": _WORDS,
