@@ -201,7 +201,8 @@ namespace {
             raise(given.weight.values, 250);
         }
         if (given.bias) {
-            raise(*given.bias, 70000);
+            const auto is_whole = dtype == ml::dtype::int8 || dtype == ml::dtype::uint8;
+            raise(*given.bias, is_whole ? 1'000'000'007 : 70'000);
         }
 
         return solved(std::move(given));
