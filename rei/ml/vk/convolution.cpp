@@ -42,6 +42,7 @@ namespace rei::ml::vk::detail {
         constexpr auto taps_of_a_burst = std::uint64_t{16};
         constexpr auto tiled_taps_of_a_burst = 32U;
         constexpr auto longest_axis = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
+        constexpr auto longest_tile = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 
         struct axis {
             std::uint32_t stride;
@@ -439,8 +440,9 @@ namespace rei::ml::vk::detail {
             const auto extents = array.shape().extents();
             const auto pixels = extents[0] * axis_of(node, 0, weight[2], extents[2]).pixels *
                                 axis_of(node, 1, weight[3], extents[3]).pixels;
-            const auto is_tall = pixels >= fewest_pixels_of_a_tall &&
-                                 (node.target == nodes::role::first || std::ranges::max(options.stride) == 1);
+            const auto is_transposed = node.target == nodes::role::first;
+            const auto stride = std::uint64_t{std::ranges::max(options.stride)};
+            const auto is_tall = pixels >= fewest_pixels_of_a_tall && (is_transposed || stride == 1);
             const auto fits = [&](const detail::tiling& tiling) -> bool {
                 const auto tile = detail::block{
                     .rows = tiling.side,
@@ -450,6 +452,7 @@ namespace rei::ml::vk::detail {
                 const auto elements = ml::shape{tiles_of(node, weight, tiling.side)}.elements();
 
                 return tiling.dtype == dtype && (is_tall || tiling.lines == 1) &&
+                       (!is_transposed || stride * tiling.side <= longest_tile) &&
                        detail::multiplies(facts, tile, dtype, ml::dtype::float32, dtype) && elements &&
                        *elements <= facts.largest_buffer * 8 / ml::bits(dtype);
             };
