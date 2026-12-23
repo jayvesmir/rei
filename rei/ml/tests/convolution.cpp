@@ -21,6 +21,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/engine.hpp"
@@ -50,6 +51,10 @@ namespace {
         figures weight{};
         std::optional<std::vector<double>> bias{};
         figures result{};
+        figures slope{};
+        figures value_slope{};
+        figures weight_slope{};
+        std::vector<double> bias_slope{};
     };
 
     struct outline {
@@ -60,34 +65,15 @@ namespace {
         ml::convolution_options options{};
     };
 
-    auto solved(problem given) -> problem {
+    template <typename CallableType> auto for_each_product(const problem& given, CallableType&& add) -> void {
         const auto [outputs, inputs, rows, columns] = given.weight.extents;
         const auto& options = given.options;
-        const auto channels = given.is_transposed ? inputs * options.groups : outputs;
-
-        auto& result = given.result;
-        result.extents = {given.value.extents[0], channels};
-        for (auto axis = 0uz; axis < 2; axis++) {
-            const auto extent = given.value.extents[axis + 2];
-            const auto reach = ((given.weight.extents[axis + 2] - 1) * options.dilation[axis]) + 1;
-            const auto around = 2 * std::uint64_t{options.padding[axis]};
-            result.extents[axis + 2] = given.is_transposed
-                                           ? ((extent - 1) * options.stride[axis]) + reach - around
-                                           : ((extent + around - reach) / options.stride[axis]) + 1;
-        }
-
-        const auto pixels = result.extents[2] * result.extents[3];
-        result.values.resize(result.extents[0] * channels * pixels);
-        for (auto i = 0uz; i < result.values.size(); i++) {
-            result.values[i] = given.bias ? (*given.bias)[i / pixels % channels] : 0;
-        }
-
-        const auto& [small, large] = given.is_transposed ? std::pair{given.value.extents, result.extents}
-                                                         : std::pair{result.extents, given.value.extents};
+        const auto& [small, large] = given.is_transposed
+                                         ? std::pair{given.value.extents, given.result.extents}
+                                         : std::pair{given.result.extents, given.value.extents};
         const auto [pictures, small_channels, small_rows, small_columns] = small;
         const auto [same_pictures, large_channels, large_rows, large_columns] = large;
         for (auto i = 0uz; i < given.weight.values.size(); i++) {
-            const auto factor = given.weight.values[i];
             const auto output = i / columns / rows / inputs;
             const auto input = (i / columns / rows % inputs) + (output / (outputs / options.groups) * inputs);
             const auto down = (i / columns % rows * options.dilation[0]) - options.padding[0];
@@ -110,13 +96,56 @@ namespace {
 
                     const auto at_small = (in_small * small_columns) + j;
                     const auto at_large = (in_large * large_columns) + large_column;
-                    if (given.is_transposed) {
-                        result.values[at_large] += given.value.values[at_small] * factor;
-                    } else {
-                        result.values[at_small] += given.value.values[at_large] * factor;
-                    }
+                    given.is_transposed ? add(at_small, i, at_large) : add(at_large, i, at_small);
                 }
             }
+        }
+    }
+
+    auto solved(problem given) -> problem {
+        const auto [outputs, inputs, rows, columns] = given.weight.extents;
+        const auto& options = given.options;
+        const auto channels = given.is_transposed ? inputs * options.groups : outputs;
+
+        auto& result = given.result;
+        result.extents = {given.value.extents[0], channels};
+        for (auto axis = 0uz; axis < 2; axis++) {
+            const auto extent = given.value.extents[axis + 2];
+            const auto reach = ((given.weight.extents[axis + 2] - 1) * options.dilation[axis]) + 1;
+            const auto around = 2 * std::uint64_t{options.padding[axis]};
+            result.extents[axis + 2] = given.is_transposed
+                                           ? ((extent - 1) * options.stride[axis]) + reach - around
+                                           : ((extent + around - reach) / options.stride[axis]) + 1;
+        }
+
+        const auto pixels = result.extents[2] * result.extents[3];
+        result.values.resize(result.extents[0] * channels * pixels);
+        for (auto i = 0uz; i < result.values.size(); i++) {
+            result.values[i] = given.bias ? (*given.bias)[i / pixels % channels] : 0;
+        }
+        for_each_product(given, [&](std::size_t from, std::size_t weight, std::size_t onto) -> void {
+            result.values[onto] += given.value.values[from] * given.weight.values[weight];
+        });
+
+        return given;
+    }
+
+    auto sloped(problem given) -> problem {
+        given.value_slope = {.extents = given.value.extents,
+                             .values = std::vector<double>(given.value.values.size())};
+        given.weight_slope = {.extents = given.weight.extents,
+                              .values = std::vector<double>(given.weight.values.size())};
+        for_each_product(given, [&](std::size_t from, std::size_t weight, std::size_t onto) -> void {
+            const auto slope = given.slope.values[onto];
+            given.value_slope.values[from] += slope * given.weight.values[weight];
+            given.weight_slope.values[weight] += slope * given.value.values[from];
+        });
+
+        const auto channels = given.slope.extents[1];
+        const auto pixels = given.slope.extents[2] * given.slope.extents[3];
+        given.bias_slope.assign(channels, 0);
+        for (auto i = 0uz; i < given.slope.values.size(); i++) {
+            given.bias_slope[i / pixels % channels] += given.slope.values[i];
         }
 
         return given;
@@ -211,9 +240,13 @@ namespace {
                 .value = _figures_of(name + ".value"),
                 .weight = _figures_of(name + ".weight"),
                 .result = _figures_of(name + ".result"),
+                .slope = _figures_of(name + ".slope"),
+                .value_slope = _figures_of(name + ".value_slope"),
+                .weight_slope = _figures_of(name + ".weight_slope"),
             };
             if (const auto bias = reference().find(name + ".bias")) {
                 result.bias = _numbers_of(bias->get());
+                result.bias_slope = _numbers_of(reference().find(name + ".bias_slope")->get());
             }
 
             return result;
@@ -284,6 +317,47 @@ namespace {
             expect(convolved(given, spread(value, 1), spread(weight, 2), spread_bias),
                    solved(std::move(repeated)).result.values, path);
         }
+
+        auto check_slopes(ml::dtype dtype, const problem& given, ml::path path) const -> void {
+            const auto value = array_of(dtype, given.value);
+            const auto weight = array_of(dtype, given.weight);
+            const auto slope = array_of(dtype, given.slope);
+            const auto bias = given.bias.transform([&](const std::vector<double>& values) -> ml::array {
+                return numbers<double>(dtype, {values.size()}, values);
+            });
+            const auto expect_slopes = [&](const problem& expected, const ml::array& from,
+                                           const ml::array& factor, const auto& loss_of) -> void {
+                const auto result = convolved(given, from, factor, bias);
+                const auto slopes = ml::gradients(loss_of(result), {factor, from, bias.value_or(from)});
+                expect(slopes[0], expected.weight_slope.values,
+                       path == ml::path::hardware ? ml::path::generic : path);
+                expect(slopes[1], expected.value_slope.values, path);
+                if (bias) {
+                    EXPECT_EQ(read<double>(slopes[2]), rounded<double>(dtype, expected.bias_slope));
+                }
+            };
+
+            const auto times_the_slope = [&](const ml::array& result) -> ml::array {
+                return ml::sum(result * slope);
+            };
+            {
+                SCOPED_TRACE("behind other elements");
+                expect_slopes(given, behind_others(value), behind_others(weight), times_the_slope);
+            }
+            for (const auto& order : {ml::axes{0, 1, 2, 3}, ml::axes{1, 0, 3, 2}}) {
+                SCOPED_TRACE(std::format("parts of larger arrays in the order {}", order));
+                expect_slopes(given, part_of_a_larger_one(value, order), part_of_a_larger_one(weight, order),
+                              times_the_slope);
+            }
+
+            SCOPED_TRACE("spread");
+            auto repeated = given;
+            repeated.value = spread_along(given.value, 1);
+            std::ranges::fill(repeated.slope.values, 1);
+            const auto first = ml::slice(value, 1, {.begin = 0, .end = 1});
+            expect_slopes(sloped(std::move(repeated)), ml::broadcast(first, value.shape()), weight,
+                          [](const ml::array& result) -> ml::array { return ml::sum(result); });
+        }
     };
 
     TEST_F(ml_convolution, whole_numbers_equal_pytorch_in_every_dtype) {
@@ -323,6 +397,42 @@ namespace {
         for (auto index = 0uz; index < problems.size(); index++) {
             SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
             check(ml::dtype::float64, problems[index], ml::path::converted);
+        }
+    }
+
+    TEST_F(ml_convolution, slopes_equal_pytorch_in_every_dtype) {
+        auto problems = std::vector<problem>{};
+        for (auto index = 0U; index < 10; index++) {
+            const auto& given = problems.emplace_back(problem_of(index));
+            const auto expected = sloped(given);
+            EXPECT_EQ(expected.weight_slope.values, given.weight_slope.values) << index;
+            EXPECT_EQ(expected.value_slope.values, given.value_slope.values) << index;
+            EXPECT_TRUE(!given.bias || expected.bias_slope == given.bias_slope) << index;
+        }
+
+        for (const auto with_matrices : {true, false}) {
+            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            if (!ready()) {
+                return;
+            }
+
+            for (auto index = 0uz; index < problems.size(); index++) {
+                for (const auto dtype :
+                     {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64}) {
+                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                        continue;
+                    }
+
+                    SCOPED_TRACE(std::format("case {} in {}", index, dtype));
+                    check_slopes(dtype, problems[index], path_of(dtype, problems[index]));
+                }
+            }
+        }
+
+        make_engine({feature::shader_float64}, {.narrow_float64 = true});
+        for (auto index = 0uz; index < problems.size(); index++) {
+            SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
+            check_slopes(ml::dtype::float64, problems[index], ml::path::converted);
         }
     }
 
@@ -604,9 +714,6 @@ namespace {
         EXPECT_TRUE(refuses(choose({}, ml::dtype::float64, large), ml::error_code::no_kernel));
         EXPECT_TRUE(refuses(choose(rdna4, ml::dtype::float32, multiplied), ml::error_code::no_kernel));
         EXPECT_TRUE(refuses(choose(rdna4, ml::dtype::float32, endless), ml::error_code::too_large));
-        EXPECT_TRUE(refuses(ml::vk::detail::choose(rdna4, {.target = role::second, .options = {}},
-                                                   ml::full({5, 3, 3, 3}, 0, ml::dtype::float32)),
-                            ml::error_code::no_kernel));
     }
 
     TEST_F(ml_convolution, an_infinity_stays_where_its_taps_are) {
