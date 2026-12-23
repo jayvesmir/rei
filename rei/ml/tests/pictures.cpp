@@ -423,8 +423,7 @@ namespace {
             }
 
             const auto value = whole_numbers({1, 1, 3, 4}, 7);
-            const auto corners = numbers<double>(ml::dtype::float32, {1, 2, 1, 2}, {3, 1, 2, 1});
-            const auto between = corners * 0.5F;
+            const auto between = numbers<double>(ml::dtype::float32, {1, 2, 1, 2}, {1.5, 0.5, 1, 0.5});
             const auto of_one = slopes_of(ml::full({1, 1, 1, 2}, 1.0F), value, between)[1];
             const auto of_many =
                 slopes_of(ml::full({1, 1030, 1, 2}, 1.0F), ml::broadcast(value, {1, 1030, 3, 4}), between)[1];
@@ -442,9 +441,38 @@ namespace {
             EXPECT_EQ(read<double>(of_ramp),
                       read<double>(ml::concatenate({pixels * 0.5F, pixels * 0.5F}, 3)));
 
-            const auto unlimited = numbers<double>(ml::dtype::float32, {1, 1, 1, 2}, {infinity, 1});
-            EXPECT_EQ(read<double>(slopes_of(unlimited, value, corners)[0]),
-                      (std::vector<double>{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, infinity}));
+            struct scatter {
+                std::vector<double> places;
+                std::vector<double> slopes;
+                std::vector<double> pixels;
+            };
+            for (const auto& [places, slopes, pixels] : std::vector<scatter>{
+                     {
+                         .places = {3, 1, 2, 1},
+                         .slopes = {infinity, 1},
+                         .pixels = {0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, infinity},
+                     },
+                     {
+                         .places = {3, 0, 0.5, 1.5},
+                         .slopes = {infinity, 1},
+                         .pixels = {0, 0, 0, infinity, 0.5, 0, 0, infinity, 0.5, 0, 0, 0},
+                     },
+                     {
+                         .places = {1.5, 0.5, 2, 2},
+                         .slopes = {1, infinity},
+                         .pixels = {0, 0, 0, 0, 0, 0, 0, 0, infinity, infinity, 0.5, 0},
+                     },
+                     {
+                         .places = {3, 3, 1.5, 0.5},
+                         .slopes = {1, infinity},
+                         .pixels = {0, 0, 0, infinity, 0, 0, 0, infinity, 0, 0, 0, 0.5},
+                     },
+                 }) {
+                SCOPED_TRACE(std::format("slopes {} at x and y of {}", slopes, places));
+                const auto given = numbers<double>(ml::dtype::float32, {1, 1, 1, 2}, slopes);
+                const auto positions = numbers<double>(ml::dtype::float32, {1, 2, 1, 2}, places);
+                EXPECT_EQ(read<double>(slopes_of(given, value, positions)[0]), pixels);
+            }
 
             const auto grid = numbers<double>(
                 ml::dtype::float32, {1, 2, 37, 51},
