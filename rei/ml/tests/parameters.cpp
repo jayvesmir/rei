@@ -5,6 +5,7 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <source_location>
 #include <string>
 #include <vector>
 
@@ -165,5 +166,30 @@ namespace rei::ml::tests {
         }
         const auto first = std::array{values[0], values[1], values[2], values[3]};
         EXPECT_EQ(first, (std::array{-0.226991624F, -0.363193899F, 0.302701652F, 0.270528048F}));
+    }
+
+    TEST(ml_parameters, sizes_that_no_weight_has_are_errors_at_the_callers_line) {
+        constexpr auto huge = std::uint64_t{1} << 32U;
+        auto random = std::mt19937{7};
+        const auto check = [](const auto& layer, ml::error_code code, std::uint32_t line) -> void {
+            const auto& error = layer.weight.error();
+            ASSERT_TRUE(error);
+            EXPECT_EQ(error->code(), code) << *error;
+            EXPECT_EQ(error->location().line(), line);
+            EXPECT_TRUE(layer.bias->error());
+        };
+
+        const auto small = ml::convolution_shape{.inputs = 4, .outputs = 4, .kernel = {3, 3}};
+        const auto large = ml::convolution_shape{.inputs = huge, .outputs = huge, .kernel = {3, 3}};
+        for (const auto groups : {0U, 5U}) {
+            const auto options = ml::convolution_options{.groups = groups};
+            const auto line = std::source_location::current().line() + 1;
+            check(ml::convolution::make(random, small, options), ml::error_code::invalid_argument, line);
+            check(ml::transposed_convolution::make(random, small, options), ml::error_code::invalid_argument,
+                  line + 1);
+        }
+        const auto line = std::source_location::current().line() + 1;
+        check(ml::convolution::make(random, large), ml::error_code::shape_mismatch, line);
+        check(ml::transposed_convolution::make(random, large), ml::error_code::shape_mismatch, line + 1);
     }
 } // namespace rei::ml::tests
