@@ -4,8 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <initializer_list>
 #include <limits>
+#include <numeric>
 #include <ranges>
+#include <source_location>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -16,6 +20,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
@@ -28,6 +33,9 @@ namespace gpu = rei::gpu;
 
 namespace {
     using gpu::vk::feature;
+    using ml::detail::operation;
+    using ml::detail::nodes::role;
+    namespace nodes = ml::detail::nodes;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
     constexpr auto dtypes =
@@ -68,10 +76,59 @@ namespace {
             return ml::array{*ml::convert(tensor, dtype)};
         }
 
+        auto expect_reference(const ml::array& result, const std::string& name, double error) const -> void {
+            EXPECT_EQ(engine().path(result), path_of(result.dtype()));
+
+            const auto expected = *ml::convert(reference().find(name)->get(), ml::dtype::float64);
+            const auto rounded_beside = [&](double distance) -> std::vector<double> {
+                return rounded<double>(
+                    result.dtype(),
+                    *expected.values<double>() | std::views::transform([=](double number) -> double {
+                        return number + distance;
+                    }) | std::ranges::to<std::vector>());
+            };
+            const auto lowest = rounded_beside(-error);
+            const auto highest = rounded_beside(error);
+
+            const auto numbers = read<double>(result);
+            ASSERT_EQ(numbers.size(), lowest.size());
+            for (auto i = 0uz; i < numbers.size(); i++) {
+                EXPECT_TRUE(numbers[i] >= lowest[i] && numbers[i] <= highest[i])
+                    << "element " << i << " is " << numbers[i] << " and not from " << lowest[i] << " to "
+                    << highest[i];
+            }
+        }
+
+        auto expect_the_same_from_one_part(const ml::array& value, const auto& computed) const -> void {
+            for (const auto axis : {0, 1}) {
+                SCOPED_TRACE(std::format("one part for the whole of axis {}", axis));
+                const auto part = ml::slice(value, axis, {.begin = 0, .end = 1});
+                const auto spread = ml::broadcast(part, value.shape());
+                EXPECT_EQ(read<double>(computed(spread)), read<double>(computed(spread * 1)));
+            }
+        }
+
         auto expect_refusal(const ml::array& array, ml::error_code code) const -> void {
             const auto refused = engine().evaluate({array});
             ASSERT_FALSE(refused);
             EXPECT_EQ(refused.error().code(), code) << refused.error();
+        }
+
+        static auto views_of(const ml::array& value) -> std::vector<std::pair<std::string, ml::array>> {
+            return {
+                {"dense", value},
+                {"a part of a larger one", part_of_a_larger_one(value, as_it_is)},
+                {"a part of a turned one", part_of_a_larger_one(value, turned)},
+            };
+        }
+
+        static auto whole_numbers(const ml::shape& shape, std::uint32_t most) -> ml::array {
+            const auto values = std::views::iota(std::uint64_t{0}, *shape.elements()) |
+                                std::views::transform([=](std::uint64_t index) -> double {
+                                    return static_cast<double>(1 + ((index * 5) % most));
+                                }) |
+                                std::ranges::to<std::vector>();
+            return numbers<double>(ml::dtype::float32, shape, values);
         }
 
         static auto one_pixel_each(std::uint64_t pictures) -> ml::array {
@@ -95,38 +152,17 @@ namespace {
             for (const auto dtype : dtypes) {
                 for (auto index = 0; index < 6; index++) {
                     const auto name = std::format("resize.{}", index);
+                    SCOPED_TRACE(std::format("{} in {}", name, dtype));
                     const auto value = reference_in(dtype, name + ".value");
-                    const auto expected =
-                        *ml::convert(reference().find(name + ".result")->get(), ml::dtype::float64);
-                    const auto size = expected.shape().extents().last<2>();
-                    const auto error = index < 4 ? 0.0 : 0x1p-16;
-                    const auto rounded_beside = [&](double distance) -> std::vector<double> {
-                        return rounded<double>(dtype, *expected.values<double>() |
-                                                          std::views::transform([=](double number) -> double {
-                                                              return number + distance;
-                                                          }) |
-                                                          std::ranges::to<std::vector>());
-                    };
-                    const auto lowest = rounded_beside(-error);
-                    const auto highest = rounded_beside(error);
-
-                    for (const auto& [view, given] : {
-                             std::pair{"dense", value},
-                             std::pair{"a part of a larger one", part_of_a_larger_one(value, as_it_is)},
-                             std::pair{"a part of a turned one", part_of_a_larger_one(value, turned)},
-                         }) {
-                        SCOPED_TRACE(std::format("{} in {}, {}", name, dtype, view));
-                        const auto result = ml::resize(given, {size[0], size[1]});
-                        EXPECT_EQ(engine().path(result), path_of(dtype));
-
-                        const auto numbers = read<double>(result);
-                        ASSERT_EQ(numbers.size(), lowest.size());
-                        for (auto i = 0uz; i < numbers.size(); i++) {
-                            EXPECT_TRUE(numbers[i] >= lowest[i] && numbers[i] <= highest[i])
-                                << "element " << i << " is " << numbers[i] << " and not from " << lowest[i]
-                                << " to " << highest[i];
-                        }
+                    const auto extents = reference().find(name + ".result")->get().shape().extents();
+                    const auto size = std::array{extents[2], extents[3]};
+                    for (const auto& [view, given] : views_of(value)) {
+                        SCOPED_TRACE(view);
+                        expect_reference(ml::resize(given, size), name + ".result",
+                                         index < 4 ? 0.0 : 0x1p-16);
                     }
+                    expect_the_same_from_one_part(
+                        value, [&](const ml::array& given) -> ml::array { return ml::resize(given, size); });
                 }
             }
 
@@ -156,10 +192,76 @@ namespace {
         EXPECT_EQ(read<double>(pairs), read<double>(ml::broadcast(pixels, pairs.shape())));
 
         const auto line = ml::broadcast(ml::full({1, 1, 1, 1}, 1), {1, 1, 1, side_too_long});
-        const auto picture = ml::full({1, 1, 2, 2}, 1);
-        const auto slopes = ml::gradients(ml::sum(ml::resize(picture, {4, 4})), {picture});
-        expect_refusal(ml::resize(line, {1, 4}), ml::error_code::too_large);
-        expect_refusal(slopes.front(), ml::error_code::no_kernel);
+        const auto small = ml::resize(line, {1, 4});
+        expect_refusal(small, ml::error_code::too_large);
+        expect_refusal(ml::gradients(ml::sum(small), {line}).front(), ml::error_code::too_large);
+    }
+
+    TEST_F(ml_pictures, slopes_of_resizing_equal_pytorch) {
+        const auto slope_of = [](const ml::array& slope, const ml::shape& shape) -> ml::array {
+            return operation::make(nodes::resize{role::first}, {slope}, slope.dtype(), shape,
+                                   std::source_location::current());
+        };
+
+        for (const auto path : {ml::path::hardware, ml::path::generic}) {
+            make_engine_on(path);
+            if (!ready()) {
+                return;
+            }
+
+            for (const auto dtype : dtypes) {
+                for (auto index = 0; index < 6; index++) {
+                    const auto name = std::format("resize.{}", index);
+                    SCOPED_TRACE(std::format("{} in {}", name, dtype));
+                    const auto value = reference_in(dtype, name + ".value");
+                    const auto slope = reference_in(dtype, name + ".slope");
+                    const auto size = std::array{slope.shape().extents()[2], slope.shape().extents()[3]};
+                    const auto expect_slope = [&](const ml::array& result) -> void {
+                        expect_reference(result, name + ".value_slope", index < 4 ? 0.0 : 0x1p-16);
+                    };
+
+                    expect_slope(ml::gradients(ml::sum(ml::resize(value, size) * slope), {value}).front());
+                    for (const auto& [view, given] : views_of(slope)) {
+                        SCOPED_TRACE(view);
+                        expect_slope(slope_of(given, value.shape()));
+                    }
+                    expect_the_same_from_one_part(slope, [&](const ml::array& given) -> ml::array {
+                        return slope_of(given, value.shape());
+                    });
+                }
+            }
+
+            const auto expect_adjoint = [&](const ml::shape& shape,
+                                            std::array<std::uint64_t, 2> size) -> void {
+                SCOPED_TRACE(std::format("{} to {}", shape, size));
+                const auto picture = whole_numbers(shape, 11);
+                const auto resized = ml::resize(picture, size);
+                const auto slope = whole_numbers(resized.shape(), 3);
+                const auto result = read<double>(slope_of(slope, shape));
+                const auto sum_of = [](const std::vector<double>& left,
+                                       const std::vector<double>& right) -> double {
+                    return std::inner_product(left.begin(), left.end(), right.begin(), 0.0);
+                };
+                EXPECT_EQ(sum_of(read<double>(slope), read<double>(resized)),
+                          sum_of(result, read<double>(picture)));
+
+                for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
+                    SCOPED_TRACE(std::format("{}", dtype));
+                    EXPECT_EQ(read<double>(slope_of(ml::convert(slope, dtype), shape)),
+                              rounded<double>(dtype, result));
+                }
+            };
+            for (const auto rows : {1U, 4U, 16U, 64U, 256U}) {
+                for (const auto columns : {2U, 32U, 512U}) {
+                    expect_adjoint({1, 2, 16, 32}, {rows, columns});
+                }
+            }
+            expect_adjoint({2, 3, 2, 1}, {2048, 1});
+            expect_adjoint({2, 3, 1, 2}, {1, 2048});
+        }
+
+        const auto pixels = whole_numbers({1, 1, 2049, 2048}, 7);
+        EXPECT_EQ(read<double>(slope_of(pixels, pixels.shape())), read<double>(pixels));
     }
 
     TEST_F(ml_pictures, sampling_equals_pytorch) {
@@ -198,17 +300,12 @@ namespace {
                         EXPECT_EQ(read<double>(result), read<double>(wanted));
                     }
 
-                    for (auto picture = 0uz; picture < value.shape().extents()[0]; picture++) {
-                        SCOPED_TRACE(std::format("picture {} for the whole batch", picture));
-                        const auto only = [&](const ml::array& batch) -> ml::array {
-                            return ml::slice(batch, 0, {.begin = picture, .end = picture + 1});
-                        };
-                        const auto wanted = read<double>(only(expected));
-                        const auto one_value = ml::broadcast(only(value), value.shape());
-                        const auto one_place = ml::broadcast(only(positions), positions.shape());
-                        EXPECT_EQ(read<double>(only(ml::sample(one_value, positions))), wanted);
-                        EXPECT_EQ(read<double>(only(ml::sample(value, one_place))), wanted);
-                    }
+                    expect_the_same_from_one_part(value, [&](const ml::array& given) -> ml::array {
+                        return ml::sample(given, positions);
+                    });
+                    expect_the_same_from_one_part(positions, [&](const ml::array& given) -> ml::array {
+                        return ml::sample(value, given);
+                    });
                 }
             }
         }
@@ -218,13 +315,167 @@ namespace {
         EXPECT_EQ(read<double>(ml::sample(part_of_a_larger_one(pixels, as_it_is), beside)),
                   read<double>(pixels));
 
+        const auto last_column = numbers<double>(ml::dtype::float32, {1, 1, 3, 1}, {5, 6, 8});
+        const auto before = ml::full({1, 1, 3, 3}, infinity);
+        const auto wide = ml::concatenate({before, last_column}, 3);
+        const auto columns = numbers<double>(ml::dtype::float32, {1, 1, 1, 4}, {3, 3, 3, 9});
+        const auto rows = numbers<double>(ml::dtype::float32, {1, 1, 1, 4}, {0, 1.5, 2, 7});
+        const auto at_the_edge = std::vector<double>{5, 7, 8, 8};
+        EXPECT_EQ(read<double>(ml::sample(wide, ml::concatenate({columns, rows}, 1))), at_the_edge);
+        EXPECT_EQ(
+            read<double>(ml::sample(ml::transpose(wide, {0, 1, 3, 2}), ml::concatenate({rows, columns}, 1))),
+            at_the_edge);
+
         const auto line = ml::broadcast(ml::full({1, 1, 1, 1}, 1), {1, 1, 1, side_too_long});
         const auto place = ml::full({1, 2, 1, 1}, 0.5F);
-        const auto picture = ml::full({1, 1, 2, 2}, 1);
+        const auto sampled = ml::sample(line, place);
+        expect_refusal(sampled, ml::error_code::too_large);
+        for (const auto& slope : ml::gradients(ml::sum(sampled), {line, place})) {
+            expect_refusal(slope, ml::error_code::too_large);
+        }
+    }
+
+    TEST_F(ml_pictures, slopes_of_sampling_equal_pytorch) {
+        const auto slopes_of = [](const ml::array& slope, const ml::array& value,
+                                  const ml::array& positions) -> std::array<ml::array, 2> {
+            const auto location = std::source_location::current();
+            return {
+                operation::make(nodes::sample{role::first}, {slope, positions}, slope.dtype(), value.shape(),
+                                location),
+                operation::make(nodes::sample{role::second}, {slope, value, positions}, ml::dtype::float32,
+                                positions.shape(), location),
+            };
+        };
+        const auto repeated = [](const ml::array& value,
+                                 std::initializer_list<std::int32_t> axes) -> ml::array {
+            auto result = value;
+            for (const auto axis : axes) {
+                result = ml::concatenate(std::vector(7, result), axis);
+            }
+            return result;
+        };
+
+        for (const auto path : {ml::path::hardware, ml::path::generic}) {
+            make_engine_on(path);
+            if (!ready()) {
+                return;
+            }
+            const auto adds = device().has(feature::shader_buffer_float32_atomic_add_ext);
+
+            for (const auto dtype : dtypes) {
+                const auto scatters = adds && (dtype != ml::dtype::float64 || path == ml::path::generic);
+                const auto expect_slopes = [&](std::span<const ml::array> slopes, const ml::array& of_value,
+                                               const ml::array& of_positions) -> void {
+                    EXPECT_EQ(engine().path(slopes[1]), path_of(dtype));
+                    EXPECT_EQ(read<double>(slopes[1]), read<double>(of_positions));
+                    if (scatters) {
+                        EXPECT_EQ(engine().path(slopes[0]), path_of(dtype));
+                        EXPECT_EQ(read<double>(slopes[0]), read<double>(of_value));
+                    } else {
+                        expect_refusal(slopes[0], ml::error_code::no_kernel);
+                    }
+                };
+
+                for (auto index = 0; index < 2; index++) {
+                    const auto name = std::format("sample.{}", index);
+                    SCOPED_TRACE(std::format("{} in {}", name, dtype));
+                    const auto value = reference_in(dtype, name + ".value");
+                    const auto positions = reference_in(ml::dtype::float32, name + ".positions");
+                    const auto slope = reference_in(dtype, name + ".slope");
+                    const auto of_value = reference_in(dtype, name + ".value_slope");
+                    const auto of_positions = reference_in(ml::dtype::float32, name + ".positions_slope");
+
+                    expect_slopes(
+                        ml::gradients(ml::sum(ml::sample(value, positions) * slope), {value, positions}),
+                        of_value, of_positions);
+                    for (const auto& order : {as_it_is, turned}) {
+                        SCOPED_TRACE(std::format("parts of larger arrays in the order {}", order));
+                        expect_slopes(slopes_of(part_of_a_larger_one(slope, order),
+                                                part_of_a_larger_one(value, order),
+                                                part_of_a_larger_one(positions, order)),
+                                      of_value, of_positions);
+                    }
+                    {
+                        SCOPED_TRACE("49 times the positions");
+                        expect_slopes(slopes_of(repeated(slope, {2, 3}), value, repeated(positions, {2, 3})),
+                                      of_value * 49, repeated(of_positions, {2, 3}));
+                    }
+                    {
+                        SCOPED_TRACE("7 times the channels");
+                        expect_slopes(slopes_of(repeated(slope, {1}), repeated(value, {1}), positions),
+                                      repeated(of_value, {1}), of_positions * 7);
+                    }
+                    for (const auto& [given, slot] :
+                         {std::pair{slope, 0U}, std::pair{value, 1U}, std::pair{positions, 2U}}) {
+                        SCOPED_TRACE(std::format("operand {}", slot));
+                        for (const auto target : {0U, 1U}) {
+                            if (target == 0 && !scatters) {
+                                continue;
+                            }
+                            expect_the_same_from_one_part(given, [&](const ml::array& other) -> ml::array {
+                                auto operands = std::array{slope, value, positions};
+                                operands[slot] = other;
+                                return slopes_of(operands[0], operands[1], operands[2])[target];
+                            });
+                        }
+                    }
+                }
+            }
+
+            const auto value = whole_numbers({1, 1, 3, 4}, 7);
+            const auto corners = numbers<double>(ml::dtype::float32, {1, 2, 1, 2}, {3, 1, 2, 1});
+            const auto between = corners * 0.5F;
+            const auto of_one = slopes_of(ml::full({1, 1, 1, 2}, 1.0F), value, between)[1];
+            const auto of_many =
+                slopes_of(ml::full({1, 1030, 1, 2}, 1.0F), ml::broadcast(value, {1, 1030, 3, 4}), between)[1];
+            EXPECT_EQ(read<double>(of_many), read<double>(of_one * 1030));
+
+            const auto pixels = one_pixel_each(pictures_past_one_axis_of_groups);
+            const auto ramp = ml::broadcast(numbers<double>(pixels.dtype(), {1, 1, 1, 2}, {0, 1}),
+                                            {pictures_past_one_axis_of_groups, 1, 1, 2});
+            const auto beside = ml::full({pictures_past_one_axis_of_groups, 2, 1, 1}, 0.5F);
+            const auto [of_ramp, of_beside] = slopes_of(pixels, ramp, beside);
+            EXPECT_EQ(read<double>(of_beside), read<double>(ml::concatenate({pixels, pixels * 0}, 1)));
+            if (!adds) {
+                continue;
+            }
+            EXPECT_EQ(read<double>(of_ramp),
+                      read<double>(ml::concatenate({pixels * 0.5F, pixels * 0.5F}, 3)));
+
+            const auto unlimited = numbers<double>(ml::dtype::float32, {1, 1, 1, 2}, {infinity, 1});
+            EXPECT_EQ(read<double>(slopes_of(unlimited, value, corners)[0]),
+                      (std::vector<double>{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, infinity}));
+
+            const auto pile = whole_numbers({2, 5, 40, 70}, 3);
+            const auto totals = read<double>(ml::sum(pile, {2, 3}));
+            auto on_one = std::vector<double>(totals.size() * 12);
+            auto on_four = on_one;
+            for (auto plane = 0uz; plane < totals.size(); plane++) {
+                const auto corner = (plane * 12) + 6;
+                on_one[corner] = totals[plane];
+                for (const auto pixel : {corner, corner + 1, corner + 4, corner + 5}) {
+                    on_four[pixel] = totals[plane] / 4;
+                }
+            }
+            const auto spread = ml::broadcast(value, {2, 5, 3, 4});
+            const auto place =
+                ml::broadcast(numbers<double>(ml::dtype::float32, {1, 2, 1, 1}, {2, 1}), {2, 2, 40, 70});
+            EXPECT_EQ(read<double>(slopes_of(pile, spread, place)[0]), on_one);
+            EXPECT_EQ(read<double>(slopes_of(pile, spread, place + 0.5F)[0]), on_four);
+        }
+    }
+
+    TEST_F(ml_pictures, a_device_without_float_atomics_refuses_the_scatter) {
+        make_engine({feature::shader_buffer_float32_atomic_add_ext});
+        if (!ready()) {
+            return;
+        }
+
+        const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 2, 2}, {1, 2, 5, 6});
+        const auto place = ml::full({1, 2, 1, 1}, 0.5F);
         const auto slopes = ml::gradients(ml::sum(ml::sample(picture, place)), {picture, place});
-        expect_refusal(ml::sample(line, place), ml::error_code::too_large);
         expect_refusal(slopes[0], ml::error_code::no_kernel);
-        expect_refusal(slopes[1], ml::error_code::no_kernel);
+        EXPECT_EQ(read<double>(slopes[1]), (std::vector<double>{1, 4}));
     }
 
     TEST_F(ml_pictures, a_position_that_is_no_number_reads_inside_the_picture) {
@@ -244,9 +495,10 @@ namespace {
 
         const auto pixels = std::vector<double>{11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34};
         const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 3, 4}, pixels);
-        const auto result =
-            read<double>(ml::sample(part_of_a_larger_one(picture, as_it_is),
-                                    array_of<float>(ml::dtype::float32, {1, 2, 2, count}, positions)));
+        const auto place = array_of<float>(ml::dtype::float32, {1, 2, 2, count}, positions);
+        const auto sampled = ml::sample(part_of_a_larger_one(picture, as_it_is), place);
+        const auto slopes = ml::gradients(ml::sum(sampled), {picture, place});
+        const auto result = read<double>(sampled);
         ASSERT_EQ(result.size(), 2 * count);
         for (auto i = 0uz; i < count; i++) {
             SCOPED_TRACE(places[i]);
@@ -255,6 +507,14 @@ namespace {
             };
             EXPECT_TRUE(is_edge(result[i], 21, 24)) << result[i];
             EXPECT_TRUE(is_edge(result[count + i], 12, 32)) << result[count + i];
+        }
+
+        auto expected = std::vector<double>(4 * count);
+        std::fill_n(expected.begin() + static_cast<std::ptrdiff_t>(count), count, 1);
+        std::fill_n(expected.begin() + static_cast<std::ptrdiff_t>(2 * count), count, 10);
+        EXPECT_EQ(read<double>(slopes[1]), expected);
+        if (device().has(feature::shader_buffer_float32_atomic_add_ext)) {
+            EXPECT_EQ(read<double>(ml::sum(slopes[0])), std::vector{static_cast<double>(2 * count)});
         }
     }
 } // namespace
