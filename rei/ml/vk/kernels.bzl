@@ -67,6 +67,11 @@ KERNELS = {
         "float64": {"ELEMENT": "plain<double>"},
         "float64_narrowed": {"ELEMENT": "float64_bits"},
     },
+    "correlate_tiles": {
+        "float16_8": {"ELEMENT": "float16_t", "SIDE": "8"},
+        "float16_16": {"ELEMENT": "float16_t", "SIDE": "16"},
+        "bfloat16_16": {"ELEMENT": "BFloat16", "SIDE": "16"},
+    },
     "matmul": {
         "float32": {"ELEMENT": "plain<float>"},
         "float16": {"ELEMENT": "float16_bits"},

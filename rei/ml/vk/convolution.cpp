@@ -28,12 +28,14 @@
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
 #include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/kernels/correlate.hpp"
+#include "rei/ml/vk/kernels/correlate_tiles.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
         namespace plain = kernels::convolve;
         namespace tiled = kernels::convolve_tiles;
         namespace summed = kernels::correlate;
+        namespace summed_tiles = kernels::correlate_tiles;
 
         constexpr auto lanes_id = 0U;
         constexpr auto most_subgroups = std::uint64_t{32};
@@ -48,6 +50,12 @@ namespace rei::ml::vk::detail {
         constexpr auto bytes_of_a_sum = std::uint64_t{4};
         constexpr auto fewest_groups = std::uint64_t{1024};
         constexpr auto most_chunks = std::uint64_t{128};
+        constexpr auto fewest_subgroups = std::uint64_t{384};
+        constexpr auto most_subgroups_of_a_slope = std::uint64_t{2};
+        constexpr auto fewest_lines = std::uint64_t{8};
+        constexpr auto most_outputs_of_a_subgroup = std::uint64_t{4};
+        constexpr auto most_tiles_of_a_box = std::uint64_t{16};
+        constexpr auto registers_of_sums = std::uint64_t{144};
         constexpr auto longest_axis = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
         constexpr auto longest_tile = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 
@@ -75,6 +83,20 @@ namespace rei::ml::vk::detail {
             std::uint32_t side;
             std::uint32_t lines;
             std::uint32_t lanes;
+        };
+
+        struct slope_tiling {
+            summed_tiles::variant variant;
+            ml::dtype dtype;
+            std::uint32_t side;
+            std::uint32_t lanes;
+        };
+
+        struct share {
+            std::uint64_t outputs;
+            std::uint64_t inputs;
+            std::uint64_t rows;
+            std::uint64_t columns;
         };
 
         struct work {
@@ -134,6 +156,27 @@ namespace rei::ml::vk::detail {
                 .dtype = ml::dtype::float16,
                 .side = 8,
                 .lines = 1,
+                .lanes = 8,
+            },
+        };
+
+        constexpr auto slope_tilings = std::array{
+            slope_tiling{
+                .variant = summed_tiles::variant::float16_16,
+                .dtype = ml::dtype::float16,
+                .side = 16,
+                .lanes = 64,
+            },
+            slope_tiling{
+                .variant = summed_tiles::variant::bfloat16_16,
+                .dtype = ml::dtype::bfloat16,
+                .side = 16,
+                .lanes = 64,
+            },
+            slope_tiling{
+                .variant = summed_tiles::variant::float16_8,
+                .dtype = ml::dtype::float16,
+                .side = 8,
                 .lanes = 8,
             },
         };
@@ -677,6 +720,214 @@ namespace rei::ml::vk::detail {
 
             return is_whole ? detail::recorded{} : detail::add_up(recorder, sums, result);
         }
+
+        auto share_of(std::span<const std::uint64_t> weight, std::uint32_t side, std::uint32_t lanes)
+            -> detail::share {
+            const auto most = registers_of_sums * lanes / (std::uint64_t{side} * side);
+            const auto outputs = evenly(parts(weight[0], side), most_outputs_of_a_subgroup);
+            const auto tiles = std::min(most / outputs, most_tiles_of_a_box);
+            const auto columns = evenly(weight[3], tiles);
+            const auto rows = evenly(weight[2], tiles / columns);
+
+            return {
+                .outputs = outputs,
+                .inputs = evenly(parts(weight[1], side), tiles / columns / rows),
+                .rows = rows,
+                .columns = columns,
+            };
+        }
+
+        auto sums_of(std::span<const std::uint64_t> weight, std::uint32_t side, const detail::share& share)
+            -> std::vector<std::uint64_t> {
+            const auto outputs = share.outputs * side;
+            const auto inputs = share.inputs * side;
+
+            return {
+                parts(weight[2], share.rows) * share.rows,
+                parts(weight[3], share.columns) * share.columns,
+                parts(weight[1], inputs) * inputs,
+                parts(weight[0], outputs) * outputs,
+            };
+        }
+
+        auto choose_slope_tiling(const detail::facts& facts, const nodes::convolve& node,
+                                 const ml::array& array) -> std::optional<detail::choice> {
+            if (node.options.groups != 1 ||
+                !std::ranges::contains(facts.features, gpu::vk::feature::vulkan_memory_model_device_scope)) {
+                return std::nullopt;
+            }
+
+            const auto dtype = array.dtype();
+            const auto lanes_of = [&](const detail::slope_tiling& tiling) -> std::uint32_t {
+                return std::clamp(tiling.lanes, facts.subgroups.min, facts.subgroups.max);
+            };
+            const auto fits = [&](const detail::slope_tiling& tiling) -> bool {
+                const auto tile = detail::block{
+                    .rows = tiling.side,
+                    .columns = tiling.side,
+                    .inner = tiling.side,
+                };
+                const auto weight = array.shape().extents();
+                const auto share = share_of(weight, tiling.side, lanes_of(tiling));
+                const auto sums = ml::shape{sums_of(weight, tiling.side, share)}.elements();
+
+                return tiling.dtype == dtype &&
+                       detail::multiplies(facts, tile, dtype, ml::dtype::float32, ml::dtype::float32) &&
+                       sums && *sums <= facts.largest_buffer / sizeof(float);
+            };
+            const auto found = std::ranges::find_if(slope_tilings, fits);
+            if (found == slope_tilings.end()) {
+                return std::nullopt;
+            }
+
+            return detail::choice{
+                .path = ml::path::hardware,
+                .variant = std::to_underlying(found->variant),
+                .constants = {{lanes_id, lanes_of(*found)}},
+            };
+        }
+
+        auto correlate_tiles(detail::recorder& recorder, const nodes::convolve& node,
+                             const detail::slope_tiling& tiling, std::uint32_t lanes,
+                             std::span<const detail::tensor> pictures, const detail::tensor& result)
+            -> detail::recorded {
+            auto operands = std::vector<detail::tensor>{};
+            for (const auto& picture : pictures) {
+                auto operand = picture.storage.strides[3] == 1
+                                   ? std::expected<detail::tensor, rei::error>{picture}
+                                   : packed(recorder, picture);
+                if (!operand) {
+                    return std::unexpected(std::move(operand).error());
+                }
+                operands.push_back(std::move(*operand));
+            }
+
+            const auto& options = node.options;
+            const auto& small = operands[0];
+            const auto& large = operands[1];
+            const auto share = share_of(result.extents, tiling.side, lanes);
+            const auto whole = sums_of(result.extents, tiling.side, share);
+            const auto bands_down = whole[0] / share.rows;
+            const auto bands_across = whole[1] / share.columns;
+            const auto parts_in = whole[2] / tiling.side / share.inputs;
+            const auto parts_out = whole[3] / tiling.side / share.outputs;
+
+            const auto& limits = recorder.device().limits();
+            const auto of_a_tile = std::uint64_t{tiling.side} * tiling.side * ml::bits(tiling.dtype) / 8;
+            const auto box = share.rows * share.columns * share.inputs * of_a_tile;
+            const auto subgroups =
+                evenly(parts_out, std::min({
+                                      most_subgroups_of_a_slope,
+                                      std::uint64_t{limits.maxComputeWorkGroupInvocations / lanes},
+                                      std::uint64_t{limits.maxComputeWorkGroupSize[1]},
+                                      (limits.maxComputeSharedMemorySize - box) / (share.outputs * of_a_tile),
+                                  }));
+
+            const auto shares = bands_down * bands_across * parts_in * parts(parts_out, subgroups);
+            const auto height = small.extents[2];
+            const auto strips = small.extents[0] * parts(small.extents[3], tiling.side);
+            const auto wanted = parts(fewest_subgroups, shares * subgroups);
+            const auto lines = std::max(parts(height, parts(wanted, strips)), std::min(fewest_lines, height));
+            const auto walks = strips * parts(height, lines);
+            const auto chunks = parts(walks, parts(walks, wanted));
+
+            auto extents = whole;
+            extents.insert(extents.begin(), chunks);
+            auto sums = recorder.scratch(ml::dtype::float32, std::move(extents));
+            if (!sums) {
+                return std::unexpected(std::move(sums).error());
+            }
+
+            const auto stride = options.stride[0];
+            const auto dilation = options.dilation[0];
+            const auto constants = summed_tiles::specializations{
+                .lanes = lanes,
+                .subgroups = static_cast<std::uint32_t>(subgroups),
+                .outputs = static_cast<std::uint32_t>(share.outputs),
+                .inputs = static_cast<std::uint32_t>(share.inputs),
+                .rows = static_cast<std::uint32_t>(share.rows),
+                .columns = static_cast<std::uint32_t>(share.columns),
+                .new_rows = static_cast<std::uint32_t>(
+                    stride % dilation == 0 ? std::min<std::uint64_t>(stride / dilation, share.rows)
+                                           : share.rows),
+                .stride_across = options.stride[1],
+            };
+            const auto pipeline = detail::pipeline_of<summed_tiles::set_0, summed_tiles::constants>(
+                recorder, "correlate_tiles", tiling.variant, constants.values(), lanes);
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+
+            const auto grid = grid_over(recorder.device(), shares, chunks);
+            const auto from_small = recorder.bind(small);
+            const auto from_large = recorder.bind(large);
+
+            auto& pass = recorder.pass(operands, *sums);
+            pass.bind(*pipeline);
+            pass.push_descriptors(summed_tiles::set_0{
+                .small = from_small.range,
+                .large = from_large.range,
+                .result = recorder.bind(*sums).range,
+            });
+            pass.push_constants(summed_tiles::constants{
+                .row = grid.row,
+                .chunks = static_cast<std::uint32_t>(chunks),
+                .lines = static_cast<std::uint32_t>(lines),
+                .walks = static_cast<std::uint32_t>(walks),
+                .parts_out = static_cast<std::uint32_t>(parts_out),
+                .parts_in = static_cast<std::uint32_t>(parts_in),
+                .bands_down = static_cast<std::uint32_t>(bands_down),
+                .bands_across = static_cast<std::uint32_t>(bands_across),
+                .small =
+                    {
+                        .channels = static_cast<std::uint32_t>(small.extents[1]),
+                        .height = static_cast<std::uint32_t>(small.extents[2]),
+                        .width = static_cast<std::uint32_t>(small.extents[3]),
+                    },
+                .large =
+                    {
+                        .channels = static_cast<std::uint32_t>(large.extents[1]),
+                        .height = static_cast<std::uint32_t>(large.extents[2]),
+                        .width = static_cast<std::uint32_t>(large.extents[3]),
+                    },
+                .stride_down = stride,
+                .padding_down = options.padding[0],
+                .padding_across = options.padding[1],
+                .dilation_down = dilation,
+                .dilation_across = options.dilation[1],
+                .from_small =
+                    {
+                        .offset = from_small.offset,
+                        .picture = static_cast<std::uint32_t>(small.storage.strides[0]),
+                        .channel = static_cast<std::uint32_t>(small.storage.strides[1]),
+                        .row = static_cast<std::uint32_t>(small.storage.strides[2]),
+                    },
+                .from_large =
+                    {
+                        .offset = from_large.offset,
+                        .picture = static_cast<std::uint32_t>(large.storage.strides[0]),
+                        .channel = static_cast<std::uint32_t>(large.storage.strides[1]),
+                        .row = static_cast<std::uint32_t>(large.storage.strides[2]),
+                    },
+            });
+            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
+
+            if (chunks > 1) {
+                auto added = recorder.scratch(ml::dtype::float32, whole);
+                if (!added) {
+                    return std::unexpected(std::move(added).error());
+                }
+                if (auto folded = detail::add_up(recorder, *sums, *added); !folded) {
+                    return folded;
+                }
+                sums = std::move(added);
+            }
+
+            const auto of_a_column = whole[2] * whole[3];
+            sums->extents = result.extents;
+            sums->storage.strides = {1, whole[3], whole[1] * of_a_column, of_a_column};
+            return detail::convert(recorder, *sums, result);
+        }
     } // namespace
 
     auto choose(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
@@ -710,7 +961,9 @@ namespace rei::ml::vk::detail {
                     std::format("a kernel adds {} products at most", longest_axis),
                 });
             }
-        } else if (auto tiled = choose_tiling(facts, node, array)) {
+        }
+        if (auto tiled =
+                is_slope ? choose_slope_tiling(facts, node, array) : choose_tiling(facts, node, array)) {
             return std::move(*tiled);
         }
         if (const auto words = detail::word_variant_of<kernels::copy::variant>(facts, dtype); !words) {
@@ -729,11 +982,17 @@ namespace rei::ml::vk::detail {
 
     auto record(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
-        if (node.target == nodes::role::second) {
-            return correlate(recorder, node, choice, inputs, result);
-        }
+        const auto is_slope = node.target == nodes::role::second;
         if (choice.path != ml::path::hardware) {
-            return convolve(recorder, node, choice, inputs, result);
+            return is_slope ? correlate(recorder, node, choice, inputs, result)
+                            : convolve(recorder, node, choice, inputs, result);
+        }
+
+        const auto lanes = choice.constants[lanes_id].bits;
+        if (is_slope) {
+            const auto variant = static_cast<summed_tiles::variant>(choice.variant);
+            const auto& tiling = *std::ranges::find(slope_tilings, variant, &slope_tiling::variant);
+            return correlate_tiles(recorder, node, tiling, lanes, inputs, result);
         }
 
         const auto variant = static_cast<tiled::variant>(choice.variant);
@@ -746,6 +1005,6 @@ namespace rei::ml::vk::detail {
         auto operands = std::ranges::to<std::vector>(inputs);
         operands[1] = std::move(*weight);
 
-        return convolve_tiles(recorder, node, tiling, choice.constants[lanes_id].bits, operands, result);
+        return convolve_tiles(recorder, node, tiling, lanes, operands, result);
     }
 } // namespace rei::ml::vk::detail
