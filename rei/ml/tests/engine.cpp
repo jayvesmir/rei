@@ -434,6 +434,41 @@ namespace {
                   (std::vector{0.0F, 2.0F, 4.0F, 6.0F}));
     }
 
+    TEST_F(ml_engine, a_buffer_that_cannot_be_read_is_refused_at_the_callers_line) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto elsewhere = gpu::vk::device::make(device().instance());
+        ASSERT_TRUE(elsewhere) << elsewhere.error();
+        const auto buffer_of = [](const gpu::vk::device& owner,
+                                  gpu::vk::buffer_usage usage) -> std::shared_ptr<const gpu::vk::buffer> {
+            auto made = gpu::vk::buffer::make(owner, {.size = 16, .usage = usage});
+            EXPECT_TRUE(made) << made.error();
+            return made ? std::make_shared<const gpu::vk::buffer>(std::move(*made)) : nullptr;
+        };
+
+        for (const auto& [buffer, reason] : {
+                 std::pair{buffer_of(device(), gpu::vk::buffer_usage::transfer_dst), "storage_buffer"},
+                 std::pair{buffer_of(*elsewhere, gpu::vk::buffer_usage::storage_buffer), "another device"},
+             }) {
+            const auto refused = engine().wrap(buffer, ml::dtype::float32, {4});
+            const auto line = std::source_location::current().line() - 1;
+            ASSERT_TRUE(refused.error());
+            EXPECT_EQ(refused.error()->code(), ml::error_code::invalid_argument);
+            EXPECT_TRUE(refused.error()->detail().contains(reason)) << refused.error()->detail();
+            EXPECT_EQ(refused.error()->location().line(), line);
+            EXPECT_FALSE(engine().evaluate({refused + 1.0F}));
+        }
+        EXPECT_FALSE(
+            engine()
+                .wrap(buffer_of(device(), gpu::vk::buffer_usage::storage_buffer), ml::dtype::float32, {4})
+                .error());
+        EXPECT_EQ(std::format("{} {} {}", ml::path::hardware, ml::path::generic, ml::path::converted),
+                  "hardware generic converted");
+    }
+
     TEST_F(ml_engine, two_threads_evaluate_on_one_engine) {
         make_engine();
         if (!ready()) {
