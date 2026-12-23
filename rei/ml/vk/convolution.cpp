@@ -40,6 +40,7 @@ namespace rei::ml::vk::detail {
         constexpr auto inputs_of_a_step = 4U;
         constexpr auto outputs_of_a_lane = 8U;
         constexpr auto taps_of_a_burst = std::uint64_t{16};
+        constexpr auto tiled_taps_of_a_burst = 32U;
         constexpr auto longest_axis = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
 
         struct axis {
@@ -365,6 +366,8 @@ namespace rei::ml::vk::detail {
                 .box_height = portions.down.cells,
                 .box_width = portions.across.cells,
                 .gathered = portions.gathered,
+                .burst = largest_part(portions.across.band,
+                                      std::max(tiled_taps_of_a_burst / portions.down.band, 1U)),
             };
             const auto pipeline = detail::pipeline_of<tiled::set_0, tiled::constants>(
                 recorder, "convolve_tiles", tiling.variant, constants.values(), lanes);
@@ -438,7 +441,7 @@ namespace rei::ml::vk::detail {
                                 axis_of(node, 1, weight[3], extents[3]).pixels;
             const auto is_tall = pixels >= fewest_pixels_of_a_tall &&
                                  (node.target == nodes::role::first || std::ranges::max(options.stride) == 1);
-            const auto chosen = std::ranges::find_if(tilings, [&](const detail::tiling& tiling) -> bool {
+            const auto fits = [&](const detail::tiling& tiling) -> bool {
                 const auto tile = detail::block{
                     .rows = tiling.side,
                     .columns = tiling.side,
@@ -449,18 +452,18 @@ namespace rei::ml::vk::detail {
                 return tiling.dtype == dtype && (is_tall || tiling.lines == 1) &&
                        detail::multiplies(facts, tile, dtype, ml::dtype::float32, dtype) && elements &&
                        *elements <= facts.largest_buffer * 8 / ml::bits(dtype);
-            });
-            if (chosen == tilings.end()) {
+            };
+            auto fitting = tilings | std::views::filter(fits);
+            if (fitting.empty()) {
                 return std::nullopt;
             }
 
+            const auto& chosen = fitting.front();
+            const auto lanes = std::clamp(chosen.lanes, facts.subgroups.min, facts.subgroups.max);
             return detail::choice{
                 .path = ml::path::hardware,
-                .variant = std::to_underlying(chosen->variant),
-                .constants = {{
-                    lanes_id,
-                    std::clamp(chosen->lanes, facts.subgroups.min, facts.subgroups.max),
-                }},
+                .variant = std::to_underlying(chosen.variant),
+                .constants = {{lanes_id, lanes}},
             };
         }
 

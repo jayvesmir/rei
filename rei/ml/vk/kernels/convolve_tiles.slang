@@ -24,6 +24,7 @@ using namespace linalg;
 [vk::constant_id(21)] const uint box_height = 1u;
 [vk::constant_id(22)] const uint box_width = 1u;
 [vk::constant_id(23)] const bool gathered = true;
+[vk::constant_id(24)] const uint burst = 1u;
 
 struct view {
     uint offset;
@@ -240,8 +241,8 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             low_across = first_cell(group_across, from_across, pushed.padding_across, stride_across, dilation_across, across);
         }
     }
-    const bool always_down = !transposed || (rows % apart_down == 0u && apart_down == stride_down);
-    const bool always_across = !transposed || (columns % apart_across == 0u && apart_across == stride_across);
+    const bool always_down = down.taps % band_down == 0u && (!transposed || (rows % apart_down == 0u && apart_down == stride_down));
+    const bool always_across = across.taps % band_across == 0u && (!transposed || (columns % apart_across == 0u && apart_across == stride_across));
 
     if (biased) {
         fill_biases(thread, first_unit, parts);
@@ -267,22 +268,26 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
                 GroupMemoryBarrierWithGroupSync();
 
                 for (uint step = 0u; step < count && unit < end; step++) {
-                    [unroll]
-                    for (uint j = 0u; j < band_across; j++) {
-                        const uint place_across = transposed ? across.taps - 1u - band_left - j : band_left + j;
-                        const uint tap_column = tap_across + place_across * apart_across;
-                        const bool has_column = place_across < across.taps && (always_across || tap_column < columns);
+                    for (uint first = 0u; first < band_across; first += burst) {
                         [unroll]
-                        for (uint i = 0u; i < band_down; i++) {
-                            const uint place_down = transposed ? down.taps - 1u - band_top - i : band_top + i;
-                            const uint tap_row = tap_down + place_down * apart_down;
-                            const bool has_row = place_down < down.taps && (always_down || tap_row < rows);
-                            if (has_row && has_column) {
+                        for (uint j = 0u; j < burst; j++) {
+                            const uint place_across = transposed ? across.taps - 1u - band_left - first - j : band_left + first + j;
+                            const uint tap_column = tap_across + place_across * apart_across;
+                            const bool has_column = always_across || (place_across < across.taps && tap_column < columns);
+                            [unroll]
+                            for (uint i = 0u; i < band_down; i++) {
+                                const uint place_down = transposed ? down.taps - 1u - band_top - i : band_top + i;
+                                const uint tap_row = tap_down + place_down * apart_down;
+                                const bool has_row = always_down || (place_down < down.taps && tap_row < rows);
+                                if (!has_row || !has_column) {
+                                    continue;
+                                }
+
                                 value_tile values[LINES];
                                 [ForceUnroll]
                                 for (uint l = 0u; l < LINES; l++) {
                                     const uint cell_row = l * down.next_pixel + i * down.next_tap;
-                                    const uint cell = (step * box_height + cell_row) * box_width + j * across.next_tap + shift;
+                                    const uint cell = (step * box_height + cell_row) * box_width + (first + j) * across.next_tap + shift;
                                     values[l] = value_tile.Load<CoopMatMatrixLayout.RowMajor>(box, cell * SIDE, across.next_pixel * SIDE);
                                 }
                                 [ForceUnroll]
