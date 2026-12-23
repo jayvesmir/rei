@@ -191,7 +191,7 @@ namespace {
         }
     }
 
-    TEST_F(ml_optimizer, adamw_changes_nothing_when_a_slope_failed) {
+    TEST_F(ml_optimizer, adamw_changes_nothing_when_a_slope_or_an_average_does_not_fit) {
         auto weight = ml::full({3, 5}, 1.0F);
         auto bias = ml::full({4}, 1.0F);
         const auto parameters = ml::parameters{{"weight", weight}, {"bias", bias}};
@@ -205,7 +205,7 @@ namespace {
                 operation::id_of(state.squares),
             };
         };
-        const auto before = arrays();
+        auto before = arrays();
         const auto check = [&](const std::vector<ml::array>& slopes, ml::error_code code) -> void {
             const auto result = ml::adamw(parameters, slopes, state);
             ASSERT_EQ(result.size(), 1U);
@@ -223,6 +223,17 @@ namespace {
         check({ml::full({5, 3}, 0.5F), of_bias}, ml::error_code::shape_mismatch);
         check({ml::convert(of_weight, ml::dtype::float16), ml::convert(of_bias, ml::dtype::float16)},
               ml::error_code::shape_mismatch);
+
+        const auto average = state.means;
+        const auto of_one = ml::full({1}, 0.0F);
+        for (const auto& foreign : {
+                 ml::adamw_state{.means = of_one, .squares = average},
+                 ml::adamw_state{.means = average, .squares = of_one},
+             }) {
+            state = foreign;
+            before = arrays();
+            check({of_weight, of_bias}, ml::error_code::shape_mismatch);
+        }
     }
 
     TEST_F(ml_optimizer, a_run_saved_at_step_100_goes_on_exactly) {

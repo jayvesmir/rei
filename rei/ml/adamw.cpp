@@ -13,6 +13,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/parameters.hpp"
+#include "rei/ml/shape.hpp"
 
 namespace rei::ml {
     auto adamw_state::make(const ml::parameters& parameters, std::source_location location)
@@ -52,6 +53,7 @@ namespace rei::ml {
 
         auto old_weights = std::vector<ml::array>{};
         auto new_slopes = std::vector<ml::array>{};
+        auto total = std::uint64_t{};
         for (const auto& [entry, slope] : std::views::zip(entries, slopes)) {
             const auto& weight = entry.array.get();
             if (weight.error() || slope.error()) {
@@ -71,6 +73,23 @@ namespace rei::ml {
             const auto count = *weight.shape().elements();
             old_weights.push_back(ml::reshape(weight, {count}, location));
             new_slopes.push_back(ml::reshape(slope, {count}, location));
+            total += count;
+        }
+
+        for (const auto& average : {state.means, state.squares}) {
+            if (average.error()) {
+                return {average};
+            }
+            if (average.shape() != ml::shape{total}) {
+                return {
+                    detail::operation::failed(rei::error{
+                        ml::error_code::shape_mismatch,
+                        std::format("adamw: an average is {} and the arrays have {} elements",
+                                    average.shape(), total),
+                        location,
+                    }),
+                };
+            }
         }
 
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
