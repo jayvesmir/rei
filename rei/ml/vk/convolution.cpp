@@ -600,6 +600,7 @@ namespace rei::ml::vk::detail {
                 .steps = tiles[1],
             };
             const auto portions = portions_of(recorder.device(), tiling, lanes, work);
+            const auto unrolled = tiling.side == 16 ? tiled_taps_of_a_burst : 1U;
 
             const auto constants = tiled::specializations{
                 .lanes = lanes,
@@ -626,8 +627,7 @@ namespace rei::ml::vk::detail {
                 .box_height = portions.down.cells,
                 .box_width = portions.across.cells,
                 .gathered = portions.gathered,
-                .burst = largest_part(portions.across.band,
-                                      std::max(tiled_taps_of_a_burst / portions.down.band, 1U)),
+                .burst = largest_part(portions.across.band, std::max(unrolled / portions.down.band, 1U)),
                 .scaled = !scaling.exponents.empty(),
                 .top = scaling.top,
                 .hides_nan = scaling.hides_nan,
