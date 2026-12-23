@@ -446,6 +446,31 @@ namespace {
             EXPECT_EQ(read<double>(slopes_of(unlimited, value, corners)[0]),
                       (std::vector<double>{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, infinity}));
 
+            const auto grid = numbers<double>(
+                ml::dtype::float32, {1, 2, 37, 51},
+                std::views::iota(0U, 2U * 37 * 51) | std::views::transform([](auto index) -> double {
+                    const auto place = index % (37 * 51);
+                    return index == place ? place % 51 : place / 51;
+                }) | std::ranges::to<std::vector>());
+            const auto picture = whole_numbers({2, 5, 40, 60}, 11);
+            const auto slope = whole_numbers({2, 5, 37, 51}, 13);
+            for (const auto& moved :
+                 {ml::full({2, 2, 37, 51}, 0.25F), whole_numbers({2, 2, 37, 51}, 7) * 0.25F}) {
+                const auto result = slopes_of(slope, picture, grid + moved)[0];
+                EXPECT_EQ(read<double>(ml::sum(result * picture, {2, 3})),
+                          read<double>(ml::sum(slope * ml::sample(picture, grid + moved), {2, 3})));
+            }
+
+            auto one_slope = std::vector<double>(37 * 51);
+            auto four_pixels = std::vector<double>(40 * 60);
+            one_slope[(6 * 51) + 17] = infinity;
+            for (const auto pixel : {(6 * 60) + 17, (6 * 60) + 18, (7 * 60) + 17, (7 * 60) + 18}) {
+                four_pixels[pixel] = infinity;
+            }
+            EXPECT_EQ(read<double>(slopes_of(numbers<double>(ml::dtype::float32, {1, 1, 37, 51}, one_slope),
+                                             ml::full({1, 1, 40, 60}, 0.0F), grid + 0.25F)[0]),
+                      four_pixels);
+
             const auto pile = whole_numbers({2, 5, 40, 70}, 3);
             const auto totals = read<double>(ml::sum(pile, {2, 3}));
             auto on_one = std::vector<double>(totals.size() * 12);
