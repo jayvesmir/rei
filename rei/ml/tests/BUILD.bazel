@@ -92,13 +92,14 @@ ENGINE_TESTS = {
     "matmul": ["matmul.cpp"],
     "optimizer": ["optimizer.cpp"],
     "pictures": ["pictures.cpp"],
+    "random": ["random.cpp"],
     "sequences": ["sequences.cpp"],
     "training": ["training.cpp"],
 }
 
 REFERENCES = {
     name: "data/layers.safetensors"
-    for name in ["layers", "lookups", "sequences"]
+    for name in ["layers", "lookups", "random", "sequences"]
 }
 
 [
