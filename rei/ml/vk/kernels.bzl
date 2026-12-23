@@ -45,6 +45,13 @@ KERNELS = {
     "binary": _FLOATS | _INTEGERS,
     "comparison": _FLOATS | _INTEGERS,
     "convert": _WORDS,
+    "convolve": {
+        "float32": {"ELEMENT": "plain<float>"},
+        "float16": {"ELEMENT": "float16_bits"},
+        "bfloat16": {"ELEMENT": "bfloat16_bits"},
+        "float64": {"ELEMENT": "plain<double>"},
+        "float64_narrowed": {"ELEMENT": "float64_bits"},
+    },
     "copy": _WORDS,
     "matmul": {
         "float32": {"ELEMENT": "plain<float>"},
