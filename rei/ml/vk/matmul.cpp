@@ -21,6 +21,7 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
@@ -41,12 +42,6 @@ namespace rei::ml::vk::detail {
         constexpr auto cells_of_a_thread = std::uint64_t{4};
         constexpr auto smallest_tiled_extent = std::uint64_t{32};
         constexpr auto tile_alignment = std::uint64_t{16};
-
-        struct block {
-            std::uint32_t rows;
-            std::uint32_t columns;
-            std::uint32_t inner;
-        };
 
         struct product_size {
             std::uint64_t rows;
@@ -203,10 +198,6 @@ namespace rei::ml::vk::detail {
             },
         };
 
-        auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
-            return (whole + part - 1) / part;
-        }
-
         auto block_of_a_group(const detail::tiling& tiling, std::uint32_t subgroups) noexcept
             -> detail::block {
             return {
@@ -238,47 +229,13 @@ namespace rei::ml::vk::detail {
             return largest <= facts.largest_buffer;
         }
 
-        auto lists(const detail::facts& facts, const detail::tiling& tiling, ml::dtype result) -> bool {
-            const auto element = vk::component(tiling.dtype);
-            const auto total = vk::component(tiling.total);
-            const auto stored = vk::component(result);
-
-            auto multiplies = false;
-            auto stores = false;
-            for (const auto& entry : facts.matrices) {
-                if (entry.rows != tiling.tile.rows || entry.columns != tiling.tile.columns ||
-                    entry.scope != gpu::vk::scope::subgroup) {
-                    continue;
-                }
-
-                stores = stores || entry.addend == stored || entry.result == stored;
-                multiplies = multiplies || (entry.inner == tiling.tile.inner && entry.left == element &&
-                                            entry.right == element && entry.addend == total &&
-                                            entry.result == total && !entry.saturating);
-            }
-
-            return multiplies && stores;
-        }
-
         auto choose_tiling(const detail::facts& facts, const detail::product_size& size, ml::dtype dtype,
                            ml::dtype result) -> std::optional<detail::choice> {
             const auto& subgroups = facts.subgroups;
-            const auto needed = vk::matrix_features(dtype);
-            const auto supported =
-                needed &&
-                std::ranges::all_of(*needed,
-                                    [&](gpu::vk::feature feature) -> bool {
-                                        return std::ranges::contains(facts.features, feature);
-                                    }) &&
-                detail::word_variant_of<kernels::copy::variant>(facts, dtype) &&
-                (subgroups.selectable || subgroups.min == subgroups.max);
-            if (!supported) {
-                return std::nullopt;
-            }
-
             auto usable = tilings | std::views::filter([&](const detail::tiling& tiling) -> bool {
                               return tiling.dtype == dtype && tiling.fewest_lanes <= subgroups.max &&
-                                     lists(facts, tiling, result) && fits(facts, tiling, size, result);
+                                     detail::multiplies(facts, tiling.tile, dtype, tiling.total, result) &&
+                                     fits(facts, tiling, size, result);
                           });
             const auto whole = std::ranges::find_if(usable, [&](const detail::tiling& tiling) -> bool {
                 return size.columns % block_of_a_group(tiling, tiling.subgroups).columns == 0;
@@ -316,17 +273,6 @@ namespace rei::ml::vk::detail {
             default:
                 return matmul::variant::float32;
             }
-        }
-
-        auto grid_over(const gpu::vk::device& device, std::uint64_t down, std::uint64_t across)
-            -> detail::grid {
-            const auto& most = device.limits().maxComputeWorkGroupCount;
-            if (across > most[0] || down > most[1]) {
-                return detail::grid_of(down * across, 1);
-            }
-
-            const auto row = static_cast<std::uint32_t>(across);
-            return {.row = row, .groups = {row, static_cast<std::uint32_t>(down), 1}};
         }
 
         auto multiply(detail::recorder& recorder, const detail::choice& choice,
