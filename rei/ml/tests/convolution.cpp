@@ -131,10 +131,14 @@ namespace {
     }
 
     auto sloped(problem given) -> problem {
-        given.value_slope = {.extents = given.value.extents,
-                             .values = std::vector<double>(given.value.values.size())};
-        given.weight_slope = {.extents = given.weight.extents,
-                              .values = std::vector<double>(given.weight.values.size())};
+        given.value_slope = {
+            .extents = given.value.extents,
+            .values = std::vector<double>(given.value.values.size()),
+        };
+        given.weight_slope = {
+            .extents = given.weight.extents,
+            .values = std::vector<double>(given.weight.values.size()),
+        };
         for_each_product(given, [&](std::size_t from, std::size_t weight, std::size_t onto) -> void {
             const auto slope = given.slope.values[onto];
             given.value_slope.values[from] += slope * given.weight.values[weight];
@@ -329,8 +333,7 @@ namespace {
                                            const ml::array& factor, const auto& loss_of) -> void {
                 const auto result = convolved(given, from, factor, bias);
                 const auto slopes = ml::gradients(loss_of(result), {factor, from, bias.value_or(from)});
-                expect(slopes[0], expected.weight_slope.values,
-                       path == ml::path::hardware ? ml::path::generic : path);
+                expect(slopes[0], expected.weight_slope.values, path);
                 expect(slopes[1], expected.value_slope.values, path);
                 if (bias) {
                     EXPECT_EQ(read<double>(slopes[2]), rounded<double>(dtype, expected.bias_slope));
