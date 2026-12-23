@@ -124,6 +124,16 @@ namespace {
                     .output = [=](operand input) -> ml::array { return squared(ml::relu(input)); },
                 },
                 {
+                    .name = "leaky_relu",
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::leaky_relu(input, 0.25));
+                    },
+                },
+                {
+                    .name = "absolute",
+                    .output = [](operand input) -> ml::array { return ml::absolute(input) * input; },
+                },
+                {
                     .name = "add",
                     .output = [=](operand input) -> ml::array { return (input + other) * (other + input); },
                 },
