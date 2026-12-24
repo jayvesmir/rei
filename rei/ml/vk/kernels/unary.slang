@@ -14,6 +14,7 @@ enum operation : uint {
 
 [vk::constant_id(0)] const uint chosen = 0u;
 [vk::constant_id(1)] const uint rank = 1u;
+[vk::constant_id(2)] const bool in_place = false;
 
 struct sizes {
     uint count;
@@ -87,5 +88,6 @@ void unary(uint3 thread : SV_DispatchThreadID) {
 #else
     const float slope = float64_bits.widen(uint2(pushed.slope[0], pushed.slope[1]));
 #endif
-    result[index] = kind.narrow(apply<kind.value>(kind.widen(source[at.first]), kind.value(slope)));
+    const kind.stored taken = in_place ? result[index] : source[at.first];
+    result[index] = kind.narrow(apply<kind.value>(kind.widen(taken), kind.value(slope)));
 }

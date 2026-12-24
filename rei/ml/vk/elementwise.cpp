@@ -30,6 +30,8 @@ namespace rei::ml::vk::detail {
     namespace {
         constexpr auto operation_id = 0U;
         constexpr auto rank_id = 1U;
+        constexpr auto first_in_place_id = 2U;
+        constexpr auto second_in_place_id = 3U;
 
         auto with_rank(std::vector<gpu::vk::specialization> constants, const detail::layout& layout)
             -> std::vector<gpu::vk::specialization> {
@@ -57,9 +59,11 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::binary;
 
         const auto layout = detail::merged(inputs);
+        auto constants = with_rank(choice.constants, layout);
+        constants.emplace_back(first_in_place_id, detail::is_in_place(inputs[0], result));
+        constants.emplace_back(second_in_place_id, detail::is_in_place(inputs[1], result));
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "binary", static_cast<kernel::variant>(choice.variant),
-            with_rank(choice.constants, layout));
+            recorder, "binary", static_cast<kernel::variant>(choice.variant), constants);
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
@@ -134,9 +138,10 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::unary;
 
         const auto layout = detail::merged(inputs);
+        auto constants = with_rank(choice.constants, layout);
+        constants.emplace_back(first_in_place_id, detail::is_in_place(inputs[0], result));
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "unary", static_cast<kernel::variant>(choice.variant),
-            with_rank(choice.constants, layout));
+            recorder, "unary", static_cast<kernel::variant>(choice.variant), constants);
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
