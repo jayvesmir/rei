@@ -26,6 +26,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/vk/detail/kernels.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -253,6 +254,28 @@ namespace {
                                     ml::broadcast(ml::convert(one, ml::dtype::int32), too_many), {3}),
                            ml::error_code::too_large);
         }
+    }
+
+    TEST_F(ml_lookups, how_a_slope_is_added_up_follows_from_the_table_and_the_indices) {
+        const auto facts = ml::vk::detail::facts{
+            .features =
+                {
+                    feature::shader_buffer_int64_atomics,
+                    feature::shader_buffer_float32_atomic_add_ext,
+                    feature::shader_int64,
+                },
+            .largest_buffer = 800,
+        };
+        const auto chosen = [&](std::uint64_t rows, std::uint64_t count) -> ml::vk::detail::chosen {
+            const auto indices = ml::full({count}, 0, ml::dtype::int32);
+            const auto added = slope_of(ml::full({count}, 1), indices, {rows});
+            return ml::vk::detail::choose(facts, nodes::take{.target = nodes::role::first}, added);
+        };
+        EXPECT_EQ(chosen(100, 200)->path, ml::path::hardware);
+        EXPECT_EQ(chosen(101, 200)->path, ml::path::generic);
+        const auto refused = chosen(1, 201);
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), ml::error_code::too_large);
     }
 
     TEST_F(ml_lookups, an_index_outside_the_table_gives_zeros_and_adds_nothing) {
