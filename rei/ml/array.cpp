@@ -321,10 +321,8 @@ namespace rei::ml {
             if (bias) {
                 operands.push_back(*bias);
             }
-            for (const auto& operand : operands) {
-                if (operand.error()) {
-                    return operand;
-                }
+            if (const auto failed = detail::first_failed(operands)) {
+                return *failed;
             }
 
             const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
@@ -847,10 +845,8 @@ namespace rei::ml {
         if (values.empty()) {
             return refuse(ml::error_code::invalid_argument, "there is nothing to join");
         }
-        for (const auto& value : values) {
-            if (value.error()) {
-                return value;
-            }
+        if (const auto failed = detail::first_failed(values)) {
+            return *failed;
         }
 
         const auto& first = values.front();

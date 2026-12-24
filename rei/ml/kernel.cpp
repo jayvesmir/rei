@@ -23,10 +23,8 @@ namespace rei::ml {
 
     auto run(ml::kernel kernel, std::vector<ml::array> inputs, std::vector<ml::kernel_output> outputs,
              std::source_location location) -> std::vector<ml::array> {
-        for (const auto& input : inputs) {
-            if (input.error()) {
-                return {outputs.size(), input};
-            }
+        if (const auto failed = detail::first_failed(inputs)) {
+            return {outputs.size(), *failed};
         }
 
         const auto refused = [&](std::string_view reason) -> std::vector<ml::array> {

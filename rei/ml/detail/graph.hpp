@@ -140,6 +140,7 @@ namespace rei::ml::detail {
                          std::vector<detail::output> outputs, std::source_location location)
             -> std::vector<ml::array>;
         static auto failed(rei::error error) -> ml::array;
+        static auto failed(const rei::error& error, std::source_location location) -> ml::array;
 
         [[nodiscard]] static auto of(const ml::array& array) noexcept -> detail::operation& {
             return *array.m_source;
@@ -175,6 +176,8 @@ namespace rei::ml::detail {
     [[nodiscard]] auto name_of(const detail::node& node) noexcept -> std::string_view;
     [[nodiscard]] auto error_of(const ml::array& array, std::error_code code, std::string_view reason)
         -> rei::error;
+    [[nodiscard]] auto error_of(const ml::array& array, const rei::error& error) -> rei::error;
+    [[nodiscard]] auto first_failed(std::span<const ml::array> arrays) -> std::optional<ml::array>;
     [[nodiscard]] auto walk_from(std::span<const ml::array> arrays) -> detail::walk;
     [[nodiscard]] auto reachable(std::span<const ml::array> from) -> std::vector<ml::array>;
 } // namespace rei::ml::detail

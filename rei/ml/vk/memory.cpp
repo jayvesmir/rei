@@ -177,8 +177,7 @@ namespace rei::ml::vk::detail {
                 const auto& array = m_plan.order[index];
                 const auto bytes = detail::bytes_of(array.dtype(), array.shape().extents(), m_limits.bound);
                 if (!bytes) {
-                    return std::unexpected(
-                        ml::detail::error_of(array, bytes.error().code(), bytes.error().detail()));
+                    return std::unexpected(ml::detail::error_of(array, bytes.error()));
                 }
 
                 const auto region = _add({.size = detail::rounded_up(*bytes, memory_unit)}, usage);

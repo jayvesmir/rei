@@ -200,8 +200,7 @@ namespace rei::ml::vk {
                     auto& region = m_memory.regions[place->region];
                     auto buffer = m_resources.pool->lend(region.size);
                     if (!buffer) {
-                        return std::unexpected(
-                            ml::detail::error_of(array, buffer.error().code(), buffer.error().detail()));
+                        return std::unexpected(ml::detail::error_of(array, buffer.error()));
                     }
                     region.buffer = std::move(*buffer);
                     m_recorder.commands().upload(*region.buffer, tensor->bytes());
@@ -421,8 +420,7 @@ namespace rei::ml::vk {
                                 return _free_after(index, std::views::iota(index, index + step.results));
                             });
                     if (!done) {
-                        return std::unexpected(ml::detail::error_of(m_plan.order[index], done.error().code(),
-                                                                    done.error().detail()));
+                        return std::unexpected(ml::detail::error_of(m_plan.order[index], done.error()));
                     }
                 }
 
@@ -483,7 +481,7 @@ namespace rei::ml::vk {
                        },
                        operation::of(array).node())
                 .transform_error([&](const rei::error& error) -> rei::error {
-                    return ml::detail::error_of(array, error.code(), error.detail());
+                    return ml::detail::error_of(array, error);
                 });
         }
 
@@ -560,10 +558,8 @@ namespace rei::ml::vk {
 
         auto evaluate(std::span<const ml::array> arrays, std::initializer_list<gpu::vk::ticket> after)
             -> std::expected<gpu::vk::ticket, rei::error> {
-            for (const auto& array : arrays) {
-                if (const auto& error = array.error()) {
-                    return std::unexpected(*error);
-                }
+            if (const auto failed = ml::detail::first_failed(arrays)) {
+                return std::unexpected(*failed->error());
             }
 
             auto planned = plan_of(arrays);
@@ -640,8 +636,7 @@ namespace rei::ml::vk {
             if (const auto bound =
                     detail::bytes_of(source.dtype, source.extents, resources.facts.largest_buffer);
                 !transferred && !bound) {
-                return std::unexpected(
-                    ml::detail::error_of(array, bound.error().code(), bound.error().detail()));
+                return std::unexpected(ml::detail::error_of(array, bound.error()));
             }
 
             auto buffer =
@@ -673,8 +668,7 @@ namespace rei::ml::vk {
                                                    },
                                            });
                 if (!copied) {
-                    return std::unexpected(
-                        ml::detail::error_of(array, copied.error().code(), copied.error().detail()));
+                    return std::unexpected(ml::detail::error_of(array, copied.error()));
                 }
             }
 
@@ -718,7 +712,7 @@ namespace rei::ml::vk {
             -> std::expected<gpu::vk::ticket, rei::error> {
             const auto graphics = resources.device.queue();
             const auto refused = [&](const rei::error& error) -> rei::error {
-                return ml::detail::error_of(texels, error.code(), error.detail());
+                return ml::detail::error_of(texels, error);
             };
             if (const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(texels).value)) {
                 auto commands = graphics.record("to an image");
@@ -944,7 +938,7 @@ namespace rei::ml::vk {
                             std::source_location location) const -> ml::array {
         const auto picture = picture_of(image);
         if (!picture) {
-            return operation::failed(rei::error{picture.error().code(), picture.error().detail(), location});
+            return operation::failed(picture.error(), location);
         }
 
         auto made = operation::make(nodes::leaf{}, {}, picture->dtype, picture->shape, location);
@@ -956,8 +950,7 @@ namespace rei::ml::vk {
         auto filled = m_state->with_room(
             [&] -> std::expected<detail::storage, rei::error> { return m_state->fill(made, image, after); });
         if (!filled) {
-            return operation::failed(
-                ml::detail::error_of(made, filled.error().code(), filled.error().detail()));
+            return operation::failed(ml::detail::error_of(made, filled.error()));
         }
         operation::output_of(made).value = std::move(*filled);
 
@@ -972,8 +965,7 @@ namespace rei::ml::vk {
 
         const auto picture = picture_of(image);
         if (!picture) {
-            return std::unexpected(
-                ml::detail::error_of(texels, picture.error().code(), picture.error().detail()));
+            return std::unexpected(ml::detail::error_of(texels, picture.error()));
         }
         if (texels.dtype() != picture->dtype || texels.shape() != picture->shape) {
             return std::unexpected(
@@ -1008,10 +1000,8 @@ namespace rei::ml::vk {
 
     auto engine::explain(std::span<const ml::array> arrays) const
         -> std::expected<std::vector<ml::engine_step>, rei::error> {
-        for (const auto& array : arrays) {
-            if (const auto& error = array.error()) {
-                return std::unexpected(*error);
-            }
+        if (const auto failed = ml::detail::first_failed(arrays)) {
+            return std::unexpected(*failed->error());
         }
 
         const auto lock = std::scoped_lock{m_state->mutex};

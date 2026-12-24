@@ -21,11 +21,7 @@ namespace rei::ml {
     auto causal_mask(std::uint64_t count, std::source_location location) -> ml::array {
         auto numbers = ml::tensor::make(ml::dtype::uint32, {count});
         if (!numbers) {
-            return detail::operation::failed(rei::error{
-                numbers.error().code(),
-                numbers.error().detail(),
-                location,
-            });
+            return detail::operation::failed(numbers.error(), location);
         }
         std::ranges::iota(*numbers->values<std::uint32_t>(), 0U);
 

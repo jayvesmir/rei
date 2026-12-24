@@ -492,10 +492,8 @@ namespace rei::ml::vk {
                       const vk::tune_options& options, const detail::candidate_source& candidates,
                       const detail::tuning_rules& rules) -> std::expected<vk::tuning_report, rei::error> {
         const auto begun = clock::now();
-        for (const auto& array : arrays) {
-            if (const auto& error = array.error()) {
-                return std::unexpected(*error);
-            }
+        if (const auto failed = ml::detail::first_failed(arrays)) {
+            return std::unexpected(*failed->error());
         }
 
         auto resources = detail::resources_of(device, {});
@@ -514,7 +512,7 @@ namespace rei::ml::vk {
         const auto leave_out = [&](const ml::array& array, const std::string& name,
                                    const rei::error& error) -> std::expected<void, rei::error> {
             if (error.code() != std::errc::timed_out && !does_not_fit(error)) {
-                return std::unexpected(ml::detail::error_of(array, error.code(), error.detail()));
+                return std::unexpected(ml::detail::error_of(array, error));
             }
 
             report.not_reached.push_back(does_not_fit(error) ? std::format("{}: {}", name, error.detail())

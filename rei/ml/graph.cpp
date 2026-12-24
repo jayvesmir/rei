@@ -139,6 +139,17 @@ namespace rei::ml::detail {
         };
     }
 
+    auto error_of(const ml::array& array, const rei::error& error) -> rei::error {
+        return detail::error_of(array, error.code(), error.detail());
+    }
+
+    auto first_failed(std::span<const ml::array> arrays) -> std::optional<ml::array> {
+        const auto found = std::ranges::find_if(
+            arrays, [](const ml::array& array) -> bool { return array.error().has_value(); });
+
+        return found == arrays.end() ? std::nullopt : std::optional{*found};
+    }
+
     operation::operation(detail::node node, std::vector<ml::array> inputs, detail::output output,
                          std::source_location location) noexcept
         : m_id(next_id.fetch_add(1, std::memory_order_relaxed)), m_node(std::move(node)),
@@ -233,6 +244,10 @@ namespace rei::ml::detail {
 
     auto operation::failed(rei::error error) -> ml::array {
         return ml::array{std::make_shared<detail::operation>(std::move(error)), 0};
+    }
+
+    auto operation::failed(const rei::error& error, std::source_location location) -> ml::array {
+        return failed(rei::error{error.code(), error.detail(), location});
     }
 
     auto operation::references_to(const ml::array& array) noexcept -> std::size_t {

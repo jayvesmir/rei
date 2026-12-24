@@ -58,10 +58,8 @@ namespace rei::ml::detail {
 
     auto refused_unless_floating(std::string_view name, std::initializer_list<ml::array> values,
                                  std::source_location location) -> std::optional<ml::array> {
-        for (const auto& value : values) {
-            if (value.error()) {
-                return value;
-            }
+        if (auto failed = detail::first_failed({values.begin(), values.end()})) {
+            return failed;
         }
 
         const auto& first = *values.begin();
