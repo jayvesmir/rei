@@ -84,14 +84,10 @@ namespace rei::ml::vk::detail {
 
         const auto from = recorder.bind(source);
         if (*from.range.size % 4 != 0) {
-            const auto padded = recorder.scratch(source.dtype, source.extents);
-            if (!padded) {
-                return std::unexpected(padded.error());
-            }
-
-            return detail::copy(recorder, source, *padded).and_then([&] -> detail::recorded {
-                return detail::convert(recorder, *padded, result, scaling);
-            });
+            return detail::copied(recorder, source, source.extents)
+                .and_then([&](const detail::tensor& padded) -> detail::recorded {
+                    return detail::convert(recorder, padded, result, scaling);
+                });
         }
 
         const auto variant = detail::word_variant_of<kernel::variant>(recorder.facts(), result.dtype);
@@ -149,6 +145,10 @@ namespace rei::ml::vk::detail {
 
     auto converted(detail::recorder& recorder, const detail::tensor& source, ml::dtype dtype,
                    const detail::scaling& scaling) -> std::expected<detail::tensor, rei::error> {
+        if (source.dtype == dtype && scaling.exponents.empty()) {
+            return source;
+        }
+
         auto result = recorder.scratch(dtype, source.extents);
         if (result) {
             if (auto recorded = detail::convert(recorder, source, *result, scaling); !recorded) {

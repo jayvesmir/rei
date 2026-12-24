@@ -85,9 +85,7 @@ namespace rei::ml::vk::detail {
             return std::unexpected(std::move(cleared).error());
         }
 
-        auto held = shares.dtype == ml::dtype::float32
-                        ? std::expected<detail::tensor, rei::error>{shares}
-                        : detail::converted(recorder, shares, ml::dtype::float32);
+        auto held = detail::converted(recorder, shares, ml::dtype::float32);
         if (!held) {
             return std::unexpected(std::move(held).error());
         }

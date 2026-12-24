@@ -279,6 +279,18 @@ namespace rei::ml::vk::detail {
         return {};
     }
 
+    auto copied(detail::recorder& recorder, const detail::tensor& source, detail::extents extents)
+        -> std::expected<detail::tensor, rei::error> {
+        auto result = recorder.scratch(source.dtype, std::move(extents));
+        if (result) {
+            if (auto recorded = detail::copy(recorder, source, *result); !recorded) {
+                return std::unexpected(std::move(recorded).error());
+            }
+        }
+
+        return result;
+    }
+
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::concatenate& node,
                 const ml::array& array) -> detail::chosen {
         return detail::check_words(facts, array.dtype()).transform([] -> detail::choice { return {}; });

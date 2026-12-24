@@ -51,12 +51,7 @@ namespace rei::ml::vk::detail {
             const auto size = result.extents[axis];
             const auto readers = source.extents[axis];
             const auto turns = detail::parts((2 * readers / size) + 8, most_for_one_lane);
-            const auto is_done = turns == 1 && result.dtype == total;
-
-            auto extents = result.extents;
-            extents.insert(extents.begin(), turns);
-            const auto target = is_done ? std::expected<detail::tensor, rei::error>{result}
-                                        : recorder.scratch(total, std::move(extents));
+            const auto target = detail::pieces_of(recorder, total, turns, result);
             if (!target) {
                 return std::unexpected(target.error());
             }
@@ -106,7 +101,7 @@ namespace rei::ml::vk::detail {
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
-            return is_done ? detail::recorded{} : detail::add_up(recorder, *target, result);
+            return detail::add_up(recorder, *target, result);
         }
 
         auto sample(detail::recorder& recorder, kernels::sample::variant variant,
@@ -327,10 +322,7 @@ namespace rei::ml::vk::detail {
         const auto batches = result.extents[0];
         const auto channels = source.extents[1];
         const auto turns = detail::parts(channels, most_for_one_lane);
-        auto extents = result.extents;
-        extents.insert(extents.begin(), turns);
-        const auto target = turns == 1 ? std::expected<detail::tensor, rei::error>{result}
-                                       : recorder.scratch(result.dtype, std::move(extents));
+        const auto target = detail::pieces_of(recorder, result.dtype, turns, result);
         if (!target) {
             return std::unexpected(target.error());
         }
@@ -373,6 +365,6 @@ namespace rei::ml::vk::detail {
         });
         pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
-        return turns == 1 ? detail::recorded{} : detail::add_up(recorder, *target, result);
+        return detail::add_up(recorder, *target, result);
     }
 } // namespace rei::ml::vk::detail

@@ -280,16 +280,31 @@ namespace rei::ml::vk::detail {
         return found;
     }
 
-    auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
+    auto pieces_of(detail::recorder& recorder, ml::dtype total, std::uint64_t count,
+                   const detail::tensor& result) -> std::expected<detail::tensor, rei::error> {
+        if (count == 1 && total == result.dtype) {
+            return result;
+        }
+
+        auto extents = result.extents;
+        extents.insert(extents.begin(), count);
+        return recorder.scratch(total, std::move(extents));
+    }
+
+    auto add_up(detail::recorder& recorder, const detail::tensor& pieces, detail::tensor result)
         -> detail::recorded {
-        auto choice = choice_of(parts.dtype, ml::path::hardware);
-        if (parts.dtype != result.dtype) {
+        if (detail::is_in_place(pieces, result)) {
+            return {};
+        }
+
+        auto choice = choice_of(pieces.dtype, ml::path::hardware);
+        if (pieces.dtype != result.dtype) {
             choice.path = ml::path::converted;
         }
         result.extents.insert(result.extents.begin(), 1);
         result.storage.strides.insert(result.storage.strides.begin(), 0);
 
         return detail::record(recorder, nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, choice,
-                              {&parts, 1}, result);
+                              {&pieces, 1}, result);
     }
 } // namespace rei::ml::vk::detail

@@ -739,12 +739,9 @@ namespace rei::ml::vk {
                 }
 
                 auto recorder = detail::recorder{resources, "to an image"};
-                auto packed = recorder.scratch(source.dtype, source.extents);
+                auto packed = detail::copied(recorder, source, source.extents);
                 if (!packed) {
                     return std::unexpected(refused(packed.error()));
-                }
-                if (const auto copied = detail::copy(recorder, source, *packed); !copied) {
-                    return std::unexpected(refused(copied.error()));
                 }
                 computed = submit(recorder, {});
                 if (!computed) {

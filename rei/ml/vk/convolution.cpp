@@ -432,18 +432,11 @@ namespace rei::ml::vk::detail {
 
         auto packed(detail::recorder& recorder, const detail::tensor& source)
             -> std::expected<detail::tensor, rei::error> {
-            if (detail::merged({&source, 1}).strides.front() == detail::extents{1}) {
+            if (detail::contiguous(source)) {
                 return source;
             }
 
-            auto result = recorder.scratch(source.dtype, source.extents);
-            if (result) {
-                if (auto copied = detail::copy(recorder, source, *result); !copied) {
-                    return std::unexpected(std::move(copied).error());
-                }
-            }
-
-            return result;
+            return detail::copied(recorder, source, source.extents);
         }
 
         auto reach_of(const detail::axis& axis, bool is_transposed) -> detail::reach {
@@ -556,20 +549,12 @@ namespace rei::ml::vk::detail {
             whole[output_axis] = extents[0] * side;
             whole[input_axis] = extents[1] * side;
             if (whole != weight.extents) {
-                auto filled = recorder.scratch(weight.dtype, std::move(whole));
+                auto filled = detail::copied(recorder, weight, std::move(whole));
                 if (!filled) {
                     return filled;
                 }
-                if (auto copied = detail::copy(recorder, weight, *filled); !copied) {
-                    return std::unexpected(std::move(copied).error());
-                }
                 weight = std::move(*filled);
                 recorder.ready({&weight, 1});
-            }
-
-            auto tiles = recorder.scratch(weight.dtype, extents);
-            if (!tiles) {
-                return tiles;
             }
 
             const auto& strides = weight.storage.strides;
@@ -577,11 +562,8 @@ namespace rei::ml::vk::detail {
             const auto inputs = strides[input_axis];
             weight.extents = extents;
             weight.storage.strides = {outputs * side, inputs * side, strides[2], strides[3], outputs, inputs};
-            if (auto copied = detail::copy(recorder, weight, *tiles); !copied) {
-                return std::unexpected(std::move(copied).error());
-            }
 
-            return tiles;
+            return detail::copied(recorder, weight, extents);
         }
 
         auto convolve_tiles(detail::recorder& recorder, const nodes::convolve& node,
@@ -907,16 +889,9 @@ namespace rei::ml::vk::detail {
             const auto runs_of_a_chunk = parts(runs, std::min(parts(fewest_groups, shares), most_chunks));
             const auto chunks = parts(runs, runs_of_a_chunk);
 
-            auto sums = result;
-            const auto is_whole = chunks == 1 && total == result.dtype;
-            if (!is_whole) {
-                auto extents = result.extents;
-                extents.insert(extents.begin(), chunks);
-                auto chunked = recorder.scratch(total, std::move(extents));
-                if (!chunked) {
-                    return std::unexpected(std::move(chunked).error());
-                }
-                sums = std::move(*chunked);
+            const auto sums = detail::pieces_of(recorder, total, chunks, result);
+            if (!sums) {
+                return std::unexpected(sums.error());
             }
 
             const auto constants = summed::specializations{
@@ -934,12 +909,12 @@ namespace rei::ml::vk::detail {
             const auto from_small = recorder.bind(small);
             const auto from_large = recorder.bind(large);
 
-            auto& pass = recorder.pass(pictures, sums);
+            auto& pass = recorder.pass(pictures, *sums);
             pass.bind(*pipeline);
             pass.push_descriptors(summed::set_0{
                 .small = from_small.range,
                 .large = from_large.range,
-                .result = recorder.bind(sums).range,
+                .result = recorder.bind(*sums).range,
             });
             pass.push_constants(summed::constants{
                 .row = grid.row,
@@ -966,7 +941,7 @@ namespace rei::ml::vk::detail {
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
-            return is_whole ? detail::recorded{} : detail::add_up(recorder, sums, result);
+            return detail::add_up(recorder, *sums, result);
         }
 
         auto share_of(std::span<const std::uint64_t> weight, std::uint32_t side, std::uint32_t lanes)
@@ -1381,10 +1356,6 @@ namespace rei::ml::vk::detail {
         auto operands = std::ranges::to<std::vector>(inputs);
         if (narrow || choice.path != ml::path::hardware) {
             for (auto& operand : operands) {
-                if (operand.dtype == dtype) {
-                    continue;
-                }
-
                 auto held = converted(recorder, operand, dtype);
                 if (!held) {
                     return std::unexpected(std::move(held).error());

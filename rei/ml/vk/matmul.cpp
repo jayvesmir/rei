@@ -427,21 +427,13 @@ namespace rei::ml::vk::detail {
             }
 
             auto whole = with_sides(source.extents, rows, columns);
-            const auto layout = detail::merged({&source, 1});
             const auto bound = recorder.bind(source);
-            if (source.extents == whole && layout.extents.size() == 1 && layout.strides[0][0] == 1 &&
-                bound.offset == 0 && bound.range.offset % tile_alignment == 0) {
+            if (source.extents == whole && detail::contiguous(source) && bound.offset == 0 &&
+                bound.range.offset % tile_alignment == 0) {
                 return source;
             }
 
-            auto padded = recorder.scratch(source.dtype, std::move(whole));
-            if (padded) {
-                if (auto copied = detail::copy(recorder, source, *padded); !copied) {
-                    return std::unexpected(std::move(copied).error());
-                }
-            }
-
-            return padded;
+            return detail::copied(recorder, source, std::move(whole));
         }
 
         auto multiply_tiles(detail::recorder& recorder, const detail::choice& choice,

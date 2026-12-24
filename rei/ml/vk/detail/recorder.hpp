@@ -349,7 +349,11 @@ namespace rei::ml::vk::detail {
     auto clear(detail::recorder& recorder, const detail::tensor& result) -> detail::recorded;
     auto copy(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
         -> detail::recorded;
-    auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
+    auto copied(detail::recorder& recorder, const detail::tensor& source, detail::extents extents)
+        -> std::expected<detail::tensor, rei::error>;
+    [[nodiscard]] auto pieces_of(detail::recorder& recorder, ml::dtype total, std::uint64_t count,
+                                 const detail::tensor& result) -> std::expected<detail::tensor, rei::error>;
+    auto add_up(detail::recorder& recorder, const detail::tensor& pieces, detail::tensor result)
         -> detail::recorded;
     auto convert(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
         -> detail::recorded;

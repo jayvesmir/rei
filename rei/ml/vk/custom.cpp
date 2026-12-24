@@ -152,19 +152,14 @@ namespace rei::ml::vk::detail {
 
         auto packed = std::vector<detail::tensor>{};
         for (const auto& input : inputs) {
-            const auto steps = detail::merged({&input, 1}).strides.front();
-            const auto has_gaps = steps != detail::extents{1} && detail::elements(input.extents) != 1;
-            if (!has_gaps && recorder.bind(input).offset == 0) {
+            if (detail::contiguous(input) && recorder.bind(input).offset == 0) {
                 packed.push_back(input);
                 continue;
             }
 
-            auto copy = recorder.scratch(input.dtype, input.extents);
+            auto copy = detail::copied(recorder, input, input.extents);
             if (!copy) {
                 return std::unexpected(std::move(copy).error());
-            }
-            if (auto copied = detail::copy(recorder, input, *copy); !copied) {
-                return copied;
             }
             packed.push_back(std::move(*copy));
         }
