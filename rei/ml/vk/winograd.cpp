@@ -215,6 +215,10 @@ namespace rei::ml::vk::detail {
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
+            const auto leak = detail::leak_of(tail, result.dtype);
+            if (!leak) {
+                return std::unexpected(leak.error());
+            }
 
             const auto channels = source.extents[2];
             const auto read = std::array{
@@ -253,7 +257,7 @@ namespace rei::ml::vk::detail {
                 .factor = bound_factor.offset,
                 .factor_stride = detail::steps_of(factor)[1],
                 .addend = detail::operand_of<together::operand>(addend, bound_addend),
-                .leak = tail.function ? static_cast<float>(tail.function->parameter) : 0.0F,
+                .leak = static_cast<float>(*leak),
             });
             pass.dispatch(
                 static_cast<std::uint32_t>(detail::parts(channels, together::local_size.width)),

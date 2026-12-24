@@ -125,6 +125,8 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice,
                                     const ml::array& array) -> bool;
     [[nodiscard]] auto function_of(const detail::tail& tail) noexcept -> detail::rectifier;
+    [[nodiscard]] auto leak_of(const detail::tail& tail, ml::dtype dtype)
+        -> std::expected<double, rei::error>;
 
     auto record(detail::recorder& recorder, const nodes::random& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;

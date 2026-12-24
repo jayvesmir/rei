@@ -411,6 +411,26 @@ namespace rei::ml::vk::detail {
             };
         }
 
+        template <typename ExtentsType>
+        auto extents_of(std::uint64_t channels, const detail::tensor& pictures) -> ExtentsType {
+            return {
+                .channels = static_cast<std::uint32_t>(channels),
+                .height = static_cast<std::uint32_t>(pictures.extents[2]),
+                .width = static_cast<std::uint32_t>(pictures.extents[3]),
+            };
+        }
+
+        auto view_of(const detail::tensor& pictures, const detail::binding& bound) -> summed_tiles::view {
+            const auto& strides = pictures.storage.strides;
+
+            return {
+                .offset = bound.offset,
+                .picture = static_cast<std::uint32_t>(strides[0]),
+                .channel = static_cast<std::uint32_t>(strides[1]),
+                .row = static_cast<std::uint32_t>(strides[2]),
+            };
+        }
+
         auto largest_part(std::uint64_t whole, std::uint32_t most) noexcept -> std::uint32_t {
             auto part = most;
             while (whole % part != 0) {
@@ -625,8 +645,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
             const auto has_tail = tail.factor || tail.addend || tail.function;
-            const auto leak = tail.function ? detail::rounded_to(result.dtype, tail.function->parameter)
-                                            : std::expected<double, rei::error>{0.0};
+            const auto leak = detail::leak_of(tail, result.dtype);
             if (!leak) {
                 return std::unexpected(leak.error());
             }
@@ -662,18 +681,8 @@ namespace rei::ml::vk::detail {
             pass.push_constants(tiled::constants{
                 .row = grid.row,
                 .pictures = static_cast<std::uint32_t>(result.extents[0]),
-                .from =
-                    {
-                        .channels = static_cast<std::uint32_t>(operands[0].extents[1]),
-                        .height = static_cast<std::uint32_t>(operands[0].extents[2]),
-                        .width = static_cast<std::uint32_t>(operands[0].extents[3]),
-                    },
-                .to =
-                    {
-                        .channels = static_cast<std::uint32_t>(result.extents[1]),
-                        .height = static_cast<std::uint32_t>(result.extents[2]),
-                        .width = static_cast<std::uint32_t>(result.extents[3]),
-                    },
+                .from = extents_of<tiled::extents>(operands[0].extents[1], operands[0]),
+                .to = extents_of<tiled::extents>(result.extents[1], result),
                 .padding_down = down.padding,
                 .padding_across = across.padding,
                 .low_down = static_cast<std::uint32_t>(work.down.low),
@@ -705,11 +714,15 @@ namespace rei::ml::vk::detail {
             };
         }
 
+        auto may_run_on_tiles(const detail::facts& facts, const nodes::convolve& node) -> bool {
+            return node.options.groups == 1 &&
+                   std::ranges::contains(facts.features, gpu::vk::feature::vulkan_memory_model_device_scope);
+        }
+
         auto tiled_candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
             -> std::vector<detail::candidate> {
             const auto& options = node.options;
-            if (options.groups != 1 ||
-                !std::ranges::contains(facts.features, gpu::vk::feature::vulkan_memory_model_device_scope)) {
+            if (!may_run_on_tiles(facts, node)) {
                 return {};
             }
 
@@ -806,8 +819,7 @@ namespace rei::ml::vk::detail {
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
-            const auto leak = tail.function ? detail::rounded_to(result.dtype, tail.function->parameter)
-                                            : std::expected<double, rei::error>{0.0};
+            const auto leak = detail::leak_of(tail, result.dtype);
             if (!leak) {
                 return std::unexpected(leak.error());
             }
@@ -839,18 +851,8 @@ namespace rei::ml::vk::detail {
                 .row = grid.row,
                 .pictures = static_cast<std::uint32_t>(result.extents[0]),
                 .groups = groups,
-                .from =
-                    {
-                        .channels = static_cast<std::uint32_t>(taken),
-                        .height = static_cast<std::uint32_t>(operands[0].extents[2]),
-                        .width = static_cast<std::uint32_t>(operands[0].extents[3]),
-                    },
-                .to =
-                    {
-                        .channels = static_cast<std::uint32_t>(made),
-                        .height = static_cast<std::uint32_t>(result.extents[2]),
-                        .width = static_cast<std::uint32_t>(result.extents[3]),
-                    },
+                .from = extents_of<plain::extents>(taken, operands[0]),
+                .to = extents_of<plain::extents>(made, result),
                 .padding_down = down.padding,
                 .padding_across = across.padding,
                 .value = detail::operand_of<plain::operand>(operands[0], value),
@@ -980,8 +982,7 @@ namespace rei::ml::vk::detail {
 
         auto slope_candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
             -> std::vector<detail::candidate> {
-            if (node.options.groups != 1 ||
-                !std::ranges::contains(facts.features, gpu::vk::feature::vulkan_memory_model_device_scope)) {
+            if (!may_run_on_tiles(facts, node)) {
                 return {};
             }
 
@@ -1112,37 +1113,15 @@ namespace rei::ml::vk::detail {
                 .parts_in = static_cast<std::uint32_t>(pieces_in),
                 .bands_down = static_cast<std::uint32_t>(bands_down),
                 .bands_across = static_cast<std::uint32_t>(bands_across),
-                .small =
-                    {
-                        .channels = static_cast<std::uint32_t>(small.extents[1]),
-                        .height = static_cast<std::uint32_t>(small.extents[2]),
-                        .width = static_cast<std::uint32_t>(small.extents[3]),
-                    },
-                .large =
-                    {
-                        .channels = static_cast<std::uint32_t>(large.extents[1]),
-                        .height = static_cast<std::uint32_t>(large.extents[2]),
-                        .width = static_cast<std::uint32_t>(large.extents[3]),
-                    },
+                .small = extents_of<summed_tiles::extents>(small.extents[1], small),
+                .large = extents_of<summed_tiles::extents>(large.extents[1], large),
                 .stride_down = stride,
                 .padding_down = options.padding[0],
                 .padding_across = options.padding[1],
                 .dilation_down = dilation,
                 .dilation_across = options.dilation[1],
-                .from_small =
-                    {
-                        .offset = from_small.offset,
-                        .picture = static_cast<std::uint32_t>(small.storage.strides[0]),
-                        .channel = static_cast<std::uint32_t>(small.storage.strides[1]),
-                        .row = static_cast<std::uint32_t>(small.storage.strides[2]),
-                    },
-                .from_large =
-                    {
-                        .offset = from_large.offset,
-                        .picture = static_cast<std::uint32_t>(large.storage.strides[0]),
-                        .channel = static_cast<std::uint32_t>(large.storage.strides[1]),
-                        .row = static_cast<std::uint32_t>(large.storage.strides[2]),
-                    },
+                .from_small = view_of(small, from_small),
+                .from_large = view_of(large, from_large),
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
@@ -1230,6 +1209,10 @@ namespace rei::ml::vk::detail {
         return tail.function->function == nodes::function::relu ? rectifier::relu : rectifier::leaky_relu;
     }
 
+    auto leak_of(const detail::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
+        return tail.function ? detail::rounded_to(dtype, tail.function->parameter) : 0.0;
+    }
+
     auto candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> std::vector<detail::candidate> {
         const auto is_slope = node.target == nodes::role::second;
@@ -1289,8 +1272,7 @@ namespace rei::ml::vk::detail {
     auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice, const ml::array& array)
         -> bool {
         const auto dtype = array.dtype();
-        const auto is_floating = dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16 ||
-                                 dtype == ml::dtype::float32 || dtype == ml::dtype::float64;
+        const auto is_floating = std::ranges::contains(ml::detail::floating_dtypes, dtype);
         const auto is_direct = !node.options.multiply_in ||
                                (dtype == ml::dtype::float32 && (choice.path == ml::path::hardware ||
                                                                 node.options.multiply_in != ml::dtype::int8));
