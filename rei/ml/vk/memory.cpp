@@ -181,8 +181,7 @@ namespace rei::ml::vk::detail {
                         ml::detail::error_of(array, bytes.error().code(), bytes.error().detail()));
                 }
 
-                const auto region =
-                    _add({.size = (*bytes + memory_unit - 1) / memory_unit * memory_unit}, usage);
+                const auto region = _add({.size = detail::rounded_up(*bytes, memory_unit)}, usage);
                 _put(index, {.region = region, .strides = detail::dense_strides(array.shape().extents())});
 
                 return {};

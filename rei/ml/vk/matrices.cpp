@@ -10,27 +10,9 @@
 #include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
-    auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
-        return (whole + part - 1) / part;
-    }
-
-    auto grid_over(const detail::facts& facts, std::uint64_t down, std::uint64_t across) -> detail::grid {
-        if (across > facts.most_groups[0] || down > facts.most_groups[1]) {
-            return detail::grid_of(down * across, 1);
-        }
-
-        const auto row = static_cast<std::uint32_t>(across);
-        return {.row = row, .groups = {row, static_cast<std::uint32_t>(down), 1}};
-    }
-
     auto multiplies(const detail::facts& facts, const detail::block& tile, ml::dtype element, ml::dtype total,
                     ml::dtype result) -> bool {
-        const auto needed = vk::matrix_features(element);
-        const auto has_features =
-            needed && std::ranges::all_of(*needed, [&](gpu::vk::feature feature) -> bool {
-                return std::ranges::contains(facts.features, feature);
-            });
-        if (!has_features || !detail::check_words(facts, element) ||
+        if (!detail::offers(facts, vk::matrix_features(element)) || !detail::check_words(facts, element) ||
             (!facts.subgroups.selectable && facts.subgroups.min != facts.subgroups.max)) {
             return false;
         }

@@ -45,10 +45,6 @@ namespace rei::ml::vk::detail {
     namespace {
         constexpr auto idle_evaluations = std::uint64_t{4};
         constexpr auto groups_per_axis = std::uint64_t{65535};
-
-        auto rounded_up(std::uint64_t value, std::uint64_t unit) noexcept -> std::uint64_t {
-            return ((value + unit - 1) / unit) * unit;
-        }
     } // namespace
 
     auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits {
@@ -202,14 +198,14 @@ namespace rei::ml::vk::detail {
     }
 
     auto pool::lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
-        return _lend(rounded_up(size, memory_unit), pool::shelf::arrays)
+        return _lend(detail::rounded_up(size, memory_unit), pool::shelf::arrays)
             .transform([](const std::shared_ptr<pool::lease>& lease) -> detail::shared_buffer {
                 return {lease, &lease->buffer};
             });
     }
 
     auto pool::lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error> {
-        const auto lease = _lend(rounded_up(content.size(), memory_unit), pool::shelf::constants);
+        const auto lease = _lend(detail::rounded_up(content.size(), memory_unit), pool::shelf::constants);
         if (!lease) {
             return std::unexpected(lease.error());
         }
@@ -353,7 +349,7 @@ namespace rei::ml::vk::detail {
 
             const auto first = storage.offset * width;
             const auto start = (first / unit) * unit;
-            const auto end = std::min(rounded_up((last + 1) * width, 4), storage.buffer->size());
+            const auto end = std::min(detail::rounded_up((last + 1) * width, 4), storage.buffer->size());
 
             return {
                 .range = {*storage.buffer, start, end - start},
@@ -656,9 +652,9 @@ namespace rei::ml::vk::detail {
     }
 
     auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid {
-        const auto groups = (count + local_size - 1) / local_size;
-        const auto rows = (groups + groups_per_axis - 1) / groups_per_axis;
-        const auto columns = (groups + rows - 1) / rows;
+        const auto groups = detail::parts(count, local_size);
+        const auto rows = detail::parts(groups, groups_per_axis);
+        const auto columns = detail::parts(groups, rows);
 
         return {
             .row = static_cast<std::uint32_t>(columns * local_size),
@@ -666,12 +662,23 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool {
-        const auto needed = vk::features(dtype, level);
+    auto grid_over(const detail::facts& facts, std::uint64_t down, std::uint64_t across) -> detail::grid {
+        if (across > facts.most_groups[0] || down > facts.most_groups[1]) {
+            return detail::grid_of(down * across, 1);
+        }
 
+        const auto row = static_cast<std::uint32_t>(across);
+        return {.row = row, .groups = {row, static_cast<std::uint32_t>(down), 1}};
+    }
+
+    auto offers(const detail::facts& facts, std::optional<std::span<const gpu::vk::feature>> needed) -> bool {
         return needed && std::ranges::all_of(*needed, [&](gpu::vk::feature feature) -> bool {
                    return std::ranges::contains(facts.features, feature);
                });
+    }
+
+    auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool {
+        return detail::offers(facts, vk::features(dtype, level));
     }
 
     auto check_words(const detail::facts& facts, ml::dtype dtype) -> std::expected<void, rei::error> {

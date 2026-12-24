@@ -56,6 +56,10 @@ namespace rei::ml::vk::detail {
         std::array<std::uint32_t, 3> groups;
     };
 
+    [[nodiscard]] constexpr auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
+        return (whole + part - 1) / part;
+    }
+
     using shader_source = std::function<auto()->std::expected<gpu::vk::shader, rei::error>>;
     using known_pipeline = std::reference_wrapper<const gpu::vk::compute_pipeline>;
 
@@ -204,6 +208,10 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto contiguous(const detail::tensor& tensor) -> bool;
     [[nodiscard]] auto is_in_place(const detail::tensor& source, const detail::tensor& result) -> bool;
     [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid;
+    [[nodiscard]] auto grid_over(const detail::facts& facts, std::uint64_t down, std::uint64_t across)
+        -> detail::grid;
+    [[nodiscard]] auto offers(const detail::facts& facts,
+                              std::optional<std::span<const gpu::vk::feature>> needed) -> bool;
     [[nodiscard]] auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool;
     [[nodiscard]] auto check_words(const detail::facts& facts, ml::dtype dtype)
         -> std::expected<void, rei::error>;
@@ -340,6 +348,8 @@ namespace rei::ml::vk::detail {
 
     auto clear(detail::recorder& recorder, const detail::tensor& result) -> detail::recorded;
     auto copy(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
+        -> detail::recorded;
+    auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
         -> detail::recorded;
     auto convert(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
         -> detail::recorded;

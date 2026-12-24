@@ -31,6 +31,11 @@ namespace rei::ml::vk::detail {
                         std::same_as<NodeType, nodes::transpose> || std::same_as<NodeType, nodes::slice> ||
                         std::same_as<NodeType, nodes::detach>;
 
+    [[nodiscard]] constexpr auto rounded_up(std::uint64_t value, std::uint64_t unit) noexcept
+        -> std::uint64_t {
+        return ((value + unit - 1) / unit) * unit;
+    }
+
     struct byte_range {
         std::uint64_t begin;
         std::uint64_t end;

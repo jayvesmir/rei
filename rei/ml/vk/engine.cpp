@@ -281,7 +281,7 @@ namespace rei::ml::vk {
 
                 const auto block = m_resources.pool->block();
                 const auto claim = detail::claim{
-                    .size = (bytes + detail::memory_unit - 1) / detail::memory_unit * detail::memory_unit,
+                    .size = detail::rounded_up(bytes, detail::memory_unit),
                     .first = m_pass,
                     .last = m_pass,
                 };

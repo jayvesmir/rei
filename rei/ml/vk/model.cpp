@@ -25,6 +25,7 @@
 #include "rei/ml/model.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/model.hpp"
 #include "rei/ml/vk/tensor.hpp"
@@ -49,7 +50,7 @@ namespace rei::ml::vk {
                                        gpu::vk::buffer_usage::transfer_src;
 
         auto descriptor_range(std::uint64_t size) noexcept -> std::uint64_t {
-            return std::max<std::uint64_t>(4, ((size + 3) / 4) * 4);
+            return std::max(detail::rounded_up(size, 4), std::uint64_t{4});
         }
 
         auto stage(const gpu::vk::device& device, std::span<const transfer> transfers,
@@ -74,7 +75,7 @@ namespace rei::ml::vk {
                                          destination.offset() + done);
                     } else {
                         const auto first = done / 4;
-                        const auto count = ((done + length + 3) / 4) - first;
+                        const auto count = detail::parts(done + length, 4) - first;
                         const auto narrowed =
                             ml::tensor_view::make(ml::dtype::float64, ml::shape{count},
                                                   source.bytes().subspan(first * 8, count * 8))
@@ -241,7 +242,7 @@ namespace rei::ml::vk {
             }
 
             const auto end = sizes.empty() ? std::uint64_t{} : sizes.back();
-            const auto aligned = ((end + unit - 1) / unit) * unit;
+            const auto aligned = detail::rounded_up(end, unit);
             const auto fits =
                 !sizes.empty() && options.layout == vk::layout::packed && aligned + range <= limit;
             const auto offset = fits ? aligned : 0;

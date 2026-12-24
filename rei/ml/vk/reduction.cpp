@@ -20,7 +20,6 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/chain.hpp"
@@ -179,7 +178,7 @@ namespace rei::ml::vk::detail {
             while (detail::elements(source.extents) > count) {
                 const auto axis = *std::ranges::max_element(
                     axes, {}, [&](std::size_t each) -> std::uint64_t { return source.extents[each]; });
-                const auto pieces = (source.extents[axis] + most_for_one_lane - 1) / most_for_one_lane;
+                const auto pieces = detail::parts(source.extents[axis], most_for_one_lane);
 
                 auto extents = source.extents;
                 extents[axis] = pieces;
