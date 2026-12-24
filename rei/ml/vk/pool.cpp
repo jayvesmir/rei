@@ -45,7 +45,7 @@ namespace rei::ml::vk::detail {
             };
             const auto from_value = recorder.bind(value);
             const auto from_other = recorder.bind(other);
-            const auto to = recorder.bind(target);
+            const auto onto = recorder.bind(target);
             const auto count = detail::elements(std::span{target.extents}.first<4>());
             const auto grid = detail::grid_of(count, kernel::local_size.width);
 
@@ -54,8 +54,8 @@ namespace rei::ml::vk::detail {
             pass.push_descriptors(kernel::set_0{
                 .value = from_value.range,
                 .slope = from_other.range,
-                .shares = over_pixels ? to.range : from_other.range,
-                .result = to.range,
+                .shares = over_pixels ? onto.range : from_other.range,
+                .result = onto.range,
             });
             pass.push_constants(kernel::constants{
                 .count = static_cast<std::uint32_t>(count),
