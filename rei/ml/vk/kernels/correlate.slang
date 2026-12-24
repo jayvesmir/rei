@@ -41,7 +41,7 @@ static const uint lanes = 64u;
 static const uint turns = 4u;
 static const uint lanes_of_a_part = 8u;
 
-groupshared kind.value parts[lanes * outputs * inputs];
+groupshared kind.value held[lanes * outputs * inputs];
 
 [shader("compute")]
 [numthreads(lanes, 1, 1)]
@@ -78,12 +78,12 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         planes_large[j] = start_large + min(input + j, pushed.inputs - 1u) * pushed.large.channel;
     }
 
+    kind.value parts[outputs * inputs];
     kind.value sums[outputs * inputs];
-    kind.value wholes[outputs * inputs];
     [unroll]
     for (uint i = 0u; i < outputs * inputs; i++) {
+        parts[i] = kind.value(0);
         sums[i] = kind.value(0);
-        wholes[i] = kind.value(0);
     }
 
     const uint begin = chunk * pushed.positions;
@@ -133,8 +133,8 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         kind.value before[outputs * inputs];
         [unroll]
         for (uint i = 0u; i < outputs * inputs; i++) {
-            before[i] = sums[i];
-            sums[i] = adds_in_parts ? kind.value(0) : sums[i];
+            before[i] = parts[i];
+            parts[i] = adds_in_parts ? kind.value(0) : parts[i];
         }
         [ForceUnroll]
         for (uint turn = 0u; turn < turns; turn++) {
@@ -142,14 +142,14 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
             for (uint i = 0u; i < outputs; i++) {
                 [unroll]
                 for (uint j = 0u; j < inputs; j++) {
-                    sums[i * inputs + j] += lefts[turn * outputs + i] * rights[turn * inputs + j];
+                    parts[i * inputs + j] += lefts[turn * outputs + i] * rights[turn * inputs + j];
                 }
             }
         }
         if (adds_in_parts) {
             [unroll]
             for (uint i = 0u; i < outputs * inputs; i++) {
-                sums[i] = sum_as_written(before[i], sums[i]);
+                parts[i] = sum_as_written(before[i], parts[i]);
             }
         }
 
@@ -157,15 +157,15 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         if (adds_in_parts && steps % steps_of_a_part == 0u) {
             [unroll]
             for (uint i = 0u; i < outputs * inputs; i++) {
-                wholes[i] += sums[i];
-                sums[i] = kind.value(0);
+                sums[i] += parts[i];
+                parts[i] = kind.value(0);
             }
         }
     }
 
     [unroll]
     for (uint i = 0u; i < outputs * inputs; i++) {
-        parts[lane * outputs * inputs + i] = adds_in_parts ? wholes[i] + sums[i] : sums[i];
+        held[lane * outputs * inputs + i] = adds_in_parts ? sums[i] + parts[i] : parts[i];
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -178,20 +178,20 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         return;
     }
 
-    kind.value total = parts[lane];
+    kind.value total = held[lane];
     if (adds_in_parts) {
         total = kind.value(0);
         for (uint first = 0u; first < lanes; first += lanes_of_a_part) {
-            kind.value part = parts[first * outputs * inputs + lane];
+            kind.value part = held[first * outputs * inputs + lane];
             [unroll]
             for (uint i = 1u; i < lanes_of_a_part; i++) {
-                part += parts[(first + i) * outputs * inputs + lane];
+                part += held[(first + i) * outputs * inputs + lane];
             }
             total += part;
         }
     } else {
         for (uint i = 1u; i < lanes; i++) {
-            total += parts[i * outputs * inputs + lane];
+            total += held[i * outputs * inputs + lane];
         }
     }
     const uint plane = (chunk * pushed.groups + split) * pushed.outputs + to;
