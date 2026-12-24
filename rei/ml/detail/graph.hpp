@@ -66,7 +66,7 @@ namespace rei::ml::detail {
             nodes::role target;
             ml::convolution_options options;
         };
-        struct pool {
+        struct max_pool {
             nodes::role target;
             std::array<std::uint32_t, 2> window;
             std::array<std::uint32_t, 2> stride;
@@ -101,11 +101,11 @@ namespace rei::ml::detail {
         };
     } // namespace nodes
 
-    using node =
-        std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary, nodes::comparison,
-                     nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
-                     nodes::pool, nodes::resize, nodes::sample, nodes::take, nodes::broadcast, nodes::reshape,
-                     nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach, nodes::kernel>;
+    using node = std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary,
+                              nodes::comparison, nodes::select, nodes::convert, nodes::reduce, nodes::matmul,
+                              nodes::convolve, nodes::max_pool, nodes::resize, nodes::sample, nodes::take,
+                              nodes::broadcast, nodes::reshape, nodes::transpose, nodes::slice,
+                              nodes::concatenate, nodes::detach, nodes::kernel>;
 
     struct output {
         ml::dtype dtype{ml::dtype::float32};

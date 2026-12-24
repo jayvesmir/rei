@@ -128,7 +128,7 @@ namespace rei::ml {
         }
 
         return detail::operation::make(
-            detail::nodes::pool{
+            detail::nodes::max_pool{
                 .target = detail::nodes::role::result,
                 .window = options.window,
                 .stride = options.stride.value_or(options.window),

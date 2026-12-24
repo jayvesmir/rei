@@ -98,10 +98,10 @@ namespace rei::ml::vk::detail {
         return bytes;
     }
 
-    struct pool::lease {
-        std::weak_ptr<detail::pool> home;
+    struct buffer_pool::lease {
+        std::weak_ptr<detail::buffer_pool> home;
         gpu::vk::buffer buffer;
-        pool::shelf shelf;
+        buffer_pool::shelf shelf;
         std::uint64_t needed_in;
 
         ~lease() {
@@ -111,14 +111,15 @@ namespace rei::ml::vk::detail {
         }
     };
 
-    pool::pool(gpu::vk::device device, std::string_view name, std::optional<std::uint64_t> limit)
+    buffer_pool::buffer_pool(gpu::vk::device device, std::string_view name,
+                             std::optional<std::uint64_t> limit)
         : m_device(std::move(device)), m_name(name.empty() ? "array" : std::format("{} array", name)),
           m_block(detail::limits_of(m_device).allocated), m_limit(limit) {}
 
-    auto pool::_lend(std::uint64_t size, pool::shelf shelf)
-        -> std::expected<std::shared_ptr<pool::lease>, rei::error> {
-        const auto is_workspace = shelf == pool::shelf::workspaces;
-        const auto is_constant = shelf == pool::shelf::constants;
+    auto buffer_pool::_lend(std::uint64_t size, buffer_pool::shelf shelf)
+        -> std::expected<std::shared_ptr<buffer_pool::lease>, rei::error> {
+        const auto is_workspace = shelf == buffer_pool::shelf::workspaces;
+        const auto is_constant = shelf == buffer_pool::shelf::constants;
         auto lock = std::unique_lock{m_mutex};
 
         auto& spares = m_spare[shelf];
@@ -133,8 +134,9 @@ namespace rei::ml::vk::detail {
                 continue;
             }
 
-            auto lease = std::make_shared<pool::lease>(weak_from_this(), std::move(spare.buffer), shelf,
-                                                       is_half_empty ? spare.evaluation : m_evaluation);
+            auto lease =
+                std::make_shared<buffer_pool::lease>(weak_from_this(), std::move(spare.buffer), shelf,
+                                                     is_half_empty ? spare.evaluation : m_evaluation);
             m_memory.spare -= held;
             m_memory.used += held;
             spares.erase(each);
@@ -174,10 +176,11 @@ namespace rei::ml::vk::detail {
         m_memory.used += size;
         m_memory.peak = std::max(m_memory.peak, m_memory.used + m_memory.spare);
 
-        return std::make_shared<pool::lease>(weak_from_this(), std::move(*buffer), shelf, m_evaluation);
+        return std::make_shared<buffer_pool::lease>(weak_from_this(), std::move(*buffer), shelf,
+                                                    m_evaluation);
     }
 
-    auto pool::_take_back(pool::lease& lease) -> void {
+    auto buffer_pool::_take_back(buffer_pool::lease& lease) -> void {
         const auto lock = std::scoped_lock{m_mutex};
         const auto held = m_held.extract(lease.buffer.handle());
         const auto size = lease.buffer.size();
@@ -188,20 +191,22 @@ namespace rei::ml::vk::detail {
             .buffer = std::move(lease.buffer),
             .shelf = lease.shelf,
             .submission = m_submitted,
-            .evaluation = lease.shelf == pool::shelf::workspaces ? lease.needed_in : m_evaluation,
+            .evaluation = lease.shelf == buffer_pool::shelf::workspaces ? lease.needed_in : m_evaluation,
             .held_until = held ? std::optional{held.mapped()} : std::nullopt,
         });
     }
 
-    auto pool::lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
-        return _lend(detail::rounded_up(size, memory_unit), pool::shelf::arrays)
-            .transform([](const std::shared_ptr<pool::lease>& lease) -> detail::shared_buffer {
+    auto buffer_pool::lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
+        return _lend(detail::rounded_up(size, memory_unit), buffer_pool::shelf::arrays)
+            .transform([](const std::shared_ptr<buffer_pool::lease>& lease) -> detail::shared_buffer {
                 return {lease, &lease->buffer};
             });
     }
 
-    auto pool::lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error> {
-        const auto lease = _lend(detail::rounded_up(content.size(), memory_unit), pool::shelf::constants);
+    auto buffer_pool::lend(std::span<const std::byte> content)
+        -> std::expected<detail::shared_buffer, rei::error> {
+        const auto lease =
+            _lend(detail::rounded_up(content.size(), memory_unit), buffer_pool::shelf::constants);
         if (!lease) {
             return std::unexpected(lease.error());
         }
@@ -212,11 +217,11 @@ namespace rei::ml::vk::detail {
         return detail::shared_buffer{*lease, &(*lease)->buffer};
     }
 
-    auto pool::workspace(std::uint64_t size)
+    auto buffer_pool::workspace(std::uint64_t size)
         -> std::expected<std::vector<detail::shared_buffer>, rei::error> {
         auto blocks = std::vector<detail::shared_buffer>{};
         for (auto begin = std::uint64_t{}; begin < size; begin += m_block) {
-            const auto lease = _lend(std::min(size - begin, m_block), pool::shelf::workspaces);
+            const auto lease = _lend(std::min(size - begin, m_block), buffer_pool::shelf::workspaces);
             if (!lease) {
                 return std::unexpected(lease.error());
             }
@@ -226,12 +231,12 @@ namespace rei::ml::vk::detail {
         return blocks;
     }
 
-    auto pool::hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void {
+    auto buffer_pool::hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void {
         const auto lock = std::scoped_lock{m_mutex};
         m_held.insert_or_assign(buffer.handle(), until);
     }
 
-    auto pool::next_evaluation() -> void {
+    auto buffer_pool::next_evaluation() -> void {
         next_pass();
         const auto lock = std::scoped_lock{m_mutex};
 
@@ -247,7 +252,7 @@ namespace rei::ml::vk::detail {
         }
     }
 
-    auto pool::next_pass() -> void {
+    auto buffer_pool::next_pass() -> void {
         const auto lock = std::scoped_lock{m_mutex};
         for (auto& each : m_returned) {
             const auto size = each.buffer.size();
@@ -257,33 +262,33 @@ namespace rei::ml::vk::detail {
         m_returned.clear();
     }
 
-    auto pool::submitted(gpu::vk::ticket ticket) -> void {
+    auto buffer_pool::submitted(gpu::vk::ticket ticket) -> void {
         const auto lock = std::scoped_lock{m_mutex};
         m_submitted = ticket.value;
     }
 
-    auto pool::finished(gpu::vk::ticket ticket) -> void {
+    auto buffer_pool::finished(gpu::vk::ticket ticket) -> void {
         const auto lock = std::scoped_lock{m_mutex};
         m_finished = std::max(m_finished, ticket.value);
     }
 
-    auto pool::block() const noexcept -> std::uint64_t {
+    auto buffer_pool::block() const noexcept -> std::uint64_t {
         return m_block;
     }
 
-    auto pool::is_held(const gpu::vk::buffer& buffer) const -> bool {
+    auto buffer_pool::is_held(const gpu::vk::buffer& buffer) const -> bool {
         const auto lock = std::scoped_lock{m_mutex};
         const auto held = m_held.find(buffer.handle());
 
         return held != m_held.end() && !m_device.done(held->second);
     }
 
-    auto pool::memory() const -> ml::engine_memory {
+    auto buffer_pool::memory() const -> ml::engine_memory {
         const auto lock = std::scoped_lock{m_mutex};
         return m_memory;
     }
 
-    auto pool::trim() -> void {
+    auto buffer_pool::trim() -> void {
         {
             const auto lock = std::scoped_lock{m_mutex};
             m_spare.clear();

@@ -211,7 +211,7 @@ namespace rei::ml {
             return pull_role(node, step, {ml::convert(other, *slope_dtype(other.dtype()), step.location)});
         }
 
-        auto pull(nodes::pool node, const step& step) -> std::optional<ml::array> {
+        auto pull(nodes::max_pool node, const step& step) -> std::optional<ml::array> {
             if (step.slope.error()) {
                 return step.slope;
             }

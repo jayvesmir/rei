@@ -784,7 +784,7 @@ namespace rei::ml::vk {
             .queue = device.compute_queue().value_or(device.queue()),
             .facts = std::move(facts),
             .engine = next_engine.fetch_add(1, std::memory_order_relaxed),
-            .pool = std::make_shared<detail::pool>(device, options.name, options.memory_limit),
+            .pool = std::make_shared<detail::buffer_pool>(device, options.name, options.memory_limit),
             .compiler = gpu::vk::shader_compiler{options.compiler},
             .fuse = options.fuse,
             .overwrite_freed = options.overwrite_freed,

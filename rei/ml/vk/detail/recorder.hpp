@@ -72,7 +72,7 @@ namespace rei::ml::vk::detail {
 
     using hole_source = std::function<auto(std::uint64_t size)->std::optional<detail::hole>>;
 
-    class pool : public std::enable_shared_from_this<detail::pool> {
+    class buffer_pool : public std::enable_shared_from_this<detail::buffer_pool> {
       private:
         enum class shelf : std::uint8_t { arrays, constants, workspaces };
 
@@ -80,13 +80,13 @@ namespace rei::ml::vk::detail {
 
         struct spare_buffer {
             gpu::vk::buffer buffer;
-            pool::shelf shelf;
+            buffer_pool::shelf shelf;
             std::uint64_t submission;
             std::uint64_t evaluation;
             std::optional<gpu::vk::ticket> held_until;
         };
 
-        using sized_buffers = std::multimap<std::uint64_t, pool::spare_buffer>;
+        using sized_buffers = std::multimap<std::uint64_t, buffer_pool::spare_buffer>;
 
         gpu::vk::device m_device;
         std::string m_name;
@@ -94,20 +94,20 @@ namespace rei::ml::vk::detail {
         std::optional<std::uint64_t> m_limit;
 
         mutable std::mutex m_mutex{};
-        std::map<pool::shelf, pool::sized_buffers> m_spare{};
-        std::vector<pool::spare_buffer> m_returned{};
+        std::map<buffer_pool::shelf, buffer_pool::sized_buffers> m_spare{};
+        std::vector<buffer_pool::spare_buffer> m_returned{};
         std::unordered_map<VkBuffer, gpu::vk::ticket> m_held{};
         ml::engine_memory m_memory{};
         std::uint64_t m_evaluation{};
         std::uint64_t m_submitted{};
         std::uint64_t m_finished{};
 
-        auto _lend(std::uint64_t size, pool::shelf shelf)
-            -> std::expected<std::shared_ptr<pool::lease>, rei::error>;
-        auto _take_back(pool::lease& lease) -> void;
+        auto _lend(std::uint64_t size, buffer_pool::shelf shelf)
+            -> std::expected<std::shared_ptr<buffer_pool::lease>, rei::error>;
+        auto _take_back(buffer_pool::lease& lease) -> void;
 
       public:
-        pool(gpu::vk::device device, std::string_view name, std::optional<std::uint64_t> limit);
+        buffer_pool(gpu::vk::device device, std::string_view name, std::optional<std::uint64_t> limit);
 
         auto lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error>;
         auto lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error>;
@@ -130,7 +130,7 @@ namespace rei::ml::vk::detail {
         gpu::vk::queue queue;
         detail::facts facts;
         std::uint64_t engine;
-        std::shared_ptr<detail::pool> pool;
+        std::shared_ptr<detail::buffer_pool> pool;
         gpu::vk::shader_compiler compiler;
         bool fuse{true};
         bool overwrite_freed{false};

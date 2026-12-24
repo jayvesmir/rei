@@ -19,9 +19,9 @@ namespace rei::ml::vk::detail {
 
         enum class sweep : std::uint32_t { largest, shares, slopes, means };
 
-        auto record_sweep(detail::recorder& recorder, const nodes::pool& node, const detail::choice& choice,
-                          detail::sweep wanted, const detail::tensor& value, const detail::tensor& other,
-                          const detail::tensor& target) -> detail::recorded {
+        auto record_sweep(detail::recorder& recorder, const nodes::max_pool& node,
+                          const detail::choice& choice, detail::sweep wanted, const detail::tensor& value,
+                          const detail::tensor& other, const detail::tensor& target) -> detail::recorded {
             const auto constants = kernel::specializations{
                 .chosen = std::to_underlying(wanted),
                 .window_down = node.window[0],
@@ -73,12 +73,12 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
-    auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::pool& node, const ml::array& array)
-        -> detail::chosen {
+    auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::max_pool& node,
+                const ml::array& array) -> detail::chosen {
         return detail::arithmetic_choice<kernel::variant>(facts, array.dtype());
     }
 
-    auto record(detail::recorder& recorder, const nodes::pool& node, const detail::choice& choice,
+    auto record(detail::recorder& recorder, const nodes::max_pool& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
         const auto& slope = inputs.front();
         const auto& value = inputs.back();

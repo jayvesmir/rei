@@ -102,7 +102,7 @@ namespace rei::ml::vk::detail {
         -> detail::chosen;
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> detail::chosen;
-    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::pool& node, const ml::array& array)
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::max_pool& node, const ml::array& array)
         -> detail::chosen;
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::resize& node, const ml::array& array)
         -> detail::chosen;
@@ -149,7 +149,7 @@ namespace rei::ml::vk::detail {
     auto record(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tail& tail,
                 const detail::tensor& result) -> detail::recorded;
-    auto record(detail::recorder& recorder, const nodes::pool& node, const detail::choice& choice,
+    auto record(detail::recorder& recorder, const nodes::max_pool& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
     auto record(detail::recorder& recorder, const nodes::resize& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
