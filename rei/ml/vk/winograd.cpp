@@ -42,9 +42,13 @@ namespace rei::ml::vk::detail {
         constexpr auto fewest_channels = std::uint64_t{48};
         constexpr auto fewest_channels_beside_matrices = std::uint64_t{256};
         constexpr auto enough_channels = std::uint64_t{64};
-        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{768};
+        constexpr auto many_channels = std::uint64_t{1024};
+        constexpr auto many_channels_made = std::uint64_t{2048};
+        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{640};
         constexpr auto most_channels_of_a_sum = std::uint64_t{8192};
         constexpr auto most_pixels_of_few_channels = std::uint64_t{16 * 16};
+        constexpr auto most_pixels_of_many_channels = std::uint64_t{16 * 16};
+        constexpr auto channels_for_a_pixel = std::uint64_t{8};
         constexpr auto most_pixels_beside_matrices = std::uint64_t{2 * 2};
         constexpr auto most_pixels_of_a_slope_beside_matrices = std::uint64_t{8 * 8};
 
@@ -483,8 +487,10 @@ namespace rei::ml::vk::detail {
         }
 
         const auto [read, made] = pictures_of(node, array);
-        const auto side =
-            std::min({read[2], read[3], made[2], made[3]}) > small_tile ? large_tile : small_tile;
+        const auto is_small =
+            std::min({read[2], read[3], made[2], made[3]}) <= small_tile ||
+            (most_channels >= many_channels && made[2] * made[3] <= most_pixels_of_many_channels);
+        const auto side = is_small ? small_tile : large_tile;
 
         return detail::candidate{
             .kernel = "winograd",
@@ -503,6 +509,9 @@ namespace rei::ml::vk::detail {
         const auto made = pictures_of(node, array).made;
         const auto pixels = made[2] * made[3];
         const auto is_slope = node.target == nodes::role::second;
+        if (!is_slope && made[1] >= many_channels_made && pixels * channels_for_a_pixel < made[1]) {
+            return rank::last;
+        }
         if (node.options.multiply_in) {
             const auto most = is_slope ? most_pixels_of_a_slope_beside_matrices : most_pixels_beside_matrices;
             return pixels <= most ? rank::first : rank::before_plain;
