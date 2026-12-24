@@ -17,7 +17,6 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -37,13 +36,6 @@ namespace rei::ml::vk::detail {
     namespace {
         namespace matmul = kernels::matmul;
         namespace matrices = kernels::matrices;
-
-        constexpr auto lanes_id = 0U;
-        constexpr auto width_id = 1U;
-        constexpr auto band_id = 2U;
-        constexpr auto left_by_columns_id = 3U;
-        constexpr auto right_by_columns_id = 4U;
-        constexpr auto stacked_id = 5U;
 
         constexpr auto wanted_lanes = 64U;
         constexpr auto fewest_lanes_of_a_strip = 4U;
@@ -228,11 +220,10 @@ namespace rei::ml::vk::detail {
             return size;
         }
 
-        auto block_of_a_group(const detail::tiling& tiling, std::uint32_t subgroups) noexcept
-            -> detail::block {
+        auto block_of_a_group(const detail::tiling& tiling) noexcept -> detail::block {
             return {
                 .rows = tiling.tile.rows * tiling.tiles.rows,
-                .columns = tiling.tile.columns * tiling.tiles.columns * subgroups,
+                .columns = tiling.tile.columns * tiling.tiles.columns * tiling.subgroups,
                 .inner = tiling.tile.inner * tiling.tiles.inner,
             };
         }
@@ -249,8 +240,7 @@ namespace rei::ml::vk::detail {
 
         auto fits(const detail::facts& facts, const detail::tiling& tiling, const detail::product_size& size,
                   ml::dtype result) -> bool {
-            const auto [layers, rows, columns, inner] =
-                in_whole_blocks(size, block_of_a_group(tiling, tiling.subgroups));
+            const auto [layers, rows, columns, inner] = in_whole_blocks(size, block_of_a_group(tiling));
             const auto largest = std::max({
                 layers.left * rows * inner * ml::bits(tiling.dtype) / 8,
                 layers.right * inner * columns * ml::bits(tiling.dtype) / 8,
@@ -269,7 +259,7 @@ namespace rei::ml::vk::detail {
                           }) |
                           std::ranges::to<std::vector>();
             const auto columns_of = [](const detail::tiling& tiling) -> std::uint32_t {
-                return block_of_a_group(tiling, tiling.subgroups).columns;
+                return block_of_a_group(tiling).columns;
             };
             const auto results = size.layers.result * size.rows * size.columns;
             const auto first = results < enough_results_for_wide_blocks
@@ -292,12 +282,7 @@ namespace rei::ml::vk::detail {
                             {
                                 .path = ml::path::hardware,
                                 .variant = std::to_underlying(tiling.variant),
-                                .constants =
-                                    {
-                                        {lanes_id, lanes},
-                                        {width_id, lanes * tiling.subgroups},
-                                        {band_id, tiling.band},
-                                    },
+                                .lanes = lanes,
                             },
                     });
                 }
@@ -468,9 +453,7 @@ namespace rei::ml::vk::detail {
             -> detail::recorded {
             const auto variant = static_cast<matrices::variant>(choice.variant);
             const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
-            const auto lanes = choice.constants[lanes_id].bits;
-            const auto subgroups = choice.constants[width_id].bits / lanes;
-            const auto block = block_of_a_group(tiling, subgroups);
+            const auto block = block_of_a_group(tiling);
             const auto [layers, rows, columns, inner] =
                 in_whole_blocks(size_of(operands[0].extents, result.extents), block);
             const auto down = rows / block.rows;
@@ -486,15 +469,16 @@ namespace rei::ml::vk::detail {
             }
 
             const auto tiled = std::array{std::move(*left), std::move(*right)};
-            auto constants = choice.constants;
-            constants.emplace_back(left_by_columns_id, tiled[0].storage.strides.back() != 1);
-            constants.emplace_back(right_by_columns_id, tiled[1].storage.strides.back() != 1);
-            if (layers.result > 1) {
-                constants.emplace_back(stacked_id, true);
-            }
-
+            const auto constants = matrices::specializations{
+                .lanes = *choice.lanes,
+                .width = *choice.lanes * tiling.subgroups,
+                .band = tiling.band,
+                .left_by_columns = tiled[0].storage.strides.back() != 1,
+                .right_by_columns = tiled[1].storage.strides.back() != 1,
+                .stacked = layers.result > 1,
+            };
             const auto pipeline = detail::pipeline_of<matrices::set_0, matrices::constants>(
-                recorder, "matrices", variant, constants, lanes);
+                recorder, "matrices", variant, constants.values(), choice.lanes);
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
@@ -650,7 +634,7 @@ namespace rei::ml::vk::detail {
         const auto variant = static_cast<matrices::variant>(choice.variant);
         const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
         return std::format("{}x{} tiles of {}, {} lanes", tiling.tiles.rows, tiling.tiles.columns,
-                           tiling.tile.rows, choice.constants[lanes_id].bits);
+                           tiling.tile.rows, *choice.lanes);
     }
 
     auto choose(const detail::facts& facts, const nodes::matmul& node, const ml::array& array)

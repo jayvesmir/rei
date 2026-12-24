@@ -950,7 +950,6 @@ namespace {
         using plain = ml::vk::kernels::convolve::variant;
         using summed_tiles = ml::vk::kernels::correlate_tiles::variant;
         using summed = ml::vk::kernels::correlate::variant;
-        using bits = std::vector<std::uint32_t>;
 
         const auto entry = [](std::uint32_t size, component_type element,
                               component_type total) -> gpu::vk::cooperative_matrix_properties {
@@ -986,13 +985,11 @@ namespace {
                                               zeros(given.value), zeros(given.weight), {}));
         };
         const auto expect_choice = [](const ml::vk::detail::chosen& chosen, ml::path path, auto variant,
-                                      const bits& constants) -> void {
+                                      std::optional<std::uint32_t> lanes) -> void {
             ASSERT_TRUE(chosen) << chosen.error();
             EXPECT_EQ(chosen->path, path);
             EXPECT_EQ(chosen->variant, std::to_underlying(variant));
-            EXPECT_EQ(chosen->constants | std::views::transform(&gpu::vk::specialization::bits) |
-                          std::ranges::to<std::vector>(),
-                      constants);
+            EXPECT_EQ(chosen->lanes, lanes);
         };
 
         auto rdna4 = ml::vk::detail::facts{

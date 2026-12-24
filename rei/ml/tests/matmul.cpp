@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <span>
@@ -705,7 +706,6 @@ namespace {
     TEST_F(ml_matmul, the_choice_follows_from_the_facts_alone) {
         using tiled = kernels::matrices::variant;
         using plain = kernels::matmul::variant;
-        using bits = std::vector<std::uint32_t>;
 
         const auto choose =
             [](const detail::facts& facts, ml::dtype dtype,
@@ -713,10 +713,6 @@ namespace {
             const auto product = ml::matmul(*ml::tensor::make(dtype, {size.rows, size.inner}),
                                             *ml::tensor::make(dtype, {size.inner, size.columns}));
             return detail::choose(facts, ml::detail::nodes::matmul{}, product);
-        };
-        const auto constants_of = [](const detail::choice& choice) -> bits {
-            return choice.constants | std::views::transform(&gpu::vk::specialization::bits) |
-                   std::ranges::to<std::vector>();
         };
 
         auto rdna4 = detail::facts{
@@ -751,16 +747,16 @@ namespace {
                  std::tuple{ml::dtype::uint8, tiled::uint8_16, tiled::uint8_16_narrow},
              }) {
             SCOPED_TRACE(ml::to_string(dtype));
-            for (const auto& [rows, columns, variant, constants] : {
-                     std::tuple{16384U, 128U, wide, bits{64, 64, 1}},
-                     std::tuple{16383U, 128U, narrow, bits{32, 32, 1}},
-                     std::tuple{32768U, 64U, narrow, bits{32, 32, 1}},
+            for (const auto& [rows, columns, variant, lanes] : {
+                     std::tuple{16384U, 128U, wide, 64U},
+                     std::tuple{16383U, 128U, narrow, 32U},
+                     std::tuple{32768U, 64U, narrow, 32U},
                  }) {
                 const auto chosen = choose(rdna4, dtype, {.rows = rows, .inner = 64, .columns = columns});
                 ASSERT_TRUE(chosen) << chosen.error();
                 EXPECT_EQ(chosen->path, ml::path::hardware);
                 EXPECT_EQ(chosen->variant, std::to_underlying(variant));
-                EXPECT_EQ(constants_of(*chosen), constants);
+                EXPECT_EQ(chosen->lanes, lanes);
             }
 
             auto needed = std::ranges::to<std::vector>(*ml::vk::matrix_features(dtype));
@@ -874,7 +870,7 @@ namespace {
             ASSERT_TRUE(chosen) << chosen.error();
             EXPECT_EQ(chosen->path, ml::path::hardware);
             EXPECT_EQ(chosen->variant, std::to_underlying(variant));
-            EXPECT_EQ(constants_of(*chosen), (bits{lanes, lanes, 1}));
+            EXPECT_EQ(chosen->lanes, lanes);
         }
 
         auto unpinned = rdna4;
@@ -882,7 +878,7 @@ namespace {
         const auto plainly = choose(unpinned, ml::dtype::float16);
         ASSERT_TRUE(plainly) << plainly.error();
         EXPECT_EQ(plainly->path, ml::path::generic);
-        EXPECT_EQ(constants_of(*plainly), bits{});
+        EXPECT_EQ(plainly->lanes, std::nullopt);
 
         auto lavapipe = rdna4;
         lavapipe.subgroups = {.min = 8, .max = 8, .selectable = true};
@@ -893,7 +889,7 @@ namespace {
         };
         EXPECT_EQ(choose(lavapipe, ml::dtype::float16)->variant, std::to_underlying(tiled::float16_8));
         EXPECT_EQ(choose(lavapipe, ml::dtype::int8)->variant, std::to_underlying(tiled::int8_8));
-        EXPECT_EQ(constants_of(*choose(lavapipe, ml::dtype::int8)), (bits{8, 16, 3}));
+        EXPECT_EQ(choose(lavapipe, ml::dtype::int8)->lanes, 8U);
         EXPECT_EQ(choose(lavapipe, ml::dtype::uint8)->path, ml::path::converted);
         EXPECT_EQ(choose(lavapipe, ml::dtype::bfloat16)->path, ml::path::generic);
         EXPECT_EQ(choose(lavapipe, ml::dtype::float8_e4m3)->variant, std::to_underlying(plain::float32));

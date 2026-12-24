@@ -102,11 +102,6 @@ namespace rei::ml::vk::detail {
                    entry.lanes && std::has_single_bit(*entry.lanes) && *entry.lanes >= facts.subgroups.min &&
                    *entry.lanes <= facts.subgroups.max;
         }
-
-        auto lanes_of(const detail::choice& choice) -> std::optional<std::uint32_t> {
-            return choice.path == ml::path::hardware ? std::optional{choice.constants.front().bits}
-                                                     : std::nullopt;
-        }
     } // namespace
 
     auto operands_of(const ml::array& array) -> std::vector<ml::shape> {
@@ -180,7 +175,7 @@ namespace rei::ml::vk::detail {
                     .operation = detail::operation_of(array),
                     .kernel = std::string{candidate.kernel},
                     .variant = candidate.choice.variant,
-                    .lanes = lanes_of(candidate.choice),
+                    .lanes = candidate.choice.lanes,
                     .shader = hash,
                 };
             });
@@ -246,7 +241,7 @@ namespace rei::ml::vk::detail {
 
         const auto& [operation, kernel, variant, lanes, shader] = tuned->second;
         return first_that([&](const detail::candidate& each) -> bool {
-            return each.kernel == kernel && each.choice.variant == variant && lanes_of(each.choice) == lanes;
+            return each.kernel == kernel && each.choice.variant == variant && each.choice.lanes == lanes;
         });
     }
 } // namespace rei::ml::vk::detail

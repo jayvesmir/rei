@@ -15,13 +15,8 @@
 #include "rei/ml/vk/kernels/select.hpp"
 
 namespace rei::ml::vk::detail {
-    namespace {
-        constexpr auto operation_id = 0U;
-        constexpr auto rank_id = 1U;
-    } // namespace
-
-    auto choose(const detail::facts& facts, const nodes::comparison& node, const ml::array& array)
-        -> detail::chosen {
+    auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::comparison& node,
+                const ml::array& array) -> detail::chosen {
         const auto dtype = ml::detail::operation::of(array).inputs().front().dtype();
 
         return detail::word_variant_of<kernels::select::variant>(facts, array.dtype())
@@ -32,21 +27,21 @@ namespace rei::ml::vk::detail {
                     .path = path,
                     .variant =
                         std::to_underlying(detail::variant_of<kernels::comparison::variant>(dtype, path)),
-                    .constants = {{operation_id, std::uint32_t{std::to_underlying(node)}}},
                 };
             });
     }
 
-    auto record(detail::recorder& recorder, [[maybe_unused]] const nodes::comparison& node,
-                const detail::choice& choice, std::span<const detail::tensor> inputs,
-                const detail::tensor& result) -> detail::recorded {
+    auto record(detail::recorder& recorder, const nodes::comparison& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
         namespace kernel = kernels::comparison;
 
         const auto layout = detail::merged(inputs);
-        auto constants = choice.constants;
-        constants.emplace_back(rank_id, static_cast<std::uint32_t>(layout.extents.size()));
+        const auto constants = kernel::specializations{
+            .chosen = std::to_underlying(node),
+            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+        };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "comparison", static_cast<kernel::variant>(choice.variant), constants);
+            recorder, "comparison", static_cast<kernel::variant>(choice.variant), constants.values());
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }

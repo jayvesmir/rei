@@ -14,7 +14,6 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
-#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -29,17 +28,11 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::chain;
         using ml::detail::operation;
 
-        constexpr auto rank_id = 0U;
-        constexpr auto inputs_id = 1U;
-        constexpr auto steps_id = 2U;
-        constexpr auto in_place_id = 3U;
-        constexpr auto fold_id = 4U;
-        constexpr auto folded_axis_id = 5U;
-        constexpr auto first_step_id = 7U;
-
         constexpr auto most_axes = std::tuple_size_v<decltype(kernel::constants::extents)>;
         constexpr auto most_inputs = std::tuple_size_v<decltype(kernel::constants::sources)>;
-        constexpr auto most_steps = 16uz;
+        constexpr auto most_steps =
+            (sizeof(kernel::specializations) - offsetof(kernel::specializations, step_0)) /
+            sizeof(kernel::specializations::step_0);
 
         enum class step_kind : std::uint32_t { unary, binary, comparison, select };
         enum class fold_kind : std::uint32_t { none, sum, max };
@@ -234,22 +227,23 @@ namespace rei::ml::vk::detail {
             for (const auto& input : inputs | std::views::reverse) {
                 in_place = (in_place << 1U) | (detail::is_in_place(input, result) ? 1U : 0U);
             }
-            auto constants = std::vector<gpu::vk::specialization>{
-                {rank_id, static_cast<std::uint32_t>(layout.extents.size())},
-                {inputs_id, static_cast<std::uint32_t>(inputs.size())},
-                {steps_id, static_cast<std::uint32_t>(chain.size())},
-                {in_place_id, in_place},
+            auto constants = kernel::specializations{
+                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+                .inputs = static_cast<std::uint32_t>(inputs.size()),
+                .steps = static_cast<std::uint32_t>(chain.size()),
+                .in_place = in_place,
             };
             if (folding) {
                 const auto kind = folding->kind == nodes::reduction::sum ? fold_kind::sum : fold_kind::max;
-                constants.emplace_back(fold_id, std::to_underlying(kind));
-                constants.emplace_back(folded_axis_id, static_cast<std::uint32_t>(folding->axis));
+                constants.fold = std::to_underlying(kind);
+                constants.folded_axis = static_cast<std::uint32_t>(folding->axis);
             }
-            for (const auto& [constant, link] : std::views::zip(std::views::iota(first_step_id), chain)) {
-                constants.emplace_back(constant, link.word);
+            auto values = constants.values();
+            for (const auto& [value, link] : std::views::zip(std::span{values}.last<most_steps>(), chain)) {
+                value.bits = link.word;
             }
             const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "chain", kernel::variant::float32, constants);
+                recorder, "chain", kernel::variant::float32, values);
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }

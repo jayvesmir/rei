@@ -43,7 +43,6 @@ namespace rei::ml::vk::detail {
         namespace summed = kernels::correlate;
         namespace summed_tiles = kernels::correlate_tiles;
 
-        constexpr auto lanes_id = 0U;
         constexpr auto most_subgroups = std::uint64_t{32};
         constexpr auto most_tiles = std::uint64_t{2};
         constexpr auto pixels_of_a_store = 8U;
@@ -722,7 +721,7 @@ namespace rei::ml::vk::detail {
                     {
                         .path = ml::path::hardware,
                         .variant = variant,
-                        .constants = {{lanes_id, lanes}},
+                        .lanes = lanes,
                     },
             };
         }
@@ -1305,16 +1304,15 @@ namespace rei::ml::vk::detail {
             return "plain";
         }
 
-        const auto lanes = choice.constants[lanes_id].bits;
         if (node.target == nodes::role::second) {
             const auto variant = static_cast<summed_tiles::variant>(choice.variant);
             const auto& tiling = *std::ranges::find(slope_tilings, variant, &slope_tiling::variant);
-            return std::format("tiles of {}, {} lanes", tiling.side, lanes);
+            return std::format("tiles of {}, {} lanes", tiling.side, *choice.lanes);
         }
 
         const auto variant = static_cast<tiled::variant>(choice.variant);
         const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
-        return std::format("tiles of {} in {} lines, {} lanes", tiling.side, tiling.lines, lanes);
+        return std::format("tiles of {} in {} lines, {} lanes", tiling.side, tiling.lines, *choice.lanes);
     }
 
     auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice, const ml::array& array)
@@ -1436,11 +1434,10 @@ namespace rei::ml::vk::detail {
                 [&] -> detail::recorded { return detail::convert(recorder, *held, result, scaling); });
         }
 
-        const auto lanes = choice.constants[lanes_id].bits;
         if (is_slope) {
             const auto variant = static_cast<summed_tiles::variant>(choice.variant);
             const auto& tiling = *std::ranges::find(slope_tilings, variant, &slope_tiling::variant);
-            return correlate_tiles(recorder, node, tiling, lanes, operands, scaling, result);
+            return correlate_tiles(recorder, node, tiling, *choice.lanes, operands, scaling, result);
         }
 
         const auto variant = static_cast<tiled::variant>(choice.variant);
@@ -1451,6 +1448,6 @@ namespace rei::ml::vk::detail {
         }
         operands[1] = std::move(*weight);
 
-        return convolve_tiles(recorder, node, tiling, lanes, operands, scaling, tail, result);
+        return convolve_tiles(recorder, node, tiling, *choice.lanes, operands, scaling, tail, result);
     }
 } // namespace rei::ml::vk::detail

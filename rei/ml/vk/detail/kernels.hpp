@@ -13,7 +13,6 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -34,7 +33,7 @@ namespace rei::ml::vk::detail {
     struct choice {
         std::optional<ml::path> path{};
         std::uint32_t variant{};
-        std::vector<gpu::vk::specialization> constants{};
+        std::optional<std::uint32_t> lanes{};
         detail::scheme scheme{detail::scheme::direct};
     };
 
