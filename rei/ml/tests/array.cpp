@@ -664,9 +664,9 @@ namespace rei::ml::tests {
         std::ranges::shuffle(given, std::mt19937{7});
 
         auto places = detail::places{};
-        for (const auto id : given) {
-            EXPECT_TRUE(places.add(id)) << id;
-            EXPECT_FALSE(places.add(id)) << id;
+        for (const auto serial : given) {
+            EXPECT_TRUE(places.add(serial)) << serial;
+            EXPECT_FALSE(places.add(serial)) << serial;
         }
 
         const auto former = places.sort();

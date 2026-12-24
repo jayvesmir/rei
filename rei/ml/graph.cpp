@@ -266,12 +266,14 @@ namespace rei::ml::detail {
         };
 
         std::ranges::for_each(arrays, add);
-        for (auto i = 0uz; i < found.size(); i++) {
-            const auto& source = operation::of(found[i]);
+        auto next = 0uz;
+        while (next < found.size()) {
+            const auto& source = operation::of(found[next]);
             std::ranges::for_each(source.inputs(), add);
             if (std::holds_alternative<nodes::kernel>(source.node())) {
-                std::ranges::for_each(operation::results_of(found[i]), add);
+                std::ranges::for_each(operation::results_of(found[next]), add);
             }
+            next++;
         }
 
         auto order = std::vector<ml::array>{};

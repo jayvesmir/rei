@@ -14,10 +14,10 @@ namespace rei::ml::detail {
 
         // Fibonacci hashing, by Donald E. Knuth (The Art of Computer Programming, volume 3, 1973,
         // section 6.4).
-        [[nodiscard]] auto _slot_of(std::uint64_t id) const noexcept -> std::size_t {
-            const auto spread = id * 0x9E3779B97F4A7C15;
+        [[nodiscard]] auto _slot_of(std::uint64_t serial) const noexcept -> std::size_t {
+            const auto spread = serial * 0x9E3779B97F4A7C15;
             auto slot = static_cast<std::size_t>(spread >> (std::countl_zero(m_slots.size()) + 1));
-            while (m_slots[slot] && m_ids[*m_slots[slot]] != id) {
+            while (m_slots[slot] && m_ids[*m_slots[slot]] != serial) {
                 slot = (slot + 1) & (m_slots.size() - 1);
             }
 
@@ -27,25 +27,25 @@ namespace rei::ml::detail {
         auto _fill_slots(std::size_t count) -> void;
 
       public:
-        auto add(std::uint64_t id) -> bool {
+        auto add(std::uint64_t serial) -> bool {
             if (2 * m_ids.size() >= m_slots.size()) {
                 _fill_slots(2 * m_slots.size());
             }
 
-            auto& slot = m_slots[_slot_of(id)];
+            auto& slot = m_slots[_slot_of(serial)];
             if (slot) {
                 return false;
             }
 
             slot = static_cast<std::uint32_t>(m_ids.size());
-            m_ids.push_back(id);
+            m_ids.push_back(serial);
             return true;
         }
 
         auto sort() -> std::vector<std::uint32_t>;
 
-        [[nodiscard]] auto find(std::uint64_t id) const noexcept -> std::optional<std::uint32_t> {
-            return m_slots[_slot_of(id)];
+        [[nodiscard]] auto find(std::uint64_t serial) const noexcept -> std::optional<std::uint32_t> {
+            return m_slots[_slot_of(serial)];
         }
     };
 } // namespace rei::ml::detail
