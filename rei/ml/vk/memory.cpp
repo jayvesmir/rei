@@ -1,15 +1,376 @@
 #include <algorithm>
+#include <any>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <functional>
 #include <iterator>
-#include <numeric>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <unordered_map>
+#include <utility>
+#include <variant>
 #include <vector>
 
+#include <vulkan/vulkan_core.h>
+
+#include "rei/core/error.hpp"
+#include "rei/gpu/vk/buffer.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk::detail {
+    namespace {
+        using ml::detail::operation;
+
+        constexpr auto smallest_planned = std::uint64_t{256 * 1024};
+        constexpr auto most_planned = 4096uz;
+
+        struct usage {
+            std::size_t pending{};
+            std::size_t owners{};
+            std::uint32_t first{};
+            std::uint32_t written{};
+            std::uint32_t read{};
+            bool lasts{false};
+            bool is_result{false};
+        };
+
+        auto reshaped(const detail::tensor& source, std::span<const std::uint64_t> extents)
+            -> std::optional<std::vector<std::uint64_t>> {
+            const auto layout = detail::merged({&source, 1});
+            auto strides = std::vector<std::uint64_t>(extents.size());
+            auto block = layout.extents.size();
+            auto stride = std::uint64_t{};
+            auto left = std::uint64_t{1};
+
+            for (auto axis = extents.size(); axis > 0; axis--) {
+                const auto extent = extents[axis - 1];
+                if (extent == 1) {
+                    continue;
+                }
+                if (left == 1) {
+                    block--;
+                    stride = layout.strides.front()[block];
+                    left = layout.extents[block];
+                }
+                if (left % extent != 0) {
+                    return std::nullopt;
+                }
+
+                strides[axis - 1] = stride;
+                stride *= extent;
+                left /= extent;
+            }
+
+            return strides;
+        }
+
+        template <detail::view_node NodeType>
+        auto viewed(const NodeType& node, const detail::tensor& source,
+                    std::span<const std::uint64_t> extents) -> std::optional<std::vector<std::uint64_t>> {
+            if constexpr (std::same_as<NodeType, nodes::transpose>) {
+                return node.order | std::views::transform([&](std::uint32_t axis) -> std::uint64_t {
+                           return source.storage.strides[axis];
+                       }) |
+                       std::ranges::to<std::vector>();
+            } else if constexpr (std::same_as<NodeType, nodes::broadcast>) {
+                auto strides = std::vector<std::uint64_t>(extents.size());
+                const auto added = extents.size() - source.extents.size();
+                for (auto axis = 0uz; axis < source.extents.size(); axis++) {
+                    if (source.extents[axis] == extents[added + axis]) {
+                        strides[added + axis] = source.storage.strides[axis];
+                    }
+                }
+
+                return strides;
+            } else if constexpr (std::same_as<NodeType, nodes::slice>) {
+                return source.storage.strides;
+            } else {
+                return reshaped(source, extents);
+            }
+        }
+
+        auto first_replaceable(const ml::detail::node& node) -> std::optional<std::size_t> {
+            if (std::holds_alternative<nodes::unary>(node) || std::holds_alternative<nodes::binary>(node)) {
+                return 0;
+            }
+            if (std::holds_alternative<nodes::select>(node)) {
+                return 1;
+            }
+
+            return std::nullopt;
+        }
+
+        class planner {
+          private:
+            const detail::plan& m_plan;
+            detail::buffer_limits m_limits;
+            detail::memory_plan m_made{};
+            std::vector<usage> m_usage{};
+            std::unordered_map<VkBuffer, std::size_t> m_stored{};
+            std::uint32_t m_pass{1};
+
+            auto _add(detail::region region, const usage& usage) -> std::size_t {
+                m_made.regions.push_back(std::move(region));
+                m_usage.push_back(usage);
+
+                return m_usage.size() - 1;
+            }
+
+            auto _put(std::size_t index, detail::place place) -> void {
+                auto& usage = m_usage[place.region];
+                usage.pending += m_plan.steps[index].readers;
+                usage.lasts = usage.lasts || m_plan.steps[index].kept;
+                m_made.places[index] = std::move(place);
+            }
+
+            auto _put_stored(std::size_t index, const detail::storage& stored) -> void {
+                const auto [known, is_new] = m_stored.try_emplace(stored.buffer->handle(), m_usage.size());
+                if (is_new) {
+                    _add({.size = stored.buffer->size(), .buffer = stored.buffer, .wrapped = stored.wrapped},
+                         {.lasts = stored.wrapped});
+                }
+
+                m_usage[known->second].owners++;
+                _put(index, {.region = known->second, .offset = stored.offset, .strides = stored.strides});
+            }
+
+            auto _put_number(std::size_t index, const nodes::full& number) -> void {
+                const auto& array = m_plan.order[index];
+                _put(index, {
+                                .region = detail::region_of_constants,
+                                .offset = m_made.constants.size() * 64 / ml::bits(array.dtype()),
+                                .strides = std::vector<std::uint64_t>(array.shape().extents().size()),
+                            });
+                m_made.constants.push_back(number.bits);
+            }
+
+            auto _put_given(std::size_t index) -> detail::recorded {
+                const auto& array = m_plan.order[index];
+                const auto& value = operation::output_of(array).value;
+                const auto* const number = std::get_if<nodes::full>(&operation::of(array).node());
+                if (const auto* const stored = std::any_cast<detail::storage>(&value)) {
+                    _put_stored(index, *stored);
+                } else if (number != nullptr) {
+                    _put_number(index, *number);
+                } else if (value.has_value() && m_plan.steps[index].readers > 0) {
+                    return _put_apart(index, {});
+                }
+
+                return {};
+            }
+
+            auto _put_apart(std::size_t index, const usage& usage) -> detail::recorded {
+                const auto& array = m_plan.order[index];
+                const auto bytes = detail::bytes_of(array.dtype(), array.shape(), m_limits.bound);
+                if (!bytes) {
+                    return std::unexpected(
+                        ml::detail::error_of(array, bytes.error().code(), bytes.error().detail()));
+                }
+
+                const auto region =
+                    _add({.size = (*bytes + memory_unit - 1) / memory_unit * memory_unit}, usage);
+                _put(index, {.region = region, .strides = *array.shape().strides()});
+
+                return {};
+            }
+
+            auto _put_view(std::size_t index) -> bool {
+                const auto& array = m_plan.order[index];
+
+                return std::visit(
+                    [&]<typename NodeType>(const NodeType& node) -> bool {
+                        if constexpr (detail::view_node<NodeType>) {
+                            const auto source = m_plan.steps[index].reads.front();
+                            auto strides = viewed(node, _tensor(source), array.shape().extents());
+                            if (!strides) {
+                                return false;
+                            }
+
+                            auto place = *m_made.places[source];
+                            place.strides = std::move(*strides);
+                            if constexpr (std::same_as<NodeType, nodes::slice>) {
+                                place.offset += node.begin * place.strides[node.axis];
+                            }
+                            m_usage[place.region].pending--;
+                            _put(index, std::move(place));
+
+                            return true;
+                        } else {
+                            return false;
+                        }
+                    },
+                    operation::of(array).node());
+            }
+
+            auto _put_results(std::size_t index) -> detail::recorded {
+                const auto& array = m_plan.order[index];
+                const auto& reads = m_plan.steps[index].reads;
+                if (std::ranges::any_of(reads, [&](std::size_t read) -> bool {
+                        return m_usage[_region_of(read)].written == m_pass;
+                    })) {
+                    m_pass++;
+                }
+
+                const auto replaced = _replaced_by(index);
+                for (const auto read : reads) {
+                    auto& usage = m_usage[_region_of(read)];
+                    usage.pending--;
+                    usage.read = m_pass;
+                }
+
+                const auto results = std::views::iota(index, index + m_plan.steps[index].results);
+                if (replaced) {
+                    m_usage[*replaced].written = m_pass;
+                    _put(index, {.region = *replaced, .strides = *array.shape().strides()});
+                } else {
+                    const auto fresh = usage{.first = m_pass, .written = m_pass, .is_result = true};
+                    for (const auto result : results) {
+                        if (auto put = _put_apart(result, fresh); !put) {
+                            return put;
+                        }
+                    }
+                }
+                m_made.computed.push_back(index);
+
+                auto touched = reads;
+                touched.append_range(results);
+                for (const auto each : touched) {
+                    const auto region = _region_of(each);
+                    if (m_usage[region].pending == 0 && !m_usage[region].lasts) {
+                        m_made.regions[region].freed_after = index;
+                    }
+                }
+
+                return {};
+            }
+
+            auto _plan_workspace() -> void {
+                const auto size_of = [&](std::size_t region) -> std::uint64_t {
+                    return m_made.regions[region].size;
+                };
+                auto large = std::views::iota(0uz, m_usage.size()) |
+                             std::views::filter([&](std::size_t region) -> bool {
+                                 return m_usage[region].is_result && !m_usage[region].lasts &&
+                                        size_of(region) >= smallest_planned;
+                             }) |
+                             std::ranges::to<std::vector>();
+                if (large.size() > most_planned) {
+                    std::ranges::nth_element(large, large.begin() + most_planned, std::ranges::greater{},
+                                             size_of);
+                    large.resize(most_planned);
+                }
+
+                const auto claims = large | std::views::transform([&](std::size_t region) -> detail::claim {
+                                        const auto& usage = m_usage[region];
+                                        return {
+                                            .size = size_of(region),
+                                            .first = usage.first,
+                                            .last = std::max(usage.written, usage.read),
+                                        };
+                                    }) |
+                                    std::ranges::to<std::vector>();
+                const auto placement = detail::placed(claims, m_limits.allocated);
+                for (const auto& [region, offset] : std::views::zip(large, placement.offsets)) {
+                    m_made.regions[region].planned_at = offset;
+                }
+                m_made.workspace = placement.size;
+            }
+
+            [[nodiscard]] auto _replaced_by(std::size_t index) const -> std::optional<std::size_t> {
+                const auto& array = m_plan.order[index];
+                const auto& step = m_plan.steps[index];
+                const auto first = first_replaceable(operation::of(array).node());
+                if (!first || step.folded) {
+                    return std::nullopt;
+                }
+
+                const auto bytes = *array.shape().elements() * ml::bits(array.dtype()) / 8;
+                for (const auto read : step.reads | std::views::drop(*first)) {
+                    const auto region = _region_of(read);
+                    const auto lies_there = [&](std::size_t each) -> bool {
+                        return _region_of(each) == region;
+                    };
+                    const auto fits = [&](std::size_t each) -> bool {
+                        return !lies_there(each) || _lies_like(each, array);
+                    };
+                    const auto& usage = m_usage[region];
+                    const auto reads = std::ranges::count_if(step.reads, lies_there);
+
+                    if (!usage.lasts && std::cmp_equal(usage.pending, reads) && usage.read != m_pass &&
+                        m_made.regions[region].size <= 2 * std::max(bytes, memory_unit) &&
+                        std::ranges::none_of(step.reads | std::views::take(*first), lies_there) &&
+                        std::ranges::all_of(step.reads, fits)) {
+                        return region;
+                    }
+                }
+
+                return std::nullopt;
+            }
+
+            [[nodiscard]] auto _lies_like(std::size_t index, const ml::array& result) const -> bool {
+                const auto& array = m_plan.order[index];
+
+                return m_made.places[index]->offset == 0 && array.dtype() == result.dtype() &&
+                       array.shape() == result.shape() && detail::contiguous(_tensor(index));
+            }
+
+            [[nodiscard]] auto _region_of(std::size_t index) const -> std::size_t {
+                return m_made.places[index]->region;
+            }
+
+            [[nodiscard]] auto _tensor(std::size_t index) const -> detail::tensor {
+                const auto& array = m_plan.order[index];
+
+                return {
+                    .dtype = array.dtype(),
+                    .extents = std::ranges::to<std::vector>(array.shape().extents()),
+                    .storage = {.strides = m_made.places[index]->strides},
+                };
+            }
+
+          public:
+            planner(const detail::plan& plan, const detail::buffer_limits& limits)
+                : m_plan(plan), m_limits(limits) {
+                m_made.places.resize(plan.order.size());
+                _add({}, {.lasts = true});
+            }
+
+            auto make() -> std::expected<detail::memory_plan, rei::error> {
+                const auto indexes = std::views::iota(0uz, m_plan.order.size());
+                for (const auto index : indexes) {
+                    if (auto put = _put_given(index); !put) {
+                        return std::unexpected(std::move(put).error());
+                    }
+                }
+                for (const auto& [region, usage] : std::views::zip(m_made.regions, m_usage)) {
+                    const auto is_shared = std::cmp_greater(region.buffer.use_count(), usage.owners + 1);
+                    usage.lasts = usage.lasts || is_shared;
+                }
+                for (const auto index : indexes) {
+                    if (m_made.places[index] || m_plan.steps[index].is_replaced ||
+                        m_plan.order[index].evaluated() || _put_view(index)) {
+                        continue;
+                    }
+                    if (auto put = _put_results(index); !put) {
+                        return std::unexpected(std::move(put).error());
+                    }
+                }
+                _plan_workspace();
+
+                return std::move(m_made);
+            }
+        };
+    } // namespace
+
     auto byte_ranges::add(detail::byte_range range) -> void {
         const auto first = std::ranges::lower_bound(m_ranges, range.begin, {}, &byte_range::end);
         const auto last = std::ranges::upper_bound(m_ranges, range.end, {}, &byte_range::begin);
@@ -32,7 +393,7 @@ namespace rei::ml::vk::detail {
     }
 
     auto placed(std::span<const detail::claim> claims, std::uint64_t block) -> detail::placement {
-        struct place {
+        struct taken {
             std::uint64_t begin;
             std::uint64_t end;
             std::uint32_t first;
@@ -44,7 +405,7 @@ namespace rei::ml::vk::detail {
                                  [&](std::size_t index) -> std::uint64_t { return claims[index].size; });
 
         auto result = detail::placement{.offsets = std::vector<std::uint64_t>(claims.size())};
-        auto places = std::vector<place>{};
+        auto places = std::vector<taken>{};
         for (const auto index : order) {
             const auto& [size, first, last] = claims[index];
             const auto within_a_block = [&](std::uint64_t begin) -> std::uint64_t {
@@ -62,12 +423,55 @@ namespace rei::ml::vk::detail {
                 begin = within_a_block(std::max(begin, other.end));
             }
 
-            const auto after = std::ranges::upper_bound(places, begin, {}, &place::begin);
+            const auto after = std::ranges::upper_bound(places, begin, {}, &taken::begin);
             places.insert(after, {.begin = begin, .end = begin + size, .first = first, .last = last});
             result.offsets[index] = begin;
             result.size = std::max(result.size, begin + size);
         }
 
         return result;
+    }
+
+    auto plan::index_of(const ml::array& array) const -> std::size_t {
+        const auto found = std::ranges::lower_bound(ids, operation::id_of(array));
+
+        return static_cast<std::size_t>(found - ids.begin());
+    }
+
+    auto plan_of(std::span<const ml::array> arrays) -> detail::plan {
+        auto made = detail::plan{.order = ml::detail::reachable(arrays)};
+        made.ids = made.order | std::views::transform(&operation::id_of) | std::ranges::to<std::vector>();
+        made.steps.resize(made.order.size());
+
+        for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {
+            if (std::holds_alternative<nodes::kernel>(operation::of(array).node())) {
+                const auto results = operation::results_of(array);
+                const auto is_first = operation::id_of(results.front()) == operation::id_of(array);
+                step.results = is_first ? results.size() : 0;
+            }
+            if (step.results == 0) {
+                continue;
+            }
+            for (const auto& input : operation::of(array).inputs()) {
+                step.reads.push_back(made.index_of(input));
+                made.steps[step.reads.back()].readers++;
+            }
+        }
+        for (auto index = 0uz; index < made.order.size(); index++) {
+            const auto results = std::span{made.steps}.subspan(index, made.steps[index].results);
+            const auto accounted = std::ranges::fold_left(
+                results | std::views::transform(&detail::step::readers), results.size(), std::plus{});
+            const auto kept = operation::references_to(made.order[index]) > accounted;
+            for (auto& result : results) {
+                result.kept = kept;
+            }
+        }
+
+        return made;
+    }
+
+    auto plan_memory(const detail::plan& plan, const detail::buffer_limits& limits)
+        -> std::expected<detail::memory_plan, rei::error> {
+        return planner{plan, limits}.make();
     }
 } // namespace rei::ml::vk::detail
