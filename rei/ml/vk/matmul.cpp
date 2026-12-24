@@ -49,9 +49,11 @@ namespace rei::ml::vk::detail {
         constexpr auto fewest_lanes_of_a_strip = 4U;
         constexpr auto most_strips_of_a_group = std::uint64_t{8};
         constexpr auto rows_of_a_strip = std::uint64_t{8};
-        constexpr auto columns_of_a_lane = std::uint64_t{4};
+        constexpr auto widths_of_a_lane = std::array<std::uint64_t, 3>{4, 2, 1};
         constexpr auto turns_of_a_line = std::uint64_t{32};
+        constexpr auto few_strips = std::uint64_t{96};
         constexpr auto enough_results = std::uint64_t{1} << 20U;
+        constexpr auto enough_results_for_wide_lanes = enough_results / 12;
         constexpr auto enough_results_for_wide_blocks = std::uint64_t{1} << 21U;
         constexpr auto smallest_tiled_extent = std::uint64_t{32};
         constexpr auto tile_alignment = std::uint64_t{16};
@@ -317,22 +319,22 @@ namespace rei::ml::vk::detail {
                       std::span<const detail::tensor> operands, const detail::tensor& result)
             -> detail::recorded {
             const auto size = size_of(operands[0].extents, result.extents);
-            const auto stacks = operands |
-                                std::views::transform([](detail::tensor operand) -> detail::tensor {
-                                    operand.extents.resize(operand.extents.size() - 2);
-                                    operand.storage.strides.resize(operand.extents.size());
+            const auto is_stacked = size.layers.result > 1;
+            const auto stacks =
+                operands | std::views::transform([](detail::tensor operand) -> detail::tensor {
+                    operand.extents.resize(operand.extents.size() - 2);
+                    operand.storage.strides.resize(operand.extents.size());
 
-                                    return operand;
-                                }) |
-                                std::ranges::to<std::vector>();
-            const auto layout = detail::merged(stacks);
-
+                    return operand;
+                });
+            const auto layers =
+                is_stacked ? detail::merged(std::ranges::to<std::vector>(stacks)) : detail::layout{};
             const auto variant = static_cast<matmul::variant>(choice.variant);
             const auto dense_right = dense_in(operands[1]);
             const auto strips = detail::strips_of(recorder.facts(), size, dense_right,
                                                   variant == matmul::variant::float64 ? 8 : 4);
             const auto constants = matmul::specializations{
-                .rank = size.layers.result > 1 ? static_cast<std::uint32_t>(layout.extents.size()) : 0,
+                .rank = static_cast<std::uint32_t>(layers.extents.size()),
                 .lanes = strips.lanes,
                 .width = strips.lanes * strips.subgroups,
                 .pinned = strips.pinned,
@@ -366,14 +368,7 @@ namespace rei::ml::vk::detail {
                 };
             };
 
-            auto& pass = recorder.pass(operands, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(matmul::set_0{
-                .left = left.range,
-                .right = right.range,
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(matmul::constants{
+            auto sizes = matmul::constants{
                 .rows = static_cast<std::uint32_t>(size.rows),
                 .inner = static_cast<std::uint32_t>(size.inner),
                 .columns = static_cast<std::uint32_t>(size.columns),
@@ -383,10 +378,24 @@ namespace rei::ml::vk::detail {
                 .right = placed(operands[1], right),
                 .blocks = static_cast<std::uint32_t>(down * across),
                 .layers = static_cast<std::uint32_t>(size.layers.result),
-                .extents = detail::words(layout.extents),
-                .left_layers = {.offset = left.offset, .strides = detail::words(layout.strides[0])},
-                .right_layers = {.offset = right.offset, .strides = detail::words(layout.strides[1])},
+                .extents = {},
+                .left_layers = {},
+                .right_layers = {},
+            };
+            if (is_stacked) {
+                sizes.extents = detail::words(layers.extents);
+                sizes.left_layers = {.offset = left.offset, .strides = detail::words(layers.strides[0])};
+                sizes.right_layers = {.offset = right.offset, .strides = detail::words(layers.strides[1])};
+            }
+
+            auto& pass = recorder.pass(operands, result);
+            pass.bind(*pipeline);
+            pass.push_descriptors(matmul::set_0{
+                .left = left.range,
+                .right = right.range,
+                .result = recorder.bind(result).range,
             });
+            pass.push_constants(sizes);
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
             return {};
@@ -563,37 +572,42 @@ namespace rei::ml::vk::detail {
             (offered.selectable || offered.min == offered.max) && offered.max >= fewest_lanes_of_a_strip;
         const auto lanes = pinned ? std::clamp(wanted_lanes, offered.min, offered.max) : wanted_lanes;
         const auto subgroups_that_fit = facts.threads_of_a_group / lanes;
-        const auto most_subgroups = std::uint64_t{
-            pinned ? std::min(subgroups_that_fit, facts.subgroups_of_a_group) : subgroups_that_fit};
+        const auto subgroups_that_run =
+            pinned ? std::min(subgroups_that_fit, facts.subgroups_of_a_group) : subgroups_that_fit;
+        const auto most_subgroups = std::uint64_t{subgroups_that_run};
         const auto bytes_of_a_column = lanes * bytes_of_a_sum;
         const auto most_columns = facts.shared_memory / (turns_of_a_line * bytes_of_a_column);
 
         const auto results = size.rows * size.columns;
         const auto all_results = size.layers.result * results;
-        const auto fewer_parts = results < size.inner * wanted_lanes ? 8U : 4U;
-        const auto wanted_parts = std::uint64_t{results < enough_results ? fewer_parts : 1};
+        const auto narrow_blocks = parts(size.columns, lanes);
+        const auto is_short_of_strips = parts(size.rows, rows_of_a_strip) * narrow_blocks <= few_strips ||
+                                        results < size.inner * wanted_lanes;
+        const auto most_parts = is_short_of_strips ? 8U : 4U;
+        const auto wanted_parts = std::uint64_t{results < enough_results ? most_parts : 1U};
+        const auto lines = std::bit_ceil(parts(size.inner, turns_of_a_line));
         const auto split = std::bit_floor(
-            std::max(std::min({wanted_parts, size.inner / turns_of_a_line, most_subgroups, most_columns}),
-                     std::uint64_t{1}));
+            std::max(std::min({wanted_parts, lines, most_subgroups, most_columns}), std::uint64_t{1}));
 
-        const auto fills_wide_blocks = size.columns >= columns_of_a_lane * lanes;
-        const auto is_large = split == 1 && fills_wide_blocks && all_results >= enough_results;
+        const auto widest = *std::ranges::find_if(widths_of_a_lane, [&](std::uint64_t width) -> bool {
+            const auto blocks = width * parts(size.columns, width * lanes);
+            return 4 * blocks <= 5 * narrow_blocks;
+        });
+        const auto is_large =
+            split == 1 && size.columns >= widths_of_a_lane.front() * lanes && all_results >= enough_results;
         const auto packs = (is_large || right == dense::in_columns) && most_columns > 0;
-        const auto is_wide = is_large || (!packs && fills_wide_blocks && all_results >= enough_results / 12);
+        const auto is_wide = is_large || (!packs && all_results >= enough_results_for_wide_lanes);
         const auto rows = std::bit_floor(std::min(size.rows, rows_of_a_strip));
-        const auto columns = std::bit_floor(
-            is_wide ? std::min(columns_of_a_lane, packs ? most_columns : columns_of_a_lane) : 1);
-        const auto most_sums = facts.shared_memory / (split * rows * columns * bytes_of_a_column);
-        const auto strips = packs ? std::min({
-                                        most_subgroups / split,
-                                        most_strips_of_a_group,
-                                        split > 1 ? most_sums : most_strips_of_a_group,
-                                    })
-                                  : 1;
+        const auto columns =
+            std::bit_floor(is_wide ? std::min(widest, packs ? most_columns : widest) : std::uint64_t{1});
+        const auto most_sums = facts.shared_memory / (split * rows_of_a_strip * bytes_of_a_column);
+        const auto most_below = split > 1 ? most_sums : most_strips_of_a_group;
+        const auto strips_below =
+            packs ? std::min({most_subgroups / split, most_strips_of_a_group, most_below}) : 1;
 
         return {
             .lanes = lanes,
-            .subgroups = static_cast<std::uint32_t>(split * std::bit_floor(strips)),
+            .subgroups = static_cast<std::uint32_t>(split * std::bit_floor(strips_below)),
             .split = static_cast<std::uint32_t>(split),
             .rows = static_cast<std::uint32_t>(rows),
             .columns = static_cast<std::uint32_t>(columns),
@@ -666,6 +680,11 @@ namespace rei::ml::vk::detail {
                 const detail::tensor& result) -> detail::recorded {
         if (choice.path == ml::path::hardware) {
             return multiply_tiles(recorder, choice, inputs, result);
+        }
+
+        if (std::ranges::all_of(
+                inputs, [&](const detail::tensor& input) -> bool { return input.dtype == result.dtype; })) {
+            return multiply(recorder, choice, inputs, result);
         }
 
         auto operands = std::ranges::to<std::vector>(inputs);
