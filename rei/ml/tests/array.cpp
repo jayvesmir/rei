@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <any>
 #include <array>
+#include <barrier>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -654,6 +656,27 @@ namespace rei::ml::tests {
         EXPECT_TRUE(middle.evaluated());
         EXPECT_EQ(detail::reachable(std::array{middle}).size(), 1U);
         EXPECT_EQ(operation::references_to(start), 2U);
+    }
+
+    TEST(ml_array, a_graph_that_two_threads_share_goes_with_the_last_of_them) {
+        const auto start = ml::full({1}, 1);
+        for (auto round = 0; round < 200; round++) {
+            auto shares = std::array{start, start};
+            for (auto i = 0uz; i < 1000; i++) {
+                shares[i % 2] = shares[(i + 1) % 2] + start;
+            }
+
+            auto gate = std::barrier{2};
+            auto threads = std::array<std::jthread, 2>{};
+            for (const auto& [thread, share] : std::views::zip(threads, shares)) {
+                thread = std::jthread{[&gate, held = std::optional{std::move(share)}] mutable -> void {
+                    gate.arrive_and_wait();
+                    held.reset();
+                }};
+            }
+            std::ranges::for_each(threads, &std::jthread::join);
+            EXPECT_EQ(operation::references_to(start), 1U);
+        }
     }
 
     TEST(ml_array, a_place_follows_the_id_however_far_apart_the_ids_lie) {
