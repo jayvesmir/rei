@@ -347,7 +347,7 @@ namespace rei::ml::vk {
             for (auto i = 0U; i < candidates.size(); i++) {
                 const auto& each = candidates[i];
                 const auto is_right = agree(session, *given, i, trusted, each);
-                if (!is_right && does_not_fit(is_right.error())) {
+                if (!is_right && i > 0 && does_not_fit(is_right.error())) {
                     report.not_reached.push_back(
                         std::format("{} by {}: {}", name, describe(array, each), is_right.error().detail()));
                 } else if (!is_right) {
