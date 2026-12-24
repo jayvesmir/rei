@@ -225,9 +225,10 @@ namespace rei::gpu::vk {
             return true;
         }
 
-        auto memory = std::vector<VkMemoryBarrier2>{};
-        auto images = std::vector<VkImageMemoryBarrier2>{};
-        auto buffers = std::vector<VkBufferMemoryBarrier2>{};
+        auto& [memory, images, buffers] = native;
+        memory.clear();
+        images.clear();
+        buffers.clear();
         for (const auto& barrier : pending) {
             if (barrier.image != VK_NULL_HANDLE) {
                 images.push_back({

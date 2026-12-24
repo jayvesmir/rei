@@ -30,9 +30,12 @@ namespace rei::gpu::vk {
         device->retire({.label = detail::label(name, "set layout"), .set_layout = handle});
     }
 
-    auto set_layout::state::resolve(std::span<const vk::descriptor> descriptors, VkDescriptorSet set) const
-        -> std::expected<detail::descriptor_writes, std::string> {
-        auto resolved = detail::descriptor_writes{};
+    auto set_layout::state::resolve(std::span<const vk::descriptor> descriptors, VkDescriptorSet set,
+                                    detail::descriptor_writes& resolved) const
+        -> std::expected<void, std::string> {
+        resolved.buffers.clear();
+        resolved.images.clear();
+        resolved.writes.clear();
         resolved.buffers.reserve(descriptors.size());
         resolved.images.reserve(descriptors.size());
 
@@ -184,7 +187,7 @@ namespace rei::gpu::vk {
             resolved.writes.push_back(write);
         }
 
-        return resolved;
+        return {};
     }
 
     set_layout::set_layout(std::shared_ptr<const set_layout::state> state) noexcept
@@ -394,17 +397,16 @@ namespace rei::gpu::vk {
         auto& state = *m_state;
         const auto& context = *state.device;
 
-        const auto resolved = state.layout->resolve(descriptors, state.handle);
-        if (!resolved) {
+        auto resolved = detail::descriptor_writes{};
+        if (const auto fits = state.layout->resolve(descriptors, state.handle, resolved); !fits) {
             return std::unexpected(rei::error{
                 vk::error_code::invalid_argument,
-                std::format("write into {}: {}", detail::quoted(state.name, "descriptor set"),
-                            resolved.error()),
+                std::format("write into {}: {}", detail::quoted(state.name, "descriptor set"), fits.error()),
             });
         }
         context.table.vkUpdateDescriptorSets(context.handle,
-                                             static_cast<std::uint32_t>(resolved->writes.size()),
-                                             resolved->writes.data(), 0, nullptr);
+                                             static_cast<std::uint32_t>(resolved.writes.size()),
+                                             resolved.writes.data(), 0, nullptr);
 
         for (const auto& descriptor : descriptors) {
             const auto binding = descriptor.m_binding;
