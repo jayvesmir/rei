@@ -1063,7 +1063,7 @@ namespace rei::ml::vk::detail {
                     },
             });
         }
-        if (auto transformed = detail::winograd_candidate(facts, node, array)) {
+        if (const auto transformed = detail::winograd_candidate(facts, node, array)) {
             const auto standing = detail::standing_of_winograd(node, array);
             auto place = found.end();
             if (standing == detail::standing::first) {
@@ -1071,7 +1071,7 @@ namespace rei::ml::vk::detail {
             } else if (standing == detail::standing::before_plain) {
                 place = std::prev(found.end());
             }
-            found.insert(place, std::move(*transformed));
+            found.insert(place, *transformed);
         }
 
         return found;
@@ -1112,7 +1112,8 @@ namespace rei::ml::vk::detail {
         const auto narrow = node.options.multiply_in;
         const auto inputs = ml::detail::operation::of(array).inputs();
         const auto is_slope = node.target == nodes::role::second;
-        const auto& large = node.target == nodes::role::first ? array : inputs[is_slope ? 1 : 0];
+        const auto& value = inputs[is_slope ? 1 : 0];
+        const auto& large = node.target == nodes::role::first ? array : value;
         for (const auto [extent, padding] :
              std::views::zip(large.shape().extents() | std::views::drop(2), node.options.padding)) {
             if (extent + (2 * std::uint64_t{padding}) > ml::detail::largest_picture) {

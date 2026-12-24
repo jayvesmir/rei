@@ -150,8 +150,8 @@ namespace rei::ml::vk::detail {
         const auto packs = (is_large || right == detail::dense::in_columns) && most_columns > 0;
         const auto is_wide = is_large || (!packs && all_results >= enough_results_for_wide_lanes);
         const auto rows = std::bit_floor(std::min(size.rows, rows_of_a_strip));
-        const auto columns =
-            std::bit_floor(is_wide ? std::min(widest, packs ? most_columns : widest) : std::uint64_t{1});
+        const auto widest_held = packs ? std::min(widest, most_columns) : widest;
+        const auto columns = std::bit_floor(is_wide ? widest_held : std::uint64_t{1});
         const auto most_sums = facts.shared_memory / (split * rows_of_a_strip * bytes_of_a_column);
         const auto most_below = split > 1 ? most_sums : most_strips_of_a_group;
         const auto strips_below =

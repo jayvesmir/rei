@@ -468,11 +468,11 @@ namespace rei::ml::vk {
             -> std::expected<detail::plan, rei::error> {
             auto made = detail::plan_of(arrays);
             for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {
-                auto chosen = choose(array);
+                const auto chosen = choose(array);
                 if (!chosen) {
-                    return std::unexpected(std::move(chosen).error());
+                    return std::unexpected(chosen.error());
                 }
-                step.choice = std::move(*chosen);
+                step.choice = *chosen;
 
                 const auto* const stored = std::any_cast<detail::storage>(&operation::output_of(array).value);
                 step.held = step.held || (stored != nullptr && resources.pool->is_held(*stored->buffer));
@@ -884,7 +884,7 @@ namespace rei::ml::vk {
                           "the buffer was made without storage_buffer usage");
         }
         if (!size) {
-            return refuse(size.error().code(), size.error().detail());
+            return operation::failed(ml::detail::error_of(made, size.error()));
         }
         if (offset % width != 0) {
             return refuse(ml::error_code::invalid_argument,

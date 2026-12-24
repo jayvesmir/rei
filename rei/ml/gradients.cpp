@@ -623,9 +623,14 @@ namespace rei::ml {
         -> std::vector<ml::array> {
         const auto trained = parameters.trained();
         if (const auto shared = detail::shared_by_two(trained); shared && !loss.error()) {
-            return {trained.size(),
-                    operation::failed(rei::error{ml::error_code::invalid_argument,
-                                                 std::format("gradients: {}", *shared), location})};
+            return {
+                trained.size(),
+                operation::failed(rei::error{
+                    ml::error_code::invalid_argument,
+                    std::format("gradients: {}", *shared),
+                    location,
+                }),
+            };
         }
 
         const auto arrays = trained |
