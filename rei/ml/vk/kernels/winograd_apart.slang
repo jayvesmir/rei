@@ -3,8 +3,8 @@ import rei.ml.vk.kernels.winograd;
 
 [vk::constant_id(0)] const uint tile = 4u;
 [vk::constant_id(1)] const uint chosen = 0u;
-[vk::constant_id(2)] const bool turned = false;
-[vk::constant_id(3)] const bool marks = false;
+[vk::constant_id(2)] const bool reversed = false;
+[vk::constant_id(3)] const bool keeps_zeros = false;
 [vk::constant_id(4)] const uint stride_down = 1u;
 [vk::constant_id(5)] const uint stride_across = 1u;
 
@@ -63,11 +63,11 @@ uint take_apart(uint channel, uint place) {
     float values[most_points][most_points];
     [unroll]
     for (uint i = 0u; i < reach; i++) {
-        const uint from_row = row + (turned ? reach - 1u - i : i);
+        const uint from_row = row + (reversed ? reach - 1u - i : i);
         const uint held_row = min(from_row / stride_down, pushed.height - 1u);
         [unroll]
         for (uint j = 0u; j < reach; j++) {
-            const uint from_column = column + (turned ? reach - 1u - j : j);
+            const uint from_column = column + (reversed ? reach - 1u - j : j);
             const uint held_column = min(from_column / stride_across, pushed.width - 1u);
             const float read = source[corner + held_row * pushed.source.row + held_column * pushed.source.column];
             const bool is_held = from_row == held_row * stride_down && from_column == held_column * stride_across;
@@ -107,7 +107,7 @@ uint take_apart(uint channel, uint place) {
             result[held_at(i * points + j, place, channel, pushed.tiles, pushed.channels)] = sum;
         }
     }
-    return marks ? windows_in(values) : 0u;
+    return keeps_zeros ? windows_in(values) : 0u;
 }
 
 [shader("compute")]
@@ -119,7 +119,7 @@ void winograd_apart(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupInde
     if (channel < pushed.channels && place < pushed.tiles) {
         found = take_apart(channel, place);
     }
-    if (marks) {
+    if (keeps_zeros) {
         windows[lane] = found;
         GroupMemoryBarrierWithGroupSync();
         if (channel % channels_of_a_group == 0u && place < pushed.tiles) {

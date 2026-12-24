@@ -86,7 +86,7 @@ namespace {
             engines_apart::TearDown();
         }
 
-        auto make_both() -> void {
+        auto make_all() -> void {
             m_direct.reset();
             make_engines();
             if (!ready()) {
@@ -275,7 +275,7 @@ namespace {
     };
 
     TEST_F(ml_winograd, values_and_slopes_equal_the_direct_sums) {
-        make_both();
+        make_all();
         if (!ready()) {
             return;
         }
@@ -346,7 +346,7 @@ namespace {
     }
 
     TEST_F(ml_winograd, slopes_of_strides_equal_the_direct_sums) {
-        make_both();
+        make_all();
         if (!ready()) {
             return;
         }
@@ -418,7 +418,7 @@ namespace {
         constexpr auto of_a_part = 8;
         constexpr auto channels = std::uint64_t{48};
 
-        make_both();
+        make_all();
         if (!ready()) {
             return;
         }
@@ -453,7 +453,7 @@ namespace {
     }
 
     TEST_F(ml_winograd, a_folded_convolution_has_the_bits_of_its_separate_steps) {
-        make_both();
+        make_all();
         if (!ready()) {
             return;
         }
@@ -492,7 +492,7 @@ namespace {
         constexpr auto channels = std::uint64_t{64};
         constexpr auto most_reached = 25;
 
-        make_both();
+        make_all();
         if (!ready()) {
             return;
         }
@@ -539,7 +539,7 @@ namespace {
         constexpr auto side = std::uint64_t{18};
         constexpr auto channels = std::uint64_t{64};
 
-        make_both();
+        make_all();
         if (!ready()) {
             return;
         }

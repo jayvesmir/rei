@@ -1244,12 +1244,12 @@ namespace rei::ml::vk::detail {
                     },
             });
         }
-        if (auto transformed = detail::by_winograd(facts, node, array)) {
-            const auto standing = detail::rank_of_winograd(node, array);
+        if (auto transformed = detail::winograd_candidate(facts, node, array)) {
+            const auto standing = detail::standing_of_winograd(node, array);
             auto place = found.end();
-            if (standing == rank::first) {
+            if (standing == detail::standing::first) {
                 place = found.begin();
-            } else if (standing == rank::before_plain) {
+            } else if (standing == detail::standing::before_plain) {
                 place = std::prev(found.end());
             }
             found.insert(place, std::move(*transformed));
@@ -1338,7 +1338,7 @@ namespace rei::ml::vk::detail {
                 std::span<const detail::tensor> inputs, const detail::tail& tail,
                 const detail::tensor& result) -> detail::recorded {
         if (choice.kernel == "winograd") {
-            return detail::winograd(recorder, node, choice, inputs, tail, result);
+            return detail::record_winograd(recorder, node, choice, inputs, tail, result);
         }
 
         const auto narrow = node.options.multiply_in;

@@ -77,7 +77,7 @@ namespace rei::ml::vk::detail {
             std::uint64_t channels;
         };
 
-        struct window {
+        struct slice {
             detail::transform transform;
             std::uint32_t side;
             std::uint64_t first{0};
@@ -86,10 +86,10 @@ namespace rei::ml::vk::detail {
             std::uint64_t across{1};
             std::array<std::uint32_t, 2> padding{};
             std::array<std::uint32_t, 2> stride{1, 1};
-            bool turned{false};
+            bool reversed{false};
         };
 
-        struct ending {
+        struct finish {
             std::optional<detail::tensor> seen{};
             std::optional<detail::tensor> bias{};
             detail::tail tail{};
@@ -144,16 +144,16 @@ namespace rei::ml::vk::detail {
             return whole;
         }
 
-        auto take_apart(detail::recorder& recorder, const detail::tensor& source,
-                        const detail::window& window, const std::optional<detail::tensor>& seen,
-                        const detail::tensor& target) -> detail::recorded {
+        auto take_apart(detail::recorder& recorder, const detail::tensor& source, const detail::slice& slice,
+                        const std::optional<detail::tensor>& seen, const detail::tensor& target)
+            -> detail::recorded {
             const auto constants = apart::specializations{
-                .tile = window.side,
-                .chosen = std::to_underlying(window.transform),
-                .turned = window.turned,
-                .marks = seen.has_value(),
-                .stride_down = window.stride[0],
-                .stride_across = window.stride[1],
+                .tile = slice.side,
+                .chosen = std::to_underlying(slice.transform),
+                .reversed = slice.reversed,
+                .keeps_zeros = seen.has_value(),
+                .stride_down = slice.stride[0],
+                .stride_across = slice.stride[1],
             };
             const auto pipeline = detail::pipeline_of<apart::set_0, apart::constants>(
                 recorder, "winograd_apart", apart::variant::float32, constants.values());
@@ -173,30 +173,30 @@ namespace rei::ml::vk::detail {
             });
             pass.push_constants(apart::constants{
                 .channels = static_cast<std::uint32_t>(channels),
-                .tiles = static_cast<std::uint32_t>(window.count),
-                .first = static_cast<std::uint32_t>(window.first),
-                .down = static_cast<std::uint32_t>(window.down),
-                .across = static_cast<std::uint32_t>(window.across),
+                .tiles = static_cast<std::uint32_t>(slice.count),
+                .first = static_cast<std::uint32_t>(slice.first),
+                .down = static_cast<std::uint32_t>(slice.down),
+                .across = static_cast<std::uint32_t>(slice.across),
                 .height = static_cast<std::uint32_t>(source.extents[2]),
                 .width = static_cast<std::uint32_t>(source.extents[3]),
-                .padding_down = window.padding[0],
-                .padding_across = window.padding[1],
+                .padding_down = slice.padding[0],
+                .padding_across = slice.padding[1],
                 .source = detail::operand_of<apart::operand>(source, from),
             });
             pass.dispatch(static_cast<std::uint32_t>(detail::parts(channels, apart::local_size.width)),
-                          static_cast<std::uint32_t>(detail::parts(window.count, apart::local_size.height)),
+                          static_cast<std::uint32_t>(detail::parts(slice.count, apart::local_size.height)),
                           1);
 
             return {};
         }
 
         auto put_together(detail::recorder& recorder, const detail::tensor& source,
-                          const detail::window& window, const detail::ending& ending,
+                          const detail::slice& slice, const detail::finish& finish,
                           const detail::tensor& result) -> detail::recorded {
-            const auto& [seen, bias, tail, adds] = ending;
+            const auto& [seen, bias, tail, adds] = finish;
             const auto constants = together::specializations{
-                .tile = window.side,
-                .chosen = std::to_underlying(window.transform),
+                .tile = slice.side,
+                .chosen = std::to_underlying(slice.transform),
                 .adds = adds,
                 .biased = bias.has_value(),
                 .has_factor = tail.factor.has_value(),
@@ -240,10 +240,10 @@ namespace rei::ml::vk::detail {
                 .planes = static_cast<std::uint32_t>(result.storage.strides[0] / result.storage.strides[1]),
                 .channels = static_cast<std::uint32_t>(channels),
                 .words = seen ? static_cast<std::uint32_t>(seen->extents[1]) : 0U,
-                .tiles = static_cast<std::uint32_t>(window.count),
-                .first = static_cast<std::uint32_t>(window.first),
-                .down = static_cast<std::uint32_t>(window.down),
-                .across = static_cast<std::uint32_t>(window.across),
+                .tiles = static_cast<std::uint32_t>(slice.count),
+                .first = static_cast<std::uint32_t>(slice.first),
+                .down = static_cast<std::uint32_t>(slice.down),
+                .across = static_cast<std::uint32_t>(slice.across),
                 .height = static_cast<std::uint32_t>(result.extents[2]),
                 .width = static_cast<std::uint32_t>(result.extents[3]),
                 .bias = bound_bias.offset,
@@ -253,9 +253,9 @@ namespace rei::ml::vk::detail {
                 .addend = detail::operand_of<together::operand>(addend, bound_addend),
                 .leak = static_cast<float>(*leak),
             });
-            pass.dispatch(
-                static_cast<std::uint32_t>(detail::parts(channels, together::local_size.width)),
-                static_cast<std::uint32_t>(detail::parts(window.count, together::local_size.height)), 1);
+            pass.dispatch(static_cast<std::uint32_t>(detail::parts(channels, together::local_size.width)),
+                          static_cast<std::uint32_t>(detail::parts(slice.count, together::local_size.height)),
+                          1);
 
             return {};
         }
@@ -298,8 +298,8 @@ namespace rei::ml::vk::detail {
                                                       : pictures{.read = first, .made = second};
         }
 
-        auto window_over(const detail::tiles& tiles, std::uint64_t first, std::uint64_t most,
-                         std::array<std::uint32_t, 2> padding) -> detail::window {
+        auto slice_over(const detail::tiles& tiles, std::uint64_t first, std::uint64_t most,
+                        std::array<std::uint32_t, 2> padding) -> detail::slice {
             return {
                 .transform = transform::pictures,
                 .side = tiles.side,
@@ -311,11 +311,11 @@ namespace rei::ml::vk::detail {
             };
         }
 
-        auto over_results(detail::window window) -> detail::window {
-            window.transform = transform::slopes;
-            window.padding = {};
+        auto over_results(detail::slice slice) -> detail::slice {
+            slice.transform = transform::slopes;
+            slice.padding = {};
 
-            return window;
+            return slice;
         }
 
         auto convolve(detail::recorder& recorder, const nodes::convolve& node, std::uint32_t side,
@@ -357,10 +357,10 @@ namespace rei::ml::vk::detail {
                 seen = std::move(*marks);
             }
 
-            const auto is_turned = node.target == nodes::role::first;
+            const auto is_reversed = node.target == nodes::role::first;
             auto padding = node.options.padding;
             auto weight = inputs[1];
-            if (is_turned) {
+            if (is_reversed) {
                 padding = {widest_padding - padding[0], widest_padding - padding[1]};
             } else {
                 std::swap(weight.extents[0], weight.extents[1]);
@@ -369,10 +369,10 @@ namespace rei::ml::vk::detail {
 
             const auto adds_in_parts = read > most_channels_of_a_plain_sum;
             for (auto first = std::uint64_t{0}; first < tiles.count; first += share.tiles) {
-                auto window = window_over(tiles, first, share.tiles, padding);
-                window.stride = node.options.stride;
-                const auto picture = cut_to(*pictures, window.count, read);
-                if (auto taken = take_apart(recorder, value, window, seen, picture); !taken) {
+                auto slice = slice_over(tiles, first, share.tiles, padding);
+                slice.stride = node.options.stride;
+                const auto picture = cut_to(*pictures, slice.count, read);
+                if (auto taken = take_apart(recorder, value, slice, seen, picture); !taken) {
                     return taken;
                 }
 
@@ -382,14 +382,14 @@ namespace rei::ml::vk::detail {
                         return part_of(whole, 1, begin, channels);
                     };
                     const auto taps = cut_to(*weights, read, channels);
-                    const auto sum = cut_to(*sums, window.count, channels);
+                    const auto sum = cut_to(*sums, slice.count, channels);
                     if (first == 0 || share.channels < made) {
                         const auto taken = take_apart(recorder, block_of(weight),
                                                       {
                                                           .transform = transform::weights,
                                                           .side = side,
                                                           .count = read,
-                                                          .turned = is_turned,
+                                                          .reversed = is_reversed,
                                                       },
                                                       std::nullopt, taps);
                         if (!taken) {
@@ -397,7 +397,7 @@ namespace rei::ml::vk::detail {
                         }
                     }
 
-                    const auto ending = detail::ending{
+                    const auto finish = detail::finish{
                         .seen = seen,
                         .bias = inputs.size() == 3 ? std::optional{part_of(inputs[2], 0, begin, channels)}
                                                    : std::nullopt,
@@ -410,7 +410,7 @@ namespace rei::ml::vk::detail {
                     };
                     const auto done = multiply(recorder, picture, taps, adds_in_parts, sum)
                                           .and_then([&] -> detail::recorded {
-                                              return put_together(recorder, sum, over_results(window), ending,
+                                              return put_together(recorder, sum, over_results(slice), finish,
                                                                   block_of(result));
                                           });
                     if (!done) {
@@ -447,17 +447,17 @@ namespace rei::ml::vk::detail {
 
             constexpr auto adds_in_parts = true;
             for (auto first = std::uint64_t{0}; first < tiles.count; first += share.tiles) {
-                const auto window = window_over(tiles, first, share.tiles, node.options.padding);
-                auto over_slopes = over_results(window);
+                const auto slice = slice_over(tiles, first, share.tiles, node.options.padding);
+                auto over_slopes = over_results(slice);
                 over_slopes.stride = node.options.stride;
-                const auto picture = cut_to(*pictures, window.count, read);
-                if (auto taken = take_apart(recorder, value, window, std::nullopt, picture); !taken) {
+                const auto picture = cut_to(*pictures, slice.count, read);
+                if (auto taken = take_apart(recorder, value, slice, std::nullopt, picture); !taken) {
                     return taken;
                 }
 
                 for (auto begin = std::uint64_t{0}; begin < made; begin += share.channels) {
                     const auto channels = std::min(share.channels, made - begin);
-                    const auto other = cut_to(*slopes, window.count, channels);
+                    const auto other = cut_to(*slopes, slice.count, channels);
                     const auto sum = cut_to(*sums, channels, read);
                     const auto done =
                         take_apart(recorder, part_of(slope, 1, begin, channels), over_slopes, std::nullopt,
@@ -494,11 +494,11 @@ namespace rei::ml::vk::detail {
             detail::hash_of(together::float32_spirv, detail::hash_of(apart::float32_spirv)));
     }
 
-    auto by_winograd(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
+    auto winograd_candidate(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> std::optional<detail::candidate> {
         const auto& [stride, padding, dilation, groups, narrow] = node.options;
         const auto weight = weight_of(node, array);
-        const auto [channels, most_channels] = std::minmax(weight[0], weight[1]);
+        const auto [fewer, more] = std::minmax(weight[0], weight[1]);
         const auto takes_floats =
             array.dtype() == ml::dtype::float32 &&
             ml::detail::operation::of(array).inputs()[0].dtype() == ml::dtype::float32 &&
@@ -508,15 +508,14 @@ namespace rei::ml::vk::detail {
         if (!takes_floats || groups != 1 || std::ranges::max(stride) > widest_stride ||
             dilation != std::array{1U, 1U} || weight[2] != 3 || weight[3] != 3 ||
             std::ranges::max(padding) > widest_padding ||
-            channels < (narrow ? fewest_channels_beside_matrices : fewest_channels) ||
-            facts.prefer == vk::preference::accuracy || most_channels > most_channels_of_a_sum) {
+            fewer < (narrow ? fewest_channels_beside_matrices : fewest_channels) ||
+            facts.prefer == vk::preference::accuracy || more > most_channels_of_a_sum) {
             return std::nullopt;
         }
 
         const auto [read, made] = pictures_of(node, array);
-        const auto is_small =
-            std::min({read[2], read[3], made[2], made[3]}) <= small_tile ||
-            (most_channels >= many_channels && made[2] * made[3] <= most_pixels_of_many_channels);
+        const auto is_small = std::min({read[2], read[3], made[2], made[3]}) <= small_tile ||
+                              (more >= many_channels && made[2] * made[3] <= most_pixels_of_many_channels);
         const auto side = is_small ? small_tile : large_tile;
 
         return detail::candidate{
@@ -530,29 +529,28 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto rank_of_winograd(const nodes::convolve& node, const ml::array& array) -> detail::rank {
+    auto standing_of_winograd(const nodes::convolve& node, const ml::array& array) -> detail::standing {
         const auto weight = weight_of(node, array);
         const auto made = pictures_of(node, array).made;
         const auto pixels = made[2] * made[3];
         const auto is_slope = node.target == nodes::role::second;
         if (!is_slope && made[1] >= many_channels_made && pixels * channels_for_a_pixel < made[1]) {
-            return rank::last;
+            return detail::standing::last;
         }
         if (node.options.multiply_in) {
             const auto most = is_slope ? most_pixels_of_a_slope_beside_matrices : most_pixels_beside_matrices;
-            return pixels <= most ? rank::first : rank::before_plain;
+            return pixels <= most ? detail::standing::first : detail::standing::before_plain;
         }
 
         if (std::ranges::max(node.options.stride) > 1) {
             const auto makes_enough = made[1] >= enough_channels_made && weight[1] >= enough_channels;
-            return makes_enough || !is_slope ? rank::before_plain : rank::last;
+            return makes_enough || !is_slope ? detail::standing::before_plain : detail::standing::last;
         }
 
-        const auto [channels, most_channels] = std::minmax(weight[0], weight[1]);
-        const auto pays = is_slope || channels >= enough_channels ||
-                          most_channels >= enough_channels_beside_few ||
+        const auto [fewer, more] = std::minmax(weight[0], weight[1]);
+        const auto pays = is_slope || fewer >= enough_channels || more >= enough_channels_beside_few ||
                           pixels <= most_pixels_of_few_channels;
-        return pays ? rank::before_plain : rank::last;
+        return pays ? detail::standing::before_plain : detail::standing::last;
     }
 
     auto winograd_keeps_whole_numbers(const nodes::convolve& node, const ml::array& array) -> bool {
@@ -560,9 +558,9 @@ namespace rei::ml::vk::detail {
                tiles_over(pictures_of(node, array).made, large_tile).count <= most_tiles_of_a_whole_number;
     }
 
-    auto winograd(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
-                  std::span<const detail::tensor> inputs, const detail::tail& tail,
-                  const detail::tensor& result) -> detail::recorded {
+    auto record_winograd(detail::recorder& recorder, const nodes::convolve& node,
+                         const detail::choice& choice, std::span<const detail::tensor> inputs,
+                         const detail::tail& tail, const detail::tensor& result) -> detail::recorded {
         return node.target == nodes::role::second
                    ? correlate(recorder, node, choice.variant, inputs, result)
                    : convolve(recorder, node, choice.variant, inputs, tail, result);
