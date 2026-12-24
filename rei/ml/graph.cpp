@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -33,6 +34,7 @@ namespace rei::ml::detail {
         constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / 64;
 
         constinit auto next_id = std::atomic<std::uint64_t>{};
+        constinit auto host_values = std::mutex{};
 
         constexpr auto function_names = std::to_array<std::string_view>({
             "exp",
@@ -213,9 +215,16 @@ namespace rei::ml::detail {
         return m_let_go;
     }
 
+    auto operation::hold_host_values() -> std::unique_lock<std::mutex> {
+        return std::unique_lock{host_values};
+    }
+
     auto operation::settle(std::vector<std::any> values) -> void {
-        for (auto [output, value] : std::views::zip(m_outputs, values)) {
-            output.value = std::move(value);
+        {
+            const auto lock = std::scoped_lock{host_values};
+            for (auto [output, value] : std::views::zip(m_outputs, values)) {
+                std::swap(output.value, value);
+            }
         }
 
         if (!m_inputs.empty()) {

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <source_location>
 #include <span>
@@ -128,6 +129,7 @@ namespace rei::ml::detail {
         [[nodiscard]] auto location() const noexcept -> std::source_location;
         [[nodiscard]] auto let_go() const noexcept -> bool;
 
+        [[nodiscard]] static auto hold_host_values() -> std::unique_lock<std::mutex>;
         auto settle(std::vector<std::any> values) -> void;
     };
 

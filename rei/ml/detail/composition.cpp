@@ -81,6 +81,7 @@ namespace rei::ml::detail {
     }
 
     auto index_outside(const ml::array& indices, std::uint64_t count) -> std::optional<std::int64_t> {
+        const auto lock = operation::hold_host_values();
         const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(indices).value);
         if (host == nullptr) {
             return std::nullopt;
