@@ -95,9 +95,10 @@ namespace rei::ml {
             case nodes::function::sigmoid:
                 return slope * (result * (one - result));
             case nodes::function::relu:
-                return ml::select(input > 0, slope, 0);
+                return ml::select(result > 0, slope, 0);
             case nodes::function::leaky_relu:
-                return ml::select(input > 0, slope, slope * ml::operand{node.parameter, step.location});
+                return ml::select((node.parameter < 0 ? input : result) > 0, slope,
+                                  slope * ml::operand{node.parameter, step.location});
             case nodes::function::absolute:
                 return ml::select(input > 0, slope, step.here(ml::select(input < 0, -slope, 0)));
             }
