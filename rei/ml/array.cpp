@@ -35,23 +35,13 @@
 
 namespace rei::ml {
     namespace {
+        using detail::computed_dtypes;
+        using detail::floating_dtypes;
         using detail::missing_kernel;
+        using detail::missing_number;
         using detail::operation;
         using detail::refused;
         namespace nodes = detail::nodes;
-
-        constexpr auto floating_dtypes = std::array{
-            ml::dtype::float16,
-            ml::dtype::bfloat16,
-            ml::dtype::float32,
-            ml::dtype::float64,
-        };
-
-        constexpr auto computed_dtypes = std::array{
-            ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float32, ml::dtype::float64,
-            ml::dtype::int8,    ml::dtype::uint8,    ml::dtype::int16,   ml::dtype::uint16,
-            ml::dtype::int32,   ml::dtype::uint32,   ml::dtype::int64,   ml::dtype::uint64,
-        };
 
         constexpr auto convolved_dtypes = std::array{
             ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float32,     ml::dtype::float64,
@@ -201,8 +191,7 @@ namespace rei::ml {
                                encode(std::get<detail::plain_number>(operand.value()), *dtype)) {
                     arrays.push_back(operation::make(nodes::full{*bits}, {}, *dtype, *shape, location));
                 } else {
-                    return refuse(ml::error_code::invalid_argument,
-                                  std::format("{} does not hold the number", *dtype));
+                    return refuse(ml::error_code::invalid_argument, missing_number(*dtype));
                 }
 
                 if (arrays.back().error()) {
@@ -248,13 +237,12 @@ namespace rei::ml {
         auto resolved(const ml::axes& axes, std::size_t rank) -> std::optional<std::vector<std::uint32_t>> {
             auto result = std::vector<std::uint32_t>{};
             for (const auto axis : axes) {
-                const auto counted = axis < 0 ? axis + static_cast<std::int64_t>(rank) : std::int64_t{axis};
-                if (counted < 0 || std::cmp_greater_equal(counted, rank) ||
-                    std::ranges::contains(result, counted)) {
+                const auto found = detail::axis_of(axis, rank);
+                if (!found || std::ranges::contains(result, *found)) {
                     return std::nullopt;
                 }
 
-                result.push_back(static_cast<std::uint32_t>(counted));
+                result.push_back(static_cast<std::uint32_t>(*found));
             }
 
             return result;
@@ -909,8 +897,8 @@ namespace rei::ml {
             const auto number =
                 std::visit([&](auto plain) -> ml::operand { return ml::operand{plain, location}; }, value);
 
-            return refused("full", {number}, ml::error_code::invalid_argument,
-                           std::format("{} does not hold the number", dtype), location);
+            return refused("full", {number}, ml::error_code::invalid_argument, missing_number(dtype),
+                           location);
         }
 
         return operation::make(nodes::full{*bits}, {}, dtype, std::move(shape), location);

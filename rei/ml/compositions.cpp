@@ -76,6 +76,12 @@ namespace rei::ml {
                                    std::format("it has no axis {}", axis), location);
         }
 
+        const auto is_wider = margins.before != 0 || margins.after != 0;
+        if (is_wider && ml::full({}, number, value.dtype(), location).error()) {
+            return detail::refused("pad", {value, number}, ml::error_code::invalid_argument,
+                                   detail::missing_number(value.dtype()), location);
+        }
+
         const auto filled = [&](std::uint64_t count) -> ml::array {
             extents[*along] = count;
             return ml::full(ml::shape{extents}, number, value.dtype(), location);

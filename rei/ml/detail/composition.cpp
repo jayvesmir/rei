@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <any>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -51,15 +50,14 @@ namespace rei::ml::detail {
                            exact_in_float32 ? ", convert to float32 first, which loses nothing" : "");
     }
 
+    auto missing_number(ml::dtype dtype) -> std::string {
+        return dtype == ml::dtype::boolean || std::ranges::contains(computed_dtypes, dtype)
+                   ? std::format("{} does not hold the number", dtype)
+                   : std::format("no number can be written in {}", dtype);
+    }
+
     auto refused_unless_floating(std::string_view name, std::initializer_list<ml::array> values,
                                  std::source_location location) -> std::optional<ml::array> {
-        constexpr auto floating = std::array{
-            ml::dtype::float16,
-            ml::dtype::bfloat16,
-            ml::dtype::float32,
-            ml::dtype::float64,
-        };
-
         for (const auto& value : values) {
             if (value.error()) {
                 return value;
@@ -67,7 +65,7 @@ namespace rei::ml::detail {
         }
 
         const auto& first = *values.begin();
-        if (!std::ranges::contains(floating, first.dtype())) {
+        if (!std::ranges::contains(floating_dtypes, first.dtype())) {
             return refused(name, {first}, ml::error_code::no_kernel, missing_kernel(first.dtype()), location);
         }
         for (const auto& value : values) {
