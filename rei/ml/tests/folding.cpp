@@ -628,6 +628,7 @@ namespace {
         EXPECT_EQ(step.dtype, last.dtype());
         EXPECT_EQ(step.shape, last.shape());
         EXPECT_EQ(step.path, path);
+        EXPECT_EQ(step.kernel, path == ml::path::hardware ? "convolve_tiles" : "convolve");
         EXPECT_EQ(step.location.line(), here.line());
         EXPECT_TRUE(step.held);
 

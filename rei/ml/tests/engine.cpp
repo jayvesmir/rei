@@ -388,6 +388,7 @@ namespace {
             EXPECT_EQ(step.dtype, array.dtype());
             EXPECT_EQ(step.shape, array.shape());
             EXPECT_EQ(step.path, engine().path(array));
+            EXPECT_EQ(step.kernel, name == "matmul" ? "matmul" : "");
         }
         EXPECT_EQ(steps->front().location.line(), here.line());
         EXPECT_TRUE(engine().explain({total})->empty());
