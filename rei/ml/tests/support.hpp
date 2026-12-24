@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <format>
 #include <initializer_list>
 #include <memory>
@@ -16,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -34,6 +36,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/engine.hpp"
+#include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::tests {
     class vulkan : public testing::Test {
@@ -101,6 +104,28 @@ namespace rei::ml::tests {
 
         [[nodiscard]] auto ready() const -> bool { return m_device.has_value(); }
         [[nodiscard]] auto device() const -> const gpu::vk::device& { return *m_device; }
+
+        static auto has_error(const std::optional<rei::error>& error, std::error_code expected)
+            -> testing::AssertionResult {
+            if (!error) {
+                return testing::AssertionFailure() << "it succeeded";
+            }
+            if (error->code() != expected) {
+                return testing::AssertionFailure() << "unexpected error " << *error;
+            }
+
+            return testing::AssertionSuccess();
+        }
+
+        template <typename ValueType>
+        static auto has_error(const std::expected<ValueType, rei::error>& result, std::error_code expected)
+            -> testing::AssertionResult {
+            return has_error(result ? std::nullopt : std::optional{result.error()}, expected);
+        }
+
+        static auto has_error(const ml::array& array, std::error_code expected) -> testing::AssertionResult {
+            return has_error(array.error(), expected);
+        }
     };
 
     class engines : public tests::vulkan {
@@ -149,12 +174,38 @@ namespace rei::ml::tests {
         }
 
         template <ml::element ValueType>
-        [[nodiscard]] auto values_of(const ml::array& array) const -> std::vector<ValueType> {
-            const auto tensor = m_engine->read(array);
+        static auto values_of(const ml::vk::engine& engine, const ml::array& array)
+            -> std::vector<ValueType> {
+            const auto tensor = engine.read(array);
             EXPECT_TRUE(tensor) << tensor.error();
 
             return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
                           : std::vector<ValueType>{};
+        }
+
+        template <ml::element ValueType>
+        [[nodiscard]] auto values_of(const ml::array& array) const -> std::vector<ValueType> {
+            return values_of<ValueType>(engine(), array);
+        }
+
+        static auto doubles_of(const ml::tensor_view& tensor) -> std::vector<double> {
+            switch (tensor.dtype()) {
+            case ml::dtype::int8:
+                return std::ranges::to<std::vector<double>>(*tensor.values<std::int8_t>());
+            case ml::dtype::int16:
+                return std::ranges::to<std::vector<double>>(*tensor.values<std::int16_t>());
+            case ml::dtype::int32:
+                return std::ranges::to<std::vector<double>>(*tensor.values<std::int32_t>());
+            case ml::dtype::uint32:
+                return std::ranges::to<std::vector<double>>(*tensor.values<std::uint32_t>());
+            default:
+                break;
+            }
+
+            const auto wide = ml::convert(tensor, ml::dtype::float64);
+            EXPECT_TRUE(wide) << wide.error();
+
+            return wide ? std::ranges::to<std::vector>(*wide->values<double>()) : std::vector<double>{};
         }
 
         static auto reference() -> const ml::model& {
@@ -185,26 +236,98 @@ namespace rei::ml::tests {
             }
         }
 
-        template <typename HostType>
-        [[nodiscard]] auto read(const ml::array& array) const -> std::vector<HostType> {
-            const auto tensor = engine().read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-            if (!tensor) {
-                return {};
+        static auto stored(ml::dtype dtype, std::string_view name) -> ml::array {
+            const auto found = reference().find(name);
+            if (!found) {
+                ADD_FAILURE() << "the reference file has no " << name;
+                return ml::full({}, 0, dtype);
             }
 
+            return numbers<double>(dtype, found->get().shape(), doubles_of(found->get()));
+        }
+
+        template <typename HostType>
+        static auto read(const ml::vk::engine& engine, const ml::array& array) -> std::vector<HostType> {
             if constexpr (std::same_as<HostType, double>) {
-                const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
-                return std::ranges::to<std::vector>(*wide->template values<double>());
+                const auto tensor = engine.read(array);
+                EXPECT_TRUE(tensor) << tensor.error();
+
+                return tensor ? doubles_of(tensor->view()) : std::vector<double>{};
             } else {
-                return std::ranges::to<std::vector>(*tensor->template values<HostType>());
+                return values_of<HostType>(engine, array);
             }
+        }
+
+        template <typename HostType>
+        [[nodiscard]] auto read(const ml::array& array) const -> std::vector<HostType> {
+            return read<HostType>(engine(), array);
         }
 
         template <typename HostType>
         [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
             -> std::vector<HostType> {
             return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
+        }
+
+        auto expect_within(ml::dtype dtype, const std::vector<double>& found,
+                           const std::vector<double>& exact, double distance) const -> void {
+            ASSERT_EQ(found.size(), exact.size());
+            ASSERT_FALSE(exact.empty());
+
+            const auto rounded_beside = [&](double moved) -> std::vector<double> {
+                return rounded<double>(dtype, exact | std::views::transform([=](double value) -> double {
+                                                  return value + moved;
+                                              }) | std::ranges::to<std::vector>());
+            };
+            const auto lowest = rounded_beside(-distance);
+            const auto highest = rounded_beside(distance);
+            for (auto i = 0uz; i < found.size(); i++) {
+                EXPECT_TRUE(found[i] >= lowest[i] && found[i] <= highest[i]) << std::format(
+                    "element {} is {} and not from {} to {}", i, found[i], lowest[i], highest[i]);
+            }
+        }
+
+        [[nodiscard]] auto wrapped(const ml::tensor& tensor, std::uint64_t offset = 0,
+                                   std::uint64_t behind = 0) const -> ml::array {
+            auto bytes = std::vector(offset, std::byte{0xA5});
+            bytes.append_range(tensor.bytes());
+            bytes.resize(bytes.size() + behind, std::byte{0xA5});
+
+            auto buffer = gpu::vk::buffer::make(device(), {
+                                                              .size = bytes.size(),
+                                                              .usage = gpu::vk::buffer_usage::storage_buffer,
+                                                              .host = gpu::vk::host_access::write,
+                                                          });
+            EXPECT_TRUE(buffer) << buffer.error();
+            const auto written = buffer->write(bytes);
+            EXPECT_TRUE(written) << written.error();
+
+            return engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*buffer)), tensor.dtype(),
+                                 tensor.shape(), offset);
+        }
+
+        [[nodiscard]] auto arithmetic_path(ml::dtype dtype) const -> std::optional<ml::path> {
+            const auto levels = ml::vk::support(device(), dtype);
+            if (levels.storage && levels.arithmetic) {
+                return ml::path::hardware;
+            }
+
+            return dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16
+                       ? std::optional{ml::path::generic}
+                       : std::nullopt;
+        }
+
+        static auto product_step_of(const ml::vk::engine& engine, const ml::array& array) -> ml::engine_step {
+            const auto steps = engine.explain({array});
+            EXPECT_TRUE(steps) << steps.error();
+            for (const auto& step : steps.value_or(std::vector<ml::engine_step>{})) {
+                if (step.operation == "matmul" || step.operation == "convolve") {
+                    return step;
+                }
+            }
+
+            ADD_FAILURE() << "no step is a product or a convolution";
+            return {};
         }
 
         static auto part_of_a_larger_one(const ml::array& value, const ml::axes& order) -> ml::array {
@@ -263,17 +386,6 @@ namespace rei::ml::tests {
       private:
         std::optional<ml::vk::engine> m_apart;
 
-        static auto _numbers_in(const ml::vk::engine& engine, const ml::array& array) -> std::vector<double> {
-            const auto tensor = engine.read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-            if (!tensor) {
-                return {};
-            }
-
-            const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
-            return std::ranges::to<std::vector>(*wide->values<double>());
-        }
-
       protected:
         auto TearDown() -> void override {
             m_apart.reset();
@@ -314,8 +426,8 @@ namespace rei::ml::tests {
         }
 
         auto expect_as_apart(const ml::array& array, const ml::array& computed_apart) const -> void {
-            const auto found = _numbers_in(engine(), array);
-            const auto expected = _numbers_in(*m_apart, computed_apart);
+            const auto found = read<double>(array);
+            const auto expected = read<double>(apart(), computed_apart);
             ASSERT_EQ(found.size(), expected.size());
 
             const auto wrong = std::ranges::mismatch(found, expected, [](double left, double right) -> bool {

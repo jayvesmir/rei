@@ -671,8 +671,7 @@ namespace {
 
         const auto over = together(16, 1);
         const auto refused = engine().evaluate({next, over});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), gpu::vk::error_code::out_of_memory);
+        ASSERT_TRUE(has_error(refused, gpu::vk::error_code::out_of_memory));
         for (const auto named : std::to_array<std::string_view>({
                  "15728640 bytes",
                  "holds 2097152, 0 of them spare",

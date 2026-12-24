@@ -43,19 +43,12 @@ namespace {
 
     class ml_lookups : public ml::tests::engines {
       protected:
-        static auto stored(std::uint32_t index, std::string_view name) -> const ml::tensor_view& {
+        static auto tensor_of(std::uint32_t index, std::string_view name) -> const ml::tensor_view& {
             return reference().find(std::format("take.{}.{}", index, name))->get();
         }
 
         static auto indices_of(std::uint32_t index) -> ml::array {
-            return ml::array{ml::tensor{stored(index, "indices")}};
-        }
-
-        template <typename StoredType>
-        static auto stored_in(ml::dtype dtype, std::uint32_t index, std::string_view name) -> ml::array {
-            const auto& values = stored(index, name);
-            return numbers<double>(dtype, values.shape(),
-                                   std::ranges::to<std::vector<double>>(*values.values<StoredType>()));
+            return ml::array{ml::tensor{tensor_of(index, "indices")}};
         }
 
         static auto on_the_gpu(ml::dtype dtype, const std::vector<double>& values) -> ml::array {
@@ -96,12 +89,6 @@ namespace {
         [[nodiscard]] auto adds_up() const -> bool {
             return adds_whole() || device().has(feature::shader_buffer_float32_atomic_add_ext);
         }
-
-        auto expect_refusal(const ml::array& array, ml::error_code code) const -> void {
-            const auto refused = engine().evaluate({array});
-            ASSERT_FALSE(refused);
-            EXPECT_EQ(refused.error().code(), code) << refused.error();
-        }
     };
 
     TEST_F(ml_lookups, rows_equal_pytorch_in_every_dtype) {
@@ -118,8 +105,8 @@ namespace {
                     continue;
                 }
 
-                const auto table = views_of(ml::array{patterned(stored(index, "table"), dtype)});
-                const auto expected = patterned(stored(index, "result"), dtype);
+                const auto table = views_of(ml::array{patterned(tensor_of(index, "table"), dtype)});
+                const auto expected = patterned(tensor_of(index, "result"), dtype);
                 for (auto view = 0uz; view < table.size(); view++) {
                     SCOPED_TRACE(std::format("lookup {} in {}, view {}", index, dtype, view));
                     const auto rows = ml::take(table[view], places[places.size() - 1 - view]);
@@ -149,7 +136,8 @@ namespace {
 
         make_engine({feature::shader_int8});
         const auto places = array_of<std::int32_t>(ml::dtype::int32, {1}, std::array{1});
-        expect_refusal(ml::take(ml::array{bytes}, places), ml::error_code::no_kernel);
+        EXPECT_TRUE(
+            has_error(engine().evaluate({ml::take(ml::array{bytes}, places)}), ml::error_code::no_kernel));
         EXPECT_EQ(read<double>(ml::take(numbers<double>(ml::dtype::float32, {2}, {3, 4}), places)),
                   std::vector{4.0});
     }
@@ -197,9 +185,10 @@ namespace {
 
                 for (const auto index : {0U, 1U, 2U}) {
                     SCOPED_TRACE(std::format("lookup {} in {}", index, dtype));
-                    const auto expected = read<double>(stored_in<std::int16_t>(dtype, index, "table_slope"));
-                    const auto slope = stored_in<std::int8_t>(dtype, index, "slope");
-                    const auto table = stored_in<std::int8_t>(dtype, index, "table");
+                    const auto name = std::format("take.{}", index);
+                    const auto expected = read<double>(stored(dtype, name + ".table_slope"));
+                    const auto slope = stored(dtype, name + ".slope");
+                    const auto table = stored(dtype, name + ".table");
                     const auto places = views_of(indices_of(index));
 
                     const auto loss = ml::sum(ml::take(table, places[0]) * slope);
@@ -250,9 +239,10 @@ namespace {
 
             const auto one = ml::full({1}, 1);
             const auto too_many = ml::shape{std::uint64_t{1} << 32U};
-            expect_refusal(slope_of(ml::broadcast(one, too_many),
-                                    ml::broadcast(ml::convert(one, ml::dtype::int32), too_many), {3}),
-                           ml::error_code::too_large);
+            const auto of_too_many =
+                slope_of(ml::broadcast(one, too_many),
+                         ml::broadcast(ml::convert(one, ml::dtype::int32), too_many), {3});
+            EXPECT_TRUE(has_error(engine().evaluate({of_too_many}), ml::error_code::too_large));
         }
     }
 
@@ -273,9 +263,7 @@ namespace {
         };
         EXPECT_EQ(chosen(100, 200)->path, ml::path::hardware);
         EXPECT_EQ(chosen(101, 200)->path, ml::path::generic);
-        const auto refused = chosen(1, 201);
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::too_large);
+        EXPECT_TRUE(has_error(chosen(1, 201), ml::error_code::too_large));
     }
 
     TEST_F(ml_lookups, an_index_outside_the_table_gives_zeros_and_adds_nothing) {
@@ -352,7 +340,8 @@ namespace {
         constexpr auto most_rows = std::uint64_t{1} << 31U;
         EXPECT_EQ(read<double>(ml::take(ml::broadcast(row, {most_rows}), last)),
                   (std::vector<double>{7, 0, 0}));
-        expect_refusal(ml::take(ml::broadcast(row, {most_rows + 1}), last), ml::error_code::too_large);
+        const auto of_too_many = ml::take(ml::broadcast(row, {most_rows + 1}), last);
+        EXPECT_TRUE(has_error(engine().evaluate({of_too_many}), ml::error_code::too_large));
     }
 
     TEST_F(ml_lookups, a_device_without_atomics_refuses_the_slope) {
@@ -363,12 +352,13 @@ namespace {
 
         const auto table = numbers<double>(ml::dtype::float32, {2}, {3, 4});
         const auto rows = ml::take(table, array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{1, 1}));
-        expect_refusal(ml::gradients(ml::sum(rows), {table}).front(), ml::error_code::no_kernel);
+        const auto slope = ml::gradients(ml::sum(rows), {table}).front();
+        EXPECT_TRUE(has_error(engine().evaluate({slope}), ml::error_code::no_kernel));
         EXPECT_EQ(read<double>(rows), (std::vector<double>{4, 4}));
 
         make_engine();
         const auto doubles = numbers<double>(ml::dtype::float64, {2}, {3, 4});
-        expect_refusal(slope_of(doubles, on_the_gpu(ml::dtype::int32, {1, 1}), {2}),
-                       ml::error_code::no_kernel);
+        const auto in_float64 = slope_of(doubles, on_the_gpu(ml::dtype::int32, {1, 1}), {2});
+        EXPECT_TRUE(has_error(engine().evaluate({in_float64}), ml::error_code::no_kernel));
     }
 } // namespace

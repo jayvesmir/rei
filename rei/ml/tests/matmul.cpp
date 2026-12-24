@@ -169,21 +169,6 @@ namespace {
     }
 
     class ml_matmul : public ml::tests::engines {
-      private:
-        [[nodiscard]] auto _wrapped(const ml::tensor& tensor, std::uint64_t offset) const -> ml::array {
-            auto buffer = gpu::vk::buffer::make(device(), {
-                                                              .size = offset + tensor.bytes().size(),
-                                                              .usage = gpu::vk::buffer_usage::storage_buffer,
-                                                              .host = gpu::vk::host_access::write,
-                                                          });
-            EXPECT_TRUE(buffer) << buffer.error();
-            const auto written = buffer->write(tensor.bytes(), offset);
-            EXPECT_TRUE(written) << written.error();
-
-            return engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*buffer)), tensor.dtype(),
-                                 tensor.shape(), offset);
-        }
-
       protected:
         [[nodiscard]] auto wide_blocks(std::span<const ml::dtype> dtypes,
                                        std::span<const extents> sizes) const -> ml::vk::tuning {
@@ -227,8 +212,8 @@ namespace {
 
             auto products = std::vector{
                 std::pair{"dense", ml::matmul(left, right)},
-                std::pair{"wrapped, the left one off", ml::matmul(_wrapped(left, 8), _wrapped(right, 256))},
-                std::pair{"wrapped, the right one off", ml::matmul(_wrapped(left, 256), _wrapped(right, 8))},
+                std::pair{"wrapped, the left one off", ml::matmul(wrapped(left, 8), wrapped(right, 256))},
+                std::pair{"wrapped, the right one off", ml::matmul(wrapped(left, 256), wrapped(right, 8))},
             };
             if (given == layouts::every) {
                 products.emplace_back("the left one turned", ml::matmul(left_turned, right));
@@ -851,9 +836,9 @@ namespace {
         EXPECT_EQ(choose(lavapipe, ml::dtype::bfloat16)->path, ml::path::generic);
         EXPECT_EQ(choose(lavapipe, ml::dtype::float8_e4m3)->variant, std::to_underlying(plain::float32));
 
-        const auto has_no_kernel = [&](const detail::facts& facts, ml::dtype dtype) -> bool {
-            const auto chosen = choose(facts, dtype);
-            return !chosen && chosen.error().code() == ml::error_code::no_kernel;
+        const auto has_no_kernel = [&](const detail::facts& facts,
+                                       ml::dtype dtype) -> testing::AssertionResult {
+            return has_error(choose(facts, dtype), ml::error_code::no_kernel);
         };
         auto without_int16 = rdna4;
         std::erase(without_int16.features, feature::shader_int16);
@@ -872,8 +857,7 @@ namespace {
         const auto endless = ml::matmul(ml::broadcast(one, {1, std::uint64_t{1} << 32U}),
                                         ml::broadcast(one, {std::uint64_t{1} << 32U, 1}));
         const auto refused = detail::choose(rdna4, ml::detail::nodes::matmul{}, endless);
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::too_large);
+        EXPECT_TRUE(has_error(refused, ml::error_code::too_large));
     }
 
     TEST_F(ml_matmul, a_products_bits_do_not_depend_on_how_its_operands_lie) {

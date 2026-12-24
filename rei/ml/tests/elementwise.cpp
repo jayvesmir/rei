@@ -238,14 +238,12 @@ namespace {
     class ml_elementwise : public ml::tests::engines {
       protected:
         template <typename HostType> auto check_arithmetic(ml::dtype dtype) -> void {
-            const auto levels = ml::vk::support(device(), dtype);
-            const auto computes = levels.storage && levels.arithmetic;
-            if (!computes && dtype != ml::dtype::float16 && dtype != ml::dtype::bfloat16) {
+            const auto path = arithmetic_path(dtype);
+            if (!path) {
                 return;
             }
 
-            const auto path = computes ? ml::path::hardware : ml::path::generic;
-            std::cout << std::format("{} arithmetic of {}\n", computes ? "hardware" : "generic", dtype);
+            std::cout << std::format("{} arithmetic of {}\n", *path, dtype);
 
             auto high = std::vector<HostType>(30);
             auto low = std::vector<HostType>(15);
@@ -392,9 +390,7 @@ namespace {
 
         make_engine({gpu::vk::feature::shader_int16});
         const auto ones = ml::full({4}, 1, ml::dtype::float16);
-        const auto refused = engine().evaluate({ml::exp(ones)});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+        EXPECT_TRUE(has_error(engine().evaluate({ml::exp(ones)}), ml::error_code::no_kernel));
         EXPECT_EQ(engine().path(ml::exp(ones, ml::precision::native)), ml::path::hardware);
     }
 
@@ -516,8 +512,7 @@ namespace {
         const auto refused_sum = numbers<double>(ml::dtype::float64, {4}, start) + 1;
         const auto line = std::source_location::current().line() - 1;
         const auto refused = engine().evaluate({refused_sum});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+        ASSERT_TRUE(has_error(refused, ml::error_code::no_kernel));
         EXPECT_EQ(refused.error().location().line(), line);
         EXPECT_NE(refused.error().detail().find("add of float64 [4]"), std::string::npos) << refused.error();
         EXPECT_EQ(engine().path(refused_sum), std::nullopt);

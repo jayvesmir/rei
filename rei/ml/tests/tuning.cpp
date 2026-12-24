@@ -243,18 +243,8 @@ namespace {
             return report.value_or(ml::vk::tuning_report{});
         }
 
-        [[nodiscard]] auto step_of(const ml::array& array) const -> ml::engine_step {
-            const auto steps = engine().explain({array});
-            EXPECT_TRUE(steps) << steps.error();
-            const auto found = std::ranges::find_if(*steps, [](const ml::engine_step& step) -> bool {
-                return step.operation == "matmul" || step.operation == "convolve";
-            });
-
-            return found == steps->end() ? ml::engine_step{} : *found;
-        }
-
         [[nodiscard]] auto path_of(const ml::array& array) const -> std::optional<ml::path> {
-            return step_of(array).path;
+            return product_step_of(engine(), array).path;
         }
     };
 
@@ -643,10 +633,11 @@ namespace {
                  std::pair{preference::accuracy, "convolve"},
              }) {
             make_engine({}, {.prefer = prefer});
-            EXPECT_EQ(step_of(ml::convolve(zeros({1, 64, 9, 9}, ml::dtype::float32),
-                                           zeros({64, 64, 3, 3}, ml::dtype::float32), {}, {}))
-                          .kernel,
-                      kernel);
+            EXPECT_EQ(
+                product_step_of(engine(), ml::convolve(zeros({1, 64, 9, 9}, ml::dtype::float32),
+                                                       zeros({64, 64, 3, 3}, ml::dtype::float32), {}, {}))
+                    .kernel,
+                kernel);
         }
     }
 

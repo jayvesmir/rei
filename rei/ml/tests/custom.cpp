@@ -167,13 +167,10 @@ namespace {
         constexpr auto again_in_used_memory = std::array{0, 1, 0, 1};
         for (const auto index : again_in_used_memory) {
             SCOPED_TRACE(std::format("sample.{}", index));
-            const auto stored = [&](std::string_view part) -> ml::array {
-                const auto& tensor = reference().find(std::format("sample.{}.{}", index, part))->get();
-                return ml::convert(ml::array{ml::tensor{tensor}}, ml::dtype::float32);
-            };
-            const auto value = stored("value");
-            const auto places = stored("positions");
-            const auto weight = stored("slope");
+            const auto name = std::format("sample.{}", index);
+            const auto value = stored(ml::dtype::float32, name + ".value");
+            const auto places = stored(ml::dtype::float32, name + ".positions");
+            const auto weight = stored(ml::dtype::float32, name + ".slope");
             const auto picture = part_of_a_larger_one(value, {0, 1, 2, 3});
             const auto positions = part_of_a_larger_one(places, {1, 0, 3, 2});
 

@@ -141,21 +141,8 @@ namespace {
             };
         }
 
-        static auto kernel_of(const ml::vk::engine& engine, const ml::array& array) -> std::string {
-            const auto steps = engine.explain({array});
-            EXPECT_TRUE(steps) << steps.error();
-            const auto found =
-                std::ranges::find(*steps, std::string_view{"convolve"}, &ml::engine_step::operation);
-
-            return found == steps->end() ? "no convolution"
-                                         : std::string{found->kernel.value_or("no kernel")};
-        }
-
-        static auto floats_in(const ml::vk::engine& engine, const ml::array& array) -> floats {
-            const auto tensor = engine.read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-
-            return tensor ? std::ranges::to<std::vector>(*tensor->values<float>()) : floats{};
+        static auto kernel_of(const ml::vk::engine& engine, const ml::array& array) -> std::string_view {
+            return product_step_of(engine, array).kernel.value_or("no kernel");
         }
 
         template <typename MakeType>
@@ -165,7 +152,7 @@ namespace {
             const auto again = make();
             EXPECT_NE(kernel_of(direct(), again), "winograd");
 
-            return {floats_in(engine(), array), floats_in(direct(), again)};
+            return {values_of<float>(engine(), array), values_of<float>(direct(), again)};
         }
 
         template <typename MakeType> auto expect_the_direct_sums(const MakeType& make) const -> void {
@@ -404,7 +391,7 @@ namespace {
         };
         const auto expect_all = [&](const ml::array& array, float expected) -> void {
             EXPECT_EQ(kernel_of(engine(), array), "winograd");
-            for (const auto value : floats_in(engine(), array)) {
+            for (const auto value : values_of<float>(engine(), array)) {
                 ASSERT_EQ(value, expected);
             }
         };

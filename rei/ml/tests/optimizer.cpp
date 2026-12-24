@@ -86,11 +86,6 @@ namespace {
         }
 
       protected:
-        static auto stored(ml::dtype dtype, const std::string& name) -> ml::array {
-            const auto found = reference().find(name);
-            return ml::array{*ml::convert(found->get(), dtype)};
-        }
-
         static auto begun() -> training {
             auto random = std::mt19937{7};
             auto made = ::network{

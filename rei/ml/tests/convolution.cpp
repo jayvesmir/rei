@@ -248,18 +248,10 @@ namespace {
 
     class ml_convolution : public ml::tests::engines {
       private:
-        static auto _numbers_of(const ml::tensor_view& tensor) -> std::vector<double> {
-            if (const auto bytes = tensor.values<std::int8_t>()) {
-                return std::ranges::to<std::vector<double>>(*bytes);
-            }
-
-            return std::ranges::to<std::vector<double>>(*tensor.values<std::int16_t>());
-        }
-
         static auto _figures_of(const std::string& name) -> figures {
             const auto& tensor = reference().find(name)->get();
 
-            auto result = figures{.values = _numbers_of(tensor)};
+            auto result = figures{.values = doubles_of(tensor)};
             std::ranges::copy(tensor.shape().extents(), result.extents.begin());
 
             return result;
@@ -330,8 +322,8 @@ namespace {
                 .weight_slope = _figures_of(name + ".weight_slope"),
             };
             if (const auto bias = reference().find(name + ".bias")) {
-                result.bias = _numbers_of(bias->get());
-                result.bias_slope = _numbers_of(reference().find(name + ".bias_slope")->get());
+                result.bias = doubles_of(bias->get());
+                result.bias_slope = doubles_of(reference().find(name + ".bias_slope")->get());
             }
 
             return result;
@@ -348,22 +340,11 @@ namespace {
             return narrow || ml::bits(dtype) == 8 ? ml::path::converted : ml::path::generic;
         }
 
-        [[nodiscard]] auto numbers_in(const ml::array& array) const -> std::vector<double> {
-            switch (array.dtype()) {
-            case ml::dtype::int32:
-                return std::ranges::to<std::vector<double>>(values_of<std::int32_t>(array));
-            case ml::dtype::uint32:
-                return std::ranges::to<std::vector<double>>(values_of<std::uint32_t>(array));
-            default:
-                return read<double>(array);
-            }
-        }
-
         auto expect(const ml::array& result, const std::vector<double>& values, ml::path path) const -> void {
             EXPECT_EQ(engine().path(result), path);
 
-            const auto found = numbers_in(result);
-            const auto expected = numbers_in(array_of(result.dtype(), {values.size()}, values));
+            const auto found = read<double>(result);
+            const auto expected = read<double>(array_of(result.dtype(), {values.size()}, values));
             ASSERT_EQ(found.size(), expected.size());
             const auto wrong = std::ranges::mismatch(found, expected, [](double left, double right) -> bool {
                 return left == right || (std::isnan(left) && std::isnan(right));
@@ -1127,9 +1108,6 @@ namespace {
         expect_choice(choose({.narrow_float64 = true}, ml::dtype::float64, large), ml::path::converted,
                       plain::float64_narrowed, {});
 
-        const auto refuses = [](const ml::vk::detail::chosen& chosen, ml::error_code code) -> bool {
-            return !chosen && chosen.error().code() == code;
-        };
         for (const auto& [narrow, tall, of_eight] : {
                  std::tuple{ml::dtype::float16, tiled::float16_16_tall_to_float32,
                             std::optional{tiled::float16_8_to_float32}},
@@ -1152,14 +1130,14 @@ namespace {
                 auto unlisted = rdna4;
                 unlisted.matrices.clear();
                 expect_choice(choose(unlisted, dtype, multiplied), ml::path::converted, plain::float32, {});
-                EXPECT_TRUE(refuses(choose({}, dtype, multiplied), ml::error_code::no_kernel));
+                EXPECT_TRUE(has_error(choose({}, dtype, multiplied), ml::error_code::no_kernel));
             }
 
             if (ml::bits(narrow) == 8) {
                 auto wordless = rdna4;
                 std::erase(wordless.features, feature::storage_buffer16_bit_access);
                 EXPECT_TRUE(
-                    refuses(choose(wordless, ml::dtype::float16, multiplied), ml::error_code::no_kernel));
+                    has_error(choose(wordless, ml::dtype::float16, multiplied), ml::error_code::no_kernel));
             }
         }
         for (const auto& [given, fits] : {
@@ -1290,17 +1268,17 @@ namespace {
         constexpr auto many = std::uint64_t{1} << 16U;
         EXPECT_TRUE(choose_slope(rdna4, ml::dtype::float32, {1, 1, many - 1, many / 2},
                                  {1, 1, many + 1, (many / 2) + 2}, {}));
-        EXPECT_TRUE(refuses(choose_slope(rdna4, ml::dtype::float32, {1, 1, many, many / 2},
-                                         {1, 1, many + 2, (many / 2) + 2}, {}),
-                            ml::error_code::too_large));
+        EXPECT_TRUE(has_error(choose_slope(rdna4, ml::dtype::float32, {1, 1, many, many / 2},
+                                           {1, 1, many + 2, (many / 2) + 2}, {}),
+                              ml::error_code::too_large));
         EXPECT_TRUE(
-            refuses(choose_slope(rdna4, ml::dtype::float32, {1, 1, 1, 1}, {1, 1, 1, many * many / 2}, {}),
-                    ml::error_code::too_large));
+            has_error(choose_slope(rdna4, ml::dtype::float32, {1, 1, 1, 1}, {1, 1, 1, many * many / 2}, {}),
+                      ml::error_code::too_large));
 
         auto endless = large;
         endless.options.padding = {1, std::numeric_limits<std::int32_t>::max()};
-        EXPECT_TRUE(refuses(choose({}, ml::dtype::float64, large), ml::error_code::no_kernel));
-        EXPECT_TRUE(refuses(choose(rdna4, ml::dtype::float32, endless), ml::error_code::too_large));
+        EXPECT_TRUE(has_error(choose({}, ml::dtype::float64, large), ml::error_code::no_kernel));
+        EXPECT_TRUE(has_error(choose(rdna4, ml::dtype::float32, endless), ml::error_code::too_large));
     }
 
     TEST_F(ml_convolution, a_group_has_no_more_subgroups_than_the_device_runs) {

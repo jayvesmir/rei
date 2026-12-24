@@ -525,8 +525,7 @@ namespace {
             }
 
             const auto refused = slope_of(slope, constant(rule.shape, rule.lowest));
-            ASSERT_TRUE(refused.error()) << rule.name;
-            EXPECT_EQ(refused.error()->code(), ml::error_code::no_kernel);
+            EXPECT_TRUE(has_error(refused, ml::error_code::no_kernel)) << rule.name;
         }
     }
 

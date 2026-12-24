@@ -52,19 +52,6 @@ namespace rei::ml::tests {
                    std::ranges::to<std::vector<std::string>>();
         }
 
-        template <typename ValueType>
-        auto has_error(const std::expected<ValueType, rei::error>& result, ml::error_code expected)
-            -> testing::AssertionResult {
-            if (result) {
-                return testing::AssertionFailure() << "it succeeded";
-            }
-            if (result.error().code() != expected) {
-                return testing::AssertionFailure() << "unexpected error " << result.error();
-            }
-
-            return testing::AssertionSuccess();
-        }
-
         auto reads_back(const gpu::vk::device& device, const vk::tensor_view& tensor,
                         const ml::tensor_view& expected) -> testing::AssertionResult {
             const auto read = vk::read(device, tensor);

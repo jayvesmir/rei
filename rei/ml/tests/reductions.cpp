@@ -73,9 +73,8 @@ namespace {
     class ml_reductions : public ml::tests::engines {
       protected:
         template <typename HostType> auto check_every_choice_of_axes(ml::dtype dtype) const -> void {
-            const auto levels = ml::vk::support(device(), dtype);
-            const auto computes = levels.storage && levels.arithmetic;
-            if (!computes && dtype != ml::dtype::float16 && dtype != ml::dtype::bfloat16) {
+            const auto best = arithmetic_path(dtype);
+            if (!best) {
                 return;
             }
 
@@ -95,8 +94,7 @@ namespace {
 
             const auto whole = numbers<HostType>(dtype, {4, 300, 5}, values);
             const auto strided = ml::transpose(whole, {2, 0, 1});
-            const auto best = computes ? ml::path::hardware : ml::path::generic;
-            const auto added = dtype == ml::dtype::float16 ? ml::path::generic : best;
+            const auto added = dtype == ml::dtype::float16 ? ml::path::generic : *best;
 
             for (const auto& axes : std::vector<ml::axes>{{0}, {1}, {2}, {0, 1}, {0, 2}, {1, 2}, {0, 1, 2}}) {
                 SCOPED_TRACE(std::format("{} over {}", dtype, axes));
@@ -199,9 +197,7 @@ namespace {
 
         make_engine({gpu::vk::feature::shader_int16});
         const auto in_half = ml::sum(numbers<double>(ml::dtype::float16, {2}, {2048.0, 1.0}));
-        const auto refused = engine().evaluate({in_half});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+        EXPECT_TRUE(has_error(engine().evaluate({in_half}), ml::error_code::no_kernel));
     }
 
     TEST_F(ml_reductions, a_mean_adds_in_32_bits_and_divides_by_the_elements_it_added) {
@@ -257,8 +253,7 @@ namespace {
                   std::vector{8'388'608});
         EXPECT_EQ(values_of<float>(ml::sum(ml::select(below_two, array, 0.0F))), std::vector{4'194'304.0F});
 
-        const auto refused = engine().evaluate({ml::sum(ml::full({256, count}, 1.0F))});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::too_large);
+        const auto too_large = ml::sum(ml::full({256, count}, 1.0F));
+        EXPECT_TRUE(has_error(engine().evaluate({too_large}), ml::error_code::too_large));
     }
 } // namespace

@@ -413,8 +413,7 @@ namespace {
         const auto result = (held + start) * held;
 
         const auto failed = engine().evaluate({result}, {never_issued});
-        ASSERT_FALSE(failed);
-        EXPECT_EQ(failed.error().code(), gpu::vk::error_code::invalid_argument);
+        EXPECT_TRUE(has_error(failed, gpu::vk::error_code::invalid_argument));
 
         EXPECT_FALSE(held.evaluated());
         EXPECT_FALSE(result.evaluated());
@@ -424,14 +423,12 @@ namespace {
         const auto larger = ml::broadcast(held, {1U << 24U, 1000}) + 1.0F;
         const auto line = std::source_location::current().line() - 1;
         const auto unbound = engine().evaluate({result, larger});
-        ASSERT_FALSE(unbound);
-        EXPECT_EQ(unbound.error().code(), ml::error_code::too_large);
+        ASSERT_TRUE(has_error(unbound, ml::error_code::too_large));
         EXPECT_EQ(unbound.error().location().line(), line);
         EXPECT_FALSE(result.evaluated());
 
         const auto unread = engine().read(ml::broadcast(held, {1U << 24U, 1000}));
-        ASSERT_FALSE(unread);
-        EXPECT_EQ(unread.error().code(), ml::error_code::too_large);
+        EXPECT_TRUE(has_error(unread, ml::error_code::too_large));
 
         const auto wrong = (held + floats({3}, counted(3))) * 2.0F;
         ASSERT_TRUE(wrong.error());
@@ -543,9 +540,7 @@ namespace {
 
         const auto ours = floats({4}, counted(4, 1.0F));
         for (const auto& mixed : {ours + theirs, theirs}) {
-            const auto refused = engine().evaluate({mixed});
-            ASSERT_FALSE(refused);
-            EXPECT_EQ(refused.error().code(), ml::error_code::invalid_argument);
+            EXPECT_TRUE(has_error(engine().evaluate({mixed}), ml::error_code::invalid_argument));
             EXPECT_FALSE(engine().read(mixed));
         }
 
@@ -576,8 +571,7 @@ namespace {
              }) {
             const auto refused = engine().wrap(buffer, ml::dtype::float32, {4});
             const auto line = std::source_location::current().line() - 1;
-            ASSERT_TRUE(refused.error());
-            EXPECT_EQ(refused.error()->code(), ml::error_code::invalid_argument);
+            ASSERT_TRUE(has_error(refused, ml::error_code::invalid_argument));
             EXPECT_TRUE(refused.error()->detail().contains(reason)) << refused.error()->detail();
             EXPECT_EQ(refused.error()->location().line(), line);
             EXPECT_FALSE(engine().evaluate({refused + 1.0F}));
@@ -622,7 +616,9 @@ namespace {
         }
 
         numbers.resize(60);
-        const auto host = array_of<std::uint8_t>(ml::dtype::uint8, {3, 5, 4}, numbers);
+        const auto tensor = *ml::tensor::make(
+            ml::dtype::uint8, {3, 5, 4}, std::ranges::to<std::vector>(std::as_bytes(std::span{numbers})));
+        const auto host = ml::array{tensor};
         const auto values = ml::convert(host, ml::dtype::float32);
         const auto turned = ml::convert(ml::transpose(values, {1, 0, 2}), ml::dtype::uint8);
         const auto padded = ml::concatenate(
@@ -636,16 +632,6 @@ namespace {
         const auto part = [&](std::uint64_t begin) -> ml::array {
             return ml::reshape(ml::slice(padded, 0, {.begin = begin, .end = begin + 60}), {3, 5, 4});
         };
-        auto buffer = gpu::vk::buffer::make(device(), {
-                                                          .size = 60,
-                                                          .usage = gpu::vk::buffer_usage::storage_buffer,
-                                                          .host = gpu::vk::host_access::write,
-                                                      });
-        ASSERT_TRUE(buffer) << buffer.error();
-        ASSERT_TRUE(buffer->write(std::as_bytes(std::span{numbers})));
-        const auto wrapped = engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*buffer)),
-                                           ml::dtype::uint8, {3, 5, 4});
-
         const auto nothing = std::vector<std::uint8_t>(60);
         for (const auto& texels : {
                  host,
@@ -653,7 +639,7 @@ namespace {
                  ml::transpose(turned, {1, 0, 2}),
                  part(22),
                  part(84),
-                 wrapped,
+                 wrapped(tensor),
              }) {
             const auto image =
                 image_of(gpu::vk::format::r8g8b8a8_unorm, extent, std::as_bytes(std::span{nothing}));
@@ -891,8 +877,7 @@ namespace {
 
             const auto over = engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*large)),
                                             ml::dtype::float32, {most / 4}, 4);
-            ASSERT_TRUE(over.error());
-            EXPECT_EQ(over.error()->code(), ml::error_code::too_large);
+            EXPECT_TRUE(has_error(over, ml::error_code::too_large));
         }
     }
 

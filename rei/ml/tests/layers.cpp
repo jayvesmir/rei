@@ -83,19 +83,7 @@ namespace {
         auto make_narrowing_engine() -> void { make_engine({}, {.narrow_float64 = true}); }
 
         static auto numbers_of(const std::string& name) -> std::vector<double> {
-            const auto& tensor = reference().find(name)->get();
-            if (const auto small = tensor.values<std::int8_t>()) {
-                return std::ranges::to<std::vector<double>>(*small);
-            }
-            if (const auto whole = tensor.values<std::int16_t>()) {
-                return std::ranges::to<std::vector<double>>(*whole);
-            }
-
-            return std::ranges::to<std::vector>(*tensor.values<double>());
-        }
-
-        static auto stored(ml::dtype dtype, const std::string& name) -> ml::array {
-            return numbers<double>(dtype, reference().find(name)->get().shape(), numbers_of(name));
+            return doubles_of(reference().find(name)->get());
         }
 
         static auto turned(const ml::array& value) -> ml::array {
@@ -126,22 +114,11 @@ namespace {
 
         auto expect_near(ml::dtype dtype, const std::vector<double>& found, const std::vector<double>& exact,
                          double error) const -> void {
-            ASSERT_EQ(found.size(), exact.size());
             ASSERT_FALSE(exact.empty());
 
             const auto size_of = [](double value) -> double { return std::abs(value); };
-            const auto distance = error * std::ranges::max(exact | std::views::transform(size_of));
-            const auto rounded_beside = [&](double moved) -> std::vector<double> {
-                return rounded<double>(dtype, exact | std::views::transform([=](double value) -> double {
-                                                  return value + moved;
-                                              }) | std::ranges::to<std::vector>());
-            };
-            const auto lowest = rounded_beside(-distance);
-            const auto highest = rounded_beside(distance);
-            for (auto i = 0uz; i < found.size(); i++) {
-                EXPECT_TRUE(found[i] >= lowest[i] && found[i] <= highest[i]) << std::format(
-                    "element {} is {} and not from {} to {}", i, found[i], lowest[i], highest[i]);
-            }
+            const auto largest = std::ranges::max(exact | std::views::transform(size_of));
+            expect_within(dtype, found, exact, error * largest);
         }
 
         auto expect_reference(const sample& sample) const -> void {

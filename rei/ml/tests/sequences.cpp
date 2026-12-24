@@ -123,16 +123,6 @@ namespace {
 
     class ml_sequences : public ml::tests::engines {
       protected:
-        static auto stored(ml::dtype dtype, std::string_view name) -> ml::array {
-            const auto found = reference().find(name);
-            if (!found) {
-                ADD_FAILURE() << "the reference file has no " << name;
-                return ml::full({}, 0, dtype);
-            }
-
-            return ml::array{*ml::convert(found->get(), dtype)};
-        }
-
         auto expect_reference(const ml::array& result, std::string_view name, double error) const -> void {
             const auto expected = read<double>(stored(ml::dtype::float64, name));
             const auto numbers = read<double>(result);
