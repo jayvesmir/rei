@@ -328,6 +328,7 @@ namespace rei::ml {
 
         struct reached {
             ml::array array;
+            std::vector<ml::array> inputs;
             bool is_wanted{false};
             std::optional<ml::array> slope;
             std::vector<cutout> cutouts{};
@@ -381,10 +382,9 @@ namespace rei::ml {
 
         using reached_arrays = std::map<std::uint64_t, reached>;
 
-        auto pull_own(const nodes::kernel& node, const ml::array& array, reached_arrays& graph,
-                      std::source_location location) -> void {
+        auto pull_own(const nodes::kernel& node, const ml::array& array, std::span<const ml::array> inputs,
+                      reached_arrays& graph, std::source_location location) -> void {
             const auto& name = node.kernel->name;
-            const auto inputs = operation::of(array).inputs();
             const auto outputs = operation::results_of(array);
             const auto refused = [&](ml::error_code code, std::string_view reason) -> ml::array {
                 return operation::failed(
@@ -469,8 +469,10 @@ namespace rei::ml {
             const auto array = std::move(waiting.back());
             waiting.pop_back();
 
-            if (graph.try_emplace(operation::id_of(array), array).second) {
-                for (const auto& input : operation::of(array).inputs()) {
+            auto inputs = std::ranges::to<std::vector>(operation::of(array).inputs());
+            const auto [found, is_new] = graph.try_emplace(operation::id_of(array), array, std::move(inputs));
+            if (is_new) {
+                for (const auto& input : found->second.inputs) {
                     if (takes_slope(operation::of(array).node(), input)) {
                         waiting.push_back(input);
                     }
@@ -480,17 +482,16 @@ namespace rei::ml {
 
         auto oldest = std::numeric_limits<std::uint64_t>::max();
         for (const auto& parameter : parameters) {
-            const auto serial = operation::id_of(parameter);
-            oldest = std::min(oldest, serial);
+            oldest = std::min(oldest, operation::id_of(operation::results_of(parameter).back()));
 
-            if (const auto found = graph.find(serial); found != graph.end()) {
+            if (const auto found = graph.find(operation::id_of(parameter)); found != graph.end()) {
                 found->second.is_wanted = true;
             }
         }
 
         for (auto& [serial, place] : graph) {
             const auto& source = operation::of(place.array);
-            const auto is_constant = serial < oldest || std::holds_alternative<nodes::detach>(source.node());
+            const auto is_constant = serial <= oldest || std::holds_alternative<nodes::detach>(source.node());
 
             if (source.let_go() && !place.is_wanted && !is_constant) {
                 std::ranges::fill(
@@ -502,7 +503,7 @@ namespace rei::ml {
                 return slopes;
             }
 
-            for (const auto& input : source.inputs()) {
+            for (const auto& input : place.inputs) {
                 place.is_wanted = place.is_wanted || (takes_slope(source.node(), input) &&
                                                       graph.at(operation::id_of(input)).is_wanted);
             }
@@ -516,14 +517,14 @@ namespace rei::ml {
 
             join_cutouts(place, location);
             const auto& source = operation::of(place.array);
-            const auto inputs = source.inputs();
+            const auto& inputs = place.inputs;
             if (const auto* const own = std::get_if<nodes::kernel>(&source.node())) {
                 const auto results = operation::results_of(place.array);
                 const auto first = std::ranges::find_if(results, [&](const ml::array& result) -> bool {
                     return graph.contains(operation::id_of(result));
                 });
                 if (operation::id_of(*first) == operation::id_of(place.array)) {
-                    pull_own(*own, place.array, graph, location);
+                    pull_own(*own, place.array, inputs, graph, location);
                 }
                 continue;
             }
