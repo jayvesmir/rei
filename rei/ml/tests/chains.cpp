@@ -17,6 +17,7 @@
 #include "magic_enum/magic_enum.hpp"
 #include "gtest/gtest.h"
 
+#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -30,6 +31,7 @@
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
+namespace gpu = rei::gpu;
 
 namespace {
     namespace detail = ml::vk::detail;
@@ -37,6 +39,11 @@ namespace {
     using ml::detail::operation;
 
     using names = std::vector<std::string>;
+
+    struct pairs {
+        std::vector<float> first{};
+        std::vector<float> second{};
+    };
 
     struct step {
         std::string name;
@@ -49,12 +56,20 @@ namespace {
         bool in_place;
     };
 
+    struct fold {
+        std::string_view name;
+        ml::axes axes;
+        std::function<auto()->ml::array> made;
+    };
+
     struct ending {
         std::string_view name;
         names steps;
         std::function<auto()->ml::array> made;
     };
 
+    constexpr auto infinity = std::numeric_limits<float>::infinity();
+    constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
     constexpr auto edges = std::array{
         0.0F,
         -0.0F,
@@ -70,8 +85,8 @@ namespace {
         -90.0F,
         std::numeric_limits<float>::max(),
         std::numeric_limits<float>::lowest(),
-        std::numeric_limits<float>::infinity(),
-        std::numeric_limits<float>::quiet_NaN(),
+        infinity,
+        no_number,
     };
 
     auto computed(const ml::detail::node& node, const std::vector<ml::array>& inputs) -> ml::array {
@@ -127,6 +142,18 @@ namespace {
         return steps;
     }
 
+    auto pairs_of_edges() -> pairs {
+        auto made = pairs{};
+        for (const auto first : edges) {
+            for (const auto second : edges) {
+                made.first.push_back(first);
+                made.second.push_back(second);
+            }
+        }
+
+        return made;
+    }
+
     auto drawn(const ml::shape& shape, ml::dtype dtype = ml::dtype::float32) -> ml::array {
         auto wide = *ml::tensor::make(ml::dtype::float64, shape);
         const auto values = *wide.values<double>();
@@ -162,17 +189,10 @@ namespace {
             }
         }
 
-        auto lefts = std::vector<float>{};
-        auto rights = std::vector<float>{};
-        for (const auto left : edges) {
-            for (const auto right : edges) {
-                lefts.push_back(left);
-                rights.push_back(right);
-            }
-        }
+        const auto [first, second] = pairs_of_edges();
         const auto every_pair = [&] -> std::vector<ml::array> {
-            const auto value = numbers<float>(ml::dtype::float32, {lefts.size()}, lefts);
-            const auto other = numbers<float>(ml::dtype::float32, {rights.size()}, rights);
+            const auto value = numbers<float>(ml::dtype::float32, {first.size()}, first);
+            const auto other = numbers<float>(ml::dtype::float32, {second.size()}, second);
 
             return pairs | std::views::transform([&](const std::pair<step, step>& pair) -> ml::array {
                        return pair.second.made(pair.first.made(value, other), other);
@@ -213,6 +233,112 @@ namespace {
         expect_as_apart(last, longest());
     }
 
+    TEST_F(ml_chains, a_reduction_has_the_bits_of_its_separate_steps) {
+        make_engines();
+        if (!ready()) {
+            return;
+        }
+
+        const auto steps = every_step();
+        const auto [first, second] = pairs_of_edges();
+        const auto one_a_fold = [&] -> std::vector<ml::array> {
+            const auto twice = ml::shape{2, first.size()};
+            const auto value =
+                ml::broadcast(numbers<float>(ml::dtype::float32, {first.size()}, first), twice);
+            const auto other =
+                ml::broadcast(numbers<float>(ml::dtype::float32, {second.size()}, second), twice);
+            const auto counts = ml::broadcast(numbers<float>(ml::dtype::float32, {2, 1}, {1, 0}), twice);
+
+            auto folded = std::vector<ml::array>{};
+            for (const auto& step : steps) {
+                folded.push_back(ml::sum(ml::select(counts > 0, step.made(value, other), -0.0), {0}));
+                folded.push_back(ml::max(ml::select(counts > 0, step.made(value, other), -infinity), {0}));
+            }
+
+            return folded;
+        };
+        const auto joined = one_a_fold();
+        const auto separate = one_a_fold();
+        for (auto i = 0uz; i < joined.size(); i++) {
+            EXPECT_EQ(steps_of(engine(), joined[i]).size(), 1U) << steps[i / 2].name;
+        }
+        ASSERT_TRUE(engine().evaluate(joined));
+        ASSERT_TRUE(apart().evaluate(separate));
+        for (auto i = 0uz; i < joined.size(); i++) {
+            SCOPED_TRACE(std::format("the {} of {}", i % 2 == 0 ? "sum" : "largest", steps[i / 2].name));
+            expect_as_apart(joined[i], separate[i]);
+        }
+
+        const auto folds = std::vector<fold>{
+            {
+                .name = "the last axis, in two passes",
+                .axes = {1},
+                .made = [] -> ml::array { return drawn({3, 300}) * (drawn({3, 300}) + 0.7); },
+            },
+            {
+                .name = "the first axis",
+                .axes = {0},
+                .made = [] -> ml::array { return drawn({140, 6}) * (drawn({140, 6}) + 0.7); },
+            },
+            {
+                .name = "an axis in the middle",
+                .axes = {1},
+                .made = [] -> ml::array { return drawn({4, 150, 3}) * (drawn({4, 150, 3}) + 0.7); },
+            },
+            {
+                .name = "two axes that lie apart",
+                .axes = {0, 2},
+                .made = [] -> ml::array { return drawn({5, 3, 7}) * (drawn({5, 3, 7}) + 0.7); },
+            },
+            {
+                .name = "all axes",
+                .axes = {0, 1, 2},
+                .made = [] -> ml::array { return drawn({4, 5, 6}) * (drawn({4, 5, 6}) + 0.7); },
+            },
+            {
+                .name = "an input spread over all that is folded",
+                .axes = {1, 2},
+                .made = [] -> ml::array { return drawn({4, 5, 6}) * drawn({4, 1, 1}); },
+            },
+            {
+                .name = "an input spread over a part of it",
+                .axes = {1, 2},
+                .made = [] -> ml::array { return drawn({4, 5, 6}) * drawn({5, 1}); },
+            },
+            {
+                .name = "an input that is turned",
+                .axes = {1, 2},
+                .made = [] -> ml::array {
+                    return drawn({4, 5, 6}) * ml::transpose(drawn({6, 5, 4}), {2, 1, 0});
+                },
+            },
+            {
+                .name = "no numbers, and nothing but minus infinity",
+                .axes = {1},
+                .made = [] -> ml::array {
+                    const auto values = std::vector{
+                        no_number, no_number, no_number, no_number, 1.0F,      -infinity,
+                        no_number, 2.0F,      -infinity, -infinity, -infinity, -infinity,
+                    };
+                    return numbers<float>(ml::dtype::float32, {3, 4}, values) * drawn({3, 1});
+                },
+            },
+        };
+        for (const auto& [name, axes, made] : folds) {
+            SCOPED_TRACE(name);
+            const auto sum = ml::sum(made(), axes);
+            EXPECT_EQ(steps_of(engine(), sum).size(), 1U);
+            expect_as_apart(sum, ml::sum(made(), axes));
+            expect_as_apart(ml::max(made(), axes), ml::max(made(), axes));
+        }
+
+        make_engines();
+        const auto given = drawn({1024, 256});
+        const auto largest = ml::max((given * 2) + 1);
+        ASSERT_TRUE(engine().evaluate({largest}));
+        EXPECT_LT(engine().memory().peak, std::uint64_t{3} << 19U);
+    }
+
     TEST_F(ml_chains, a_chain_may_write_over_what_it_reads) {
         make_engines({}, {.overwrite_freed = true});
         if (!ready()) {
@@ -238,6 +364,13 @@ namespace {
                 .in_place = true,
             },
             {
+                .name = "a choice, and nothing else is read",
+                .made = [](const ml::array& value) -> ml::array {
+                    return ml::select(value < value * value, value, value + value);
+                },
+                .in_place = true,
+            },
+            {
                 .name = "beside an input that is spread out",
                 .made = [](const ml::array& value) -> ml::array { return (value * drawn({64, 1})) + 1; },
                 .in_place = true,
@@ -253,6 +386,13 @@ namespace {
                 .name = "also turned",
                 .made = [](const ml::array& value) -> ml::array {
                     return ml::tanh(value * 2) - ml::transpose(value, {1, 0});
+                },
+                .in_place = false,
+            },
+            {
+                .name = "folded in half",
+                .made = [](const ml::array& value) -> ml::array {
+                    return ml::sum(ml::reshape(value, {2, 2048}) * 2, {0});
                 },
                 .in_place = false,
             },
@@ -357,6 +497,40 @@ namespace {
                 },
             },
             {
+                .name = "nothing, up to a sum",
+                .steps = {"multiply add sum"},
+                .made = [] -> ml::array { return ml::sum((drawn({4, 5}) * 2) + 1, {0}); },
+            },
+            {
+                .name = "a sum",
+                .steps = {"multiply sum", "add multiply"},
+                .made = [] -> ml::array { return (ml::sum(drawn({4, 5}) * 2, {1}) + 1) * 3; },
+            },
+            {
+                .name = "a sum and another reader",
+                .steps = {"multiply", "sum", "max", "add"},
+                .made = [] -> ml::array {
+                    const auto product = drawn({4, 5}) * 2;
+                    const auto sum = ml::sum(product);
+                    return sum + ml::max(product);
+                },
+            },
+            {
+                .name = "a sum over what is turned",
+                .steps = {"multiply", "sum"},
+                .made = [] -> ml::array { return ml::sum(ml::transpose(drawn({4, 5}) * 2, {1, 0}), {0}); },
+            },
+            {
+                .name = "a sum in another type",
+                .steps = {"multiply", "sum"},
+                .made = [] -> ml::array { return ml::sum(drawn({4, 5}, ml::dtype::float16) * 2, {0}); },
+            },
+            {
+                .name = "a sum over a fifth axis",
+                .steps = {"multiply", "sum"},
+                .made = [] -> ml::array { return ml::sum(drawn({2, 3, 2, 3, 5}) * 2, {1}); },
+            },
+            {
                 .name = "a step that is folded",
                 .steps = {"multiply add", "convolve add relu", "multiply add"},
                 .made = [] -> ml::array {
@@ -400,6 +574,12 @@ namespace {
                 },
             },
         };
+        if (device().has(gpu::vk::feature::shader_float64)) {
+            const auto made = [] -> ml::array { return ml::sum(drawn({4, 5}, ml::dtype::float64) * 2, {0}); };
+            const auto last = made();
+            EXPECT_EQ(steps_of(engine(), last), (names{"multiply", "sum"}));
+            expect_as_apart(last, made());
+        }
         for (const auto& [name, steps, made] : endings) {
             SCOPED_TRACE(name);
             const auto last = made();
@@ -422,8 +602,16 @@ namespace {
         EXPECT_EQ(step.location.line(), here.line());
         EXPECT_TRUE(found->front().held && step.held);
 
-        const auto largest = [] -> ml::array { return ml::max(ml::tanh(drawn({4, 5}) * 2)); }();
-        EXPECT_FALSE(engine().explain({largest})->front().held);
+        const auto turned = [] -> ml::array {
+            return ml::transpose(ml::tanh(drawn({4, 5}) * 2), {1, 0}) + 1;
+        }();
+        EXPECT_FALSE(engine().explain({turned})->front().held);
+
+        const auto total = ml::sum(middle);
+        const auto behind_what_is_held = engine().explain({total});
+        ASSERT_TRUE(behind_what_is_held) << behind_what_is_held.error();
+        EXPECT_EQ(behind_what_is_held->back().operation, "sum");
+        EXPECT_TRUE(behind_what_is_held->front().held);
 
         const auto middle_apart = (drawn({4, 5}) * 2) + 1;
         expect_as_apart(last, ml::tanh(middle_apart * 3));

@@ -124,8 +124,8 @@ namespace {
         }
 
         static auto left_in_memory(std::uint64_t count) -> ml::array {
-            const auto freed = ml::full({count}, 3.0F) + 1.0F;
-            const auto numbers = ml::convert(ml::broadcast(ml::sum(freed), {4}), ml::dtype::uint32);
+            const auto freed = ml::reshape(ml::full({count}, 3.0F) + 1.0F, {1, count});
+            const auto numbers = ml::convert(ml::broadcast(ml::sum(freed), {1, 4}), ml::dtype::uint32);
             const auto constants = shaders::divide::constants{.count = 4, .divisor = 1};
             const auto results = ml::run(
                 {
