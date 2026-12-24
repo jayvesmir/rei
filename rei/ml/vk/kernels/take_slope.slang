@@ -35,7 +35,9 @@ void take_slope(uint3 thread : SV_DispatchThreadID) {
 
     const uint onto = wanted * pushed.width + index % pushed.width;
 #if defined(WHOLE)
-    InterlockedAdd(result[onto], int64_t(rint(slopes[at.first] * pushed.unit)));
+    if (isfinite(slopes[at.first])) {
+        InterlockedAdd(result[onto], int64_t(rint(slopes[at.first] * pushed.unit)));
+    }
 #else
     InterlockedAdd(result[onto], slopes[at.first]);
 #endif
