@@ -41,7 +41,7 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto hash_of(std::span<const std::uint32_t> words) noexcept -> std::uint64_t;
     [[nodiscard]] auto entry_of(const ml::array& array, const detail::candidate& candidate)
         -> std::expected<vk::tuned_operation, rei::error>;
-    [[nodiscard]] auto table_of(const vk::tuning& tuning, std::string_view device, vk::preference prefer)
+    [[nodiscard]] auto table_of(const detail::facts& facts, const vk::tuning& tuning, std::string_view device)
         -> detail::table;
     [[nodiscard]] auto pick(const detail::facts& facts, const ml::array& array,
                             std::span<const detail::candidate> candidates) -> detail::choice;

@@ -67,6 +67,17 @@ namespace rei::ml::vk::detail {
                 rei::error{ml::error_code::no_kernel, std::format("there is no kernel {}", kernel)});
         }
 
+        auto runs(const detail::facts& facts, const vk::tuned_operation& entry) -> bool {
+            static constexpr auto on_matrices =
+                std::to_array<std::string_view>({"matrices", "convolve_tiles", "correlate_tiles"});
+            if (!std::ranges::contains(on_matrices, entry.kernel)) {
+                return !entry.lanes;
+            }
+
+            return std::ranges::contains(facts.features, gpu::vk::feature::cooperative_matrix_khr) &&
+                   entry.lanes && *entry.lanes >= facts.subgroups.min && *entry.lanes <= facts.subgroups.max;
+        }
+
         auto lanes_of(const detail::choice& choice) -> std::optional<std::uint32_t> {
             return choice.path == ml::path::hardware ? std::optional{choice.constants.front().bits}
                                                      : std::nullopt;
@@ -148,7 +159,8 @@ namespace rei::ml::vk::detail {
             });
     }
 
-    auto table_of(const vk::tuning& tuning, std::string_view device, vk::preference prefer) -> detail::table {
+    auto table_of(const detail::facts& facts, const vk::tuning& tuning, std::string_view device)
+        -> detail::table {
         auto table = detail::table{};
         const auto count = tuning.operations.size();
         if (count > 0 && tuning.device != device) {
@@ -156,10 +168,10 @@ namespace rei::ml::vk::detail {
                                                count, tuning.device, device));
             return table;
         }
-        if (count > 0 && prefer != vk::preference::speed) {
+        if (count > 0 && facts.prefer != vk::preference::speed) {
             table.unused.push_back(
                 std::format("all {} operations: the engine prefers {}, whatever is faster", count,
-                            prefer == vk::preference::plain ? "plain compute" : "matrices"));
+                            facts.prefer == vk::preference::plain ? "plain compute" : "matrices"));
             return table;
         }
 
@@ -170,6 +182,11 @@ namespace rei::ml::vk::detail {
             } else if (detail::hash_of(shader->spirv()) != entry.shader) {
                 table.unused.push_back(std::format("{}: the shader of {} has changed since it was measured",
                                                    entry.operation, entry.kernel));
+            } else if (!runs(facts, entry)) {
+                table.unused.push_back(std::format("{}: this device does not run {} in {}", entry.operation,
+                                                   entry.kernel,
+                                                   entry.lanes ? std::format("{} lanes", *entry.lanes)
+                                                               : "a number of lanes that is not given"));
             } else if (!table.choices.emplace(entry.operation, entry).second) {
                 table.unused.push_back(std::format("{}: the table has it twice", entry.operation));
             }

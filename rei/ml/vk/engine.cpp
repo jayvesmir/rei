@@ -733,25 +733,25 @@ namespace rei::ml::vk {
 
         auto enabled = engine::features();
         std::erase_if(enabled, [&](gpu::vk::feature feature) -> bool { return !device.has(feature); });
+        auto facts = detail::facts{
+            .features = std::move(enabled),
+            .matrices = std::move(*matrices),
+            .subgroups = device.subgroups(),
+            .largest_buffer = detail::buffer_limit(device),
+            .narrow_float64 = options.narrow_float64,
+            .prefer = options.prefer,
+        };
         auto table = options.tuning
                          .transform([&](const vk::tuning& tuning) -> detail::table {
-                             return detail::table_of(tuning, device.physical().name, options.prefer);
+                             return detail::table_of(facts, tuning, device.physical().name);
                          })
                          .value_or(detail::table{});
+        facts.tuned = std::move(table.choices);
 
         return detail::resources{
             .device = device,
             .queue = device.compute_queue().value_or(device.queue()),
-            .facts =
-                {
-                    .features = std::move(enabled),
-                    .matrices = std::move(*matrices),
-                    .subgroups = device.subgroups(),
-                    .largest_buffer = detail::buffer_limit(device),
-                    .narrow_float64 = options.narrow_float64,
-                    .prefer = options.prefer,
-                    .tuned = std::move(table.choices),
-                },
+            .facts = std::move(facts),
             .engine = next_engine.fetch_add(1, std::memory_order_relaxed),
             .pool = std::make_shared<detail::pool>(device, options.name, options.memory_limit),
             .compiler = gpu::vk::shader_compiler{options.compiler},
