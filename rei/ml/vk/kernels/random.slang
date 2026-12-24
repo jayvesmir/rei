@@ -31,6 +31,10 @@ static const float tail[terms] = {
     5.03539705, 0.132769704, -0.00163078925, 3.89628258e-05, -1.22604422e-06, 4.396097e-08, -5.57591695e-10, -2.937596e-11,
 };
 
+// Threefry 2x32 with 20 rounds, by J. K. Salmon, M. A. Moraes, R. O. Dror and D. E. Shaw ("Parallel
+// random numbers: as easy as 1, 2, 3", 2011), adapted from Random123's threefry2x32
+// (https://github.com/DEShawResearch/random123, Copyright 2010-2011, D. E. Shaw Research,
+// 3-clause BSD license).
 uint2 threefry(uint block) {
     const uint keys[3] = { pushed.key[0], pushed.key[1], 0x1BD11BDAu ^ pushed.key[0] ^ pushed.key[1] };
     uint left = block + keys[0];
@@ -60,6 +64,9 @@ float horner(float at, float factors[terms]) {
     return total;
 }
 
+// The inverse of the normal distribution by the method of M. Giles, "Approximating the erfinv function"
+// (GPU Computing Gems Jade Edition, 2011, https://people.maths.ox.ac.uk/gilesm/codes/erfinv), with
+// polynomials fitted for rei.
 float normal_number(uint word) {
     const uint twice = (word << 1u) | 1u;
     precise float share = float(twice) * 0x1p-32;

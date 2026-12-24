@@ -5,6 +5,10 @@
 #include <cstdint>
 
 namespace rei::ml::detail {
+    // Threefry 2x32 with 20 rounds, by J. K. Salmon, M. A. Moraes, R. O. Dror and D. E. Shaw ("Parallel
+    // random numbers: as easy as 1, 2, 3", 2011), adapted from Random123's threefry2x32
+    // (https://github.com/DEShawResearch/random123, Copyright 2010-2011, D. E. Shaw Research,
+    // 3-clause BSD license).
     constexpr auto threefry(std::array<std::uint32_t, 2> counter, std::array<std::uint32_t, 2> key) noexcept
         -> std::array<std::uint32_t, 2> {
         constexpr auto rounds = 20U;
