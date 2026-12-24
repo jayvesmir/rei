@@ -37,15 +37,15 @@ StructuredBuffer<kind.stored> small;
 StructuredBuffer<kind.stored> large;
 RWStructuredBuffer<kind.value> result;
 
-static const uint lanes = 64u;
-static const uint turns = 4u;
-static const uint lanes_of_a_part = 8u;
+static const uint threads = 64u;
+static const uint burst = 4u;
+static const uint threads_of_a_part = 8u;
 
-groupshared kind.value held[lanes * outputs * inputs];
+groupshared kind.value held[threads * outputs * inputs];
 
 [shader("compute")]
-[numthreads(lanes, 1, 1)]
-void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+[numthreads(threads, 1, 1)]
+void correlate(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     const uint height = pushed.small_height;
     const uint width = pushed.small_width;
     const uint taps = pushed.rows * pushed.columns;
@@ -88,19 +88,19 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
 
     const uint begin = chunk * pushed.positions;
     const uint end = min(begin + pushed.positions, pushed.pictures * height * width);
-    const uint next_column = lanes % width;
-    const uint next_row = lanes / width % height;
-    const uint next_picture = lanes / width / height;
-    uint column = (begin + lane) % width;
-    uint row = (begin + lane) / width % height;
-    uint picture = (begin + lane) / width / height;
+    const uint next_column = threads % width;
+    const uint next_row = threads / width % height;
+    const uint next_picture = threads / width / height;
+    uint column = (begin + thread) % width;
+    uint row = (begin + thread) / width % height;
+    uint picture = (begin + thread) / width / height;
     uint steps = 0u;
-    for (uint position = begin + lane; position < end; position += lanes * turns) {
-        kind.value lefts[turns * outputs];
-        kind.value rights[turns * inputs];
+    for (uint position = begin + thread; position < end; position += threads * burst) {
+        kind.value lefts[burst * outputs];
+        kind.value rights[burst * inputs];
         [ForceUnroll]
-        for (uint turn = 0u; turn < turns; turn++) {
-            const bool counts = position + turn * lanes < end;
+        for (uint turn = 0u; turn < burst; turn++) {
+            const bool counts = position + turn * threads < end;
             const uint held_picture = min(picture, pushed.pictures - 1u);
             const uint from_row = row * pushed.stride_down + tap_row;
             const uint from_column = column * pushed.stride_across + tap_column;
@@ -137,7 +137,7 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
             parts[i] = adds_in_parts ? kind.value(0) : parts[i];
         }
         [ForceUnroll]
-        for (uint turn = 0u; turn < turns; turn++) {
+        for (uint turn = 0u; turn < burst; turn++) {
             [unroll]
             for (uint i = 0u; i < outputs; i++) {
                 [unroll]
@@ -165,33 +165,33 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
 
     [unroll]
     for (uint i = 0u; i < outputs * inputs; i++) {
-        held[lane * outputs * inputs + i] = adds_in_parts ? sums[i] + parts[i] : parts[i];
+        held[thread * outputs * inputs + i] = adds_in_parts ? sums[i] + parts[i] : parts[i];
     }
     GroupMemoryBarrierWithGroupSync();
 
-    if (lane >= outputs * inputs) {
+    if (thread >= outputs * inputs) {
         return;
     }
-    const uint to = output + lane / inputs;
-    const uint from = input + lane % inputs;
+    const uint to = output + thread / inputs;
+    const uint from = input + thread % inputs;
     if (to >= pushed.outputs || from >= pushed.inputs) {
         return;
     }
 
-    kind.value total = held[lane];
+    kind.value total = held[thread];
     if (adds_in_parts) {
         total = kind.value(0);
-        for (uint first = 0u; first < lanes; first += lanes_of_a_part) {
-            kind.value part = held[first * outputs * inputs + lane];
+        for (uint first = 0u; first < threads; first += threads_of_a_part) {
+            kind.value part = held[first * outputs * inputs + thread];
             [unroll]
-            for (uint i = 1u; i < lanes_of_a_part; i++) {
-                part += held[(first + i) * outputs * inputs + lane];
+            for (uint i = 1u; i < threads_of_a_part; i++) {
+                part += held[(first + i) * outputs * inputs + thread];
             }
             total += part;
         }
     } else {
-        for (uint i = 1u; i < lanes; i++) {
-            total += held[i * outputs * inputs + lane];
+        for (uint i = 1u; i < threads; i++) {
+            total += held[i * outputs * inputs + thread];
         }
     }
     const uint plane = (chunk * pushed.groups + split) * pushed.outputs + to;

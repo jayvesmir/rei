@@ -43,15 +43,15 @@ static const uint reach = transform(chosen) == transform.weights ? 3u : tile;
 
 groupshared uint windows[channels_of_a_group * tiles_of_a_group];
 
-uint windows_of(uint place, uint lane) {
-    const uint begin = lane / channels_of_a_group * channels_of_a_group;
+uint windows_of(uint place, uint self) {
+    const uint begin = self / channels_of_a_group * channels_of_a_group;
     uint found = 0u;
     if (place < pushed.tiles) {
-        for (uint word = lane - begin; word < pushed.words; word += channels_of_a_group) {
+        for (uint word = self - begin; word < pushed.words; word += channels_of_a_group) {
             found |= seen[place * pushed.words + word];
         }
     }
-    windows[lane] = found;
+    windows[self] = found;
     GroupMemoryBarrierWithGroupSync();
     [unroll]
     for (uint i = 0u; i < channels_of_a_group; i++) {
@@ -86,10 +86,10 @@ float finished(float sum, uint picture, uint channel, uint row, uint column) {
 
 [shader("compute")]
 [numthreads(channels_of_a_group, tiles_of_a_group, 1)]
-void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+void winograd_together(uint3 thread : SV_DispatchThreadID, uint self : SV_GroupIndex) {
     const uint channel = thread.x;
     const uint place = thread.y;
-    const uint found = keeps_zeros ? windows_of(place, lane) : 0u;
+    const uint found = keeps_zeros ? windows_of(place, self) : 0u;
     if (channel >= pushed.channels || place >= pushed.tiles) {
         return;
     }

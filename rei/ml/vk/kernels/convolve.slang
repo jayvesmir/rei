@@ -54,7 +54,7 @@ StructuredBuffer<kind.stored> factor;
 StructuredBuffer<kind.stored> addend;
 RWStructuredBuffer<kind.stored> result;
 
-static const uint lanes = 64u;
+static const uint threads = 64u;
 static const uint taps = rows * columns;
 static const uint taps_down = (rows - 1u) / apart_down + 1u;
 static const uint taps_across = (columns - 1u) / apart_across + 1u;
@@ -66,7 +66,7 @@ uint place_of(uint pixel, uint phase, uint tap, uint padding, uint stride, uint 
     return pixel * stride + tap * dilation - padding;
 }
 
-kind.value stored_and_read(kind.value value) {
+kind.value as_stored(kind.value value) {
     return kind.widen(kind.narrow(value));
 }
 
@@ -74,17 +74,17 @@ kind.value finished(kind.value sum, uint picture, uint channel, uint row, uint c
     kind.value value = sum;
     if (has_factor) {
         const kind.value scale = kind.widen(factor[pushed.factor + channel * pushed.factor_stride]);
-        precise const kind.value product = stored_and_read(value) * scale;
+        precise const kind.value product = as_stored(value) * scale;
         value = product;
     }
     if (has_addend) {
         const uint corner = pushed.addend.offset + picture * pushed.addend.batch + channel * pushed.addend.channel;
         const kind.value more = kind.widen(addend[corner + row * pushed.addend.row + column * pushed.addend.column]);
-        precise const kind.value total = stored_and_read(value) + more;
+        precise const kind.value total = as_stored(value) + more;
         value = total;
     }
     if (rectifier(function) == rectifier.relu) {
-        value = stored_and_read(value);
+        value = as_stored(value);
         value = value < kind.value(0) ? kind.value(0) : value;
     } else if (rectifier(function) == rectifier.leaky_relu) {
 #if defined(WIDE_LEAK)
@@ -92,7 +92,7 @@ kind.value finished(kind.value sum, uint picture, uint channel, uint row, uint c
 #else
         const float leak = float64_bits.widen(uint2(pushed.leak[0], pushed.leak[1]));
 #endif
-        value = stored_and_read(value);
+        value = as_stored(value);
         precise const kind.value leaked = value * kind.value(leak);
         value = value > kind.value(0) ? value : leaked;
     }
@@ -100,18 +100,18 @@ kind.value finished(kind.value sum, uint picture, uint channel, uint row, uint c
 }
 
 [shader("compute")]
-[numthreads(lanes, 1, 1)]
-void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+[numthreads(threads, 1, 1)]
+void convolve(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     const uint phases_down = transposed ? min(stride_down, pushed.to.height) : 1u;
     const uint phases_across = transposed ? min(stride_across, pushed.to.width) : 1u;
     const uint down = transposed ? (pushed.to.height - 1u) / stride_down + 1u : pushed.to.height;
     const uint across = transposed ? (pushed.to.width - 1u) / stride_across + 1u : pushed.to.width;
     const uint pixels = pushed.pictures * down * across;
-    const uint runs = (pixels - 1u) / lanes + 1u;
+    const uint runs = (pixels - 1u) / threads + 1u;
     const uint blocks = pushed.to.channels / outputs;
 
     const uint order = group.y * pushed.row + group.x;
-    const uint pixel = order % runs * lanes + lane;
+    const uint pixel = order % runs * threads + thread;
     const uint block = order / runs % blocks;
     const uint split = order / runs / blocks % pushed.groups;
     const uint phase = order / runs / blocks / pushed.groups;

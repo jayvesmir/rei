@@ -48,7 +48,7 @@ StructuredBuffer<kind.stored> left;
 StructuredBuffer<kind.stored> right;
 RWStructuredBuffer<kind.stored> result;
 
-static const uint turns = 8u;
+static const uint burst = 8u;
 static const uint quad = 4u;
 static const uint subgroups = width / lanes;
 static const uint tall = subgroups / split;
@@ -168,11 +168,11 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         }
 
         uint turn = 0u;
-        for (; turn + turns <= length; turn += turns) {
-            kind.value lefts[turns][block_rows];
-            kind.value rights[turns][lane_columns];
+        for (; turn + burst <= length; turn += burst) {
+            kind.value lefts[burst][block_rows];
+            kind.value rights[burst][lane_columns];
             [unroll]
-            for (uint u = 0u; u < turns; u++) {
+            for (uint u = 0u; u < burst; u++) {
                 [unroll]
                 for (uint j = 0u; j < lane_columns; j++) {
                     if (packs) {
@@ -193,7 +193,7 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
                     for (uint j = 0u; j < lane_columns; j++) {
                         kind.value part = lefts[0][i] * rights[0][j];
                         [unroll]
-                        for (uint u = 1u; u < turns; u++) {
+                        for (uint u = 1u; u < burst; u++) {
                             part += lefts[u][i] * rights[u][j];
                         }
                         sums[i][j] += part;
@@ -201,7 +201,7 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
                 }
             } else {
                 [unroll]
-                for (uint u = 0u; u < turns; u++) {
+                for (uint u = 0u; u < burst; u++) {
                     [unroll]
                     for (uint i = 0u; i < block_rows; i++) {
                         [unroll]

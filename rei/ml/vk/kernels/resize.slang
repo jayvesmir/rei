@@ -32,17 +32,17 @@ typealias kind = ELEMENT;
 StructuredBuffer<kind.stored> source;
 RWStructuredBuffer<kind.stored> result;
 
-static const uint lanes = 64u;
+static const uint threads = 64u;
 
 uint within(uint column) {
     return whole ? column : min(column, pushed.width - 1u);
 }
 
 [shader("compute")]
-[numthreads(lanes, 1, 1)]
+[numthreads(threads, 1, 1)]
 void resize(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint line = group.z * pushed.row + group.y;
-    const uint piece = group.x * lanes + thread.x;
+    const uint piece = group.x * threads + thread.x;
     const uint plane = line / pushed.height;
     const uint first = piece * pack;
     if (plane >= pushed.planes || first >= pushed.width) {

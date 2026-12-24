@@ -112,7 +112,7 @@ uint take_apart(uint channel, uint place) {
 
 [shader("compute")]
 [numthreads(channels_of_a_group, tiles_of_a_group, 1)]
-void winograd_apart(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+void winograd_apart(uint3 thread : SV_DispatchThreadID, uint self : SV_GroupIndex) {
     const uint channel = thread.x;
     const uint place = thread.y;
     uint found = 0u;
@@ -120,12 +120,12 @@ void winograd_apart(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupInde
         found = take_apart(channel, place);
     }
     if (keeps_zeros) {
-        windows[lane] = found;
+        windows[self] = found;
         GroupMemoryBarrierWithGroupSync();
         if (channel % channels_of_a_group == 0u && place < pushed.tiles) {
             [unroll]
             for (uint i = 1u; i < channels_of_a_group; i++) {
-                found |= windows[lane + i];
+                found |= windows[self + i];
             }
             const uint words = (pushed.channels - 1u) / channels_of_a_group + 1u;
             seen[place * words + channel / channels_of_a_group] = found;
