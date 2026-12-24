@@ -85,8 +85,8 @@ namespace {
 
         static auto slope_of(const ml::array& slope, const ml::array& indices, const ml::shape& table)
             -> ml::array {
-            return operation::make(nodes::take{nodes::role::first}, {slope, indices}, slope.dtype(), table,
-                                   std::source_location::current());
+            return operation::make(nodes::take{.target = nodes::role::first}, {slope, indices}, slope.dtype(),
+                                   table, std::source_location::current());
         }
 
         [[nodiscard]] auto adds_whole() const -> bool {
