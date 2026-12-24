@@ -187,11 +187,10 @@ namespace rei::ml::vk::detail {
             explicit joiner(detail::plan& plan) : m_plan(plan) {}
 
             auto join(std::size_t last) -> void {
-                const auto& shape = m_plan.order[last].shape();
-                if (!_is_joinable(last) ||
-                    std::ranges::count_if(shape.extents(), [](std::uint64_t extent) -> bool {
-                        return extent != 1;
-                    }) > static_cast<std::ptrdiff_t>(most_axes)) {
+                const auto wide =
+                    std::ranges::count_if(m_plan.order[last].shape().extents(),
+                                          [](std::uint64_t extent) -> bool { return extent != 1; });
+                if (!_is_joinable(last) || std::cmp_greater(wide, most_axes)) {
                     return;
                 }
 
@@ -200,8 +199,7 @@ namespace rei::ml::vk::detail {
                 _take_up(0);
                 for (auto i = 0uz; i < m_inputs.size();) {
                     const auto& input = m_inputs[i];
-                    if (!_is_private(input) || m_plan.order[input.step].shape() != shape ||
-                        !_is_joinable(input.step) || !_take_up(i)) {
+                    if (!_is_private(input) || !_is_joinable(input.step) || !_take_up(i)) {
                         i++;
                     }
                 }
