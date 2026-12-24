@@ -517,22 +517,15 @@ namespace rei::ml::vk {
 
         auto to_settle = std::min(time_to_warm_up, session.limit * share_of_the_warm_up);
         for (auto& each : matches) {
-            const auto measured = measure(session, each, std::exchange(to_settle, time_to_settle));
+            auto measured = measure(session, each, std::exchange(to_settle, time_to_settle));
+            const auto winner = measured ? detail::verdict_on(each.rounds, margin).chosen : 0;
+            if (winner != 0) {
+                each.contenders = {each.contenders.front(), each.contenders[winner]};
+                each.rounds.clear();
+                measured = measure(session, each, time_to_settle);
+            }
             if (!measured && !is_left_out(each.name, measured.error())) {
-                return std::unexpected(measured.error());
-            }
-        }
-        for (auto& each : matches) {
-            const auto winner = each.rounds.empty() ? 0 : detail::verdict_on(each.rounds, margin).chosen;
-            if (winner == 0) {
-                continue;
-            }
-
-            each.contenders = {each.contenders.front(), each.contenders[winner]};
-            each.rounds.clear();
-            const auto confirmed = measure(session, each, time_to_settle);
-            if (!confirmed && !is_left_out(each.name, confirmed.error())) {
-                return std::unexpected(confirmed.error());
+                return std::unexpected(std::move(measured).error());
             }
         }
         for (const auto& each : matches) {
