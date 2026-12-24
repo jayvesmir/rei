@@ -44,7 +44,7 @@ namespace rei::ml::vk::detail {
         std::uint64_t largest_buffer{};
         bool narrow_float64{false};
         vk::preference prefer{vk::preference::speed};
-        std::unordered_map<std::string, detail::choice> tuned{};
+        std::unordered_map<std::string, vk::tuned_operation> tuned{};
     };
 
     struct storage {

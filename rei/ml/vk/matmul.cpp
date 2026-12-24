@@ -224,26 +224,6 @@ namespace rei::ml::vk::detail {
             };
         }
 
-        auto is_one_matrix(const ml::array& stack) -> bool {
-            if (stack.evaluated()) {
-                return false;
-            }
-
-            const auto& source = ml::detail::operation::of(stack);
-            const auto front = stack.shape().extents().size() - 2;
-            if (const auto* const turned = std::get_if<nodes::transpose>(&source.node())) {
-                return std::ranges::all_of(turned->order | std::views::take(front),
-                                           [&](std::uint32_t axis) -> bool { return axis < front; }) &&
-                       is_one_matrix(source.inputs()[0]);
-            }
-            if (!std::holds_alternative<nodes::broadcast>(source.node())) {
-                return false;
-            }
-
-            const auto given = source.inputs()[0].shape().extents();
-            return given.size() <= 2 || detail::elements(given.first(given.size() - 2)) == 1;
-        }
-
         auto size_of(const ml::array& product) -> detail::product_size {
             const auto operands = ml::detail::operation::of(product).inputs();
             auto size = size_of(operands[0].shape().extents(), product.shape().extents());
@@ -545,6 +525,26 @@ namespace rei::ml::vk::detail {
                 result);
         }
     } // namespace
+
+    auto is_one_matrix(const ml::array& stack) -> bool {
+        if (stack.evaluated()) {
+            return false;
+        }
+
+        const auto& source = ml::detail::operation::of(stack);
+        const auto front = stack.shape().extents().size() - 2;
+        if (const auto* const turned = std::get_if<nodes::transpose>(&source.node())) {
+            return std::ranges::all_of(turned->order | std::views::take(front),
+                                       [&](std::uint32_t axis) -> bool { return axis < front; }) &&
+                   is_one_matrix(source.inputs()[0]);
+        }
+        if (!std::holds_alternative<nodes::broadcast>(source.node())) {
+            return false;
+        }
+
+        const auto given = source.inputs()[0].shape().extents();
+        return given.size() <= 2 || detail::elements(given.first(given.size() - 2)) == 1;
+    }
 
     auto candidates(const detail::facts& facts, [[maybe_unused]] const nodes::matmul& node,
                     const ml::array& array) -> std::vector<detail::candidate> {
