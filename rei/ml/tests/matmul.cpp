@@ -397,6 +397,13 @@ namespace {
         if (device().has(feature::shader_float64)) {
             check(ml::dtype::float64, sizes.back(), exact_range_of(ml::dtype::float64), ml::path::generic,
                   layouts::dense);
+
+            constexpr auto fills_shared_memory = extents{.rows = 13, .inner = 263, .columns = 70};
+            const auto exact = problem_of(fills_shared_memory, exact_range_of(ml::dtype::float64));
+            const auto right = tensor_of(ml::dtype::float64, {70, 263}, turned(exact.right, 263, 70));
+            expect(ml::matmul(tensor_of(ml::dtype::float64, {13, 263}, exact.left),
+                              ml::transpose(right, {1, 0})),
+                   ml::path::generic, tensor_of(ml::dtype::float64, {13, 70}, exact.product));
         }
 
         constexpr auto more_than_one_axis_of_groups = std::uint64_t{(65535 * 32) + 7};
