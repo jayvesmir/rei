@@ -132,9 +132,10 @@ jobs:
           "VULKAN_TEST_FLAGS=--test_env=REI_GPU_VK_REQUIRE_DRIVER=1" >> $env:GITHUB_ENV
 
       # cl.exe opens no path over 260 characters, and under the default output root ring's build script has some.
+      # The root is on D: because C: has no room for it beside the disk cache.
       - name: Shorten Bazel's output root
         if: ${{ matrix.os == 'windows' }}
-        run: Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'startup --output_user_root=C:/b'
+        run: Add-Content -Path "$env:USERPROFILE\.bazelrc" -Value 'startup --output_user_root=D:/b'
 
       - name: Start the Bazel cache
         id: bazel-cache
@@ -169,8 +170,16 @@ jobs:
           key: bazel-disk-windows-x64-msvc-${{ steps.bazel-disk-setup.outputs.image }}-${{ github.sha }}
           restore-keys: bazel-disk-windows-x64-msvc-${{ steps.bazel-disk-setup.outputs.image }}-
 
+      - name: Show the free disk space before the build
+        if: ${{ matrix.os == 'windows' }}
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{ Name = 'Free GB'; Expression = { [math]::Round($_.Free / 1GB, 1) } }
+
       - name: Build
         run: bazel build //rei/...
+
+      - name: Show the free disk space after the build
+        if: ${{ !cancelled() && matrix.os == 'windows' }}
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{ Name = 'Free GB'; Expression = { [math]::Round($_.Free / 1GB, 1) } }
 
       - name: Test
         run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} //rei/...
