@@ -124,7 +124,9 @@ namespace rei::ml::tests {
                 return;
             }
 
-            auto engine = ml::vk::engine::make(device(), options);
+            auto chosen = options;
+            chosen.overwrite_freed = options.overwrite_freed || std::getenv("ML_OVERWRITE_FREED") != nullptr;
+            auto engine = ml::vk::engine::make(device(), chosen);
             ASSERT_TRUE(engine) << engine.error();
 
             m_engine = std::move(*engine);
