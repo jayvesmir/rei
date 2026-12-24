@@ -45,6 +45,12 @@ namespace rei::ml::vk::detail {
             "convolve_transposed",
             "convolve_weight_slope",
         });
+        constexpr auto names_of_preferences = std::to_array<std::string_view>({
+            "speed",
+            "accuracy",
+            "matrices",
+            "plain compute",
+        });
 
         auto shader_of(std::string_view kernel, std::uint32_t variant)
             -> std::expected<gpu::vk::shader, rei::error> {
@@ -190,9 +196,9 @@ namespace rei::ml::vk::detail {
             return table;
         }
         if (count > 0 && facts.prefer != vk::preference::speed) {
-            table.unused.push_back(
-                std::format("all {} operations: the engine prefers {}, whatever is faster", count,
-                            facts.prefer == vk::preference::plain ? "plain compute" : "matrices"));
+            table.unused.push_back(std::format("all {} operations: the engine prefers {}, whatever is faster",
+                                               count,
+                                               names_of_preferences[std::to_underlying(facts.prefer)]));
             return table;
         }
 
@@ -223,8 +229,8 @@ namespace rei::ml::vk::detail {
             return found == candidates.end() ? candidates.front().choice : found->choice;
         };
 
-        if (facts.prefer != vk::preference::speed) {
-            const auto takes_matrices = facts.prefer == vk::preference::matrices;
+        const auto takes_matrices = facts.prefer == vk::preference::matrices;
+        if (takes_matrices || facts.prefer == vk::preference::plain) {
             return first_that([&](const detail::candidate& each) -> bool {
                 return (each.choice.path == ml::path::hardware) == takes_matrices;
             });

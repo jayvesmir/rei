@@ -17,6 +17,7 @@ import rei.ml.vk.kernels.pictures;
 [vk::constant_id(13)] const bool has_factor = false;
 [vk::constant_id(14)] const bool has_addend = false;
 [vk::constant_id(15)] const uint function = 0u;
+[vk::constant_id(16)] const bool adds_in_parts = false;
 
 struct extents {
     uint channels;
@@ -57,6 +58,7 @@ static const uint lanes = 64u;
 static const uint most_inputs = 4u;
 static const uint most_outputs = 8u;
 static const uint most_taps = 16u;
+static const uint steps_of_a_part = 16u;
 static const uint taps = rows * columns;
 static const uint taps_down = (rows - 1u) / apart_down + 1u;
 static const uint taps_across = (columns - 1u) / apart_across + 1u;
@@ -133,8 +135,10 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
 
     const uint channel = split * pushed.to.channels + block * outputs;
     kind.value sums[most_outputs];
+    kind.value parts[most_outputs];
     [unroll]
     for (uint i = 0u; i < outputs; i++) {
+        parts[i] = kind.value(0);
         sums[i] = kind.value(0);
         if (biased) {
             sums[i] = kind.widen(bias[pushed.bias + (channel + i) * pushed.bias_stride]);
@@ -148,6 +152,7 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     const uint next_input = (transposed ? pushed.to.channels : 1u) * taps;
     const uint weights = pushed.weight + split * pushed.from.channels * pushed.to.channels * taps + block * outputs * next_output;
 
+    uint steps = 0u;
     for (uint first = 0u; first < taps_down * taps_across; first += burst) {
         bool present[most_taps];
         bool inside[most_taps];
@@ -180,16 +185,36 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
 
             [unroll]
             for (uint k = 0u; k < outputs; k++) {
+                kind.value sum = adds_in_parts ? kind.value(0) : sums[k];
                 [unroll]
                 for (uint i = 0u; i < burst; i++) {
                     [unroll]
                     for (uint j = 0u; j < inputs; j++) {
                         const uint at = weights + k * next_output + (input + j) * next_input + cells[i];
                         const kind.value factor = kind.widen(weight[at]);
-                        sums[k] += values[i * inputs + j] * (present[i] ? factor : kind.value(0));
+                        sum += values[i * inputs + j] * (present[i] ? factor : kind.value(0));
                     }
                 }
+                if (adds_in_parts) {
+                    parts[k] = sum_as_written(parts[k], sum);
+                } else {
+                    sums[k] = sum;
+                }
             }
+            steps++;
+            if (adds_in_parts && steps % steps_of_a_part == 0u) {
+                [unroll]
+                for (uint k = 0u; k < outputs; k++) {
+                    sums[k] += parts[k];
+                    parts[k] = kind.value(0);
+                }
+            }
+        }
+    }
+    if (adds_in_parts) {
+        [unroll]
+        for (uint k = 0u; k < outputs; k++) {
+            sums[k] += parts[k];
         }
     }
 

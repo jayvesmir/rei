@@ -14,7 +14,7 @@
 #include "rei/ml/array.hpp"
 
 namespace rei::ml::vk {
-    enum class preference : std::uint8_t { speed, matrices, plain };
+    enum class preference : std::uint8_t { speed, accuracy, matrices, plain };
 
     struct tuned_operation {
         std::string operation;

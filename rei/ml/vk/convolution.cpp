@@ -821,6 +821,7 @@ namespace rei::ml::vk::detail {
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
                 .function = function_of(tail),
+                .adds_in_parts = recorder.facts().prefer == vk::preference::accuracy,
             };
             const auto pipeline = detail::pipeline_of<plain::set_0, plain::constants>(
                 recorder, "convolve", static_cast<plain::variant>(choice.variant), constants.values());
@@ -925,6 +926,7 @@ namespace rei::ml::vk::detail {
             const auto constants = summed::specializations{
                 .outputs = static_cast<std::uint32_t>(outputs),
                 .inputs = static_cast<std::uint32_t>(inputs),
+                .adds_in_parts = recorder.facts().prefer == vk::preference::accuracy,
             };
             const auto pipeline = detail::pipeline_of<summed::set_0, summed::constants>(
                 recorder, "correlate", static_cast<summed::variant>(choice.variant), constants.values());

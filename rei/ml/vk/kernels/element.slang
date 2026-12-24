@@ -110,6 +110,17 @@ public struct widened<S : __BuiltinIntegerType, T : __BuiltinIntegerType> : elem
     public static S narrow(T source) { return __intCast<S>(source); }
 }
 
+public T sum_as_written<T : __BuiltinArithmeticType>(T left, T right) {
+    if (T is int || T is uint) {
+        return left + right;
+    }
+    return spirv_asm {
+        %sum:$$T = OpFAdd $left $right;
+        OpDecorate %sum NoContraction;
+        result:$$T = OpCopyObject %sum
+    };
+}
+
 public enum unary_operation : uint {
     exp,
     log,

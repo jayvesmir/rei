@@ -24,6 +24,7 @@
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/winograd_apart.hpp"
 #include "rei/ml/vk/kernels/winograd_together.hpp"
+#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -470,8 +471,8 @@ namespace rei::ml::vk::detail {
         return side == small_tile || side == large_tile;
     }
 
-    auto by_winograd([[maybe_unused]] const detail::facts& facts, const nodes::convolve& node,
-                     const ml::array& array) -> std::optional<detail::candidate> {
+    auto by_winograd(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
+        -> std::optional<detail::candidate> {
         const auto& [stride, padding, dilation, groups, narrow] = node.options;
         const auto weight = weight_of(node, array);
         const auto [channels, most_channels] = std::minmax(weight[0], weight[1]);
@@ -482,7 +483,7 @@ namespace rei::ml::vk::detail {
         if (!takes_floats || groups != 1 || stride != std::array{1U, 1U} || dilation != std::array{1U, 1U} ||
             weight[2] != 3 || weight[3] != 3 || std::ranges::max(padding) > widest_padding ||
             channels < (narrow ? fewest_channels_beside_matrices : fewest_channels) ||
-            most_channels > most_channels_of_a_sum) {
+            facts.prefer == vk::preference::accuracy || most_channels > most_channels_of_a_sum) {
             return std::nullopt;
         }
 
