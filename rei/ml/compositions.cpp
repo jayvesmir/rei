@@ -20,7 +20,7 @@ namespace rei::ml {
         constexpr auto cubic = 0.044715;
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto wide = here(detail::widened(value, location));
-        const auto bent = here(wide * wide) * cubic + 1;
+        const auto bent = here(here(wide * wide) * cubic) + 1;
         const auto slope = std::sqrt(2 * std::numbers::inv_pi);
         const auto share = here(ml::tanh(here(wide * here(bent)) * slope, ml::precision::full, location)) + 1;
 

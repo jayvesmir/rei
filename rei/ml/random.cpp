@@ -55,6 +55,6 @@ namespace rei::ml {
 
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto numbers = ml::uniform(key, value.shape(), ml::dtype::float32, location);
-        return ml::select(here(numbers) < rate, 0, here(here(value) * (1 / (1 - rate))));
+        return ml::select(here(numbers) < rate, {0, location}, here(here(value) * (1 / (1 - rate))));
     }
 } // namespace rei::ml
