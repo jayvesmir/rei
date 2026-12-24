@@ -1,11 +1,14 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <initializer_list>
+#include <iostream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <source_location>
@@ -27,6 +30,8 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/scatter.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -48,7 +53,9 @@ namespace {
       protected:
         auto make_engine_on(ml::path path) -> void {
             if (path != ml::path::hardware) {
-                make_engine({feature::shader_float16, feature::shader_float64}, {.narrow_float64 = true});
+                make_engine(
+                    {feature::shader_float16, feature::shader_float64, feature::shader_buffer_int64_atomics},
+                    {.narrow_float64 = true});
                 return;
             }
 
@@ -69,6 +76,23 @@ namespace {
             default:
                 return ml::path::hardware;
             }
+        }
+
+        [[nodiscard]] auto path_of_sums() const -> std::optional<ml::path> {
+            if (device().has(feature::shader_buffer_int64_atomics)) {
+                return ml::path::hardware;
+            }
+            if (device().has(feature::shader_buffer_float32_atomic_add_ext)) {
+                return ml::path::generic;
+            }
+
+            return std::nullopt;
+        }
+
+        static auto slope_of_picture(const ml::array& slope, const ml::array& positions,
+                                     const ml::shape& shape) -> ml::array {
+            return operation::make(nodes::sample{role::first}, {slope, positions}, slope.dtype(), shape,
+                                   std::source_location::current());
         }
 
         static auto reference_in(ml::dtype dtype, const std::string& name) -> ml::array {
@@ -335,21 +359,18 @@ namespace {
         const auto place = ml::full({1, 2, 1, 1}, 0.5F);
         const auto sampled = ml::sample(line, place);
         const auto slopes = ml::gradients(ml::sum(sampled), {line, place});
-        const auto adds = device().has(feature::shader_buffer_float32_atomic_add_ext);
         expect_refusal(sampled, ml::error_code::too_large);
-        expect_refusal(slopes[0], adds ? ml::error_code::too_large : ml::error_code::no_kernel);
+        expect_refusal(slopes[0], path_of_sums() ? ml::error_code::too_large : ml::error_code::no_kernel);
         expect_refusal(slopes[1], ml::error_code::too_large);
     }
 
     TEST_F(ml_pictures, slopes_of_sampling_equal_pytorch) {
         const auto slopes_of = [](const ml::array& slope, const ml::array& value,
                                   const ml::array& positions) -> std::array<ml::array, 2> {
-            const auto location = std::source_location::current();
             return {
-                operation::make(nodes::sample{role::first}, {slope, positions}, slope.dtype(), value.shape(),
-                                location),
+                slope_of_picture(slope, positions, value.shape()),
                 operation::make(nodes::sample{role::second}, {slope, value, positions}, ml::dtype::float32,
-                                positions.shape(), location),
+                                positions.shape(), std::source_location::current()),
             };
         };
         const auto repeated = [](const ml::array& value,
@@ -366,17 +387,17 @@ namespace {
             if (!ready()) {
                 return;
             }
-            const auto adds = device().has(feature::shader_buffer_float32_atomic_add_ext);
+            const auto adds = path_of_sums();
 
             for (const auto dtype : dtypes) {
-                const auto scatters =
-                    adds && (dtype != ml::dtype::float64 || path_of(dtype) == ml::path::converted);
+                const auto is_converted = dtype == ml::dtype::float64;
+                const auto scatters = adds && (!is_converted || path_of(dtype) == ml::path::converted);
                 const auto expect_slopes = [&](std::span<const ml::array> slopes, const ml::array& of_value,
                                                const ml::array& of_positions) -> void {
                     EXPECT_EQ(engine().path(slopes[1]), path_of(dtype));
                     EXPECT_EQ(read<double>(slopes[1]), read<double>(of_positions));
                     if (scatters) {
-                        EXPECT_EQ(engine().path(slopes[0]), path_of(dtype));
+                        EXPECT_EQ(engine().path(slopes[0]), is_converted ? ml::path::converted : *adds);
                         EXPECT_EQ(read<double>(slopes[0]), read<double>(of_value));
                     } else {
                         expect_refusal(slopes[0], ml::error_code::no_kernel);
@@ -448,6 +469,17 @@ namespace {
             EXPECT_EQ(read<double>(of_ramp),
                       read<double>(ml::concatenate({pixels * 0.5F, pixels * 0.5F}, 3)));
 
+            const auto expect_pixels = [&](const ml::array& scattered,
+                                           const std::vector<double>& pixels) -> void {
+                const auto numbers = read<double>(scattered);
+                if (adds == ml::path::hardware) {
+                    EXPECT_TRUE(std::ranges::all_of(numbers, [](double number) -> bool {
+                        return std::isnan(number);
+                    })) << testing::PrintToString(numbers);
+                } else {
+                    EXPECT_EQ(numbers, pixels);
+                }
+            };
             struct scatter {
                 std::vector<double> places;
                 std::vector<double> slopes;
@@ -478,7 +510,7 @@ namespace {
                 SCOPED_TRACE(std::format("slopes {} at x and y of {}", slopes, places));
                 const auto given = numbers<double>(ml::dtype::float32, {1, 1, 1, 2}, slopes);
                 const auto positions = numbers<double>(ml::dtype::float32, {1, 2, 1, 2}, places);
-                EXPECT_EQ(read<double>(slopes_of(given, value, positions)[0]), pixels);
+                expect_pixels(slopes_of(given, value, positions)[0], pixels);
             }
 
             const auto grid = numbers<double>(
@@ -509,9 +541,9 @@ namespace {
             for (const auto pixel : {(6 * 60) + 17, (6 * 60) + 18, (7 * 60) + 17, (7 * 60) + 18}) {
                 four_pixels[pixel] = infinity;
             }
-            EXPECT_EQ(read<double>(slopes_of(numbers<double>(ml::dtype::float32, {1, 1, 37, 51}, one_slope),
-                                             ml::full({1, 1, 40, 60}, 0.0F), grid + 0.25F)[0]),
-                      four_pixels);
+            expect_pixels(slopes_of(numbers<double>(ml::dtype::float32, {1, 1, 37, 51}, one_slope),
+                                    ml::full({1, 1, 40, 60}, 0.0F), grid + 0.25F)[0],
+                          four_pixels);
 
             const auto pile = whole_numbers({2, 5, 40, 70}, 3);
             const auto totals = read<double>(ml::sum(pile, {2, 3}));
@@ -532,7 +564,7 @@ namespace {
         }
 
         make_engine({}, {.narrow_float64 = true});
-        if (device().has(feature::shader_buffer_float32_atomic_add_ext)) {
+        if (path_of_sums()) {
             const auto picture = numbers<double>(ml::dtype::float64, {1, 1, 2, 2}, {1, 2, 5, 6});
             const auto scattered = slopes_of(picture, picture, ml::full({1, 2, 2, 2}, 0.5F))[0];
             EXPECT_EQ(engine().path(scattered), ml::path::converted);
@@ -540,23 +572,98 @@ namespace {
         }
     }
 
-    TEST_F(ml_pictures, a_device_that_cannot_add_up_a_slope_refuses_it) {
-        for (const auto missing : {
-                 feature::shader_buffer_float32_atomic_add_ext,
-                 feature::vulkan_memory_model_device_scope,
-             }) {
-            SCOPED_TRACE(gpu::vk::to_string(missing));
-            make_engine({missing});
-            if (!ready()) {
-                return;
-            }
+    TEST_F(ml_pictures, the_slope_for_a_sampled_picture_repeats_bit_for_bit) {
+        constexpr auto count = 96uz * 128;
+        constexpr auto side = 5uz;
+        auto random = std::mt19937_64{11};
+        auto slopes = std::vector<double>(6 * count);
+        std::ranges::generate(slopes, [&] -> double {
+            const auto number = static_cast<double>(random() % 256) - 64;
+            return std::ldexp(number, -static_cast<std::int32_t>(random() % 11));
+        });
+        auto places = std::vector<double>(4 * count);
+        std::ranges::generate(places, [&] -> double { return static_cast<double>(random() % 17) / 4; });
 
+        auto totals = std::vector<double>(6 * side * side);
+        for (auto i = 0uz; i < slopes.size(); i++) {
+            const auto plane = i / count;
+            const auto place = (plane / 3 * 2 * count) + (i % count);
+            for (auto pixel = 0uz; pixel < side * side; pixel++) {
+                const auto across = std::abs(places[place] - static_cast<double>(pixel % side));
+                const auto down = std::abs(places[place + count] - static_cast<double>(pixel / side));
+                totals[(plane * side * side) + pixel] +=
+                    slopes[i] * std::max(1 - across, 0.0) * std::max(1 - down, 0.0);
+            }
+        }
+
+        for (const auto dtype : {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16}) {
+            for (const auto turn : {1, 2}) {
+                SCOPED_TRACE(std::format("{} on engine {}", dtype, turn));
+                make_engine();
+                if (!ready()) {
+                    return;
+                }
+                if (path_of_sums() != ml::path::hardware) {
+                    GTEST_SKIP() << "the device adds no int64 atomically";
+                }
+
+                const auto slope = numbers<double>(dtype, {2, 3, 96, 128}, slopes);
+                const auto positions = numbers<double>(ml::dtype::float32, {2, 2, 96, 128}, places);
+                for (auto time = 0; time < 4; time++) {
+                    const auto added = slope_of_picture(slope, positions, {2, 3, side, side});
+                    EXPECT_EQ(engine().path(added), ml::path::hardware);
+                    EXPECT_EQ(read<double>(added), rounded<double>(dtype, totals));
+                }
+
+                constexpr auto most_of_twelve_bits = 4095U;
+                const auto largest = ml::full({1, 1, 1, most_of_twelve_bits}, 0xFFp-8, dtype);
+                const auto on_one_pixel = ml::full({1, 2, 1, most_of_twelve_bits}, 0);
+                EXPECT_EQ(read<double>(slope_of_picture(largest, on_one_pixel, {1, 1, 1, 1})),
+                          rounded<double>(dtype, {most_of_twelve_bits * 0xFFp-8}));
+            }
+            std::cout << std::format("hardware sample of {}\n", dtype);
+        }
+    }
+
+    TEST_F(ml_pictures, a_device_that_cannot_add_up_a_slope_refuses_it) {
+        constexpr auto whole = feature::shader_buffer_int64_atomics;
+        constexpr auto floating = feature::shader_buffer_float32_atomic_add_ext;
+        const auto expect_slopes = [&](std::optional<ml::path> path) -> void {
             const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 2, 2}, {1, 2, 5, 6});
             const auto place = ml::full({1, 2, 1, 1}, 0.5F);
             const auto slopes = ml::gradients(ml::sum(ml::sample(picture, place)), {picture, place});
-            expect_refusal(slopes[0], ml::error_code::no_kernel);
             EXPECT_EQ(read<double>(slopes[1]), (std::vector<double>{1, 4}));
+            if (path) {
+                EXPECT_EQ(engine().path(slopes[0]), path);
+                EXPECT_EQ(read<double>(slopes[0]), std::vector(4, 0.25));
+            } else {
+                expect_refusal(slopes[0], ml::error_code::no_kernel);
+            }
+        };
+
+        make_engine({floating});
+        if (!ready()) {
+            return;
         }
+        expect_slopes(path_of_sums());
+        make_engine({whole});
+        expect_slopes(path_of_sums());
+        make_engine({whole, floating});
+        expect_slopes(std::nullopt);
+        make_engine({feature::vulkan_memory_model_device_scope});
+        expect_slopes(std::nullopt);
+
+        auto facts = ml::vk::detail::facts{
+            .features = {whole, floating, feature::shader_int64},
+            .largest_buffer = 800,
+        };
+        const auto chosen = [&](std::uint64_t elements) -> ml::vk::detail::summing {
+            return *ml::vk::detail::choose_summing(facts, "", ml::dtype::float32, elements);
+        };
+        EXPECT_EQ(chosen(100), ml::vk::detail::summing::whole);
+        EXPECT_EQ(chosen(101), ml::vk::detail::summing::floating);
+        facts.features.pop_back();
+        EXPECT_EQ(chosen(100), ml::vk::detail::summing::floating);
 
         make_engine({feature::shader_int16});
         const auto half = ml::full({1, 1, 2, 2}, 1, ml::dtype::float16);
@@ -601,7 +708,7 @@ namespace {
         std::fill_n(expected.begin() + static_cast<std::ptrdiff_t>(count), count, 1);
         std::fill_n(expected.begin() + static_cast<std::ptrdiff_t>(2 * count), count, 10);
         EXPECT_EQ(read<double>(slopes[1]), expected);
-        if (device().has(feature::shader_buffer_float32_atomic_add_ext)) {
+        if (path_of_sums()) {
             EXPECT_EQ(read<double>(ml::sum(slopes[0])), std::vector{static_cast<double>(2 * count)});
         }
     }
