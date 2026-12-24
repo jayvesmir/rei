@@ -200,7 +200,7 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> detail::extents;
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, ml::detail::max_rank>;
-    [[nodiscard]] auto steps_of(const detail::tensor& tensor)
+    [[nodiscard]] auto strides_of(const detail::tensor& tensor)
         -> std::array<std::uint32_t, ml::detail::max_rank>;
     [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto merged(std::span<const detail::tensor> operands) -> detail::layout;
@@ -268,14 +268,14 @@ namespace rei::ml::vk::detail {
 
     template <typename OperandType>
     auto operand_of(const detail::tensor& tensor, const detail::binding& bound) -> OperandType {
-        const auto steps = detail::steps_of(tensor);
+        const auto strides = detail::strides_of(tensor);
 
         return {
             .offset = bound.offset,
-            .batch = steps[0],
-            .channel = steps[1],
-            .row = steps[2],
-            .column = steps[3],
+            .batch = strides[0],
+            .channel = strides[1],
+            .row = strides[2],
+            .column = strides[3],
         };
     }
 

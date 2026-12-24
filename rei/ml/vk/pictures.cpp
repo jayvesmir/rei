@@ -67,7 +67,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto steps = detail::steps_of(source);
+            const auto strides = detail::strides_of(source);
             const auto from = recorder.bind(source);
             const auto planes = result.extents[0] * result.extents[1];
             const auto pieces = detail::parts(result.extents[3], constants.pack);
@@ -89,11 +89,11 @@ namespace rei::ml::vk::detail {
                 .width = static_cast<std::uint32_t>(result.extents[3]),
                 .pieces = static_cast<std::uint32_t>(pieces),
                 .offset = from.offset,
-                .batch = steps[0],
-                .channel = steps[1],
-                .rows = down ? 0U : steps[2],
-                .columns = down ? steps[3] : 0U,
-                .stride = steps[axis],
+                .batch = strides[0],
+                .channel = strides[1],
+                .rows = down ? 0U : strides[2],
+                .columns = down ? strides[3] : 0U,
+                .stride = strides[axis],
                 .readers = static_cast<std::uint32_t>(readers),
                 .size = static_cast<std::uint32_t>(size),
                 .ratio = static_cast<float>(static_cast<double>(size) / static_cast<double>(readers)),
@@ -198,7 +198,7 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        const auto steps = detail::steps_of(source);
+        const auto strides = detail::strides_of(source);
         const auto columns = source.extents[3];
         const auto width = result.extents[3];
 
@@ -210,7 +210,7 @@ namespace rei::ml::vk::detail {
             .pack = pack,
             .reach = shares ? static_cast<std::uint32_t>(reach) : 0U,
             .whole = width % pack == 0,
-            .adjacent = steps[3] == 1,
+            .adjacent = strides[3] == 1,
         };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
             recorder, "resize", static_cast<kernel::variant>(choice.variant), constants.values());
@@ -222,7 +222,7 @@ namespace rei::ml::vk::detail {
             const auto size = source.extents[axis];
             return {
                 .size = static_cast<std::uint32_t>(size),
-                .stride = steps[axis],
+                .stride = strides[axis],
                 .ratio =
                     static_cast<float>(static_cast<double>(size) / static_cast<double>(result.extents[axis])),
             };
@@ -245,8 +245,8 @@ namespace rei::ml::vk::detail {
             .width = static_cast<std::uint32_t>(width),
             .row = static_cast<std::uint32_t>(row),
             .offset = from.offset,
-            .batch = steps[0],
-            .channel = steps[1],
+            .batch = strides[0],
+            .channel = strides[1],
             .rows = axis_of(2),
             .columns = axis_of(3),
         });

@@ -407,7 +407,7 @@ namespace rei::ml::vk::detail {
                 .apart = is_transposed ? stride / std::gcd(stride, dilation) : 1,
                 .phases =
                     is_transposed ? static_cast<std::uint32_t>(std::min<std::uint64_t>(stride, extent)) : 1,
-                .pixels = is_transposed ? parts(extent, stride) : extent,
+                .pixels = is_transposed ? detail::parts(extent, stride) : extent,
             };
         }
 
@@ -470,12 +470,12 @@ namespace rei::ml::vk::detail {
                 };
             }
 
-            const auto taps = parts(axis.taps, axis.apart);
+            const auto taps = detail::parts(axis.taps, axis.apart);
             const auto gap = std::uint64_t{axis.dilation} * axis.apart / axis.stride;
             const auto back = std::uint64_t{std::min(axis.apart, axis.taps) - 1} * axis.dilation;
-            const auto high = parts(axis.padding, axis.stride);
+            const auto high = detail::parts(axis.padding, axis.stride);
             const auto behind = back > axis.padding ? (back - axis.padding) / axis.stride : 0;
-            const auto ahead = back > axis.padding ? 0 : parts(axis.padding - back, axis.stride);
+            const auto ahead = back > axis.padding ? 0 : detail::parts(axis.padding - back, axis.stride);
 
             return {
                 .taps = taps,
@@ -497,7 +497,7 @@ namespace rei::ml::vk::detail {
         }
 
         auto evenly(std::uint64_t whole, std::uint64_t most) noexcept -> std::uint64_t {
-            return parts(whole, parts(whole, most));
+            return detail::parts(whole, detail::parts(whole, most));
         }
 
         auto portions_of(const detail::facts& facts, const detail::tiling& tiling, std::uint32_t lanes,
@@ -519,7 +519,7 @@ namespace rei::ml::vk::detail {
             const auto gathered = box_of(rows, columns, true) + of_a_subgroup <= shared;
             while (box_of(rows, columns, gathered) + of_a_subgroup > shared) {
                 auto& band = rows > 1 ? rows : columns;
-                band = parts(band, 2);
+                band = detail::parts(band, 2);
             }
 
             const auto box = box_of(rows, columns, gathered);
@@ -552,11 +552,11 @@ namespace rei::ml::vk::detail {
         auto tiles_of(const nodes::convolve& node, std::span<const std::uint64_t> weight, std::uint64_t side)
             -> std::vector<std::uint64_t> {
             const auto is_transposed = node.target == nodes::role::first;
-            const auto outputs = parts(weight[is_transposed ? 1 : 0], side);
-            const auto inputs = parts(weight[is_transposed ? 0 : 1], side);
+            const auto outputs = detail::parts(weight[is_transposed ? 1 : 0], side);
+            const auto inputs = detail::parts(weight[is_transposed ? 0 : 1], side);
             const auto of_a_unit = std::min(outputs, most_tiles);
 
-            return {parts(outputs, of_a_unit) * of_a_unit, inputs, weight[2], weight[3], side, side};
+            return {detail::parts(outputs, of_a_unit) * of_a_unit, inputs, weight[2], weight[3], side, side};
         }
 
         auto cut(detail::recorder& recorder, const nodes::convolve& node, detail::tensor weight,
@@ -615,7 +615,7 @@ namespace rei::ml::vk::detail {
                 .filled_up = operands[0].extents[1] % tiling.side == 0,
                 .straight = !is_transposed && result.extents[3] % pixels_of_a_store == 0,
                 .steps = portions.steps,
-                .rounds = static_cast<std::uint32_t>(parts(work.steps, portions.steps)),
+                .rounds = static_cast<std::uint32_t>(detail::parts(work.steps, portions.steps)),
                 .rows = down.taps,
                 .columns = across.taps,
                 .stride_down = down.stride,
@@ -637,7 +637,7 @@ namespace rei::ml::vk::detail {
                 .hides_nan = scaling.hides_nan,
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
-                .function = std::to_underlying(function_of(tail)),
+                .function = std::to_underlying(detail::function_of(tail)),
             };
             const auto pipeline = detail::pipeline_of<tiled::set_0, tiled::constants>(
                 recorder, "convolve_tiles", tiling.variant, constants.values(), lanes);
@@ -650,11 +650,12 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(leak.error());
             }
 
-            const auto blocks =
-                result.extents[0] * parts(down.pixels, tiling.lines) * parts(across.pixels, tiling.side);
-            const auto turns = portions.gathered ? parts(work.phases * work.units, portions.subgroups)
-                                                 : work.phases * parts(work.units, portions.subgroups);
-            const auto grid = grid_over(recorder.facts(), turns, blocks);
+            const auto blocks = result.extents[0] * detail::parts(down.pixels, tiling.lines) *
+                                detail::parts(across.pixels, tiling.side);
+            const auto turns = portions.gathered
+                                   ? detail::parts(work.phases * work.units, portions.subgroups)
+                                   : work.phases * detail::parts(work.units, portions.subgroups);
+            const auto grid = detail::grid_over(recorder.facts(), turns, blocks);
             const auto value = recorder.bind(operands[0]);
             const auto bias = recorder.bind(operands.back());
             const auto exponents = scaling.exponents.empty() ? operands : std::span{scaling.exponents};
@@ -691,7 +692,7 @@ namespace rei::ml::vk::detail {
                 .bias = bias.offset,
                 .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
                 .factor = bound_factor.offset,
-                .factor_stride = detail::steps_of(factor)[1],
+                .factor_stride = detail::strides_of(factor)[1],
                 .addend = detail::operand_of<tiled::operand>(addend, bound_addend),
                 .leak = static_cast<float>(*leak),
                 .stores_tiles = has_tail ? 0U : 1U,
@@ -735,7 +736,7 @@ namespace rei::ml::vk::detail {
             const auto across = axis_of(node, 1, weight[3], extents[3]);
             const auto pixels = extents[0] * down.pixels * across.pixels;
             const auto is_transposed = node.target == nodes::role::first;
-            const auto taps = parts(down.taps, down.apart) * parts(across.taps, across.apart);
+            const auto taps = detail::parts(down.taps, down.apart) * detail::parts(across.taps, across.apart);
             if (options.multiply_in == ml::dtype::int8 &&
                 taps * weight[is_transposed ? 0 : 1] > most_products_in_int8) {
                 return {};
@@ -791,8 +792,8 @@ namespace rei::ml::vk::detail {
             const auto made = result.extents[1] / groups;
             const auto down = axis_of(node, 0, operands[1].extents[2], result.extents[2]);
             const auto across = axis_of(node, 1, operands[1].extents[3], result.extents[3]);
-            const auto row_of_taps = parts(across.taps, across.apart);
-            const auto taps = parts(down.taps, down.apart) * row_of_taps;
+            const auto row_of_taps = detail::parts(across.taps, across.apart);
+            const auto taps = detail::parts(down.taps, down.apart) * row_of_taps;
             const auto outputs = largest_part(made, outputs_of_a_lane);
 
             const auto constants = plain::specializations{
@@ -811,7 +812,7 @@ namespace rei::ml::vk::detail {
                 .apart_across = across.apart,
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
-                .function = std::to_underlying(function_of(tail)),
+                .function = std::to_underlying(detail::function_of(tail)),
                 .adds_in_parts = choice.adds_in_parts,
             };
             const auto pipeline = detail::pipeline_of<plain::set_0, plain::constants>(
@@ -824,9 +825,10 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(leak.error());
             }
 
-            const auto runs = parts(result.extents[0] * down.pixels * across.pixels, plain::local_size.width);
+            const auto runs =
+                detail::parts(result.extents[0] * down.pixels * across.pixels, plain::local_size.width);
             const auto units = std::uint64_t{down.phases} * across.phases * groups * (made / outputs);
-            const auto grid = grid_over(recorder.facts(), units, runs);
+            const auto grid = detail::grid_over(recorder.facts(), units, runs);
             const auto value = recorder.bind(operands[0]);
             const auto weights = recorder.bind(operands[1]);
             const auto bias = recorder.bind(operands.back());
@@ -860,7 +862,7 @@ namespace rei::ml::vk::detail {
                 .bias = bias.offset,
                 .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
                 .factor = bound_factor.offset,
-                .factor_stride = detail::steps_of(factor)[1],
+                .factor_stride = detail::strides_of(factor)[1],
                 .addend = detail::operand_of<plain::operand>(addend, bound_addend),
                 .leak = std::bit_cast<std::array<std::uint32_t, 2>>(*leak),
             });
@@ -885,11 +887,12 @@ namespace rei::ml::vk::detail {
             const auto inputs =
                 std::min(taken, most_channels_of_a_lane * bytes_of_a_sum * 8 / ml::bits(total));
             const auto shares = result.extents[2] * result.extents[3] * options.groups *
-                                parts(made, outputs) * parts(taken, inputs);
-            const auto runs =
-                parts(small.extents[0] * small.extents[2] * small.extents[3], summed::local_size.width);
-            const auto runs_of_a_chunk = parts(runs, std::min(parts(fewest_groups, shares), most_chunks));
-            const auto chunks = parts(runs, runs_of_a_chunk);
+                                detail::parts(made, outputs) * detail::parts(taken, inputs);
+            const auto runs = detail::parts(small.extents[0] * small.extents[2] * small.extents[3],
+                                            summed::local_size.width);
+            const auto runs_of_a_chunk =
+                detail::parts(runs, std::min(detail::parts(fewest_groups, shares), most_chunks));
+            const auto chunks = detail::parts(runs, runs_of_a_chunk);
 
             const auto sums = detail::pieces_of(recorder, total, chunks, result);
             if (!sums) {
@@ -907,7 +910,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto grid = grid_over(recorder.facts(), shares, chunks);
+            const auto grid = detail::grid_over(recorder.facts(), shares, chunks);
             const auto from_small = recorder.bind(small);
             const auto from_large = recorder.bind(large);
 
@@ -950,14 +953,15 @@ namespace rei::ml::vk::detail {
             -> detail::share {
             const auto most =
                 std::max(registers_of_sums * lanes / (std::uint64_t{side} * side), std::uint64_t{1});
-            const auto outputs = evenly(parts(weight[0], side), std::min(most, most_outputs_of_a_subgroup));
+            const auto outputs =
+                evenly(detail::parts(weight[0], side), std::min(most, most_outputs_of_a_subgroup));
             const auto tiles = std::min(most / outputs, most_tiles_of_a_box);
             const auto columns = evenly(weight[3], tiles);
             const auto rows = evenly(weight[2], tiles / columns);
 
             return {
                 .outputs = outputs,
-                .inputs = evenly(parts(weight[1], side), tiles / columns / rows),
+                .inputs = evenly(detail::parts(weight[1], side), tiles / columns / rows),
                 .rows = rows,
                 .columns = columns,
             };
@@ -969,10 +973,10 @@ namespace rei::ml::vk::detail {
             const auto inputs = share.inputs * side;
 
             return {
-                parts(weight[2], share.rows) * share.rows,
-                parts(weight[3], share.columns) * share.columns,
-                parts(weight[1], inputs) * inputs,
-                parts(weight[0], outputs) * outputs,
+                detail::parts(weight[2], share.rows) * share.rows,
+                detail::parts(weight[3], share.columns) * share.columns,
+                detail::parts(weight[1], inputs) * inputs,
+                detail::parts(weight[0], outputs) * outputs,
             };
         }
 
@@ -1001,8 +1005,10 @@ namespace rei::ml::vk::detail {
                 };
                 const auto share = share_of(weight, tiling.side, lanes);
                 const auto sums = ml::shape{sums_of(weight, tiling.side, share)}.elements();
-                const auto positions = small[0] * small[2] * parts(small[3], tiling.side) * tiling.side;
-                const auto chunks = parts(positions * most_chunks_for_a_full_one, most_products(dtype));
+                const auto positions =
+                    small[0] * small[2] * detail::parts(small[3], tiling.side) * tiling.side;
+                const auto chunks =
+                    detail::parts(positions * most_chunks_for_a_full_one, most_products(dtype));
 
                 return detail::multiplies(facts, tile, dtype, tiling.sum, ml::dtype::float32) && sums &&
                        *sums <= facts.largest_buffer / sizeof(float) / chunks;
@@ -1056,15 +1062,16 @@ namespace rei::ml::vk::detail {
                                        (facts.shared_memory - box) / (share.outputs * of_a_tile),
                                    }));
 
-            const auto shares = bands_down * bands_across * pieces_in * parts(pieces_out, subgroups);
+            const auto shares = bands_down * bands_across * pieces_in * detail::parts(pieces_out, subgroups);
             const auto height = small.extents[2];
-            const auto strips = small.extents[0] * parts(small.extents[3], tiling.side);
-            const auto wanted = parts(fewest_subgroups, shares * subgroups);
+            const auto strips = small.extents[0] * detail::parts(small.extents[3], tiling.side);
+            const auto wanted = detail::parts(fewest_subgroups, shares * subgroups);
             const auto most = most_products(tiling.dtype) / tiling.side;
-            const auto lines = std::min(
-                std::max(parts(height, parts(wanted, strips)), std::min(fewest_lines, height)), most);
-            const auto walks = strips * parts(height, lines);
-            const auto chunks = parts(walks, std::min(parts(walks, wanted), most / lines));
+            const auto lines = std::min(std::max(detail::parts(height, detail::parts(wanted, strips)),
+                                                 std::min(fewest_lines, height)),
+                                        most);
+            const auto walks = strips * detail::parts(height, lines);
+            const auto chunks = detail::parts(walks, std::min(detail::parts(walks, wanted), most / lines));
 
             auto extents = whole;
             extents.insert(extents.begin(), chunks);
@@ -1093,7 +1100,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto grid = grid_over(recorder.facts(), shares, chunks);
+            const auto grid = detail::grid_over(recorder.facts(), shares, chunks);
             const auto from_small = recorder.bind(small);
             const auto from_large = recorder.bind(large);
 
@@ -1178,7 +1185,7 @@ namespace rei::ml::vk::detail {
                     if (!scaling.exponents.empty()) {
                         own = {.exponents = {scaling.exponents[i]}, .top = scaling.top, .way = way};
                     }
-                    auto held = converted(recorder, operands[i], target, own);
+                    auto held = detail::converted(recorder, operands[i], target, own);
                     if (!held) {
                         return std::unexpected(std::move(held).error());
                     }
@@ -1203,10 +1210,11 @@ namespace rei::ml::vk::detail {
 
     auto function_of(const detail::tail& tail) noexcept -> detail::rectifier {
         if (!tail.function) {
-            return rectifier::none;
+            return detail::rectifier::none;
         }
 
-        return tail.function->function == nodes::function::relu ? rectifier::relu : rectifier::leaky_relu;
+        return tail.function->function == nodes::function::relu ? detail::rectifier::relu
+                                                                : detail::rectifier::leaky_relu;
     }
 
     auto leak_of(const detail::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
@@ -1338,7 +1346,7 @@ namespace rei::ml::vk::detail {
         auto operands = std::ranges::to<std::vector>(inputs);
         if (narrow || choice.path != ml::path::hardware) {
             for (auto& operand : operands) {
-                auto held = converted(recorder, operand, dtype);
+                auto held = detail::converted(recorder, operand, dtype);
                 if (!held) {
                     return std::unexpected(std::move(held).error());
                 }

@@ -180,7 +180,7 @@ namespace rei::ml::vk::detail {
                     return std::unexpected(ml::detail::error_of(array, bytes.error()));
                 }
 
-                const auto region = _add({.size = detail::rounded_up(*bytes, memory_unit)}, usage);
+                const auto region = _add({.size = detail::rounded_up(*bytes, detail::memory_unit)}, usage);
                 _put(index, {.region = region, .strides = detail::dense_strides(array.shape().extents())});
 
                 return {};
@@ -265,7 +265,7 @@ namespace rei::ml::vk::detail {
                 auto large = std::views::iota(0uz, m_usage.size()) |
                              std::views::filter([&](std::size_t region) -> bool {
                                  return m_usage[region].is_result && !m_usage[region].lasts &&
-                                        size_of(region) >= smallest_planned;
+                                        size_of(region) >= detail::smallest_planned;
                              }) |
                              std::ranges::to<std::vector>();
                 if (large.size() > most_planned) {
@@ -316,8 +316,8 @@ namespace rei::ml::vk::detail {
                     const auto reads = std::ranges::count_if(step.reads, lies_there);
 
                     if (!usage.lasts && reads == 1 && usage.pending == 1 && usage.read != m_pass &&
-                        (!there.given || there.size >= smallest_planned) &&
-                        there.size <= 2 * std::max(bytes, memory_unit) &&
+                        (!there.given || there.size >= detail::smallest_planned) &&
+                        there.size <= 2 * std::max(bytes, detail::memory_unit) &&
                         std::ranges::none_of(step.reads | std::views::take(*first), lies_there) &&
                         std::ranges::all_of(step.reads, fits)) {
                         return region;
@@ -383,8 +383,8 @@ namespace rei::ml::vk::detail {
     } // namespace
 
     auto byte_ranges::add(detail::byte_range range) -> void {
-        const auto first = std::ranges::lower_bound(m_ranges, range.begin, {}, &byte_range::end);
-        const auto last = std::ranges::upper_bound(m_ranges, range.end, {}, &byte_range::begin);
+        const auto first = std::ranges::lower_bound(m_ranges, range.begin, {}, &detail::byte_range::end);
+        const auto last = std::ranges::upper_bound(m_ranges, range.end, {}, &detail::byte_range::begin);
         if (first == last) {
             m_ranges.insert(first, range);
             return;
@@ -402,7 +402,7 @@ namespace rei::ml::vk::detail {
     }
 
     auto byte_ranges::meets(detail::byte_range range) const noexcept -> bool {
-        const auto found = std::ranges::upper_bound(m_ranges, range.begin, {}, &byte_range::end);
+        const auto found = std::ranges::upper_bound(m_ranges, range.begin, {}, &detail::byte_range::end);
 
         return found != m_ranges.end() && found->begin < range.end;
     }

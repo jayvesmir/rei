@@ -59,10 +59,10 @@ namespace rei::ml::vk::detail {
             std::uint32_t band{1};
         };
 
-        constexpr auto tile_of_16 = block{.rows = 16, .columns = 16, .inner = 16};
-        constexpr auto tile_of_8 = block{.rows = 8, .columns = 8, .inner = 8};
-        constexpr auto four_by_eight = block{.rows = 4, .columns = 8, .inner = 4};
-        constexpr auto four_by_four = block{.rows = 4, .columns = 4, .inner = 4};
+        constexpr auto tile_of_16 = detail::block{.rows = 16, .columns = 16, .inner = 16};
+        constexpr auto tile_of_8 = detail::block{.rows = 8, .columns = 8, .inner = 8};
+        constexpr auto four_by_eight = detail::block{.rows = 4, .columns = 8, .inner = 4};
+        constexpr auto four_by_four = detail::block{.rows = 4, .columns = 4, .inner = 4};
 
         constexpr auto tilings = std::array{
             tiling{
@@ -211,8 +211,8 @@ namespace rei::ml::vk::detail {
         auto size_of(const ml::array& product) -> detail::product_size {
             const auto operands = ml::detail::operation::of(product).inputs();
             auto size = size_of(operands[0].shape().extents(), product.shape().extents());
-            size.layers.left = is_one_matrix(operands[0]) ? 1 : size.layers.left;
-            size.layers.right = is_one_matrix(operands[1]) ? 1 : size.layers.right;
+            size.layers.left = detail::is_one_matrix(operands[0]) ? 1 : size.layers.left;
+            size.layers.right = detail::is_one_matrix(operands[1]) ? 1 : size.layers.right;
 
             return size;
         }
@@ -229,9 +229,9 @@ namespace rei::ml::vk::detail {
             -> detail::product_size {
             return {
                 .layers = size.layers,
-                .rows = parts(size.rows, block.rows) * block.rows,
-                .columns = parts(size.columns, block.columns) * block.columns,
-                .inner = parts(size.inner, block.inner) * block.inner,
+                .rows = detail::parts(size.rows, block.rows) * block.rows,
+                .columns = detail::parts(size.columns, block.columns) * block.columns,
+                .inner = detail::parts(size.inner, block.inner) * block.inner,
             };
         }
 
@@ -291,10 +291,10 @@ namespace rei::ml::vk::detail {
         auto dense_in(const detail::tensor& operand) -> detail::dense {
             const auto& strides = operand.storage.strides;
             if (strides.back() == 1) {
-                return dense::in_rows;
+                return detail::dense::in_rows;
             }
 
-            return strides[strides.size() - 2] == 1 ? dense::in_columns : dense::in_neither;
+            return strides[strides.size() - 2] == 1 ? detail::dense::in_columns : detail::dense::in_neither;
         }
 
         auto multiply(detail::recorder& recorder, const detail::choice& choice,
@@ -337,10 +337,10 @@ namespace rei::ml::vk::detail {
 
             const auto left = recorder.bind(operands[0]);
             const auto right = recorder.bind(operands[1]);
-            const auto across = parts(size.columns, std::uint64_t{strips.columns} * strips.lanes);
+            const auto across = detail::parts(size.columns, std::uint64_t{strips.columns} * strips.lanes);
             const auto down =
-                parts(size.rows, std::uint64_t{strips.rows} * (strips.subgroups / strips.split));
-            const auto grid = grid_over(recorder.facts(), size.layers.result * down, across);
+                detail::parts(size.rows, std::uint64_t{strips.rows} * (strips.subgroups / strips.split));
+            const auto grid = detail::grid_over(recorder.facts(), size.layers.result * down, across);
             const auto placed = [](const detail::tensor& operand,
                                    const detail::binding& bound) -> matmul::operand {
                 const auto& strides = operand.storage.strides;
@@ -396,9 +396,8 @@ namespace rei::ml::vk::detail {
             auto& extents = operand.extents;
             auto& strides = operand.storage.strides;
             const auto front = static_cast<std::ptrdiff_t>(extents.size() - 2);
-            const auto steps = detail::steps_of(operand);
-            if (std::ranges::all_of(steps | std::views::take(front),
-                                    [](std::uint32_t step) -> bool { return step == 0; })) {
+            if (std::ranges::all_of(detail::strides_of(operand) | std::views::take(front),
+                                    [](std::uint32_t stride) -> bool { return stride == 0; })) {
                 extents.erase(extents.begin(), extents.begin() + front);
                 strides.erase(strides.begin(), strides.begin() + front);
             }
@@ -480,7 +479,7 @@ namespace rei::ml::vk::detail {
                 return sides.size() == 2 ? 0
                                          : static_cast<std::uint32_t>(sides[sides.size() - 2] * sides.back());
             };
-            const auto grid = grid_over(recorder.facts(), layers.result * down, across);
+            const auto grid = detail::grid_over(recorder.facts(), layers.result * down, across);
             auto& pass = recorder.pass(tiled, product);
             pass.bind(*pipeline);
             pass.push_descriptors(matrices::set_0{
@@ -521,7 +520,7 @@ namespace rei::ml::vk::detail {
         if (const auto* const turned = std::get_if<nodes::transpose>(&source.node())) {
             return std::ranges::all_of(turned->order | std::views::take(front),
                                        [&](std::uint32_t axis) -> bool { return axis < front; }) &&
-                   is_one_matrix(source.inputs()[0]);
+                   detail::is_one_matrix(source.inputs()[0]);
         }
         if (!std::holds_alternative<nodes::broadcast>(source.node())) {
             return false;
@@ -544,22 +543,23 @@ namespace rei::ml::vk::detail {
 
         const auto results = size.rows * size.columns;
         const auto all_results = size.layers.result * results;
-        const auto narrow_blocks = parts(size.columns, lanes);
-        const auto is_short_of_strips = parts(size.rows, rows_of_a_strip) * narrow_blocks <= few_strips ||
-                                        results < size.inner * wanted_lanes;
+        const auto narrow_blocks = detail::parts(size.columns, lanes);
+        const auto is_short_of_strips =
+            detail::parts(size.rows, rows_of_a_strip) * narrow_blocks <= few_strips ||
+            results < size.inner * wanted_lanes;
         const auto most_parts = is_short_of_strips ? 8U : 4U;
         const auto wanted_parts = std::uint64_t{results < enough_results ? most_parts : 1U};
-        const auto lines = std::bit_ceil(parts(size.inner, turns_of_a_line));
+        const auto lines = std::bit_ceil(detail::parts(size.inner, turns_of_a_line));
         const auto split = std::bit_floor(
             std::max(std::min({wanted_parts, lines, most_subgroups, most_columns}), std::uint64_t{1}));
 
         const auto widest = *std::ranges::find_if(widths_of_a_lane, [&](std::uint64_t width) -> bool {
-            const auto blocks = width * parts(size.columns, width * lanes);
+            const auto blocks = width * detail::parts(size.columns, width * lanes);
             return 4 * blocks <= 5 * narrow_blocks;
         });
         const auto is_large =
             split == 1 && size.columns >= widths_of_a_lane.front() * lanes && all_results >= enough_results;
-        const auto packs = (is_large || right == dense::in_columns) && most_columns > 0;
+        const auto packs = (is_large || right == detail::dense::in_columns) && most_columns > 0;
         const auto is_wide = is_large || (!packs && all_results >= enough_results_for_wide_lanes);
         const auto rows = std::bit_floor(std::min(size.rows, rows_of_a_strip));
         const auto columns =

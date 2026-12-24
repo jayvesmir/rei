@@ -249,7 +249,7 @@ namespace rei::ml::vk::detail {
                 .bias = bound_bias.offset,
                 .bias_stride = static_cast<std::uint32_t>(shift.storage.strides[0]),
                 .factor = bound_factor.offset,
-                .factor_stride = detail::steps_of(factor)[1],
+                .factor_stride = detail::strides_of(factor)[1],
                 .addend = detail::operand_of<together::operand>(addend, bound_addend),
                 .leak = static_cast<float>(*leak),
             });

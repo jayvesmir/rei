@@ -66,8 +66,8 @@ namespace rei::ml::vk::detail {
             std::min(largest, VkDeviceSize{properties.properties.limits.maxStorageBufferRange});
 
         return {
-            .bound = bound / memory_unit * memory_unit,
-            .allocated = largest / memory_unit * memory_unit,
+            .bound = bound / detail::memory_unit * detail::memory_unit,
+            .allocated = largest / detail::memory_unit * detail::memory_unit,
         };
     }
 
@@ -197,7 +197,7 @@ namespace rei::ml::vk::detail {
     }
 
     auto buffer_pool::lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
-        return _lend(detail::rounded_up(size, memory_unit), buffer_pool::shelf::arrays)
+        return _lend(detail::rounded_up(size, detail::memory_unit), buffer_pool::shelf::arrays)
             .transform([](const std::shared_ptr<buffer_pool::lease>& lease) -> detail::shared_buffer {
                 return {lease, &lease->buffer};
             });
@@ -206,7 +206,7 @@ namespace rei::ml::vk::detail {
     auto buffer_pool::lend(std::span<const std::byte> content)
         -> std::expected<detail::shared_buffer, rei::error> {
         const auto lease =
-            _lend(detail::rounded_up(content.size(), memory_unit), buffer_pool::shelf::numbers);
+            _lend(detail::rounded_up(content.size(), detail::memory_unit), buffer_pool::shelf::numbers);
         if (!lease) {
             return std::unexpected(lease.error());
         }
@@ -583,7 +583,7 @@ namespace rei::ml::vk::detail {
         return result;
     }
 
-    auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, ml::detail::max_rank> {
+    auto strides_of(const detail::tensor& tensor) -> std::array<std::uint32_t, ml::detail::max_rank> {
         auto strides = tensor.storage.strides;
         for (auto i = 0uz; i < strides.size(); i++) {
             strides[i] = tensor.extents[i] == 1 ? 0 : strides[i];
@@ -698,10 +698,11 @@ namespace rei::ml::vk::detail {
     auto arithmetic(const detail::facts& facts, ml::dtype dtype) -> std::expected<ml::path, rei::error> {
         const auto has_generic = dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16;
 
-        if (supports(facts, dtype, vk::level::storage) && supports(facts, dtype, vk::level::arithmetic)) {
+        if (detail::supports(facts, dtype, vk::level::storage) &&
+            detail::supports(facts, dtype, vk::level::arithmetic)) {
             return ml::path::hardware;
         }
-        if (has_generic && supports(facts, ml::dtype::uint16, vk::level::storage)) {
+        if (has_generic && detail::supports(facts, ml::dtype::uint16, vk::level::storage)) {
             return ml::path::generic;
         }
         if (dtype == ml::dtype::float64 && facts.narrow_float64) {
