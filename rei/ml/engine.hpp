@@ -4,7 +4,9 @@
 #include <format>
 #include <optional>
 #include <source_location>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
@@ -15,11 +17,12 @@ namespace rei::ml {
     [[nodiscard]] auto to_string(ml::path path) noexcept -> std::string_view;
 
     struct engine_step {
-        std::string_view operation;
+        std::string operation;
         ml::dtype dtype;
         ml::shape shape;
         std::optional<ml::path> path;
         std::source_location location;
+        std::vector<std::string_view> fused{};
     };
 
     struct engine_memory {

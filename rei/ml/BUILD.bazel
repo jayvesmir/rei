@@ -31,6 +31,7 @@ cc_library(
         "engine.cpp",
         "gradients.cpp",
         "graph.cpp",
+        "kernel.cpp",
         "linear.cpp",
         "loss.cpp",
         "model.cpp",
@@ -58,6 +59,7 @@ cc_library(
         "dtype.hpp",
         "engine.hpp",
         "gradients.hpp",
+        "kernel.hpp",
         "linear.hpp",
         "loss.hpp",
         "model.hpp",
@@ -118,13 +120,17 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
+        "vk/choices.cpp",
         "vk/conversion.cpp",
         "vk/convolution.cpp",
+        "vk/custom.cpp",
         "vk/elementwise.cpp",
         "vk/engine.cpp",
+        "vk/folding.cpp",
         "vk/lookup.cpp",
         "vk/matmul.cpp",
         "vk/matrices.cpp",
+        "vk/memory.cpp",
         "vk/model.cpp",
         "vk/pictures.cpp",
         "vk/random.cpp",
@@ -134,12 +140,16 @@ cc_library(
         "vk/selection.cpp",
         "vk/support.cpp",
         "vk/tensor.cpp",
+        "vk/tuner.cpp",
     ],
 
     hdrs = [
         "vk.hpp",
+        "vk/detail/choices.hpp",
+        "vk/detail/folding.hpp",
         "vk/detail/kernels.hpp",
         "vk/detail/matrices.hpp",
+        "vk/detail/memory.hpp",
         "vk/detail/recorder.hpp",
         "vk/detail/scaling.hpp",
         "vk/detail/scatter.hpp",
@@ -147,6 +157,7 @@ cc_library(
         "vk/model.hpp",
         "vk/support.hpp",
         "vk/tensor.hpp",
+        "vk/tuning.hpp",
     ],
 
     deps = [
@@ -155,6 +166,24 @@ cc_library(
         "//rei/core:error",
         "//rei/gpu:vk",
     ] + [":" + kernel + "_kernels" for kernel in KERNELS],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "tuning",
+    include_prefix = "ml",
+
+    srcs = ["vk/tuning_file.cpp"],
+    hdrs = ["vk/tuning_file.hpp"],
+
+    deps = [
+        ":error",
+        ":vk",
+        "//rei/core:error",
+        "//rei/formats:json",
+    ],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

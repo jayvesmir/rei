@@ -113,6 +113,9 @@ namespace rei::ml::vk::detail {
         detail::facts facts;
         std::uint64_t engine;
         std::shared_ptr<detail::pool> pool;
+        gpu::vk::shader_compiler compiler;
+        bool fuse{true};
+        std::vector<std::string> unused_tuning{};
         std::map<std::string, gpu::vk::shader> shaders{};
         std::map<std::string, gpu::vk::compute_pipeline> pipelines{};
     };
@@ -131,6 +134,7 @@ namespace rei::ml::vk::detail {
 
         [[nodiscard]] auto device() const noexcept -> const gpu::vk::device&;
         [[nodiscard]] auto facts() const noexcept -> const detail::facts&;
+        [[nodiscard]] auto compiler() const noexcept -> const gpu::vk::shader_compiler&;
 
         auto shader(const std::string& name, const detail::shader_source& make)
             -> std::expected<gpu::vk::shader, rei::error>;
@@ -140,6 +144,8 @@ namespace rei::ml::vk::detail {
             -> std::expected<detail::tensor, rei::error>;
         auto ready(std::span<const detail::tensor> operands) -> void;
         auto pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
+            -> gpu::vk::compute_pass&;
+        auto pass(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes)
             -> gpu::vk::compute_pass&;
         auto commands() -> gpu::vk::commands&;
         [[nodiscard]] auto bind(const detail::tensor& tensor) const -> detail::binding;

@@ -3,10 +3,12 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -21,6 +23,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -282,33 +285,56 @@ namespace rei::ml::vk::detail {
             return largest <= facts.largest_buffer;
         }
 
-        auto choose_tiling(const detail::facts& facts, const detail::product_size& size, ml::dtype dtype,
-                           ml::dtype result) -> std::optional<detail::choice> {
+        auto lanes_of(const detail::facts& facts, const detail::tiling& tiling)
+            -> std::vector<std::uint32_t> {
             const auto& subgroups = facts.subgroups;
+            auto lanes = std::vector{std::clamp(tiling.lanes, subgroups.min, subgroups.max)};
+            for (const auto other : {subgroups.min, subgroups.max}) {
+                if (subgroups.selectable && other >= tiling.fewest_lanes &&
+                    !std::ranges::contains(lanes, other)) {
+                    lanes.push_back(other);
+                }
+            }
+
+            return lanes;
+        }
+
+        auto tiled_candidates(const detail::facts& facts, const detail::product_size& size, ml::dtype dtype,
+                              ml::dtype result) -> std::vector<detail::candidate> {
             auto usable = tilings | std::views::filter([&](const detail::tiling& tiling) -> bool {
-                              return tiling.dtype == dtype && tiling.fewest_lanes <= subgroups.max &&
+                              return tiling.dtype == dtype && tiling.fewest_lanes <= facts.subgroups.max &&
                                      detail::multiplies(facts, tiling.tile, dtype, tiling.total, result) &&
                                      fits(facts, tiling, size, result);
-                          });
+                          }) |
+                          std::ranges::to<std::vector>();
             const auto whole = std::ranges::find_if(usable, [&](const detail::tiling& tiling) -> bool {
                 return size.columns % block_of_a_group(tiling, tiling.subgroups).columns == 0;
             });
-            const auto chosen = whole == usable.end() ? usable.begin() : whole;
-            if (chosen == usable.end()) {
-                return std::nullopt;
+            if (whole != usable.end()) {
+                std::ranges::rotate(usable.begin(), whole, std::next(whole));
             }
 
-            const auto lanes = std::clamp(chosen->lanes, subgroups.min, subgroups.max);
-            return detail::choice{
-                .path = ml::path::hardware,
-                .variant = std::to_underlying(chosen->variant),
-                .constants =
-                    {
-                        {lanes_id, lanes},
-                        {width_id, lanes * chosen->subgroups},
-                        {band_id, chosen->band},
-                    },
-            };
+            auto found = std::vector<detail::candidate>{};
+            for (const auto& tiling : usable) {
+                for (const auto lanes : lanes_of(facts, tiling)) {
+                    found.push_back({
+                        .kernel = "matrices",
+                        .choice =
+                            {
+                                .path = ml::path::hardware,
+                                .variant = std::to_underlying(tiling.variant),
+                                .constants =
+                                    {
+                                        {lanes_id, lanes},
+                                        {width_id, lanes * tiling.subgroups},
+                                        {band_id, tiling.band},
+                                    },
+                            },
+                    });
+                }
+            }
+
+            return found;
         }
 
         auto multiply(detail::recorder& recorder, const detail::choice& choice,
@@ -520,8 +546,43 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
-    auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::matmul& node,
-                const ml::array& array) -> detail::chosen {
+    auto candidates(const detail::facts& facts, [[maybe_unused]] const nodes::matmul& node,
+                    const ml::array& array) -> std::vector<detail::candidate> {
+        const auto operands = ml::detail::operation::of(array).inputs();
+        const auto dtype = operands[0].dtype();
+        const auto size = size_of(operands[0].shape().extents(), array.shape().extents());
+
+        auto found = tiled_candidates(facts, size, dtype, array.dtype());
+        const auto words = detail::word_variant_of<kernels::copy::variant>(facts, dtype);
+        const auto path = dtype == array.dtype() ? detail::arithmetic(facts, dtype)
+                                                 : std::expected<ml::path, rei::error>{ml::path::converted};
+        if (path && (words || dtype != array.dtype())) {
+            const auto taken = *path == ml::path::converted ? *path : ml::path::generic;
+            const auto variant = detail::plain_variant<matmul::variant>(array.dtype(), taken);
+            const auto is_small = std::min({size.rows, size.columns, size.inner}) < smallest_tiled_extent;
+            found.insert(is_small ? found.begin() : found.end(),
+                         {
+                             .kernel = "matmul",
+                             .choice = {.path = taken, .variant = std::to_underlying(variant)},
+                         });
+        }
+
+        return found;
+    }
+
+    auto describe([[maybe_unused]] const nodes::matmul& node, const detail::choice& choice) -> std::string {
+        if (choice.path != ml::path::hardware) {
+            return "plain";
+        }
+
+        const auto variant = static_cast<matrices::variant>(choice.variant);
+        const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
+        return std::format("{}x{} tiles of {}, {} lanes", tiling.tiles.rows, tiling.tiles.columns,
+                           tiling.tile.rows, choice.constants[lanes_id].bits);
+    }
+
+    auto choose(const detail::facts& facts, const nodes::matmul& node, const ml::array& array)
+        -> detail::chosen {
         const auto operands = ml::detail::operation::of(array).inputs();
         const auto dtype = operands[0].dtype();
         const auto size = size_of(array);
@@ -533,28 +594,15 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        if (std::min({size.rows, size.columns, size.inner}) >= smallest_tiled_extent) {
-            if (auto tiled = choose_tiling(facts, size, dtype, array.dtype())) {
-                return std::move(*tiled);
-            }
-        }
-
-        const auto chosen = [&](ml::path path) -> detail::choice {
-            return {
-                .path = path,
-                .variant = std::to_underlying(detail::plain_variant<matmul::variant>(array.dtype(), path)),
-            };
-        };
-        if (dtype != array.dtype()) {
-            return chosen(ml::path::converted);
+        const auto found = detail::candidates(facts, node, array);
+        if (!found.empty()) {
+            return detail::pick(facts, array, found);
         }
         if (const auto words = detail::word_variant_of<kernels::copy::variant>(facts, dtype); !words) {
             return std::unexpected(words.error());
         }
 
-        return detail::arithmetic(facts, dtype).transform([&](ml::path path) -> detail::choice {
-            return chosen(path == ml::path::converted ? path : ml::path::generic);
-        });
+        return std::unexpected(detail::arithmetic(facts, dtype).error());
     }
 
     auto record(detail::recorder& recorder, [[maybe_unused]] const nodes::matmul& node,

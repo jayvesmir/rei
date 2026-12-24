@@ -281,6 +281,10 @@ namespace rei::ml::vk::detail {
         return m_state->resources.facts;
     }
 
+    auto recorder::compiler() const noexcept -> const gpu::vk::shader_compiler& {
+        return m_state->resources.compiler;
+    }
+
     auto recorder::shader(const std::string& name, const detail::shader_source& make)
         -> std::expected<gpu::vk::shader, rei::error> {
         return made_once(m_state->resources.shaders, name, make);
@@ -339,16 +343,23 @@ namespace rei::ml::vk::detail {
 
     auto recorder::pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
         -> gpu::vk::compute_pass& {
+        return pass(reads, std::span{&writes, 1});
+    }
+
+    auto recorder::pass(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes)
+        -> gpu::vk::compute_pass& {
         auto& open = m_state->open;
 
         ready(reads);
-        ready({&writes, 1});
+        ready(writes);
         if (!open) {
             open.emplace(m_state->commands);
         }
-        const auto range = bind(writes).range;
-        open->writes.emplace(range.buffer.handle(),
-                             state::written{.begin = range.offset, .end = range.offset + *range.size});
+        for (const auto& written : writes) {
+            const auto range = bind(written).range;
+            open->writes.emplace(range.buffer.handle(),
+                                 state::written{.begin = range.offset, .end = range.offset + *range.size});
+        }
 
         return open->pass;
     }

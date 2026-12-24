@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -14,6 +15,7 @@
 #include <ranges>
 #include <source_location>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
@@ -30,6 +32,7 @@
 #include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/format.hpp"
 #include "rei/gpu/vk/image.hpp"
+#include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -38,10 +41,13 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/vk/detail/choices.hpp"
+#include "rei/ml/vk/detail/folding.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/support.hpp"
+#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk {
     namespace {
@@ -55,7 +61,9 @@ namespace rei::ml::vk {
         struct step {
             std::size_t readers{};
             bool kept{};
+            bool is_replaced{};
             detail::choice choice{};
+            std::optional<detail::folded> folded{};
             std::optional<detail::storage> storage{};
         };
 
@@ -197,13 +205,48 @@ namespace rei::ml::vk {
             }
         }
 
+        auto is_own(const ml::array& array) -> bool {
+            return std::holds_alternative<nodes::kernel>(operation::of(array).node());
+        }
+
+        auto fold_steps(std::span<const ml::array> order, plan& steps) -> void {
+            const auto is_private = [&](const ml::array& array) -> bool {
+                const auto& step = steps.at(operation::id_of(array));
+                return step.readers == 1 && !step.kept && !step.is_replaced && !array.evaluated();
+            };
+
+            for (const auto& array : order | std::views::reverse) {
+                auto& step = steps.at(operation::id_of(array));
+                if (step.is_replaced || array.evaluated()) {
+                    continue;
+                }
+
+                auto folded = detail::fold(array, is_private);
+                if (!folded) {
+                    continue;
+                }
+                const auto& source = folded->replaced.front();
+                const auto& node = std::get<nodes::convolve>(operation::of(source).node());
+                const auto& choice = steps.at(operation::id_of(source)).choice;
+                if (!detail::takes_a_tail(node, choice, source)) {
+                    continue;
+                }
+
+                step.choice = choice;
+                for (const auto& each : folded->replaced) {
+                    steps.at(operation::id_of(each)).is_replaced = true;
+                }
+                step.folded = std::move(folded);
+            }
+        }
+
         template <typename NodeType>
         auto place(detail::recorder& recorder, const NodeType& node, const detail::choice& choice,
                    std::span<const detail::tensor> inputs, const ml::array& array)
             -> std::expected<detail::storage, rei::error> {
             const auto extents = extents_of(array);
 
-            if constexpr (value_node<NodeType>) {
+            if constexpr (value_node<NodeType> || std::same_as<NodeType, nodes::kernel>) {
                 return std::unexpected(rei::error{ml::error_code::invalid_argument, "it has no value"});
             } else if constexpr (view_node<NodeType>) {
                 const auto& source = inputs.front();
@@ -264,44 +307,132 @@ namespace rei::ml::vk {
             return {};
         }
 
+        auto input_of(const ml::array& array, const plan& steps) -> detail::tensor {
+            return {
+                .dtype = array.dtype(),
+                .extents = extents_of(array),
+                .storage = *steps.at(operation::id_of(array)).storage,
+            };
+        }
+
+        auto inputs_of(std::span<const ml::array> arrays, const plan& steps) -> std::vector<detail::tensor> {
+            return arrays | std::views::transform([&](const ml::array& array) -> detail::tensor {
+                       return input_of(array, steps);
+                   }) |
+                   std::ranges::to<std::vector>();
+        }
+
+        auto let_go(std::span<const ml::array> inputs, plan& steps) -> void {
+            for (const auto& input : inputs) {
+                auto& read = steps.at(operation::id_of(input));
+                read.readers--;
+                if (read.readers == 0 && !read.kept) {
+                    read.storage.reset();
+                }
+            }
+        }
+
+        auto run_own(detail::recorder& recorder, const ml::array& array, plan& steps) -> detail::recorded {
+            const auto& source = operation::of(array);
+            const auto inputs = inputs_of(source.inputs(), steps);
+            const auto results = operation::results_of(array);
+
+            auto tensors = std::vector<detail::tensor>{};
+            recorder.ready(inputs);
+            for (const auto& result : results) {
+                auto made = recorder.scratch(result.dtype(), extents_of(result));
+                if (!made) {
+                    return std::unexpected(std::move(made).error());
+                }
+                tensors.push_back(std::move(*made));
+            }
+
+            return detail::record(recorder, std::get<nodes::kernel>(source.node()), inputs, tensors)
+                .transform([&] -> void {
+                    for (const auto& [result, tensor] : std::views::zip(results, tensors)) {
+                        steps.at(operation::id_of(result)).storage = tensor.storage;
+                    }
+                    let_go(source.inputs(), steps);
+                });
+        }
+
+        auto run_folded(detail::recorder& recorder, const ml::array& array, plan& steps) -> detail::recorded {
+            auto& step = steps.at(operation::id_of(array));
+            const auto& folded = *step.folded;
+            const auto& source = operation::of(folded.replaced.front());
+            const auto tensor_in = [&](const ml::array& input) -> detail::tensor {
+                return input_of(input, steps);
+            };
+
+            auto taken = std::ranges::to<std::vector>(source.inputs());
+            const auto inputs = inputs_of(taken, steps);
+            const auto tail = detail::tail{
+                .factor = folded.factor.transform(tensor_in),
+                .addend = folded.addend.transform(tensor_in),
+                .function = folded.function,
+            };
+            auto read = inputs;
+            for (const auto& [input, tensor] :
+                 {std::pair{folded.factor, tail.factor}, std::pair{folded.addend, tail.addend}}) {
+                if (input) {
+                    taken.push_back(*input);
+                    read.push_back(*tensor);
+                }
+            }
+
+            recorder.ready(read);
+            auto result = recorder.scratch(array.dtype(), extents_of(array));
+            if (!result) {
+                return std::unexpected(std::move(result).error());
+            }
+
+            return detail::record(recorder, std::get<nodes::convolve>(source.node()), step.choice, inputs,
+                                  tail, *result)
+                .transform([&] -> void {
+                    step.storage = std::move(result->storage);
+                    let_go(taken, steps);
+                });
+        }
+
+        auto run(detail::recorder& recorder, const ml::array& array, plan& steps) -> detail::recorded {
+            auto& step = steps.at(operation::id_of(array));
+            const auto& source = operation::of(array);
+            const auto inputs = inputs_of(source.inputs(), steps);
+
+            return std::visit(
+                       [&](const auto& node) -> std::expected<detail::storage, rei::error> {
+                           return place(recorder, node, step.choice, inputs, array);
+                       },
+                       source.node())
+                .transform([&](detail::storage placed) -> void {
+                    step.storage = std::move(placed);
+                    let_go(source.inputs(), steps);
+                });
+        }
+
         auto compute(detail::recorder& recorder, std::span<const ml::array> order, plan& steps)
             -> detail::recorded {
             for (const auto& array : order) {
-                auto& step = steps[operation::id_of(array)];
-                if (step.storage || array.evaluated()) {
+                auto& step = steps.at(operation::id_of(array));
+                if (step.storage || step.is_replaced || array.evaluated()) {
                     continue;
                 }
 
-                const auto& source = operation::of(array);
-                const auto inputs = source.inputs() |
-                                    std::views::transform([&](const ml::array& input) -> detail::tensor {
-                                        return {
-                                            .dtype = input.dtype(),
-                                            .extents = extents_of(input),
-                                            .storage = *steps[operation::id_of(input)].storage,
-                                        };
-                                    }) |
-                                    std::ranges::to<std::vector>();
-
-                auto placed = std::visit(
-                    [&](const auto& node) -> std::expected<detail::storage, rei::error> {
-                        return place(recorder, node, step.choice, inputs, array);
-                    },
-                    source.node());
-                if (!placed) {
-                    return std::unexpected(
-                        ml::detail::error_of(array, placed.error().code(), placed.error().detail()));
-                }
-                placed->path = step.choice.path;
-                step.storage = std::move(*placed);
-
-                for (const auto& input : source.inputs()) {
-                    auto& read = steps[operation::id_of(input)];
-                    read.readers--;
-                    if (read.readers == 0 && !read.kept) {
-                        read.storage.reset();
+                const auto done = [&] -> detail::recorded {
+                    if (is_own(array)) {
+                        return run_own(recorder, array, steps);
                     }
+                    if (step.folded) {
+                        return run_folded(recorder, array, steps);
+                    }
+
+                    return run(recorder, array, steps);
+                }();
+                if (!done) {
+                    return std::unexpected(
+                        ml::detail::error_of(array, done.error().code(), done.error().detail()));
                 }
+                step.storage->path = step.choice.path;
             }
 
             return {};
@@ -340,6 +471,38 @@ namespace rei::ml::vk {
                 .transform_error([&](const rei::error& error) -> rei::error {
                     return ml::detail::error_of(array, error.code(), error.detail());
                 });
+        }
+
+        [[nodiscard]] auto plan_of(std::span<const ml::array> order) const
+            -> std::expected<plan, rei::error> {
+            auto steps = plan{};
+            for (const auto& array : order) {
+                auto chosen = choose(array);
+                if (!chosen) {
+                    return std::unexpected(std::move(chosen).error());
+                }
+
+                steps[operation::id_of(array)].choice = std::move(*chosen);
+                for (const auto& input : operation::of(array).inputs()) {
+                    steps.at(operation::id_of(input)).readers++;
+                }
+            }
+            for (const auto& array : order) {
+                const auto known = [&](const ml::array& result) -> std::size_t {
+                    return steps.at(operation::id_of(result)).readers + 1;
+                };
+                const auto accounted =
+                    is_own(array)
+                        ? std::ranges::fold_left(operation::results_of(array) | std::views::transform(known),
+                                                 0uz, std::plus{})
+                        : known(array);
+                steps.at(operation::id_of(array)).kept = operation::references_to(array) > accounted;
+            }
+            if (resources.fuse) {
+                fold_steps(order, steps);
+            }
+
+            return steps;
         }
 
         auto catch_up() -> std::expected<void, rei::error> {
@@ -423,30 +586,21 @@ namespace rei::ml::vk {
             }
 
             const auto order = ml::detail::reachable(arrays);
-            auto steps = plan{};
+            auto planned = plan_of(order);
+            if (!planned) {
+                return std::unexpected(std::move(planned).error());
+            }
+
+            auto& steps = *planned;
             auto filled = awaited;
             for (const auto& array : order) {
-                auto chosen = choose(array);
-                if (!chosen) {
-                    return std::unexpected(std::move(chosen).error());
-                }
-
-                auto& step = steps[operation::id_of(array)];
-                step.choice = std::move(*chosen);
                 if (const auto* const stored =
                         std::any_cast<detail::storage>(&operation::output_of(array).value)) {
-                    step.storage = *stored;
+                    steps.at(operation::id_of(array)).storage = *stored;
                     if (stored->filled_by && stored->filled_by->value > filled.value) {
                         filled = *stored->filled_by;
                     }
                 }
-                for (const auto& input : operation::of(array).inputs()) {
-                    steps[operation::id_of(input)].readers++;
-                }
-            }
-            for (const auto& array : order) {
-                auto& step = steps[operation::id_of(array)];
-                step.kept = operation::references_to(array) > step.readers + 1;
             }
 
             auto waits = std::ranges::to<std::vector>(after);
@@ -480,11 +634,18 @@ namespace rei::ml::vk {
             awaited = filled;
 
             for (const auto& array : order) {
-                auto& step = steps[operation::id_of(array)];
+                const auto& step = steps.at(operation::id_of(array));
                 const auto& value = operation::output_of(array).value;
-                if (step.kept && step.storage && value.type() != typeid(detail::storage)) {
-                    operation::of(array).settle({std::any{std::move(*step.storage)}});
+                if (!step.kept || !step.storage || value.type() == typeid(detail::storage)) {
+                    continue;
                 }
+
+                const auto results = is_own(array) ? operation::results_of(array) : std::vector{array};
+                operation::of(array).settle(results |
+                                            std::views::transform([&](const ml::array& result) -> std::any {
+                                                return std::move(*steps.at(operation::id_of(result)).storage);
+                                            }) |
+                                            std::ranges::to<std::vector>());
             }
 
             return ticket;
@@ -664,6 +825,11 @@ namespace rei::ml::vk {
 
         auto enabled = engine::features();
         std::erase_if(enabled, [&](gpu::vk::feature feature) -> bool { return !device.has(feature); });
+        auto table = options.tuning
+                         .transform([&](const vk::tuning& tuning) -> detail::table {
+                             return detail::table_of(tuning, device.physical().name);
+                         })
+                         .value_or(detail::table{});
 
         return vk::engine{std::make_shared<engine::state>(detail::resources{
             .device = device,
@@ -675,9 +841,14 @@ namespace rei::ml::vk {
                     .subgroups = device.subgroups(),
                     .largest_buffer = detail::buffer_limit(device),
                     .narrow_float64 = options.narrow_float64,
+                    .prefer = options.prefer,
+                    .tuned = std::move(table.choices),
                 },
             .engine = next_engine.fetch_add(1, std::memory_order_relaxed),
             .pool = std::make_shared<detail::pool>(device, options.name),
+            .compiler = gpu::vk::shader_compiler{options.compiler},
+            .fuse = options.fuse,
+            .unused_tuning = std::move(table.unused),
         })};
     }
 
@@ -853,31 +1024,52 @@ namespace rei::ml::vk {
         }
 
         const auto lock = std::scoped_lock{m_state->mutex};
-        auto steps = std::vector<ml::engine_step>{};
-        for (const auto& array : ml::detail::reachable(arrays)) {
-            const auto chosen = m_state->choose(array);
-            if (!chosen) {
-                return std::unexpected(chosen.error());
-            }
+        const auto order = ml::detail::reachable(arrays);
+        const auto planned = m_state->plan_of(order);
+        if (!planned) {
+            return std::unexpected(planned.error());
+        }
 
+        auto steps = std::vector<ml::engine_step>{};
+        for (const auto& array : order) {
+            const auto& step = planned->at(operation::id_of(array));
             const auto& source = operation::of(array);
             const auto computed = std::visit(
                 []<typename NodeType>(const NodeType&) -> bool {
                     return !value_node<NodeType> && !view_node<NodeType>;
                 },
                 source.node());
-            if (computed && !array.evaluated()) {
-                steps.push_back({
-                    .operation = ml::detail::name_of(source.node()),
-                    .dtype = array.dtype(),
-                    .shape = array.shape(),
-                    .path = chosen->path,
-                    .location = source.location(),
-                });
+            const auto is_later_result =
+                is_own(array) &&
+                operation::id_of(operation::results_of(array).front()) != operation::id_of(array);
+            if (!computed || step.is_replaced || is_later_result || array.evaluated()) {
+                continue;
             }
+
+            auto names = std::vector<std::string_view>{ml::detail::name_of(source.node())};
+            if (step.folded) {
+                names = step.folded->replaced |
+                        std::views::transform([](const ml::array& each) -> std::string_view {
+                            return ml::detail::name_of(operation::of(each).node());
+                        }) |
+                        std::ranges::to<std::vector>();
+                names.push_back(ml::detail::name_of(source.node()));
+            }
+            steps.push_back({
+                .operation = std::string{names.front()},
+                .dtype = array.dtype(),
+                .shape = array.shape(),
+                .path = step.choice.path,
+                .location = source.location(),
+                .fused = names | std::views::drop(1) | std::ranges::to<std::vector>(),
+            });
         }
 
         return steps;
+    }
+
+    auto engine::unused_tuning() const -> std::vector<std::string> {
+        return m_state->resources.unused_tuning;
     }
 
     auto engine::memory() const -> ml::engine_memory {

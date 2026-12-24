@@ -8,6 +8,8 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -686,12 +689,37 @@ namespace rei::ml::vk::detail {
             return {};
         }
 
-        auto choose_tiling(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
-            -> std::optional<detail::choice> {
+        auto lanes_of(const detail::facts& facts, std::uint32_t wanted) -> std::vector<std::uint32_t> {
+            const auto& subgroups = facts.subgroups;
+            auto lanes = std::vector{std::clamp(wanted, subgroups.min, subgroups.max)};
+            for (const auto other : {subgroups.min, subgroups.max}) {
+                if (subgroups.selectable && !std::ranges::contains(lanes, other)) {
+                    lanes.push_back(other);
+                }
+            }
+
+            return lanes;
+        }
+
+        auto tiled_candidate(std::string_view kernel, std::uint32_t variant, std::uint32_t lanes)
+            -> detail::candidate {
+            return {
+                .kernel = kernel,
+                .choice =
+                    {
+                        .path = ml::path::hardware,
+                        .variant = variant,
+                        .constants = {{lanes_id, lanes}},
+                    },
+            };
+        }
+
+        auto tiled_candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
+            -> std::vector<detail::candidate> {
             const auto& options = node.options;
             if (options.groups != 1 ||
                 !std::ranges::contains(facts.features, gpu::vk::feature::vulkan_memory_model_device_scope)) {
-                return std::nullopt;
+                return {};
             }
 
             const auto inputs = ml::detail::operation::of(array).inputs();
@@ -706,7 +734,7 @@ namespace rei::ml::vk::detail {
             const auto taps = parts(down.taps, down.apart) * parts(across.taps, across.apart);
             if (options.multiply_in == ml::dtype::int8 &&
                 taps * weight[is_transposed ? 0 : 1] > most_products_in_int8) {
-                return std::nullopt;
+                return {};
             }
 
             const auto stride = std::uint64_t{std::ranges::max(options.stride)};
@@ -719,23 +747,25 @@ namespace rei::ml::vk::detail {
                 };
                 const auto elements = ml::shape{tiles_of(node, weight, tiling.side)}.elements();
 
-                return tiling.dtype == dtype && tiling.result == result && (is_tall || tiling.lines == 1) &&
+                return tiling.dtype == dtype && tiling.result == result &&
                        (!is_transposed || stride * tiling.side <= longest_tile) &&
                        detail::multiplies(facts, tile, dtype, tiling.sum, result) && elements &&
                        *elements <= facts.largest_buffer * 8 / ml::bits(dtype);
             };
-            auto fitting = tilings | std::views::filter(fits);
-            if (fitting.empty()) {
-                return std::nullopt;
+
+            auto usable = tilings | std::views::filter(fits) | std::ranges::to<std::vector>();
+            std::ranges::stable_partition(
+                usable, [&](const detail::tiling& tiling) -> bool { return is_tall || tiling.lines == 1; });
+
+            auto found = std::vector<detail::candidate>{};
+            for (const auto& tiling : usable) {
+                for (const auto lanes : lanes_of(facts, tiling.lanes)) {
+                    found.push_back(
+                        tiled_candidate("convolve_tiles", std::to_underlying(tiling.variant), lanes));
+                }
             }
 
-            const auto& chosen = fitting.front();
-            const auto lanes = std::clamp(chosen.lanes, facts.subgroups.min, facts.subgroups.max);
-            return detail::choice{
-                .path = ml::path::hardware,
-                .variant = std::to_underlying(chosen.variant),
-                .constants = {{lanes_id, lanes}},
-            };
+            return found;
         }
 
         auto convolve(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
@@ -939,26 +969,23 @@ namespace rei::ml::vk::detail {
             return dtype == ml::dtype::int8 ? most_products_in_int8 : longest_axis;
         }
 
-        auto choose_slope_tiling(const detail::facts& facts, const nodes::convolve& node,
-                                 const ml::array& array) -> std::optional<detail::choice> {
+        auto slope_candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
+            -> std::vector<detail::candidate> {
             if (node.options.groups != 1 ||
                 !std::ranges::contains(facts.features, gpu::vk::feature::vulkan_memory_model_device_scope)) {
-                return std::nullopt;
+                return {};
             }
 
             const auto dtype = node.options.multiply_in.value_or(array.dtype());
             const auto small = ml::detail::operation::of(array).inputs()[0].shape().extents();
-            const auto lanes_of = [&](const detail::slope_tiling& tiling) -> std::uint32_t {
-                return std::clamp(tiling.lanes, facts.subgroups.min, facts.subgroups.max);
-            };
-            const auto fits = [&](const detail::slope_tiling& tiling) -> bool {
+            const auto weight = array.shape().extents();
+            const auto fits = [&](const detail::slope_tiling& tiling, std::uint32_t lanes) -> bool {
                 const auto tile = detail::block{
                     .rows = tiling.side,
                     .columns = tiling.side,
                     .inner = tiling.side,
                 };
-                const auto weight = array.shape().extents();
-                const auto share = share_of(weight, tiling.side, lanes_of(tiling));
+                const auto share = share_of(weight, tiling.side, lanes);
                 const auto sums = ml::shape{sums_of(weight, tiling.side, share)}.elements();
                 const auto positions = small[0] * small[2] * parts(small[3], tiling.side) * tiling.side;
                 const auto chunks = parts(positions * most_chunks_for_a_full_one, most_products(dtype));
@@ -967,17 +994,18 @@ namespace rei::ml::vk::detail {
                        detail::multiplies(facts, tile, dtype, tiling.sum, ml::dtype::float32) && sums &&
                        *sums <= facts.largest_buffer / sizeof(float) / chunks;
             };
-            auto fitting = slope_tilings | std::views::filter(fits);
-            if (fitting.empty()) {
-                return std::nullopt;
+
+            auto found = std::vector<detail::candidate>{};
+            for (const auto& tiling : slope_tilings) {
+                for (const auto lanes : lanes_of(facts, tiling.lanes)) {
+                    if (fits(tiling, lanes)) {
+                        found.push_back(
+                            tiled_candidate("correlate_tiles", std::to_underlying(tiling.variant), lanes));
+                    }
+                }
             }
 
-            const auto& chosen = fitting.front();
-            return detail::choice{
-                .path = ml::path::hardware,
-                .variant = std::to_underlying(chosen.variant),
-                .constants = {{lanes_id, lanes_of(chosen)}},
-            };
+            return found;
         }
 
         auto correlate_tiles(detail::recorder& recorder, const nodes::convolve& node,
@@ -1183,6 +1211,62 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
+    auto candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
+        -> std::vector<detail::candidate> {
+        const auto is_slope = node.target == nodes::role::second;
+        const auto dtype = node.options.multiply_in ? ml::dtype::float32 : array.dtype();
+        const auto is_converted =
+            node.options.multiply_in || ml::detail::operation::of(array).inputs()[0].dtype() != dtype;
+
+        auto found = is_slope ? slope_candidates(facts, node, array) : tiled_candidates(facts, node, array);
+        if (const auto path = detail::arithmetic(facts, dtype)) {
+            const auto taken =
+                is_converted || *path == ml::path::converted ? ml::path::converted : ml::path::generic;
+            found.push_back({
+                .kernel = is_slope ? "correlate" : "convolve",
+                .choice =
+                    {
+                        .path = taken,
+                        .variant =
+                            is_slope
+                                ? std::to_underlying(detail::plain_variant<summed::variant>(dtype, taken))
+                                : std::to_underlying(detail::plain_variant<plain::variant>(dtype, taken)),
+                    },
+            });
+        }
+
+        return found;
+    }
+
+    auto describe(const nodes::convolve& node, const detail::choice& choice) -> std::string {
+        if (choice.path != ml::path::hardware) {
+            return "plain";
+        }
+
+        const auto lanes = choice.constants[lanes_id].bits;
+        if (node.target == nodes::role::second) {
+            const auto variant = static_cast<summed_tiles::variant>(choice.variant);
+            const auto& tiling = *std::ranges::find(slope_tilings, variant, &slope_tiling::variant);
+            return std::format("tiles of {}, {} lanes", tiling.side, lanes);
+        }
+
+        const auto variant = static_cast<tiled::variant>(choice.variant);
+        const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
+        return std::format("tiles of {} in {} lines, {} lanes", tiling.side, tiling.lines, lanes);
+    }
+
+    auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice, const ml::array& array)
+        -> bool {
+        const auto dtype = array.dtype();
+        const auto is_floating = dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16 ||
+                                 dtype == ml::dtype::float32 || dtype == ml::dtype::float64;
+        const auto is_direct = !node.options.multiply_in ||
+                               (dtype == ml::dtype::float32 && (choice.path == ml::path::hardware ||
+                                                                node.options.multiply_in != ml::dtype::int8));
+
+        return is_floating && is_direct && node.target != nodes::role::second;
+    }
+
     auto choose(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> detail::chosen {
         const auto narrow = node.options.multiply_in;
@@ -1213,22 +1297,20 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(words.error());
             }
         }
-        if (auto tiled =
-                is_slope ? choose_slope_tiling(facts, node, array) : choose_tiling(facts, node, array)) {
-            return std::move(*tiled);
+
+        const auto found = detail::candidates(facts, node, array);
+        if (found.empty()) {
+            return std::unexpected(
+                detail::arithmetic(facts, narrow ? ml::dtype::float32 : array.dtype()).error());
         }
 
-        const auto dtype = narrow ? ml::dtype::float32 : array.dtype();
-        const auto is_converted = narrow || inputs[0].dtype() != dtype;
-        return detail::arithmetic(facts, dtype).transform([&](ml::path path) -> detail::choice {
-            const auto taken =
-                is_converted || path == ml::path::converted ? ml::path::converted : ml::path::generic;
-            return {
-                .path = taken,
-                .variant = is_slope ? std::to_underlying(detail::plain_variant<summed::variant>(dtype, taken))
-                                    : std::to_underlying(detail::plain_variant<plain::variant>(dtype, taken)),
-            };
-        });
+        return detail::pick(facts, array, found);
+    }
+
+    auto record(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, [[maybe_unused]] const detail::tail& tail,
+                const detail::tensor& result) -> detail::recorded {
+        return detail::record(recorder, node, choice, inputs, result);
     }
 
     auto record(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
