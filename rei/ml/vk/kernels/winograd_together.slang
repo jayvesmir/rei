@@ -11,6 +11,8 @@ import rei.ml.vk.kernels.winograd;
 [vk::constant_id(7)] const bool keeps_zeros = false;
 
 struct sizes {
+    uint result;
+    uint planes;
     uint channels;
     uint words;
     uint tiles;
@@ -126,7 +128,7 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupI
         }
     }
 
-    const uint plane = (picture * pushed.channels + channel) * pushed.height;
+    const uint plane = (picture * pushed.planes + channel) * pushed.height;
     [unroll]
     for (uint i = 0u; i < reach; i++) {
         [unroll]
@@ -142,7 +144,7 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupI
             const uint row = first_row + i;
             const uint column = first_column + j;
             if (row < pushed.height && column < pushed.width) {
-                const uint at = (plane + row) * pushed.width + column;
+                const uint at = pushed.result + (plane + row) * pushed.width + column;
                 const bool is_finite = (asuint(sum) & 0x7F800000u) != 0x7F800000u;
                 const bool is_zero = keeps_zeros && is_finite && (found & window_bit(tile, i, j)) == 0u;
                 const float value = finished(is_zero ? 0.0 : sum, picture, channel, row, column);
