@@ -13,7 +13,6 @@ import rei.ml.vk.kernels.winograd;
 struct sizes {
     uint channels;
     uint words;
-    uint blocks;
     uint tiles;
     uint first;
     uint down;
@@ -107,18 +106,6 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupI
         [unroll]
         for (uint j = 0u; j < points; j++) {
             values[i][j] = source[((i * points + j) * pushed.tiles + place) * pushed.channels + channel];
-        }
-    }
-    if (transform(chosen) == transform.weights) {
-        for (uint block = 1u; block < pushed.blocks; block++) {
-            [unroll]
-            for (uint i = 0u; i < points; i++) {
-                [unroll]
-                for (uint j = 0u; j < points; j++) {
-                    const uint point = (block * points + i) * points + j;
-                    values[i][j] += source[(point * pushed.tiles + place) * pushed.channels + channel];
-                }
-            }
         }
     }
 

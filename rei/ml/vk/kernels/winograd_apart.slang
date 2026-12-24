@@ -8,7 +8,6 @@ import rei.ml.vk.kernels.winograd;
 
 struct sizes {
     uint channels;
-    uint rows;
     uint tiles;
     uint first;
     uint down;
@@ -54,8 +53,7 @@ uint windows_in(float values[most_points][most_points]) {
 }
 
 uint take_apart(uint channel, uint place) {
-    const bool is_filled = place < pushed.tiles;
-    const uint number = pushed.first + min(place, pushed.tiles - 1u);
+    const uint number = pushed.first + place;
     const uint line = number / pushed.across;
     const uint picture = line / pushed.down;
     const uint row = (line - picture * pushed.down) * tile - pushed.padding_down;
@@ -72,7 +70,7 @@ uint take_apart(uint channel, uint place) {
             const uint from_column = column + (turned ? reach - 1u - j : j);
             const uint held_column = min(from_column, pushed.width - 1u);
             const float read = source[corner + held_row * pushed.source.row + held_column * pushed.source.column];
-            values[i][j] = is_filled && from_row == held_row && from_column == held_column ? read : 0.0;
+            values[i][j] = from_row == held_row && from_column == held_column ? read : 0.0;
         }
     }
 
@@ -105,7 +103,7 @@ uint take_apart(uint channel, uint place) {
                     sum += scale * halves[i][k];
                 }
             }
-            result[((i * points + j) * pushed.rows + place) * pushed.channels + channel] = sum;
+            result[((i * points + j) * pushed.tiles + place) * pushed.channels + channel] = sum;
         }
     }
     return marks ? windows_in(values) : 0u;
@@ -117,13 +115,13 @@ void winograd_apart(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupInde
     const uint channel = thread.x;
     const uint place = thread.y;
     uint found = 0u;
-    if (channel < pushed.channels && place < pushed.rows) {
+    if (channel < pushed.channels && place < pushed.tiles) {
         found = take_apart(channel, place);
     }
     if (marks) {
         windows[lane] = found;
         GroupMemoryBarrierWithGroupSync();
-        if (channel % channels_of_a_group == 0u && place < pushed.rows) {
+        if (channel % channels_of_a_group == 0u && place < pushed.tiles) {
             [unroll]
             for (uint i = 1u; i < channels_of_a_group; i++) {
                 found |= windows[lane + i];
