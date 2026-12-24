@@ -51,6 +51,7 @@ namespace {
         std::array<std::uint64_t, 4> value{};
         std::uint64_t outputs{};
         std::array<std::uint32_t, 2> padding{1, 1};
+        std::array<std::uint32_t, 2> stride{1, 1};
     };
 
     struct arrays {
@@ -59,6 +60,21 @@ namespace {
         ml::array bias;
         ml::array slope;
     };
+
+    constexpr auto ways = std::array{
+        std::pair{"forward", 0U},
+        std::pair{"transposed", 1U},
+        std::pair{"transposed with a stride", 2U},
+    };
+
+    auto made_in(const ml::array& value, const ml::array& weight, std::uint32_t stride) -> ml::array {
+        if (stride == 0) {
+            return ml::convolve(value, weight, std::nullopt, {.padding = {1, 1}});
+        }
+
+        return ml::convolve_transposed(value, weight, std::nullopt,
+                                       {.stride = {stride, stride}, .padding = {1, 1}});
+    }
 
     class ml_winograd : public ml::tests::engines_apart {
       private:
@@ -112,8 +128,8 @@ namespace {
             const auto slope = ml::shape{
                 pictures,
                 given.outputs,
-                height + (2 * std::uint64_t{given.padding[0]}) - 2,
-                width + (2 * std::uint64_t{given.padding[1]}) - 2,
+                ((height + (2 * std::uint64_t{given.padding[0]}) - 3) / given.stride[0]) + 1,
+                ((width + (2 * std::uint64_t{given.padding[1]}) - 3) / given.stride[1]) + 1,
             };
 
             return {
@@ -237,8 +253,12 @@ namespace {
             const auto [pictures, inputs, height, width] = given.value;
             const auto value = zeros({pictures, inputs, height, width});
             const auto weight = zeros({given.outputs, inputs, 3, 3});
-            const auto made =
-                ml::convolve(value, weight, std::nullopt, {.padding = given.padding, .multiply_in = narrow});
+            const auto made = ml::convolve(value, weight, std::nullopt,
+                                           {
+                                               .stride = given.stride,
+                                               .padding = given.padding,
+                                               .multiply_in = narrow,
+                                           });
             const auto slopes = ml::gradients(ml::sum(made * zeros(made.shape())), {value, weight});
 
             return slopes[role == nodes::role::first ? 0 : 1];
@@ -320,6 +340,73 @@ namespace {
             SCOPED_TRACE(std::format("spread along axis {}", axis));
             expect_values_and_slopes(first, [&](const ml::array& array) -> ml::array {
                 return ml::broadcast(ml::slice(array, axis, {.begin = 0, .end = 1}), array.shape());
+            });
+        }
+    }
+
+    TEST_F(ml_winograd, slopes_of_strides_equal_the_direct_sums) {
+        make_both();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto& given : {
+                 outline{
+                     .name = "odd sides",
+                     .value = {2, 64, 13, 9},
+                     .outputs = 130,
+                     .stride = {2, 2},
+                 },
+                 outline{
+                     .name = "a last row and a last column that no slope reaches",
+                     .value = {2, 64, 14, 10},
+                     .outputs = 130,
+                     .padding = {0, 0},
+                     .stride = {2, 2},
+                 },
+                 outline{
+                     .name = "two rows of padding, a stride down alone",
+                     .value = {1, 64, 12, 11},
+                     .outputs = 128,
+                     .padding = {2, 1},
+                     .stride = {2, 1},
+                 },
+                 outline{
+                     .name = "a stride across alone",
+                     .value = {3, 64, 9, 16},
+                     .outputs = 128,
+                     .stride = {1, 2},
+                 },
+                 outline{
+                     .name = "two by two pixels",
+                     .value = {4, 64, 2, 2},
+                     .outputs = 128,
+                     .stride = {2, 2},
+                 },
+                 outline{
+                     .name = "two blocks of weights",
+                     .value = {1, 300, 10, 12},
+                     .outputs = 700,
+                     .stride = {2, 2},
+                 },
+             }) {
+            SCOPED_TRACE(given.name);
+            const auto options = ml::convolution_options{.stride = given.stride, .padding = given.padding};
+            for (const auto place : {0uz, 1uz}) {
+                SCOPED_TRACE(place == 0 ? "slope for the picture" : "slope for the weight");
+                expect_the_direct_sums([&] -> ml::array {
+                    const auto all = arrays_of(given);
+                    const auto made = ml::convolve(all.value, all.weight, std::nullopt, options);
+                    return ml::gradients(ml::sum(made * all.slope), {all.value, all.weight})[place];
+                });
+            }
+
+            SCOPED_TRACE("transposed");
+            expect_the_direct_sums([&] -> ml::array {
+                const auto all = arrays_of(given);
+                const auto inputs = given.value[1];
+                return ml::convolve_transposed(all.slope, all.weight, array_of({inputs}, drawn({inputs}, 5)),
+                                               options);
             });
         }
     }
@@ -416,18 +503,17 @@ namespace {
                 values[(((picture * channels) + 3) * pictures) + picture] = bad;
             }
 
-            for (const auto is_transposed : {false, true}) {
-                SCOPED_TRACE(std::format("{}, {}", bad, is_transposed ? "transposed" : "forward"));
+            for (const auto& [name, stride] : ways) {
+                SCOPED_TRACE(std::format("{}, {}", bad, name));
                 const auto [found, expected] = by_both([&] -> ml::array {
                     const auto value = array_of(shape, values);
                     const auto taps = fractions({channels, channels, 3, 3}, 1);
-                    return is_transposed
-                               ? ml::convolve_transposed(value, taps, std::nullopt, {.padding = {1, 1}})
-                               : ml::convolve(value, taps, std::nullopt, {.padding = {1, 1}});
+                    return made_in(value, taps, stride);
                 });
+                const auto of_a_plane = found.size() / (pictures * channels);
                 for (auto plane = 0uz; plane < pictures * channels; plane++) {
                     auto reached = 0;
-                    for (auto i = plane * pictures; i < (plane + 1) * pictures; i++) {
+                    for (auto i = plane * of_a_plane; i < (plane + 1) * of_a_plane; i++) {
                         ASSERT_TRUE(std::isfinite(expected[i]) || !std::isfinite(found[i])) << i;
                         reached += std::isfinite(found[i]) ? 0 : 1;
                     }
@@ -474,22 +560,19 @@ namespace {
                     weights[(((7 * channels) + 40) * 9) + 2] = bad;
                 }
 
-                for (const auto is_transposed : {false, true}) {
+                for (const auto& [name, stride] : ways) {
                     SCOPED_TRACE(std::format("a weight of {}, {}, {}", bad,
-                                             has_an_object ? "an object" : "nothing at all",
-                                             is_transposed ? "transposed" : "forward"));
+                                             has_an_object ? "an object" : "nothing at all", name));
                     const auto [found, expected] = by_both([&] -> ml::array {
-                        const auto value = array_of(shape, values);
-                        const auto weight = array_of(taps, weights);
-                        return is_transposed
-                                   ? ml::convolve_transposed(value, weight, std::nullopt, {.padding = {1, 1}})
-                                   : ml::convolve(value, weight, std::nullopt, {.padding = {1, 1}});
+                        return made_in(array_of(shape, values), array_of(taps, weights), stride);
                     });
+                    const auto step = std::max(stride, 1U);
+                    const auto made = ((side - 1) * step) + 1;
                     for (auto i = 0uz; i < found.size(); i++) {
-                        const auto row = i / side % side;
-                        const auto column = i % side;
-                        const auto sees_nothing =
-                            !has_an_object || row < 5 || row > 11 || column < 2 || column > 12;
+                        const auto row = (i / made % made) + 1;
+                        const auto column = (i % made) + 1;
+                        const auto sees_nothing = !has_an_object || row < 6 * step || row > (10 * step) + 2 ||
+                                                  column < 3 * step || column > (11 * step) + 2;
                         ASSERT_TRUE(std::isfinite(expected[i]) || !std::isfinite(found[i])) << i;
                         if (std::isfinite(found[i]) && sees_nothing) {
                             ASSERT_EQ(std::bit_cast<std::uint32_t>(found[i]), 0U) << i;
@@ -578,6 +661,27 @@ namespace {
                 EXPECT_TRUE(chosen(card, shape_of(role, given, float16)).starts_with(beside_matrices));
                 EXPECT_EQ(chosen(without_matrices, shape_of(role, given, float16)), without);
             }
+        }
+
+        for (const auto& [role, inputs, outputs, stride, expected] : {
+                 std::tuple{first, 48U, 48U, 2U, by_fours},
+                 std::tuple{first, 48U, 47U, 2U, directly},
+                 std::tuple{first, 64U, 64U, 3U, directly},
+                 std::tuple{second, 64U, 128U, 2U, by_fours},
+                 std::tuple{second, 63U, 128U, 2U, directly},
+                 std::tuple{second, 512U, 127U, 2U, directly},
+                 std::tuple{second, 64U, 128U, 3U, directly},
+             }) {
+            SCOPED_TRACE(std::format("role {}, {} to {} channels, stride {}", std::to_underlying(role),
+                                     inputs, outputs, stride));
+            const auto given =
+                outline{.value = {1, inputs, 28, 28}, .outputs = outputs, .stride = {1, stride}};
+            EXPECT_EQ(chosen(card, slope_of(role, given)), expected);
+        }
+        constexpr auto with_a_stride = outline{.value = {1, 256, 4, 4}, .outputs = 256, .stride = {2, 2}};
+        for (const auto role : {first, second}) {
+            EXPECT_TRUE(chosen(card, slope_of(role, with_a_stride, float16)).starts_with(on_matrices));
+            EXPECT_EQ(chosen(without_matrices, slope_of(role, with_a_stride, float16)), directly);
         }
 
         constexpr auto plain = outline{.value = {1, 64, 12, 12}, .outputs = 64};
