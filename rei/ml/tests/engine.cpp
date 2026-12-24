@@ -140,7 +140,7 @@ namespace {
         }
     };
 
-    TEST_F(ml_engine, a_chain_over_16_mib_arrays_lives_in_three_buffers) {
+    TEST_F(ml_engine, a_chain_over_16_mib_arrays_lives_in_two_buffers) {
         make_engine();
         if (!ready()) {
             return;
@@ -159,7 +159,7 @@ namespace {
         auto chains = std::vector{chained(1.0F, 64)};
         const auto first = engine().evaluate(chains);
         ASSERT_TRUE(first) << first.error();
-        EXPECT_LT(engine().memory().peak, 50 * mebibyte);
+        EXPECT_LT(engine().memory().peak, 33 * mebibyte);
         EXPECT_LT(engine().memory().used, 33 * mebibyte);
 
         for (const auto step : {2.0F, 3.0F}) {

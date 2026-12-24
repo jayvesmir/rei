@@ -132,6 +132,7 @@ ENGINE_TESTS = {
     "layers": ["layers.cpp"],
     "lookups": ["lookups.cpp"],
     "matmul": ["matmul.cpp"],
+    "memory": ["memory.cpp"],
     "optimizer": ["optimizer.cpp"],
     "pictures": ["pictures.cpp"],
     "random": ["random.cpp"],
@@ -165,7 +166,9 @@ REFERENCES = {
             "//rei/ml:vk",
             "@magic_enum//:magic_enum",
             "@googletest//:gtest_main",
-        ],
+        ] + ([
+            "//rei/ml/tests/shaders:divide",
+        ] if name == "memory" else []),
 
         linkstatic = True,
 
