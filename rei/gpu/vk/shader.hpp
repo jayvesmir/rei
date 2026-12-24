@@ -17,6 +17,15 @@
 #include "rei/gpu/vk/vocabulary.hpp"
 
 namespace rei::gpu::vk {
+    struct shader_binding {
+        std::uint32_t set;
+        std::uint32_t binding;
+        vk::descriptor_type type;
+        std::uint32_t count;
+        bool writable;
+        std::string name;
+    };
+
     class shader {
       private:
         friend class compute_pipeline;
@@ -38,6 +47,8 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto stage() const noexcept -> vk::shader_stage;
         [[nodiscard]] auto entry_point() const noexcept -> std::string_view;
         [[nodiscard]] auto local_size() const noexcept -> vk::extent;
+        [[nodiscard]] auto bindings() const noexcept -> std::span<const vk::shader_binding>;
+        [[nodiscard]] auto spirv() const noexcept -> std::span<const std::uint32_t>;
     };
 
     struct shader_compiler_options {

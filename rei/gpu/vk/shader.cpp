@@ -175,19 +175,19 @@ namespace rei::gpu::vk {
                 binding.type_description != nullptr && binding.type_description->type_name != nullptr
                     ? std::string_view{binding.type_description->type_name}
                     : std::string_view{};
+            const auto storage =
+                type == vk::descriptor_type::storage_buffer || type == vk::descriptor_type::storage_image;
+            const auto writable =
+                storage && (binding.decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE) == 0;
             state->bindings.push_back({
                 .set = binding.set,
                 .binding = binding.binding,
                 .type = type,
                 .count = binding.count,
+                .writable = writable,
                 .name = std::string{name.empty() ? block : name},
             });
-
-            const auto storage =
-                type == vk::descriptor_type::storage_buffer || type == vk::descriptor_type::storage_image;
-            state->writes =
-                state->writes ||
-                (storage && (binding.decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE) == 0);
+            state->writes = state->writes || writable;
         }
 
         if (state->stage == vk::shader_stage::vertex) {
@@ -262,6 +262,14 @@ namespace rei::gpu::vk {
 
     auto shader::local_size() const noexcept -> vk::extent {
         return m_state->local_size;
+    }
+
+    auto shader::bindings() const noexcept -> std::span<const vk::shader_binding> {
+        return m_state->bindings;
+    }
+
+    auto shader::spirv() const noexcept -> std::span<const std::uint32_t> {
+        return m_state->spirv;
     }
 
     auto detail::read_file(const std::filesystem::path& file)
