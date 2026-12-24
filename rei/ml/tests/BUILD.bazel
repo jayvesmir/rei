@@ -138,6 +138,7 @@ ENGINE_TESTS = {
     "random": ["random.cpp"],
     "sequences": ["sequences.cpp"],
     "training": ["training.cpp"],
+    "tuning": ["tuning.cpp"],
 }
 
 REFERENCES = {
@@ -168,7 +169,7 @@ REFERENCES = {
             "@googletest//:gtest_main",
         ] + ([
             "//rei/ml/tests/shaders:divide",
-        ] if name == "memory" else []),
+        ] if name == "memory" else []) + (["//rei/ml:tuning"] if name == "tuning" else []),
 
         linkstatic = True,
 
