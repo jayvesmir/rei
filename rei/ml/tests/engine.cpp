@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
@@ -425,6 +427,64 @@ namespace {
         EXPECT_EQ(values_of<float>(start), counted(1000));
         EXPECT_EQ(values_of<float>(result),
                   mapped(counted(1000), [](float value) -> float { return 6.0F * value * value; }));
+    }
+
+    TEST_F(ml_engine, a_failure_after_a_part_leaves_every_array_as_it_was) {
+        constexpr auto size = std::uint64_t{128 * 1024};
+        constexpr auto most_before = 24;
+        constexpr auto steps_after = 20;
+        using reader = std::function<auto(const ml::array& given)->ml::array>;
+        const auto writes_over = reader{[](const ml::array& given) -> ml::array { return given * 2.0F; }};
+        const auto reads_last = reader{[](const ml::array& given) -> ml::array { return ml::max(given); }};
+        const auto numbers = counted(size);
+
+        for (const auto& [overwrites_freed, read, stride] : {
+                 std::tuple{false, writes_over, 1},
+                 std::tuple{true, writes_over, 8},
+                 std::tuple{true, reads_last, 8},
+             }) {
+            make_engine({}, {.fuse = false, .overwrite_freed = overwrites_freed});
+            if (!ready()) {
+                return;
+            }
+
+            for (auto before = 0; before <= most_before; before += stride) {
+                SCOPED_TRACE(std::format("{} steps before it, freed memory is {}written over", before,
+                                         overwrites_freed ? "" : "not "));
+                auto given = std::optional{floats({size}, numbers) + 0.0F};
+                const auto begun = engine().evaluate({*given});
+                ASSERT_TRUE(begun) << begun.error();
+
+                auto count = floats({1}, {0.0F});
+                const auto count_on = [&](int steps) -> void {
+                    for (auto i = 0; i < steps; i++) {
+                        count = count + 1.0F;
+                    }
+                };
+                count_on(before);
+                const auto taken = read(*given);
+                given.reset();
+                count_on(steps_after);
+                const auto result = taken + count;
+                const auto broken = ml::run({.source = std::vector<std::uint32_t>{1, 2, 3}, .name = "broken"},
+                                            {count}, {{.dtype = ml::dtype::float32, .shape = {1}}});
+
+                const auto failed = engine().evaluate({result, broken.front()});
+                ASSERT_FALSE(failed);
+                EXPECT_TRUE(failed.error().detail().starts_with("broken of ")) << failed.error();
+                EXPECT_FALSE(result.evaluated());
+                const auto sent = engine().evaluate({floats({1}, {0.0F})});
+                ASSERT_TRUE(sent) << sent.error();
+                EXPECT_TRUE(before < most_before || sent->value > begun->value + 1);
+
+                const auto added = static_cast<float>(before + steps_after);
+                const auto expected = mapped(counted(*result.shape().elements()), [&](float value) -> float {
+                    return added +
+                           (result.shape() == ml::shape{size} ? value * 2.0F : static_cast<float>(size - 1));
+                });
+                EXPECT_EQ(values_of<float>(result), expected);
+            }
+        }
     }
 
     TEST_F(ml_engine, a_value_of_another_engine_is_refused) {

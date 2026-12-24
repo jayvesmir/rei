@@ -564,6 +564,19 @@ namespace {
             }
         }
 
+        for (const auto& [shape, in_place] :
+             {std::pair{ml::shape{255, 256}, false}, std::pair{ml::shape{256, 256}, true}}) {
+            auto value = std::optional{ml::full(shape, 1.0F) + 0.0F};
+            ASSERT_TRUE(engine().evaluate({*value}));
+            const auto result = *value + 1.0F;
+            value.reset();
+            const auto plan = detail::plan_of({&result, 1});
+            const auto memory = detail::plan_memory(plan, limits);
+            ASSERT_TRUE(memory) << memory.error();
+            EXPECT_EQ(memory->places.back()->region == memory->places.front()->region, in_place)
+                << std::format("{}", shape);
+        }
+
         for (const auto broken :
              {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
             const auto difference = [&] -> ml::array {
