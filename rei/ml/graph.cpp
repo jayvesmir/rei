@@ -271,7 +271,8 @@ namespace rei::ml::detail {
             m_inputs = std::vector<ml::array>{};
         }
         if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
-            own->kernel = std::make_shared<const ml::kernel>(ml::kernel{.name = own->kernel->name});
+            own->kernel =
+                std::make_shared<const ml::kernel>(ml::kernel{.source = {}, .name = own->kernel->name});
         }
     }
 
