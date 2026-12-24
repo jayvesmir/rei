@@ -25,6 +25,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/attention.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
@@ -653,6 +654,31 @@ namespace rei::ml::tests {
         EXPECT_TRUE(middle.evaluated());
         EXPECT_EQ(detail::reachable(std::array{middle}).size(), 1U);
         EXPECT_EQ(operation::references_to(start), 2U);
+    }
+
+    TEST(ml_array, a_place_follows_the_id_however_far_apart_the_ids_lie) {
+        auto given = std::vector<std::uint64_t>{};
+        for (auto i = std::uint64_t{}; i < 1000; i++) {
+            given.append_range(std::array{i, huge + i, (i + 2) * huge, ~i});
+        }
+        std::ranges::shuffle(given, std::mt19937{7});
+
+        auto places = detail::places{};
+        for (const auto id : given) {
+            EXPECT_TRUE(places.add(id)) << id;
+            EXPECT_FALSE(places.add(id)) << id;
+        }
+
+        const auto former = places.sort();
+        auto sorted = given;
+        std::ranges::sort(sorted);
+        ASSERT_EQ(former.size(), sorted.size());
+        for (auto place = std::uint32_t{}; place < former.size(); place++) {
+            EXPECT_EQ(given[former[place]], sorted[place]);
+            EXPECT_EQ(places.find(sorted[place]), place);
+        }
+        EXPECT_EQ(places.find(1000), std::nullopt);
+        EXPECT_EQ(places.find(huge - 1), std::nullopt);
     }
 
     TEST(ml_array, mixed_dtypes_are_refused_and_plain_numbers_take_the_arrays_dtype) {
