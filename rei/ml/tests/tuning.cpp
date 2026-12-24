@@ -484,6 +484,8 @@ namespace {
                            }}},
                  std::pair{"more lanes than there are",
                            std::function{[](ml::vk::tuned_operation& entry) -> void { entry.lanes = 128; }}},
+                 std::pair{"lanes that are no power of two",
+                           std::function{[](ml::vk::tuned_operation& entry) -> void { entry.lanes = 48; }}},
                  std::pair{"no lanes", std::function{[](ml::vk::tuned_operation& entry) -> void {
                                entry.lanes.reset();
                            }}},
@@ -562,6 +564,8 @@ namespace {
                  std::tuple{rdna4(), ml::matmul(zeros({64, 64}), zeros({64, 64})),
                             "4x4 tiles of 16, 32 lanes"},
                  std::tuple{rdna4(), ml::matmul(zeros({64, 64}), zeros({64, 128})),
+                            "4x4 tiles of 16, 32 lanes"},
+                 std::tuple{rdna4(), ml::matmul(zeros({16384, 64}), zeros({64, 128})),
                             "4x8 tiles of 16, 64 lanes"},
                  std::tuple{rdna4(), ml::matmul(zeros({31, 64}), zeros({64, 64})), "plain"},
                  std::tuple{
