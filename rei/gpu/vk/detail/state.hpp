@@ -450,6 +450,7 @@ namespace rei::gpu::vk {
         vk::shader_stage stage{};
         std::string entry_point;
         vk::extent local_size{};
+        std::uint64_t shared_memory{};
         std::vector<vk::shader_binding> bindings;
         std::vector<detail::shader_input> inputs;
         std::vector<std::uint32_t> capabilities;

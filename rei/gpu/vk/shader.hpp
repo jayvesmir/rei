@@ -47,6 +47,7 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto stage() const noexcept -> vk::shader_stage;
         [[nodiscard]] auto entry_point() const noexcept -> std::string_view;
         [[nodiscard]] auto local_size() const noexcept -> vk::extent;
+        [[nodiscard]] auto shared_memory() const noexcept -> std::uint64_t;
         [[nodiscard]] auto bindings() const noexcept -> std::span<const vk::shader_binding>;
         [[nodiscard]] auto spirv() const noexcept -> std::span<const std::uint32_t>;
     };

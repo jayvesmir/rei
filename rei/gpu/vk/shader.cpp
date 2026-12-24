@@ -24,6 +24,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/detail/local_size.hpp"
+#include "rei/gpu/vk/detail/shared_memory.hpp"
 #include "rei/gpu/vk/detail/spirv.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
@@ -158,6 +159,7 @@ namespace rei::gpu::vk {
         if (state->stage == vk::shader_stage::compute) {
             const auto size = detail::local_size_of(reflected, *entry);
             state->local_size = {.width = size[0], .height = size[1], .depth = size[2]};
+            state->shared_memory = detail::shared_memory_of(reflected, *entry);
         }
 
         const auto used_bindings = std::span{entry->used_uniforms, entry->used_uniform_count};
@@ -261,6 +263,10 @@ namespace rei::gpu::vk {
 
     auto shader::local_size() const noexcept -> vk::extent {
         return m_state->local_size;
+    }
+
+    auto shader::shared_memory() const noexcept -> std::uint64_t {
+        return m_state->shared_memory;
     }
 
     auto shader::bindings() const noexcept -> std::span<const vk::shader_binding> {
