@@ -43,12 +43,13 @@ namespace rei::ml::vk::detail {
         constexpr auto fewest_channels = std::uint64_t{48};
         constexpr auto fewest_channels_beside_matrices = std::uint64_t{256};
         constexpr auto enough_channels = std::uint64_t{64};
+        constexpr auto enough_channels_beside_few = std::uint64_t{128};
         constexpr auto many_channels = std::uint64_t{1024};
         constexpr auto many_channels_made = std::uint64_t{2048};
         constexpr auto most_channels_of_a_plain_sum = std::uint64_t{640};
         constexpr auto most_channels_of_a_sum = std::uint64_t{8192};
         constexpr auto most_pixels_of_few_channels = std::uint64_t{16 * 16};
-        constexpr auto most_pixels_of_many_channels = std::uint64_t{16 * 16};
+        constexpr auto most_pixels_of_many_channels = std::uint64_t{18 * 18};
         constexpr auto channels_for_a_pixel = std::uint64_t{8};
         constexpr auto most_pixels_beside_matrices = std::uint64_t{2 * 2};
         constexpr auto most_pixels_of_a_slope_beside_matrices = std::uint64_t{8 * 8};
@@ -518,7 +519,9 @@ namespace rei::ml::vk::detail {
             return pixels <= most ? rank::first : rank::before_plain;
         }
 
-        const auto pays = is_slope || std::min(weight[0], weight[1]) >= enough_channels ||
+        const auto [channels, most_channels] = std::minmax(weight[0], weight[1]);
+        const auto pays = is_slope || channels >= enough_channels ||
+                          most_channels >= enough_channels_beside_few ||
                           pixels <= most_pixels_of_few_channels;
         return pays ? rank::before_plain : rank::last;
     }
