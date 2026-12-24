@@ -738,6 +738,12 @@ namespace rei::ml::tests {
         EXPECT_EQ(bits_of(0.1, ml::dtype::float16), 0x2E66U);
         EXPECT_EQ(bits_of(0.1, ml::dtype::bfloat16), 0x3DCDU);
         EXPECT_EQ(bits_of(0.1, ml::dtype::float32), 0x3DCCCCCDU);
+        EXPECT_EQ(bits_of(-0.0, ml::dtype::float32), 0x80000000U);
+        EXPECT_EQ(bits_of(0x1.000001p0, ml::dtype::float32), 0x3F800000U);
+        EXPECT_EQ(bits_of(0x1.000003p0, ml::dtype::float32), 0x3F800002U);
+        EXPECT_EQ(bits_of(0x1.8p-149, ml::dtype::float32), 2U);
+        EXPECT_EQ(bits_of(0x1.fffffefp127, ml::dtype::float32), 0x7F7FFFFFU);
+        EXPECT_EQ(bits_of(0x1.ffffffp127, ml::dtype::float32), std::nullopt);
         EXPECT_EQ(bits_of(0.1, ml::dtype::float64), 0x3FB999999999999AU);
         EXPECT_EQ(bits_of(-2, ml::dtype::float16), 0xC000U);
         EXPECT_EQ(bits_of(255, ml::dtype::uint8), 0xFFU);
