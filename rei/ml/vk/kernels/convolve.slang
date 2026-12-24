@@ -14,6 +14,9 @@ import rei.ml.vk.kernels.pictures;
 [vk::constant_id(10)] const uint dilation_across = 1u;
 [vk::constant_id(11)] const uint apart_down = 1u;
 [vk::constant_id(12)] const uint apart_across = 1u;
+[vk::constant_id(13)] const bool has_factor = false;
+[vk::constant_id(14)] const bool has_addend = false;
+[vk::constant_id(15)] const uint function = 0u;
 
 struct extents {
     uint channels;
@@ -33,6 +36,10 @@ struct sizes {
     uint weight;
     uint bias;
     uint bias_stride;
+    uint factor;
+    uint factor_stride;
+    operand addend;
+    uint leak[2];
 }
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
@@ -42,6 +49,8 @@ typealias kind = ELEMENT;
 StructuredBuffer<kind.stored> value;
 StructuredBuffer<kind.stored> weight;
 StructuredBuffer<kind.stored> bias;
+StructuredBuffer<kind.stored> factor;
+StructuredBuffer<kind.stored> addend;
 RWStructuredBuffer<kind.stored> result;
 
 static const uint lanes = 64u;
@@ -51,12 +60,47 @@ static const uint most_taps = 16u;
 static const uint taps = rows * columns;
 static const uint taps_down = (rows - 1u) / apart_down + 1u;
 static const uint taps_across = (columns - 1u) / apart_across + 1u;
+static const uint relu = 1u;
+static const uint leaky_relu = 2u;
 
 uint place_of(uint pixel, uint phase, uint tap, uint padding, uint stride, uint dilation) {
     if (transposed) {
         return pixel + (phase + padding) / stride - tap * dilation / stride;
     }
     return pixel * stride + tap * dilation - padding;
+}
+
+kind.value stored_and_read(kind.value value) {
+    return kind.widen(kind.narrow(value));
+}
+
+kind.value finished(kind.value sum, uint picture, uint channel, uint row, uint column) {
+    kind.value value = sum;
+    if (has_factor) {
+        const kind.value scale = kind.widen(factor[pushed.factor + channel * pushed.factor_stride]);
+        precise const kind.value product = stored_and_read(value) * scale;
+        value = product;
+    }
+    if (has_addend) {
+        const uint corner = pushed.addend.offset + picture * pushed.addend.batch + channel * pushed.addend.channel;
+        const kind.value more = kind.widen(addend[corner + row * pushed.addend.row + column * pushed.addend.column]);
+        precise const kind.value total = stored_and_read(value) + more;
+        value = total;
+    }
+    if (function == relu) {
+        value = stored_and_read(value);
+        value = value < kind.value(0) ? kind.value(0) : value;
+    } else if (function == leaky_relu) {
+#if defined(WIDE_LEAK)
+        const double leak = asdouble(pushed.leak[0], pushed.leak[1]);
+#else
+        const float leak = float64_bits.widen(uint2(pushed.leak[0], pushed.leak[1]));
+#endif
+        value = stored_and_read(value);
+        precise const kind.value leaked = value * kind.value(leak);
+        value = value > kind.value(0) ? value : leaked;
+    }
+    return value;
 }
 
 [shader("compute")]
@@ -152,6 +196,7 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     [unroll]
     for (uint i = 0u; i < outputs; i++) {
         const uint plane = picture * pushed.groups * pushed.to.channels + channel + i;
-        result[(plane * pushed.to.height + row) * pushed.to.width + column] = kind.narrow(sums[i]);
+        const kind.value value = finished(sums[i], picture, channel + i, row, column);
+        result[(plane * pushed.to.height + row) * pushed.to.width + column] = kind.narrow(value);
     }
 }

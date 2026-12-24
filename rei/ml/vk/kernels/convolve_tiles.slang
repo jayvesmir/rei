@@ -30,6 +30,9 @@ using namespace linalg;
 [vk::constant_id(25)] const bool scaled = false;
 [vk::constant_id(26)] const uint top = 0u;
 [vk::constant_id(27)] const bool hides_nan = false;
+[vk::constant_id(28)] const bool has_factor = false;
+[vk::constant_id(29)] const bool has_addend = false;
+[vk::constant_id(30)] const uint function = 0u;
 
 struct extents {
     uint channels;
@@ -49,6 +52,11 @@ struct sizes {
     operand value;
     uint bias;
     uint bias_stride;
+    uint factor;
+    uint factor_stride;
+    operand addend;
+    float leak;
+    uint stores_tiles;
 }
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
@@ -64,13 +72,24 @@ StructuredBuffer<ELEMENT> weight;
 StructuredBuffer<uint> value_exponent;
 StructuredBuffer<uint> weight_exponent;
 StructuredBuffer<RESULT> bias;
+StructuredBuffer<RESULT> factor;
+StructuredBuffer<RESULT> addend;
 RWStructuredBuffer<RESULT> result;
+
+#if defined(NEAREST_BFLOAT16)
+typealias number = float;
+#else
+typealias number = RESULT;
+#endif
 
 static const uint tile = SIDE * SIDE;
 static const uint pack = 8u;
 static const uint most_tiles = 2u;
 static const uint channels_of_a_unit = tiles * SIDE;
 static const uint of_no_number = 255u;
+static const uint relu = 1u;
+static const uint leaky_relu = 2u;
+static const bool has_tail = has_factor || has_addend || function != 0u;
 
 groupshared ELEMENT box[steps * box_height * box_width * SIDE];
 groupshared RESULT staged[subgroups * LINES * tile];
@@ -110,6 +129,33 @@ float nearest_bfloat16(float value) {
     const uint bits = asuint(value);
     const uint rounded = (bits + 0x7FFFu + ((bits >> 16u) & 1u)) & 0xFFFF0000u;
     return asfloat((bits & 0x7FFFFFFFu) > 0x7F800000u ? 0x7FC00000u : rounded);
+}
+
+number as_stored(number value) {
+#if defined(NEAREST_BFLOAT16)
+    return nearest_bfloat16(value);
+#else
+    return value;
+#endif
+}
+
+number finished(number sum, number scale, number more) {
+    number value = sum;
+    if (has_factor) {
+        precise const number product = value * scale;
+        value = as_stored(product);
+    }
+    if (has_addend) {
+        precise const number total = value + more;
+        value = as_stored(total);
+    }
+    if (function == relu) {
+        value = value < number(0) ? number(0) : value;
+    } else if (function == leaky_relu) {
+        precise const number leaked = value * number(pushed.leak);
+        value = value > number(0) ? value : as_stored(leaked);
+    }
+    return value;
 }
 
 void fill_box(uint thread, uint picture, uint row, uint column, uint first, uint count, const axis down, const axis across) {
@@ -162,6 +208,16 @@ void copy_out(uint picture, uint channel, uint row, uint column, uint next_row, 
         [ForceUnroll]
         for (uint i = 0u; i < pack; i++) {
             values[i] = staged[region + piece * pack + i];
+        }
+        if (has_tail) {
+            const number scale = has_factor ? number(factor[pushed.factor + plane * pushed.factor_stride]) : number(1);
+            const uint first = pushed.addend.offset + picture * pushed.addend.batch + plane * pushed.addend.channel + to_row * pushed.addend.row;
+            [unroll]
+            for (uint i = 0u; i < pack; i++) {
+                const uint held_column = min(to_column + i * next_column, pushed.to.width - 1u);
+                const number more = has_addend ? number(addend[first + held_column * pushed.addend.column]) : number(0);
+                values[i] = RESULT(finished(number(values[i]), scale, more));
+            }
         }
         if (to_column + (pack - 1u) * next_column < pushed.to.width) {
             [ForceUnroll]
@@ -355,7 +411,8 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         }
 
         const bool whole = channel + SIDE <= pushed.to.channels && row + LINES <= pushed.to.height && column + SIDE <= pushed.to.width;
-        if (straight && whole) {
+        // RADV (Mesa 26.3.2) merges a sum with its rounding to float16, NoContraction or not, once the sum has a single use.
+        if (straight && whole && (!has_tail || pushed.stores_tiles != 0u)) {
             const uint plane = (picture * pushed.to.channels + channel) * pushed.to.height;
             [ForceUnroll]
             for (uint l = 0u; l < LINES; l++) {
