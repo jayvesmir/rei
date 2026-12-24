@@ -21,9 +21,10 @@ namespace rei::ml {
             const auto rows = gates * shape.outputs;
 
             auto input_weight = detail::drawn_within(random, {rows, shape.inputs}, bound, location);
-            auto state_weight = detail::drawn_within(random, {rows, shape.outputs}, bound, location);
-            auto input_bias = detail::drawn_within(random, {rows}, bound, location);
-            auto state_bias = detail::drawn_within(random, {rows}, bound, location);
+            auto state_weight =
+                detail::drawn_after(input_weight, random, {rows, shape.outputs}, bound, location);
+            auto input_bias = detail::drawn_after(state_weight, random, {rows}, bound, location);
+            auto state_bias = detail::drawn_after(input_bias, random, {rows}, bound, location);
             return {
                 .input_weight = std::move(input_weight),
                 .state_weight = std::move(state_weight),
