@@ -523,6 +523,27 @@ namespace {
         const auto all_used = detail::table_of(rdna4(), one_of_each, "this card");
         EXPECT_TRUE(all_used.unused.empty()) << testing::PrintToString(all_used.unused);
         EXPECT_EQ(all_used.choices.size(), one_of_each.operations.size());
+
+        make_engine();
+        if (!ready() || !std::ranges::contains(built_matrices(), ml::dtype::float16)) {
+            return;
+        }
+
+        const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
+        EXPECT_EQ(path_of(product), ml::path::hardware);
+        auto on_plain = entry(product, "matmul", std::to_underlying(kernels::matmul::variant::float16), {},
+                              kernels::matmul::float16_spirv);
+        make_engine({},
+                    {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
+        EXPECT_EQ(path_of(product), ml::path::generic);
+        EXPECT_TRUE(engine().unused_tuning().empty());
+
+        on_plain.shader++;
+        make_engine({},
+                    {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
+        EXPECT_EQ(path_of(product), ml::path::hardware);
+        ASSERT_EQ(engine().unused_tuning().size(), 1U);
+        EXPECT_TRUE(engine().unused_tuning()[0].starts_with(on_plain.operation));
     }
 
     TEST_F(ml_tuning, without_a_table_the_choice_is_the_built_in_one) {
