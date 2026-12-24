@@ -153,8 +153,7 @@ namespace rei::ml::vk::detail {
         auto packed = std::vector<detail::tensor>{};
         for (const auto& input : inputs) {
             const auto steps = detail::merged({&input, 1}).strides.front();
-            const auto has_gaps =
-                steps != std::vector{std::uint64_t{1}} && detail::elements(input.extents) != 1;
+            const auto has_gaps = steps != detail::extents{1} && detail::elements(input.extents) != 1;
             if (!has_gaps && recorder.bind(input).offset == 0) {
                 packed.push_back(input);
                 continue;

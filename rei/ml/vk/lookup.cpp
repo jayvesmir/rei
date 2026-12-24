@@ -23,7 +23,7 @@ namespace rei::ml::vk::detail {
         constexpr auto most_rows = std::uint64_t{1} << 31U;
         constexpr auto most_shares = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 
-        auto along_rows(detail::tensor indices, const std::vector<std::uint64_t>& extents) -> detail::tensor {
+        auto along_rows(detail::tensor indices, const detail::extents& extents) -> detail::tensor {
             indices.extents = extents;
             indices.storage.strides.resize(extents.size());
 

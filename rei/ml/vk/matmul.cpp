@@ -401,8 +401,8 @@ namespace rei::ml::vk::detail {
             return {};
         }
 
-        auto with_sides(std::vector<std::uint64_t> extents, std::uint64_t rows, std::uint64_t columns)
-            -> std::vector<std::uint64_t> {
+        auto with_sides(detail::extents extents, std::uint64_t rows, std::uint64_t columns)
+            -> detail::extents {
             extents[extents.size() - 2] = rows;
             extents.back() = columns;
 

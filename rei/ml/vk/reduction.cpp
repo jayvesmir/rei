@@ -19,7 +19,6 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
@@ -160,8 +159,8 @@ namespace rei::ml::vk::detail {
             return target;
         }
 
-        auto spread_over(const nodes::reduce& node, const std::vector<std::uint64_t>& extents,
-                         detail::tensor result) -> detail::tensor {
+        auto spread_over(const nodes::reduce& node, const detail::extents& extents, detail::tensor result)
+            -> detail::tensor {
             result.extents = extents;
             for (const auto axis : node.axes) {
                 result.storage.strides[axis] = 0;
@@ -248,7 +247,7 @@ namespace rei::ml::vk::detail {
         const auto made = detail::tensor{
             .dtype = result.dtype,
             .extents = extents,
-            .storage = {.strides = *ml::shape{extents}.strides()},
+            .storage = {.strides = detail::dense_strides(extents)},
         };
         auto operands = std::vector{made, spread_over(node, extents, result)};
         const auto alone = detail::merged(operands);

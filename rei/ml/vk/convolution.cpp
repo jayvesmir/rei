@@ -432,7 +432,7 @@ namespace rei::ml::vk::detail {
 
         auto packed(detail::recorder& recorder, const detail::tensor& source)
             -> std::expected<detail::tensor, rei::error> {
-            if (detail::merged({&source, 1}).strides.front() == std::vector{std::uint64_t{1}}) {
+            if (detail::merged({&source, 1}).strides.front() == detail::extents{1}) {
                 return source;
             }
 
@@ -552,7 +552,7 @@ namespace rei::ml::vk::detail {
                  std::uint64_t side) -> std::expected<detail::tensor, rei::error> {
             const auto output_axis = node.target == nodes::role::first ? 1uz : 0uz;
             const auto input_axis = 1 - output_axis;
-            const auto extents = tiles_of(node, weight.extents, side);
+            const auto extents = std::ranges::to<detail::extents>(tiles_of(node, weight.extents, side));
 
             auto whole = weight.extents;
             whole[output_axis] = extents[0] * side;
@@ -1072,7 +1072,7 @@ namespace rei::ml::vk::detail {
             const auto& small = operands[0];
             const auto& large = operands[1];
             const auto share = share_of(result.extents, tiling.side, lanes);
-            const auto whole = sums_of(result.extents, tiling.side, share);
+            const auto whole = std::ranges::to<detail::extents>(sums_of(result.extents, tiling.side, share));
             const auto bands_down = whole[0] / share.rows;
             const auto bands_across = whole[1] / share.columns;
             const auto pieces_in = whole[2] / tiling.side / share.inputs;

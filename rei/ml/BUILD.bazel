@@ -158,6 +158,7 @@ cc_library(
         "vk/detail/recorder.hpp",
         "vk/detail/scaling.hpp",
         "vk/detail/scatter.hpp",
+        "vk/detail/small_vector.hpp",
         "vk/engine.hpp",
         "vk/model.hpp",
         "vk/support.hpp",

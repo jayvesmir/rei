@@ -117,14 +117,10 @@ namespace rei::ml::vk {
             });
         }
 
-        auto extents_of(const ml::array& array) -> std::vector<std::uint64_t> {
-            return std::ranges::to<std::vector>(array.shape().extents());
-        }
-
         auto tensor_of(const ml::array& array) -> detail::tensor {
             return {
                 .dtype = array.dtype(),
-                .extents = extents_of(array),
+                .extents = std::ranges::to<detail::extents>(array.shape().extents()),
                 .storage = std::any_cast<const detail::storage&>(operation::output_of(array).value),
             };
         }
@@ -246,7 +242,7 @@ namespace rei::ml::vk {
                         } else if constexpr (detail::view_node<NodeType>) {
                             auto copy = results.front();
                             copy.extents = reads.front().extents;
-                            copy.storage.strides = *ml::shape{copy.extents}.strides();
+                            copy.storage.strides = detail::dense_strides(copy.extents);
 
                             return detail::copy(m_recorder, reads.front(), copy);
                         } else if constexpr (detail::value_node<NodeType>) {
@@ -336,7 +332,7 @@ namespace rei::ml::vk {
             auto _overwrite(const detail::shared_buffer& buffer, std::uint64_t begin, std::uint64_t size)
                 -> detail::recorded {
                 const auto& constants = m_memory.regions[detail::region_of_constants].buffer;
-                const auto words = std::vector{size / 4};
+                const auto words = detail::extents{size / 4};
                 const auto pattern = detail::tensor{
                     .dtype = ml::dtype::uint32,
                     .extents = words,
@@ -366,7 +362,7 @@ namespace rei::ml::vk {
 
                 return {
                     .dtype = array.dtype(),
-                    .extents = extents_of(array),
+                    .extents = std::ranges::to<detail::extents>(array.shape().extents()),
                     .storage =
                         {
                             .engine = m_resources.engine,
@@ -635,7 +631,7 @@ namespace rei::ml::vk {
             const auto size = detail::elements(source.extents) * width;
             const auto transferred = detail::contiguous(source) && !source.storage.wrapped;
             if (const auto bound =
-                    detail::bytes_of(source.dtype, array.shape(), resources.facts.largest_buffer);
+                    detail::bytes_of(source.dtype, source.extents, resources.facts.largest_buffer);
                 !transferred && !bound) {
                 return std::unexpected(
                     ml::detail::error_of(array, bound.error().code(), bound.error().detail()));
@@ -666,7 +662,7 @@ namespace rei::ml::vk {
                                                .storage =
                                                    {
                                                        .buffer = target,
-                                                       .strides = *array.shape().strides(),
+                                                       .strides = detail::dense_strides(source.extents),
                                                    },
                                            });
                 if (!copied) {
@@ -684,7 +680,7 @@ namespace rei::ml::vk {
                   std::initializer_list<gpu::vk::ticket> after)
             -> std::expected<detail::storage, rei::error> {
             auto buffer =
-                detail::bytes_of(array.dtype(), array.shape(), resources.facts.largest_buffer)
+                detail::bytes_of(array.dtype(), array.shape().extents(), resources.facts.largest_buffer)
                     .and_then([&](std::uint64_t bytes) -> std::expected<detail::shared_buffer, rei::error> {
                         return resources.pool->lend(bytes);
                     });
@@ -706,7 +702,7 @@ namespace rei::ml::vk {
             return detail::storage{
                 .engine = resources.engine,
                 .buffer = std::move(*buffer),
-                .strides = *array.shape().strides(),
+                .strides = detail::dense_strides(array.shape().extents()),
                 .filled_by = *ticket,
             };
         }
@@ -893,7 +889,8 @@ namespace rei::ml::vk {
             return operation::failed(ml::detail::error_of(made, code, reason));
         };
         const auto width = std::uint64_t{ml::bits(dtype)} / 8;
-        const auto size = detail::bytes_of(dtype, made.shape(), m_state->resources.facts.largest_buffer);
+        const auto size =
+            detail::bytes_of(dtype, made.shape().extents(), m_state->resources.facts.largest_buffer);
 
         if (!buffer) {
             return refused(ml::error_code::invalid_argument, "there is no buffer to wrap");
@@ -929,7 +926,7 @@ namespace rei::ml::vk {
             .buffer = std::move(buffer),
             .wrapped = true,
             .offset = offset / width,
-            .strides = *made.shape().strides(),
+            .strides = detail::dense_strides(made.shape().extents()),
         };
 
         return made;

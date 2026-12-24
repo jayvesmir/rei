@@ -19,12 +19,15 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
+#include "rei/ml/vk/detail/small_vector.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace nodes = ml::detail::nodes;
 
     class recorder;
+
+    using extents = detail::small_vector<std::uint64_t, 8>;
 
     enum class scheme : std::uint8_t { direct, winograd, taps };
 
@@ -60,14 +63,14 @@ namespace rei::ml::vk::detail {
         std::shared_ptr<const gpu::vk::buffer> buffer{};
         bool wrapped{false};
         std::uint64_t offset{};
-        std::vector<std::uint64_t> strides{};
+        detail::extents strides{};
         std::optional<ml::path> path{};
         std::optional<gpu::vk::ticket> filled_by{};
     };
 
     struct tensor {
         ml::dtype dtype;
-        std::vector<std::uint64_t> extents;
+        detail::extents extents;
         detail::storage storage;
     };
 

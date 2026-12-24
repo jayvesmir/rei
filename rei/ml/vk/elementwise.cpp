@@ -192,7 +192,7 @@ namespace rei::ml::vk::detail {
         }
 
         const auto padded = !std::ranges::equal(result.extents, source.extents, std::ranges::less_equal{});
-        if (padded && result.storage.strides != *ml::shape{result.extents}.strides()) {
+        if (padded && result.storage.strides != detail::dense_strides(result.extents)) {
             return std::unexpected(rei::error{
                 ml::error_code::invalid_argument,
                 "a copy adds zeros around its source only in a result without gaps",

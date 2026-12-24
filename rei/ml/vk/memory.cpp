@@ -43,9 +43,9 @@ namespace rei::ml::vk::detail {
         };
 
         auto reshaped(const detail::tensor& source, std::span<const std::uint64_t> extents)
-            -> std::optional<std::vector<std::uint64_t>> {
+            -> std::optional<detail::extents> {
             const auto layout = detail::merged({&source, 1});
-            auto strides = std::vector<std::uint64_t>(extents.size());
+            auto strides = detail::extents(extents.size());
             auto block = layout.extents.size();
             auto stride = std::uint64_t{};
             auto left = std::uint64_t{1};
@@ -74,14 +74,14 @@ namespace rei::ml::vk::detail {
 
         template <detail::view_node NodeType>
         auto viewed(const NodeType& node, const detail::tensor& source,
-                    std::span<const std::uint64_t> extents) -> std::optional<std::vector<std::uint64_t>> {
+                    std::span<const std::uint64_t> extents) -> std::optional<detail::extents> {
             if constexpr (std::same_as<NodeType, nodes::transpose>) {
                 return node.order | std::views::transform([&](std::uint32_t axis) -> std::uint64_t {
                            return source.storage.strides[axis];
                        }) |
-                       std::ranges::to<std::vector>();
+                       std::ranges::to<detail::extents>();
             } else if constexpr (std::same_as<NodeType, nodes::broadcast>) {
-                auto strides = std::vector<std::uint64_t>(extents.size());
+                auto strides = detail::extents(extents.size());
                 const auto added = extents.size() - source.extents.size();
                 for (auto axis = 0uz; axis < source.extents.size(); axis++) {
                     if (source.extents[axis] == extents[added + axis]) {
@@ -153,7 +153,7 @@ namespace rei::ml::vk::detail {
                 _put(index, {
                                 .region = detail::region_of_constants,
                                 .offset = m_made.constants.size() * 64 / ml::bits(array.dtype()),
-                                .strides = std::vector<std::uint64_t>(array.shape().extents().size()),
+                                .strides = detail::extents(array.shape().extents().size()),
                             });
                 m_made.constants.push_back(number.bits);
             }
@@ -175,7 +175,7 @@ namespace rei::ml::vk::detail {
 
             auto _put_apart(std::size_t index, const usage& usage) -> detail::recorded {
                 const auto& array = m_plan.order[index];
-                const auto bytes = detail::bytes_of(array.dtype(), array.shape(), m_limits.bound);
+                const auto bytes = detail::bytes_of(array.dtype(), array.shape().extents(), m_limits.bound);
                 if (!bytes) {
                     return std::unexpected(
                         ml::detail::error_of(array, bytes.error().code(), bytes.error().detail()));
@@ -183,7 +183,7 @@ namespace rei::ml::vk::detail {
 
                 const auto region =
                     _add({.size = (*bytes + memory_unit - 1) / memory_unit * memory_unit}, usage);
-                _put(index, {.region = region, .strides = *array.shape().strides()});
+                _put(index, {.region = region, .strides = detail::dense_strides(array.shape().extents())});
 
                 return {};
             }
@@ -235,7 +235,8 @@ namespace rei::ml::vk::detail {
                 const auto results = std::views::iota(index, index + m_plan.steps[index].results);
                 if (replaced) {
                     m_usage[*replaced].written = m_pass;
-                    _put(index, {.region = *replaced, .strides = *array.shape().strides()});
+                    _put(index,
+                         {.region = *replaced, .strides = detail::dense_strides(array.shape().extents())});
                 } else {
                     const auto fresh = usage{.first = m_pass, .written = m_pass, .is_result = true};
                     for (const auto result : results) {
@@ -344,7 +345,7 @@ namespace rei::ml::vk::detail {
 
                 return {
                     .dtype = array.dtype(),
-                    .extents = std::ranges::to<std::vector>(array.shape().extents()),
+                    .extents = std::ranges::to<detail::extents>(array.shape().extents()),
                     .storage = {.strides = m_made.places[index]->strides},
                 };
             }

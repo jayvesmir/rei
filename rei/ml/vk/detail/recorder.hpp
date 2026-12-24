@@ -44,8 +44,8 @@ namespace rei::ml::vk::detail {
     constexpr auto max_axes = 8uz;
 
     struct layout {
-        std::vector<std::uint64_t> extents{};
-        std::vector<std::vector<std::uint64_t>> strides{};
+        detail::extents extents{};
+        std::vector<detail::extents> strides{};
     };
 
     struct binding {
@@ -178,8 +178,7 @@ namespace rei::ml::vk::detail {
                     -> std::expected<detail::known_pipeline, rei::error> { return _finish(key, options); });
         }
 
-        auto scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
-            -> std::expected<detail::tensor, rei::error>;
+        auto scratch(ml::dtype dtype, detail::extents extents) -> std::expected<detail::tensor, rei::error>;
         auto ready(std::span<const detail::tensor> operands) -> void;
         auto pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
             -> gpu::vk::compute_pass&;
@@ -194,9 +193,10 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits;
     [[nodiscard]] auto buffer_limit(const gpu::vk::device& device) -> std::uint64_t;
     [[nodiscard]] auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t;
-    [[nodiscard]] auto bytes_of(ml::dtype dtype, const ml::shape& shape, std::uint64_t most)
+    [[nodiscard]] auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error>;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
+    [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> detail::extents;
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, detail::max_axes>;
     [[nodiscard]] auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes>;

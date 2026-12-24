@@ -94,7 +94,7 @@ namespace rei::ml::vk::detail {
     struct place {
         std::size_t region{};
         std::uint64_t offset{};
-        std::vector<std::uint64_t> strides{};
+        detail::extents strides{};
     };
 
     struct memory_plan {

@@ -92,13 +92,13 @@ namespace rei::ml::vk::detail {
         return vulkan_13.maxComputeWorkgroupSubgroups;
     }
 
-    auto bytes_of(ml::dtype dtype, const ml::shape& shape, std::uint64_t most)
+    auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error> {
-        const auto bytes = *shape.elements() * ml::bits(dtype) / 8;
+        const auto bytes = detail::elements(extents) * ml::bits(dtype) / 8;
         if (bytes > most) {
             return std::unexpected(rei::error{
                 ml::error_code::too_large,
-                std::format("{} {} takes {} bytes, and the device binds {} at most", dtype, shape, bytes,
+                std::format("{} {} takes {} bytes, and the device binds {} at most", dtype, extents, bytes,
                             most),
             });
         }
@@ -466,10 +466,9 @@ namespace rei::ml::vk::detail {
             });
     }
 
-    auto recorder::scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
+    auto recorder::scratch(ml::dtype dtype, detail::extents extents)
         -> std::expected<detail::tensor, rei::error> {
-        const auto shape = ml::shape{extents};
-        const auto bytes = detail::bytes_of(dtype, shape, facts().largest_buffer);
+        const auto bytes = detail::bytes_of(dtype, extents, facts().largest_buffer);
         if (!bytes) {
             return std::unexpected(bytes.error());
         }
@@ -485,13 +484,13 @@ namespace rei::ml::vk::detail {
 
         return detail::tensor{
             .dtype = dtype,
-            .extents = std::move(extents),
+            .extents = extents,
             .storage =
                 {
                     .engine = m_state->resources.engine,
                     .buffer = std::move(place->buffer),
                     .offset = place->begin * 8 / ml::bits(dtype),
-                    .strides = *shape.strides(),
+                    .strides = detail::dense_strides(extents),
                 },
         };
     }
@@ -567,6 +566,17 @@ namespace rei::ml::vk::detail {
         return product;
     }
 
+    auto dense_strides(std::span<const std::uint64_t> extents) -> detail::extents {
+        auto strides = detail::extents(extents.size());
+        auto stride = std::uint64_t{1};
+        for (auto axis = extents.size(); axis > 0; axis--) {
+            strides[axis - 1] = stride;
+            stride *= extents[axis - 1];
+        }
+
+        return strides;
+    }
+
     auto words(std::span<const std::uint64_t> values) -> std::array<std::uint32_t, detail::max_axes> {
         auto result = std::array<std::uint32_t, detail::max_axes>{};
         std::ranges::transform(values, result.begin(), [](std::uint64_t value) -> std::uint32_t {
@@ -598,7 +608,7 @@ namespace rei::ml::vk::detail {
 
     auto merged(std::span<const detail::tensor> operands) -> detail::layout {
         const auto& extents = operands.front().extents;
-        auto result = detail::layout{.strides = std::vector<std::vector<std::uint64_t>>(operands.size())};
+        auto result = detail::layout{.strides = std::vector<detail::extents>(operands.size())};
 
         for (auto axis = 0uz; axis < extents.size(); axis++) {
             if (extents[axis] == 1) {

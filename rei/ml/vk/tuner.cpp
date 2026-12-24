@@ -147,14 +147,15 @@ namespace rei::ml::vk {
             auto operands = std::vector<detail::tensor>{};
             for (const auto& [input, shape] :
                  std::views::zip(operation::of(array).inputs(), detail::operands_of(array))) {
-                auto operand = recorder.scratch(input.dtype(), std::ranges::to<std::vector>(shape.extents()));
+                auto operand =
+                    recorder.scratch(input.dtype(), std::ranges::to<detail::extents>(shape.extents()));
                 if (!operand) {
                     return std::unexpected(std::move(operand).error());
                 }
                 operands.push_back(std::move(*operand));
             }
 
-            return recorder.scratch(array.dtype(), std::ranges::to<std::vector>(array.shape().extents()))
+            return recorder.scratch(array.dtype(), std::ranges::to<detail::extents>(array.shape().extents()))
                 .transform([&](detail::tensor result) -> problem {
                     return {.array = array, .operands = std::move(operands), .result = std::move(result)};
                 });
@@ -199,7 +200,7 @@ namespace rei::ml::vk {
                 std::views::transform([](const auto& pair) -> detail::tensor {
                     auto spread = std::get<0>(pair);
                     auto& strides = spread.storage.strides;
-                    spread.extents = std::ranges::to<std::vector>(std::get<1>(pair).shape().extents());
+                    spread.extents = std::ranges::to<detail::extents>(std::get<1>(pair).shape().extents());
                     strides.insert(strides.begin(), spread.extents.size() - strides.size(), 0);
 
                     return spread;
