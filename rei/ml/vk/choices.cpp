@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -75,7 +76,8 @@ namespace rei::ml::vk::detail {
             }
 
             return std::ranges::contains(facts.features, gpu::vk::feature::cooperative_matrix_khr) &&
-                   entry.lanes && *entry.lanes >= facts.subgroups.min && *entry.lanes <= facts.subgroups.max;
+                   entry.lanes && std::has_single_bit(*entry.lanes) && *entry.lanes >= facts.subgroups.min &&
+                   *entry.lanes <= facts.subgroups.max;
         }
 
         auto lanes_of(const detail::choice& choice) -> std::optional<std::uint32_t> {
