@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -22,6 +23,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/parameters.hpp"
 #include "rei/ml/shape.hpp"
 
@@ -329,6 +331,7 @@ namespace rei::ml {
         struct reached {
             ml::array array;
             std::vector<ml::array> inputs;
+            std::shared_ptr<const ml::kernel> kernel;
             bool is_wanted{false};
             std::optional<ml::array> slope;
             std::vector<cutout> cutouts{};
@@ -382,9 +385,10 @@ namespace rei::ml {
 
         using reached_arrays = std::map<std::uint64_t, reached>;
 
-        auto pull_own(const nodes::kernel& node, const ml::array& array, std::span<const ml::array> inputs,
-                      reached_arrays& graph, std::source_location location) -> void {
-            const auto& name = node.kernel->name;
+        auto pull_own(const reached& place, reached_arrays& graph, std::source_location location) -> void {
+            const auto& array = place.array;
+            const auto& inputs = place.inputs;
+            const auto& name = place.kernel->name;
             const auto outputs = operation::results_of(array);
             const auto refused = [&](ml::error_code code, std::string_view reason) -> ml::array {
                 return operation::failed(
@@ -401,8 +405,8 @@ namespace rei::ml {
             }
 
             auto given = std::optional<std::vector<std::optional<ml::array>>>{};
-            if (node.kernel->gradient) {
-                given = node.kernel->gradient(inputs, outputs, slopes);
+            if (place.kernel->gradient) {
+                given = place.kernel->gradient(inputs, outputs, slopes);
             }
             for (auto i = 0uz; i < inputs.size(); i++) {
                 const auto dtype = slope_dtype(inputs[i].dtype());
@@ -470,7 +474,9 @@ namespace rei::ml {
             waiting.pop_back();
 
             auto inputs = std::ranges::to<std::vector>(operation::of(array).inputs());
-            const auto [found, is_new] = graph.try_emplace(operation::id_of(array), array, std::move(inputs));
+            const auto* const own = std::get_if<nodes::kernel>(&operation::of(array).node());
+            const auto [found, is_new] = graph.try_emplace(operation::id_of(array), array, std::move(inputs),
+                                                           own != nullptr ? own->kernel : nullptr);
             if (is_new) {
                 for (const auto& input : found->second.inputs) {
                     if (takes_slope(operation::of(array).node(), input)) {
@@ -518,13 +524,13 @@ namespace rei::ml {
             join_cutouts(place, location);
             const auto& source = operation::of(place.array);
             const auto& inputs = place.inputs;
-            if (const auto* const own = std::get_if<nodes::kernel>(&source.node())) {
+            if (place.kernel) {
                 const auto results = operation::results_of(place.array);
                 const auto first = std::ranges::find_if(results, [&](const ml::array& result) -> bool {
                     return graph.contains(operation::id_of(result));
                 });
                 if (operation::id_of(*first) == operation::id_of(place.array)) {
-                    pull_own(*own, place.array, inputs, graph, location);
+                    pull_own(place, graph, location);
                 }
                 continue;
             }

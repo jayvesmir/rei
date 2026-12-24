@@ -26,6 +26,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml::detail {
@@ -121,19 +122,34 @@ namespace rei::ml::detail {
           m_location(location) {}
 
     operation::~operation() {
-        using arrays = std::vector<ml::array>;
-        constinit static thread_local auto outermost = std::optional<std::reference_wrapper<arrays>>{};
+        struct remains {
+            std::vector<ml::array> inputs{};
+            std::vector<std::shared_ptr<const ml::kernel>> kernels{};
+        };
+        constinit static thread_local auto outermost = std::optional<std::reference_wrapper<remains>>{};
 
+        const auto leave_to = [&](remains& left) -> void {
+            left.inputs.append_range(m_inputs | std::views::as_rvalue);
+            if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
+                left.kernels.push_back(std::move(own->kernel));
+            }
+        };
         if (outermost) {
-            outermost->get().append_range(m_inputs | std::views::as_rvalue);
+            leave_to(*outermost);
             return;
         }
 
-        auto dropped = std::move(m_inputs);
+        auto dropped = remains{};
+        leave_to(dropped);
         outermost = dropped;
-        while (!dropped.empty()) {
-            const auto last = std::move(dropped.back());
-            dropped.pop_back();
+        while (!dropped.inputs.empty() || !dropped.kernels.empty()) {
+            if (dropped.inputs.empty()) {
+                const auto last = std::move(dropped.kernels.back());
+                dropped.kernels.pop_back();
+            } else {
+                const auto last = std::move(dropped.inputs.back());
+                dropped.inputs.pop_back();
+            }
         }
         outermost.reset();
     }
@@ -253,6 +269,9 @@ namespace rei::ml::detail {
         if (!m_inputs.empty()) {
             m_let_go = true;
             m_inputs = std::vector<ml::array>{};
+        }
+        if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
+            own->kernel = std::make_shared<const ml::kernel>(ml::kernel{.name = own->kernel->name});
         }
     }
 
