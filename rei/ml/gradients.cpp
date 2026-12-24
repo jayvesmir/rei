@@ -18,6 +18,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/optimizer.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
@@ -228,6 +229,10 @@ namespace rei::ml {
         }
 
         auto pull(const nodes::take& node, const step& step) -> std::optional<ml::array> {
+            if (step.slope.error()) {
+                return step.slope;
+            }
+
             const auto is_lookup = node.target == nodes::role::result;
             const auto& input = step.inputs[0];
 
@@ -484,7 +489,14 @@ namespace rei::ml {
 
     auto gradients(const ml::array& loss, const ml::parameters& parameters, std::source_location location)
         -> std::vector<ml::array> {
-        const auto arrays = parameters.trained() |
+        const auto trained = parameters.trained();
+        if (const auto shared = detail::shared_by_two(trained); shared && !loss.error()) {
+            return {trained.size(),
+                    operation::failed(rei::error{ml::error_code::invalid_argument,
+                                                 std::format("gradients: {}", *shared), location})};
+        }
+
+        const auto arrays = trained |
                             std::views::transform([](const ml::parameters::entry& entry) -> const ml::array& {
                                 return entry.array;
                             }) |
