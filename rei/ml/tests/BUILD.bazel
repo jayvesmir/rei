@@ -112,7 +112,6 @@ ENGINE_TESTS = {
     "chains": ["chains.cpp"],
     "convolution": ["convolution.cpp"],
     "engine": ["engine.cpp"],
-    "folding": ["folding.cpp"],
     "kernels": [
         "conversions.cpp",
         "elementwise.cpp",
@@ -126,6 +125,7 @@ ENGINE_TESTS = {
     "pictures": ["pictures.cpp"],
     "random": ["random.cpp"],
     "sequences": ["sequences.cpp"],
+    "tails": ["tails.cpp"],
     "training": ["training.cpp"],
     "tuning": ["tuning.cpp"],
     "winograd": ["winograd.cpp"],

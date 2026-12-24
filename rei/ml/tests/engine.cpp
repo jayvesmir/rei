@@ -469,7 +469,7 @@ namespace {
                 ASSERT_TRUE(begun) << begun.error();
 
                 auto count = floats({1}, {0.0F});
-                const auto count_on = [&](int steps) -> void {
+                const auto count_on = [&](std::int32_t steps) -> void {
                     for (auto i = 0; i < steps; i++) {
                         count = count + 1.0F;
                     }

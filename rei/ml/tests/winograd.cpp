@@ -400,7 +400,7 @@ namespace {
                    4 * (large + (terms - of_a_part)));
     }
 
-    TEST_F(ml_winograd, a_folded_convolution_has_the_bits_of_its_separate_steps) {
+    TEST_F(ml_winograd, a_convolution_with_a_tail_has_the_bits_of_its_separate_steps) {
         make_all();
         if (!ready()) {
             return;
@@ -423,13 +423,13 @@ namespace {
             for (const auto leaks : {true, false}) {
                 SCOPED_TRACE(std::format("{} to {} channels, {} by {} pixels, {}", inputs, outputs, side,
                                          side, leaks ? "leaky" : "not leaky"));
-                const auto folded = rectified(leaks);
-                EXPECT_EQ(kernel_of(engine(), folded), "winograd");
-                EXPECT_EQ(steps_of(engine(), folded).size(), 1U);
+                const auto with_a_tail = rectified(leaks);
+                EXPECT_EQ(kernel_of(engine(), with_a_tail), "winograd");
+                EXPECT_EQ(steps_of(engine(), with_a_tail).size(), 1U);
                 const auto separate = rectified(leaks);
                 EXPECT_EQ(kernel_of(apart(), separate), "winograd");
                 EXPECT_EQ(steps_of(apart(), separate).size(), 4U);
-                expect_as_apart(folded, separate);
+                expect_as_apart(with_a_tail, separate);
             }
         }
     }

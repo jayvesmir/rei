@@ -197,15 +197,16 @@ namespace {
                    : steps;
     }
 
-    class ml_folding : public ml::tests::engines_apart {
+    class ml_tails : public ml::tests::engines_apart {
       private:
         static auto _drawn(std::mt19937& random, ml::dtype dtype, const extents& shape, double scale,
-                           std::size_t between_edges) -> ml::array {
+                           std::optional<std::size_t> between_edges = {}) -> ml::array {
             const auto [pictures, channels, rows, columns] = shape;
             auto values = std::vector<double>(pictures * channels * rows * columns);
             for (auto i = 0uz; i < values.size(); i++) {
                 const auto drawn = scale * ((static_cast<double>(random()) * 0x1p-31) - 1);
-                values[i] = i % between_edges == 1 ? edges[i / between_edges % edges.size()] : drawn;
+                const auto is_an_edge = between_edges && i % *between_edges == 1;
+                values[i] = is_an_edge ? edges[i / *between_edges % edges.size()] : drawn;
             }
 
             return numbers<double>(dtype, {pictures, channels, rows, columns}, values);
@@ -213,19 +214,17 @@ namespace {
 
       protected:
         static auto operands_of(outline given, const number_format& format) -> operands {
-            constexpr auto without_edges = std::numeric_limits<std::size_t>::max();
-
             auto random = std::mt19937{7};
             given.options.multiply_in = format.multiply_in;
-            const auto value = _drawn(random, format.dtype, given.value, 1, without_edges);
-            const auto weight = _drawn(random, format.dtype, given.weight, 0.5, without_edges);
+            const auto value = _drawn(random, format.dtype, given.value, 1);
+            const auto weight = _drawn(random, format.dtype, given.weight, 0.5);
             const auto result = given.is_transposed
                                     ? ml::convolve_transposed(value, weight, {}, given.options)
                                     : ml::convolve(value, weight, {}, given.options);
             auto shape = extents{};
             std::ranges::copy(result.shape().extents(), shape.begin());
             const auto one_a_channel = extents{1, shape[1], 1, 1};
-            const auto bias = _drawn(random, result.dtype(), one_a_channel, 0.5, without_edges);
+            const auto bias = _drawn(random, result.dtype(), one_a_channel, 0.5);
 
             return {
                 .given = given,
@@ -245,7 +244,7 @@ namespace {
         }
     };
 
-    TEST_F(ml_folding, a_folded_convolution_has_the_bits_of_its_separate_steps) {
+    TEST_F(ml_tails, a_convolution_with_a_tail_has_the_bits_of_its_separate_steps) {
         using enum ml::dtype;
 
         const auto check_all = [&](const number_format& format) -> void {
@@ -272,7 +271,7 @@ namespace {
 
             const auto path = engine().path(operands_of(outlines.front(), format).convolved());
             ASSERT_TRUE(path);
-            std::cout << std::format("folded {} on {}\n", name, *path);
+            std::cout << std::format("tails of {} on {}\n", name, *path);
         };
 
         make_engines();
@@ -313,7 +312,7 @@ namespace {
         check_all({.dtype = float64});
     }
 
-    TEST_F(ml_folding, what_is_read_twice_or_held_is_not_taken_up) {
+    TEST_F(ml_tails, what_is_read_twice_or_held_is_not_taken_up) {
         make_engines();
         if (!ready()) {
             return;
@@ -383,7 +382,7 @@ namespace {
         expect_as_apart(after, known(apart()));
     }
 
-    TEST_F(ml_folding, every_part_of_the_chain_may_be_missing) {
+    TEST_F(ml_tails, every_part_of_a_tail_may_be_missing) {
         const auto given = operands_of(residual, {.dtype = ml::dtype::float32});
         const auto everything = [](const ml::array&) -> bool { return true; };
         const auto id_of = [](const std::optional<ml::array>& array) -> std::optional<std::uint64_t> {
@@ -446,7 +445,7 @@ namespace {
         }
     }
 
-    TEST_F(ml_folding, factors_and_addends_may_be_views) {
+    TEST_F(ml_tails, factors_and_addends_may_be_views) {
         make_engines();
         if (!ready()) {
             return;
@@ -563,7 +562,7 @@ namespace {
         }
     }
 
-    TEST_F(ml_folding, what_a_folded_step_reads_is_not_written_over) {
+    TEST_F(ml_tails, what_a_tail_reads_is_not_written_over) {
         make_engines();
         if (!ready()) {
             return;
@@ -585,11 +584,11 @@ namespace {
             const auto addend = ml::absolute(ml::full({1, 16, 256, 256}, -1, dtype));
             const auto source = ml::absolute(ml::full({1, 4, 256, 256}, -2, dtype));
             const auto small = ml::absolute(ml::full({1, 1, 1, 256}, -3, dtype)) + 1;
-            const auto folded =
+            const auto with_a_tail =
                 ml::convolve(source, ml::full({16, 4, 3, 3}, 0.25, dtype), {}, padded) + addend;
             const auto takes_its_place = ml::broadcast(small, addend.shape()) * 2;
 
-            return {folded, ml::max(takes_its_place)};
+            return {with_a_tail, ml::max(takes_its_place)};
         };
         for (const auto dtype : {ml::dtype::float16, ml::dtype::float32}) {
             SCOPED_TRACE(ml::to_string(dtype));
@@ -607,7 +606,7 @@ namespace {
         }
     }
 
-    TEST_F(ml_folding, explain_names_what_was_taken_up) {
+    TEST_F(ml_tails, explain_names_what_was_taken_up) {
         make_engines();
         if (!ready()) {
             return;

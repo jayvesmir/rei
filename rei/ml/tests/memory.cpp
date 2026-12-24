@@ -260,7 +260,7 @@ namespace {
             EXPECT_EQ(values_of<float>(array), std::vector{expected});
         }
 
-        const auto beside_a_folded_step = [] -> std::vector<ml::array> {
+        const auto beside_a_step_with_a_tail = [] -> std::vector<ml::array> {
             const auto pictures = ml::shape{1, 16, 64, 64};
             const auto source = ml::absolute(ml::full(pictures, -2.0F));
             const auto addend = ml::absolute(ml::full(pictures, -1.0F));
@@ -271,16 +271,16 @@ namespace {
 
             return {ml::relu(scaled), ml::max(between)};
         }();
-        const auto steps = engine().explain(beside_a_folded_step);
+        const auto steps = engine().explain(beside_a_step_with_a_tail);
         ASSERT_TRUE(steps) << steps.error();
         EXPECT_EQ(
             std::ranges::max(*steps | std::views::transform([](const ml::engine_step& step) -> std::size_t {
                 return step.fused.size();
             })),
             3U);
-        ASSERT_TRUE(engine().evaluate(beside_a_folded_step));
-        EXPECT_EQ(values_of<float>(beside_a_folded_step.front()), std::vector<float>(65536, 2.0F));
-        EXPECT_EQ(values_of<float>(beside_a_folded_step.back()), std::vector{0.5F});
+        ASSERT_TRUE(engine().evaluate(beside_a_step_with_a_tail));
+        EXPECT_EQ(values_of<float>(beside_a_step_with_a_tail.front()), std::vector<float>(65536, 2.0F));
+        EXPECT_EQ(values_of<float>(beside_a_step_with_a_tail.back()), std::vector{0.5F});
     }
 
     TEST_F(ml_memory, the_largest_lie_lowest_and_never_across_a_block) {
