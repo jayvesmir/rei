@@ -294,6 +294,59 @@ namespace {
                                        : ml::convolve(value, weight, bias, given.options);
         }
 
+        static constexpr auto large = outline{
+            .name = "2048 pixels",
+            .value = {1, 3, 32, 64},
+            .weight = {5, 3, 3, 3},
+            .options = {.padding = {1, 1}},
+        };
+
+        static auto choose(const ml::vk::detail::facts& facts, ml::dtype dtype, const outline& given)
+            -> ml::vk::detail::chosen {
+            const auto zeros = [&](const std::array<std::uint64_t, 4>& extents) -> ml::array {
+                return ml::detail::operation::make(ml::detail::nodes::full{.bits = 0}, {}, dtype,
+                                                   {extents[0], extents[1], extents[2], extents[3]},
+                                                   std::source_location::current());
+            };
+            const auto node = ml::detail::nodes::convolve{
+                .target = given.is_transposed ? role::first : role::result,
+                .options = given.options,
+            };
+            return ml::vk::detail::choose(facts, node,
+                                          convolved(
+                                              {
+                                                  .is_transposed = given.is_transposed,
+                                                  .options = given.options,
+                                              },
+                                              zeros(given.value), zeros(given.weight), {}));
+        }
+
+        static auto choose_slope(const ml::vk::detail::facts& facts, ml::dtype dtype, const ml::shape& made,
+                                 const ml::shape& given, const ml::convolution_options& options)
+            -> ml::vk::detail::chosen {
+            const auto node = ml::detail::nodes::convolve{.target = role::second, .options = options};
+            const auto weight = ml::shape{made.extents()[1], given.extents()[1] / options.groups, 3, 3};
+            return ml::vk::detail::choose(
+                facts, node,
+                ml::detail::operation::make(node, {ml::full(made, 0, dtype), ml::full(given, 0, dtype)},
+                                            dtype, weight, std::source_location::current()));
+        }
+
+        static auto expect_choice(const ml::vk::detail::chosen& chosen, ml::path path, auto variant,
+                                  std::optional<std::uint32_t> lanes) -> void {
+            ASSERT_TRUE(chosen) << chosen.error();
+            EXPECT_EQ(chosen->path, path);
+            EXPECT_EQ(chosen->variant, std::to_underlying(variant));
+            EXPECT_EQ(chosen->lanes, lanes);
+        }
+
+        static auto lists_both_sizes() -> ml::vk::detail::facts {
+            auto facts = ml::tests::lavapipe();
+            facts.matrices.append_range(ml::tests::rdna4().matrices);
+
+            return facts;
+        }
+
         static auto behind_others(const ml::array& value) -> ml::array {
             const auto others = ml::slice(value, 0, {.begin = 0, .end = 1});
             const auto longer = ml::concatenate({others, value}, 0);
@@ -932,46 +985,11 @@ namespace {
     TEST_F(ml_convolution, the_choice_follows_from_the_facts_alone) {
         using tiled = ml::vk::kernels::convolve_tiles::variant;
         using plain = ml::vk::kernels::convolve::variant;
-        using summed_tiles = ml::vk::kernels::correlate_tiles::variant;
-        using summed = ml::vk::kernels::correlate::variant;
-
-        const auto choose = [](const ml::vk::detail::facts& facts, ml::dtype dtype,
-                               const outline& given) -> ml::vk::detail::chosen {
-            const auto zeros = [&](const std::array<std::uint64_t, 4>& extents) -> ml::array {
-                return ml::detail::operation::make(ml::detail::nodes::full{.bits = 0}, {}, dtype,
-                                                   {extents[0], extents[1], extents[2], extents[3]},
-                                                   std::source_location::current());
-            };
-            const auto node = ml::detail::nodes::convolve{
-                .target = given.is_transposed ? role::first : role::result,
-                .options = given.options,
-            };
-            return ml::vk::detail::choose(facts, node,
-                                          convolved(
-                                              {
-                                                  .is_transposed = given.is_transposed,
-                                                  .options = given.options,
-                                              },
-                                              zeros(given.value), zeros(given.weight), {}));
-        };
-        const auto expect_choice = [](const ml::vk::detail::chosen& chosen, ml::path path, auto variant,
-                                      std::optional<std::uint32_t> lanes) -> void {
-            ASSERT_TRUE(chosen) << chosen.error();
-            EXPECT_EQ(chosen->path, path);
-            EXPECT_EQ(chosen->variant, std::to_underlying(variant));
-            EXPECT_EQ(chosen->lanes, lanes);
-        };
 
         const auto rdna4 = ml::tests::rdna4();
         constexpr auto small = outline{
             .name = "2016 pixels",
             .value = {1, 3, 32, 63},
-            .weight = {5, 3, 3, 3},
-            .options = {.padding = {1, 1}},
-        };
-        constexpr auto large = outline{
-            .name = "2048 pixels",
-            .value = {1, 3, 32, 64},
             .weight = {5, 3, 3, 3},
             .options = {.padding = {1, 1}},
         };
@@ -1092,8 +1110,7 @@ namespace {
         expect_choice(choose(lavapipe, ml::dtype::bfloat16, large), ml::path::generic, plain::bfloat16, {});
         expect_choice(choose(lavapipe, ml::dtype::int8, large), ml::path::hardware, tiled::int8_8, {8});
         expect_choice(choose(lavapipe, ml::dtype::uint8, large), ml::path::hardware, tiled::uint8_8, {8});
-        auto both_sizes = lavapipe;
-        both_sizes.matrices.append_range(rdna4.matrices);
+        const auto both_sizes = lists_both_sizes();
         for (const auto& [dtype, variant] : {
                  std::pair{ml::dtype::float16, tiled::float16_16},
                  std::pair{ml::dtype::int8, tiled::int8_16},
@@ -1107,6 +1124,19 @@ namespace {
         expect_choice(choose({.narrow_float64 = true}, ml::dtype::float64, large), ml::path::converted,
                       plain::float64_narrowed, {});
 
+        auto endless = large;
+        endless.options.padding = {1, std::numeric_limits<std::int32_t>::max()};
+        EXPECT_TRUE(has_error(choose({}, ml::dtype::float64, large), ml::error_code::no_kernel));
+        EXPECT_TRUE(has_error(choose(rdna4, ml::dtype::float32, endless), ml::error_code::too_large));
+    }
+
+    TEST_F(ml_convolution, the_choice_follows_from_the_type_that_is_multiplied_in) {
+        using tiled = ml::vk::kernels::convolve_tiles::variant;
+        using plain = ml::vk::kernels::convolve::variant;
+
+        const auto rdna4 = ml::tests::rdna4();
+        const auto lavapipe = ml::tests::lavapipe();
+        const auto both_sizes = lists_both_sizes();
         for (const auto& [narrow, tall, of_eight] : {
                  std::tuple{ml::dtype::float16, tiled::float16_16_tall_to_float32,
                             std::optional{tiled::float16_8_to_float32}},
@@ -1179,17 +1209,15 @@ namespace {
             EXPECT_EQ(choose(rdna4, ml::dtype::float32, multiplied)->path, ml::path::hardware);
             EXPECT_EQ(choose(rdna4, ml::dtype::int8, given)->path, ml::path::hardware);
         }
+    }
 
-        const auto choose_slope = [&](const ml::vk::detail::facts& facts, ml::dtype dtype,
-                                      const ml::shape& small, const ml::shape& large,
-                                      const ml::convolution_options& options) -> ml::vk::detail::chosen {
-            const auto node = ml::detail::nodes::convolve{.target = role::second, .options = options};
-            const auto weight = ml::shape{small.extents()[1], large.extents()[1] / options.groups, 3, 3};
-            return ml::vk::detail::choose(
-                facts, node,
-                ml::detail::operation::make(node, {ml::full(small, 0, dtype), ml::full(large, 0, dtype)},
-                                            dtype, weight, std::source_location::current()));
-        };
+    TEST_F(ml_convolution, the_choice_for_a_weights_slope_follows_from_the_facts) {
+        using summed_tiles = ml::vk::kernels::correlate_tiles::variant;
+        using summed = ml::vk::kernels::correlate::variant;
+
+        const auto rdna4 = ml::tests::rdna4();
+        const auto lavapipe = ml::tests::lavapipe();
+        const auto both_sizes = lists_both_sizes();
         for (const auto& [dtype, narrow, tiled_slope, plain_slope] : {
                  std::tuple{ml::dtype::float16, std::optional<ml::dtype>{}, summed_tiles::float16_16,
                             summed::float16_generic},
@@ -1273,11 +1301,6 @@ namespace {
         EXPECT_TRUE(
             has_error(choose_slope(rdna4, ml::dtype::float32, {1, 1, 1, 1}, {1, 1, 1, many * many / 2}, {}),
                       ml::error_code::too_large));
-
-        auto endless = large;
-        endless.options.padding = {1, std::numeric_limits<std::int32_t>::max()};
-        EXPECT_TRUE(has_error(choose({}, ml::dtype::float64, large), ml::error_code::no_kernel));
-        EXPECT_TRUE(has_error(choose(rdna4, ml::dtype::float32, endless), ml::error_code::too_large));
     }
 
     TEST_F(ml_convolution, a_group_has_no_more_subgroups_than_the_device_runs) {
