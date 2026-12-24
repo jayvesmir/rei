@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -479,7 +480,7 @@ namespace {
                 .name = "both sides",
                 .make = [](const ml::array& value) -> ml::array { return value + value; },
                 .expected = [](std::size_t index) -> double { return 2 * number_at(index); },
-                .in_place = true,
+                .in_place = false,
             },
             {
                 .name = "what is chosen",
@@ -561,6 +562,16 @@ namespace {
                                     std::views::transform(expected) | std::ranges::to<std::vector>();
                 EXPECT_EQ(read<double>(result), rounded(dtype, values));
             }
+        }
+
+        for (const auto broken :
+             {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+            const auto difference = [&] -> ml::array {
+                const auto value = ml::full(large, broken) * 1.0F;
+                return value - value;
+            }();
+            EXPECT_TRUE(std::ranges::all_of(values_of<float>(difference),
+                                            [](float each) -> bool { return std::isnan(each); }));
         }
 
         const auto chosen = [] -> ml::array {
