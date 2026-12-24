@@ -165,6 +165,13 @@ namespace rei::ml::vk {
                 [&] -> void { session.resources.pool->finished(ticket); });
         }
 
+        auto run(session& session, gpu::vk::commands commands) -> std::expected<void, rei::error> {
+            return submit(session, std::move(commands))
+                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
+                    return wait(session, ticket);
+                });
+        }
+
         auto problem_of(session& session, const ml::array& array) -> std::expected<problem, rei::error> {
             session.resources.pool->trim();
             auto recorder = detail::recorder{session.resources, "tune"};
@@ -211,10 +218,7 @@ namespace rei::ml::vk {
                 }
             }
 
-            return submit(session, std::move(recorder.commands()))
-                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
-                    return wait(session, ticket);
-                });
+            return run(session, std::move(recorder.commands()));
         }
 
         auto record(detail::recorder& recorder, const problem& given, const detail::choice& choice)
@@ -262,10 +266,7 @@ namespace rei::ml::vk {
             recorder.commands().copy(*result.storage.buffer, *target, {.size = size});
 
             auto bytes = std::vector<std::byte>(size);
-            return submit(session, std::move(recorder.commands()))
-                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
-                    return wait(session, ticket);
-                })
+            return run(session, std::move(recorder.commands()))
                 .and_then([&] -> std::expected<void, rei::error> { return target->read(bytes); })
                 .transform([&] -> std::vector<std::byte> { return std::move(bytes); });
         }

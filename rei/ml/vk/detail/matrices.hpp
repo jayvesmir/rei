@@ -38,6 +38,7 @@ namespace rei::ml::vk::detail {
         bool pinned;
     };
 
+    [[nodiscard]] auto turned(detail::tensor stack) -> detail::tensor;
     [[nodiscard]] auto multiplies(const detail::facts& facts, const detail::block& tile, ml::dtype element,
                                   ml::dtype total, ml::dtype result) -> bool;
     [[nodiscard]] auto lanes_of(const detail::facts& facts, std::uint32_t wanted, std::uint32_t fewest = 1)

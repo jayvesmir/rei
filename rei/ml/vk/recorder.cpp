@@ -71,10 +71,6 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto buffer_limit(const gpu::vk::device& device) -> std::uint64_t {
-        return detail::limits_of(device).bound;
-    }
-
     auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t {
         auto vulkan_13 = VkPhysicalDeviceVulkan13Properties{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,

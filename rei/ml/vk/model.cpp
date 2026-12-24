@@ -136,7 +136,7 @@ namespace rei::ml::vk {
         }
 
         const auto range = descriptor_range(bits / 8);
-        const auto limit = detail::buffer_limit(device);
+        const auto limit = detail::limits_of(device).bound;
         if (range > limit) {
             return std::unexpected(rei::error{
                 ml::error_code::too_large,
@@ -206,7 +206,7 @@ namespace rei::ml::vk {
         }
 
         const auto unit = std::max<std::uint64_t>(device.limits().minStorageBufferOffsetAlignment, 8);
-        const auto device_limit = detail::buffer_limit(device);
+        const auto device_limit = detail::limits_of(device).bound;
         const auto limit = options.buffer_size ? std::min(*options.buffer_size, device_limit) : device_limit;
 
         auto slots = std::vector<slot>{};

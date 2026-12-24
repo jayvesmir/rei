@@ -392,14 +392,6 @@ namespace rei::ml::vk::detail {
             return extents;
         }
 
-        auto turned(detail::tensor tensor) -> detail::tensor {
-            const auto rows = tensor.extents.size() - 2;
-            std::swap(tensor.extents[rows], tensor.extents[rows + 1]);
-            std::swap(tensor.storage.strides[rows], tensor.storage.strides[rows + 1]);
-
-            return tensor;
-        }
-
         auto without_repeats(detail::tensor operand) -> detail::tensor {
             auto& extents = operand.extents;
             auto& strides = operand.storage.strides;
@@ -418,9 +410,9 @@ namespace rei::ml::vk::detail {
                        std::uint64_t columns) -> std::expected<detail::tensor, rei::error> {
             const auto& strides = source.storage.strides;
             if (strides[strides.size() - 2] < strides.back()) {
-                auto filled = filled_up(recorder, turned(source), columns, rows);
+                auto filled = filled_up(recorder, detail::turned(source), columns, rows);
                 if (filled) {
-                    filled = turned(std::move(*filled));
+                    filled = detail::turned(std::move(*filled));
                 }
 
                 return filled;

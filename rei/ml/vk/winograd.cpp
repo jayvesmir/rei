@@ -20,6 +20,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/winograd_apart.hpp"
@@ -141,13 +142,6 @@ namespace rei::ml::vk::detail {
             whole.extents[axis] = count;
 
             return whole;
-        }
-
-        auto turned(detail::tensor stack) -> detail::tensor {
-            std::swap(stack.extents[1], stack.extents[2]);
-            std::swap(stack.storage.strides[1], stack.storage.strides[2]);
-
-            return stack;
         }
 
         auto take_apart(detail::recorder& recorder, const detail::tensor& source,
@@ -469,7 +463,7 @@ namespace rei::ml::vk::detail {
                         take_apart(recorder, part_of(slope, 1, begin, channels), over_slopes, std::nullopt,
                                    other)
                             .and_then([&] -> detail::recorded {
-                                return multiply(recorder, turned(other), picture, adds_in_parts, sum);
+                                return multiply(recorder, detail::turned(other), picture, adds_in_parts, sum);
                             })
                             .and_then([&] -> detail::recorded {
                                 return put_together(recorder, sum,

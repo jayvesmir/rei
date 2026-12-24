@@ -193,7 +193,6 @@ namespace rei::ml::vk::detail {
     };
 
     [[nodiscard]] auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits;
-    [[nodiscard]] auto buffer_limit(const gpu::vk::device& device) -> std::uint64_t;
     [[nodiscard]] auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t;
     [[nodiscard]] auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error>;

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "rei/gpu/vk/vocabulary.hpp"
@@ -10,6 +11,14 @@
 #include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
+    auto turned(detail::tensor stack) -> detail::tensor {
+        const auto rows = stack.extents.size() - 2;
+        std::swap(stack.extents[rows], stack.extents[rows + 1]);
+        std::swap(stack.storage.strides[rows], stack.storage.strides[rows + 1]);
+
+        return stack;
+    }
+
     auto multiplies(const detail::facts& facts, const detail::block& tile, ml::dtype element, ml::dtype total,
                     ml::dtype result) -> bool {
         if (!detail::offers(facts, vk::matrix_features(element)) || !detail::check_words(facts, element) ||
