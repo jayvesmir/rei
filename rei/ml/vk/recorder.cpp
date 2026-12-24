@@ -105,6 +105,19 @@ namespace rei::ml::vk::detail {
         return controls.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE;
     }
 
+    auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t {
+        auto vulkan_13 = VkPhysicalDeviceVulkan13Properties{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
+        };
+        auto properties = VkPhysicalDeviceProperties2{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &vulkan_13,
+        };
+        device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
+
+        return vulkan_13.maxComputeWorkgroupSubgroups;
+    }
+
     auto bytes_of(ml::dtype dtype, const ml::shape& shape, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error> {
         const auto bytes = *shape.elements() * ml::bits(dtype) / 8;
