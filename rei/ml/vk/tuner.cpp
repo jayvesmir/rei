@@ -55,6 +55,7 @@ namespace rei::ml::vk {
         constexpr auto time_to_warm_up = duration{std::chrono::seconds{1}};
         constexpr auto longest_beside_the_plain_kernel = duration{std::chrono::microseconds{2500}};
         constexpr auto share_of_the_checks = 0.25;
+        constexpr auto share_of_the_first_races = 0.6;
         constexpr auto share_of_the_warm_up = 0.125;
         constexpr auto most_times_slower = 2.0;
         constexpr auto noise = 0.03;
@@ -517,15 +518,27 @@ namespace rei::ml::vk {
 
         auto to_settle = std::min(time_to_warm_up, session.limit * share_of_the_warm_up);
         for (auto& each : matches) {
-            auto measured = measure(session, each, std::exchange(to_settle, time_to_settle));
-            const auto winner = measured ? detail::verdict_on(each.rounds, margin).chosen : 0;
-            if (winner != 0) {
-                each.contenders = {each.contenders.front(), each.contenders[winner]};
-                each.rounds.clear();
-                measured = measure(session, each, time_to_settle);
+            if (session.is_over(share_of_the_first_races)) {
+                report.not_reached.push_back(each.name);
+                continue;
             }
+
+            const auto measured = measure(session, each, std::exchange(to_settle, time_to_settle));
             if (!measured && !is_left_out(each.name, measured.error())) {
-                return std::unexpected(std::move(measured).error());
+                return std::unexpected(measured.error());
+            }
+        }
+        for (auto& each : matches) {
+            const auto winner = each.rounds.empty() ? 0 : detail::verdict_on(each.rounds, margin).chosen;
+            if (winner == 0) {
+                continue;
+            }
+
+            each.contenders = {each.contenders.front(), each.contenders[winner]};
+            each.rounds.clear();
+            const auto confirmed = measure(session, each, time_to_settle);
+            if (!confirmed && !is_left_out(each.name, confirmed.error())) {
+                return std::unexpected(confirmed.error());
             }
         }
         for (const auto& each : matches) {
