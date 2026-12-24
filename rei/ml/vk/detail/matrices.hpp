@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #include "rei/ml/array.hpp"
@@ -8,12 +9,6 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 
 namespace rei::ml::vk::detail {
-    struct block {
-        std::uint32_t rows;
-        std::uint32_t columns;
-        std::uint32_t inner;
-    };
-
     struct layers_in_memory {
         std::uint64_t left;
         std::uint64_t right;
@@ -40,8 +35,10 @@ namespace rei::ml::vk::detail {
     };
 
     [[nodiscard]] auto turned(detail::tensor stack) -> detail::tensor;
-    [[nodiscard]] auto multiplies(const detail::facts& facts, const detail::block& tile, ml::dtype element,
+    [[nodiscard]] auto multiplies(const detail::facts& facts, std::uint32_t side, ml::dtype element,
                                   ml::dtype total, ml::dtype result) -> bool;
+    [[nodiscard]] auto tiled_candidate(std::string_view kernel, std::uint32_t variant, std::uint32_t lanes)
+        -> detail::candidate;
     [[nodiscard]] auto lanes_of(const detail::facts& facts, std::uint32_t wanted, std::uint32_t fewest = 1)
         -> std::vector<std::uint32_t>;
     [[nodiscard]] auto subgroups_within(const detail::facts& facts, std::uint32_t lanes) noexcept

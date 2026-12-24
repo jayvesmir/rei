@@ -36,11 +36,17 @@ namespace rei::ml::vk::detail {
         constexpr auto smallest_tiled_extent = std::uint64_t{32};
         constexpr auto tile_alignment = std::uint64_t{16};
 
+        struct block {
+            std::uint32_t rows;
+            std::uint32_t columns;
+            std::uint32_t inner;
+        };
+
         struct tiling {
             matrices::variant variant;
             ml::dtype dtype;
             ml::dtype total;
-            detail::block tile;
+            std::uint32_t side;
             detail::block tiles;
             std::uint32_t lanes;
             std::uint32_t fewest_lanes{1};
@@ -48,119 +54,49 @@ namespace rei::ml::vk::detail {
             std::uint32_t band{1};
         };
 
-        constexpr auto tile_of_16 = detail::block{.rows = 16, .columns = 16, .inner = 16};
-        constexpr auto tile_of_8 = detail::block{.rows = 8, .columns = 8, .inner = 8};
-        constexpr auto four_by_eight = detail::block{.rows = 4, .columns = 8, .inner = 4};
-        constexpr auto four_by_four = detail::block{.rows = 4, .columns = 4, .inner = 4};
+        constexpr auto in_64_lanes(matrices::variant variant, ml::dtype dtype, ml::dtype total) noexcept
+            -> detail::tiling {
+            return {
+                .variant = variant,
+                .dtype = dtype,
+                .total = total,
+                .side = 16,
+                .tiles = {.rows = 4, .columns = 8, .inner = 4},
+                .lanes = 64,
+                .fewest_lanes = 64,
+            };
+        }
+
+        constexpr auto in_32_lanes(matrices::variant variant, ml::dtype dtype, ml::dtype total) noexcept
+            -> detail::tiling {
+            return {
+                .variant = variant,
+                .dtype = dtype,
+                .total = total,
+                .side = 16,
+                .tiles = {.rows = 4, .columns = 4, .inner = 4},
+                .lanes = 32,
+            };
+        }
 
         constexpr auto tilings = std::array{
-            tiling{
-                .variant = matrices::variant::float16_16,
-                .dtype = ml::dtype::float16,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_eight,
-                .lanes = 64,
-                .fewest_lanes = 64,
-            },
-            tiling{
-                .variant = matrices::variant::bfloat16_16,
-                .dtype = ml::dtype::bfloat16,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_eight,
-                .lanes = 64,
-                .fewest_lanes = 64,
-            },
-            tiling{
-                .variant = matrices::variant::float8_e4m3_16,
-                .dtype = ml::dtype::float8_e4m3,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_eight,
-                .lanes = 64,
-                .fewest_lanes = 64,
-            },
-            tiling{
-                .variant = matrices::variant::float8_e5m2_16,
-                .dtype = ml::dtype::float8_e5m2,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_eight,
-                .lanes = 64,
-                .fewest_lanes = 64,
-            },
-            tiling{
-                .variant = matrices::variant::int8_16,
-                .dtype = ml::dtype::int8,
-                .total = ml::dtype::int32,
-                .tile = tile_of_16,
-                .tiles = four_by_eight,
-                .lanes = 64,
-                .fewest_lanes = 64,
-            },
-            tiling{
-                .variant = matrices::variant::uint8_16,
-                .dtype = ml::dtype::uint8,
-                .total = ml::dtype::uint32,
-                .tile = tile_of_16,
-                .tiles = four_by_eight,
-                .lanes = 64,
-                .fewest_lanes = 64,
-            },
-            tiling{
-                .variant = matrices::variant::float16_16_narrow,
-                .dtype = ml::dtype::float16,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_four,
-                .lanes = 32,
-            },
-            tiling{
-                .variant = matrices::variant::bfloat16_16_narrow,
-                .dtype = ml::dtype::bfloat16,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_four,
-                .lanes = 32,
-            },
-            tiling{
-                .variant = matrices::variant::float8_e4m3_16_narrow,
-                .dtype = ml::dtype::float8_e4m3,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_four,
-                .lanes = 32,
-            },
-            tiling{
-                .variant = matrices::variant::float8_e5m2_16_narrow,
-                .dtype = ml::dtype::float8_e5m2,
-                .total = ml::dtype::float32,
-                .tile = tile_of_16,
-                .tiles = four_by_four,
-                .lanes = 32,
-            },
-            tiling{
-                .variant = matrices::variant::int8_16_narrow,
-                .dtype = ml::dtype::int8,
-                .total = ml::dtype::int32,
-                .tile = tile_of_16,
-                .tiles = four_by_four,
-                .lanes = 32,
-            },
-            tiling{
-                .variant = matrices::variant::uint8_16_narrow,
-                .dtype = ml::dtype::uint8,
-                .total = ml::dtype::uint32,
-                .tile = tile_of_16,
-                .tiles = four_by_four,
-                .lanes = 32,
-            },
+            in_64_lanes(matrices::variant::float16_16, ml::dtype::float16, ml::dtype::float32),
+            in_64_lanes(matrices::variant::bfloat16_16, ml::dtype::bfloat16, ml::dtype::float32),
+            in_64_lanes(matrices::variant::float8_e4m3_16, ml::dtype::float8_e4m3, ml::dtype::float32),
+            in_64_lanes(matrices::variant::float8_e5m2_16, ml::dtype::float8_e5m2, ml::dtype::float32),
+            in_64_lanes(matrices::variant::int8_16, ml::dtype::int8, ml::dtype::int32),
+            in_64_lanes(matrices::variant::uint8_16, ml::dtype::uint8, ml::dtype::uint32),
+            in_32_lanes(matrices::variant::float16_16_narrow, ml::dtype::float16, ml::dtype::float32),
+            in_32_lanes(matrices::variant::bfloat16_16_narrow, ml::dtype::bfloat16, ml::dtype::float32),
+            in_32_lanes(matrices::variant::float8_e4m3_16_narrow, ml::dtype::float8_e4m3, ml::dtype::float32),
+            in_32_lanes(matrices::variant::float8_e5m2_16_narrow, ml::dtype::float8_e5m2, ml::dtype::float32),
+            in_32_lanes(matrices::variant::int8_16_narrow, ml::dtype::int8, ml::dtype::int32),
+            in_32_lanes(matrices::variant::uint8_16_narrow, ml::dtype::uint8, ml::dtype::uint32),
             tiling{
                 .variant = matrices::variant::float16_8,
                 .dtype = ml::dtype::float16,
                 .total = ml::dtype::float32,
-                .tile = tile_of_8,
+                .side = 8,
                 .tiles = {.rows = 2, .columns = 4, .inner = 2},
                 .lanes = 8,
             },
@@ -168,7 +104,7 @@ namespace rei::ml::vk::detail {
                 .variant = matrices::variant::int8_8,
                 .dtype = ml::dtype::int8,
                 .total = ml::dtype::int32,
-                .tile = tile_of_8,
+                .side = 8,
                 .tiles = {.rows = 2, .columns = 2, .inner = 1},
                 .lanes = 8,
                 .subgroups = 2,
@@ -178,7 +114,7 @@ namespace rei::ml::vk::detail {
                 .variant = matrices::variant::uint8_8,
                 .dtype = ml::dtype::uint8,
                 .total = ml::dtype::uint32,
-                .tile = tile_of_8,
+                .side = 8,
                 .tiles = {.rows = 1, .columns = 2, .inner = 2},
                 .lanes = 8,
                 .band = 2,
@@ -208,9 +144,9 @@ namespace rei::ml::vk::detail {
 
         auto block_of_a_group(const detail::tiling& tiling) noexcept -> detail::block {
             return {
-                .rows = tiling.tile.rows * tiling.tiles.rows,
-                .columns = tiling.tile.columns * tiling.tiles.columns * tiling.subgroups,
-                .inner = tiling.tile.inner * tiling.tiles.inner,
+                .rows = tiling.side * tiling.tiles.rows,
+                .columns = tiling.side * tiling.tiles.columns * tiling.subgroups,
+                .inner = tiling.side * tiling.tiles.inner,
             };
         }
 
@@ -240,7 +176,7 @@ namespace rei::ml::vk::detail {
                               ml::dtype result) -> std::vector<detail::candidate> {
             auto usable = tilings | std::views::filter([&](const detail::tiling& tiling) -> bool {
                               return tiling.dtype == dtype && tiling.fewest_lanes <= facts.subgroups.max &&
-                                     detail::multiplies(facts, tiling.tile, dtype, tiling.total, result) &&
+                                     detail::multiplies(facts, tiling.side, dtype, tiling.total, result) &&
                                      fits(facts, tiling, size, result);
                           }) |
                           std::ranges::to<std::vector>();
@@ -262,15 +198,8 @@ namespace rei::ml::vk::detail {
             auto found = std::vector<detail::candidate>{};
             for (const auto& tiling : usable) {
                 for (const auto lanes : detail::lanes_of(facts, tiling.lanes, tiling.fewest_lanes)) {
-                    found.push_back({
-                        .choice =
-                            {
-                                .kernel = "matrices",
-                                .path = ml::path::hardware,
-                                .variant = std::to_underlying(tiling.variant),
-                                .lanes = lanes,
-                            },
-                    });
+                    found.push_back(
+                        detail::tiled_candidate("matrices", std::to_underlying(tiling.variant), lanes));
                 }
             }
 
@@ -536,7 +465,7 @@ namespace rei::ml::vk::detail {
         const auto variant = static_cast<matrices::variant>(choice.variant);
         const auto& tiling = *std::ranges::find(tilings, variant, &tiling::variant);
         return std::format("{}x{} tiles of {}, {} lanes", tiling.tiles.rows, tiling.tiles.columns,
-                           tiling.tile.rows, *choice.lanes);
+                           tiling.side, *choice.lanes);
     }
 
     auto choose(const detail::facts& facts, const nodes::matmul& node, const ml::array& array)

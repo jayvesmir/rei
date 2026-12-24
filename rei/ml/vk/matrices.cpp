@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstdint>
 #include <ranges>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -40,7 +42,7 @@ namespace rei::ml::vk::detail {
         return stack;
     }
 
-    auto multiplies(const detail::facts& facts, const detail::block& tile, ml::dtype element, ml::dtype total,
+    auto multiplies(const detail::facts& facts, std::uint32_t side, ml::dtype element, ml::dtype total,
                     ml::dtype result) -> bool {
         if (!detail::offers(facts, vk::matrix_features(element)) || !detail::check_words(facts, element) ||
             (!facts.subgroups.selectable && facts.subgroups.min != facts.subgroups.max)) {
@@ -53,18 +55,30 @@ namespace rei::ml::vk::detail {
         auto has_product = false;
         auto has_store = false;
         for (const auto& entry : facts.matrices) {
-            if (entry.rows != tile.rows || entry.columns != tile.columns ||
-                entry.scope != gpu::vk::scope::subgroup) {
+            if (entry.rows != side || entry.columns != side || entry.scope != gpu::vk::scope::subgroup) {
                 continue;
             }
 
             has_store = has_store || entry.addend == stored || entry.result == stored;
             has_product =
-                has_product || (entry.inner == tile.inner && entry.left == factor && entry.right == factor &&
+                has_product || (entry.inner == side && entry.left == factor && entry.right == factor &&
                                 entry.addend == sum && entry.result == sum && !entry.saturating);
         }
 
         return has_product && has_store;
+    }
+
+    auto tiled_candidate(std::string_view kernel, std::uint32_t variant, std::uint32_t lanes)
+        -> detail::candidate {
+        return {
+            .choice =
+                {
+                    .kernel = kernel,
+                    .path = ml::path::hardware,
+                    .variant = variant,
+                    .lanes = lanes,
+                },
+        };
     }
 
     auto lanes_of(const detail::facts& facts, std::uint32_t wanted, std::uint32_t fewest)
