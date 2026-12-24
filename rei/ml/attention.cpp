@@ -55,11 +55,13 @@ namespace rei::ml {
         std::swap(order[rank - 2], order[rank - 1]);
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto scale = 1 / std::sqrt(static_cast<double>(keys.back()));
-        auto scores = ml::matmul(here(query) * scale, ml::transpose(key, order, location), location);
-        if (mask) {
-            scores = ml::select(*mask, here(scores), -std::numeric_limits<double>::infinity());
+        const auto scores = ml::matmul(here(query) * scale, ml::transpose(key, order, location), location);
+        if (!mask) {
+            return ml::matmul(ml::softmax(scores, -1, location), value, location);
         }
 
-        return ml::matmul(ml::softmax(scores, -1, location), value, location);
+        const auto seen = ml::select(*mask, here(scores), -std::numeric_limits<double>::infinity());
+        const auto shares = ml::select(*mask, here(ml::softmax(seen, -1, location)), 0);
+        return ml::matmul(shares, value, location);
     }
 } // namespace rei::ml
