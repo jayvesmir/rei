@@ -655,7 +655,7 @@ namespace rei::ml::vk::detail {
                 result.extents[0] * parts(down.pixels, tiling.lines) * parts(across.pixels, tiling.side);
             const auto turns = portions.gathered ? parts(work.phases * work.units, portions.subgroups)
                                                  : work.phases * parts(work.units, portions.subgroups);
-            const auto grid = grid_over(recorder.device(), turns, blocks);
+            const auto grid = grid_over(recorder.facts(), turns, blocks);
             const auto value = recorder.bind(operands[0]);
             const auto bias = recorder.bind(operands.back());
             const auto exponents = scaling.exponents.empty() ? operands : std::span{scaling.exponents};
@@ -834,7 +834,7 @@ namespace rei::ml::vk::detail {
 
             const auto runs = parts(result.extents[0] * down.pixels * across.pixels, plain::local_size.width);
             const auto units = std::uint64_t{down.phases} * across.phases * groups * (made / outputs);
-            const auto grid = grid_over(recorder.device(), units, runs);
+            const auto grid = grid_over(recorder.facts(), units, runs);
             const auto value = recorder.bind(operands[0]);
             const auto weights = recorder.bind(operands[1]);
             const auto bias = recorder.bind(operands.back());
@@ -932,7 +932,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto grid = grid_over(recorder.device(), shares, chunks);
+            const auto grid = grid_over(recorder.facts(), shares, chunks);
             const auto from_small = recorder.bind(small);
             const auto from_large = recorder.bind(large);
 
@@ -1120,7 +1120,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto grid = grid_over(recorder.device(), shares, chunks);
+            const auto grid = grid_over(recorder.facts(), shares, chunks);
             const auto from_small = recorder.bind(small);
             const auto from_large = recorder.bind(large);
 

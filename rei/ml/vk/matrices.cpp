@@ -2,7 +2,6 @@
 #include <cstdint>
 #include <vector>
 
-#include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -15,9 +14,8 @@ namespace rei::ml::vk::detail {
         return (whole + part - 1) / part;
     }
 
-    auto grid_over(const gpu::vk::device& device, std::uint64_t down, std::uint64_t across) -> detail::grid {
-        const auto& most = device.limits().maxComputeWorkGroupCount;
-        if (across > most[0] || down > most[1]) {
+    auto grid_over(const detail::facts& facts, std::uint64_t down, std::uint64_t across) -> detail::grid {
+        if (across > facts.most_groups[0] || down > facts.most_groups[1]) {
             return detail::grid_of(down * across, 1);
         }
 

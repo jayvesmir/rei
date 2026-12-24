@@ -9,7 +9,6 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -137,7 +136,7 @@ namespace rei::ml::vk::detail {
             const auto across = detail::parts(width, kernel::local_size.width);
             const auto down = detail::parts(height, kernel::local_size.height);
             const auto layers = batches * detail::parts(channels, constants.depth);
-            const auto grid = detail::grid_over(recorder.device(), layers * down, across);
+            const auto grid = detail::grid_over(recorder.facts(), layers * down, across);
 
             auto& pass = recorder.pass(std::array{source, positions}, result);
             pass.bind(*pipeline);
@@ -238,8 +237,7 @@ namespace rei::ml::vk::detail {
         const auto from = recorder.bind(source);
         const auto planes = result.extents[0] * result.extents[1];
         const auto lines = planes * result.extents[2];
-        const auto row =
-            std::min<std::uint64_t>(lines, recorder.device().limits().maxComputeWorkGroupCount[1]);
+        const auto row = std::min<std::uint64_t>(lines, recorder.facts().most_groups[1]);
 
         auto& pass = recorder.pass(inputs, result);
         pass.bind(*pipeline);
@@ -351,7 +349,7 @@ namespace rei::ml::vk::detail {
         const auto from_positions = recorder.bind(positions);
         const auto across = detail::parts(result.extents[3], kernel::local_size.width);
         const auto down = detail::parts(result.extents[2], kernel::local_size.height);
-        const auto grid = detail::grid_over(recorder.device(), turns * batches * down, across);
+        const auto grid = detail::grid_over(recorder.facts(), turns * batches * down, across);
 
         auto& pass = recorder.pass(inputs, *target);
         pass.bind(*pipeline);

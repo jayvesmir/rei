@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -49,6 +50,7 @@ namespace rei::ml::vk::detail {
         std::uint64_t shared_memory{};
         std::uint32_t threads_of_a_group{};
         std::uint32_t subgroups_of_a_group{};
+        std::array<std::uint32_t, 3> most_groups{};
         bool joins_steps{false};
         bool narrow_float64{false};
         vk::preference prefer{vk::preference::speed};

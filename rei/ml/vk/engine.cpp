@@ -809,6 +809,7 @@ namespace rei::ml::vk {
             .threads_of_a_group = std::min(device.limits().maxComputeWorkGroupInvocations,
                                            device.limits().maxComputeWorkGroupSize[0]),
             .subgroups_of_a_group = detail::most_subgroups(device),
+            .most_groups = std::to_array(device.limits().maxComputeWorkGroupCount),
             .joins_steps = device.limits().maxPerStageDescriptorStorageBuffers >=
                            kernels::chain::set_0::bindings().size(),
             .narrow_float64 = options.narrow_float64,

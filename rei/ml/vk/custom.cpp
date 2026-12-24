@@ -136,7 +136,7 @@ namespace rei::ml::vk::detail {
     auto record(detail::recorder& recorder, const nodes::kernel& node, std::span<const detail::tensor> inputs,
                 std::span<const detail::tensor> results) -> detail::recorded {
         const auto& kernel = *node.kernel;
-        const auto most_groups = std::span{recorder.device().limits().maxComputeWorkGroupCount};
+        const auto& most_groups = recorder.facts().most_groups;
         if (!std::ranges::equal(kernel.groups, most_groups, std::ranges::less_equal{})) {
             return std::unexpected(rei::error{
                 ml::error_code::invalid_argument,

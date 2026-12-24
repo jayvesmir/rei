@@ -16,8 +16,6 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -342,7 +340,7 @@ namespace rei::ml::vk::detail {
             const auto across = parts(size.columns, std::uint64_t{strips.columns} * strips.lanes);
             const auto down =
                 parts(size.rows, std::uint64_t{strips.rows} * (strips.subgroups / strips.split));
-            const auto grid = grid_over(recorder.device(), size.layers.result * down, across);
+            const auto grid = grid_over(recorder.facts(), size.layers.result * down, across);
             const auto placed = [](const detail::tensor& operand,
                                    const detail::binding& bound) -> matmul::operand {
                 const auto& strides = operand.storage.strides;
@@ -498,7 +496,7 @@ namespace rei::ml::vk::detail {
                 return sides.size() == 2 ? 0
                                          : static_cast<std::uint32_t>(sides[sides.size() - 2] * sides.back());
             };
-            const auto grid = grid_over(recorder.device(), layers.result * down, across);
+            const auto grid = grid_over(recorder.facts(), layers.result * down, across);
             auto& pass = recorder.pass(tiled, product);
             pass.bind(*pipeline);
             pass.push_descriptors(matrices::set_0{
