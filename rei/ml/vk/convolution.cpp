@@ -19,12 +19,10 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
@@ -596,22 +594,6 @@ namespace rei::ml::vk::detail {
             return tail.function->function == nodes::function::relu ? 1 : 2;
         }
 
-        auto leak_of(const detail::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
-            if (!tail.function) {
-                return 0.0;
-            }
-
-            const auto& leak = tail.function->parameter;
-            const auto given =
-                ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&leak, 1}));
-
-            return ml::convert(*given, dtype)
-                .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
-                    return ml::convert(rounded.view(), ml::dtype::float64);
-                })
-                .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
-        }
-
         auto convolve_tiles(detail::recorder& recorder, const nodes::convolve& node,
                             const detail::tiling& tiling, std::uint32_t lanes,
                             std::span<const detail::tensor> operands, const detail::scaling& scaling,
@@ -671,7 +653,8 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
             const auto has_tail = tail.factor || tail.addend || tail.function;
-            const auto leak = leak_of(tail, result.dtype);
+            const auto leak = tail.function ? detail::rounded_to(result.dtype, tail.function->parameter)
+                                            : std::expected<double, rei::error>{0.0};
             if (!leak) {
                 return std::unexpected(leak.error());
             }
@@ -737,18 +720,6 @@ namespace rei::ml::vk::detail {
             return {};
         }
 
-        auto lanes_of(const detail::facts& facts, std::uint32_t wanted) -> std::vector<std::uint32_t> {
-            const auto& subgroups = facts.subgroups;
-            auto lanes = std::vector{std::clamp(wanted, subgroups.min, subgroups.max)};
-            for (const auto other : {subgroups.min, subgroups.max}) {
-                if (subgroups.selectable && !std::ranges::contains(lanes, other)) {
-                    lanes.push_back(other);
-                }
-            }
-
-            return lanes;
-        }
-
         auto tiled_candidate(std::string_view kernel, std::uint32_t variant, std::uint32_t lanes)
             -> detail::candidate {
             return {
@@ -810,7 +781,7 @@ namespace rei::ml::vk::detail {
 
             auto found = std::vector<detail::candidate>{};
             for (const auto& tiling : usable) {
-                for (const auto lanes : lanes_of(facts, tiling.lanes)) {
+                for (const auto lanes : detail::lanes_of(facts, tiling.lanes)) {
                     found.push_back(
                         tiled_candidate("convolve_tiles", std::to_underlying(tiling.variant), lanes));
                 }
@@ -862,7 +833,8 @@ namespace rei::ml::vk::detail {
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
-            const auto leak = leak_of(tail, result.dtype);
+            const auto leak = tail.function ? detail::rounded_to(result.dtype, tail.function->parameter)
+                                            : std::expected<double, rei::error>{0.0};
             if (!leak) {
                 return std::unexpected(leak.error());
             }
@@ -1070,7 +1042,7 @@ namespace rei::ml::vk::detail {
 
             auto found = std::vector<detail::candidate>{};
             for (const auto& tiling : slope_tilings) {
-                for (const auto lanes : lanes_of(facts, tiling.lanes)) {
+                for (const auto lanes : detail::lanes_of(facts, tiling.lanes)) {
                     if (fits(tiling, lanes)) {
                         found.push_back(
                             tiled_candidate("correlate_tiles", std::to_underlying(tiling.variant), lanes));

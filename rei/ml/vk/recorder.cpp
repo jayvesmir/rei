@@ -28,10 +28,12 @@
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -495,6 +497,17 @@ namespace rei::ml::vk::detail {
         }
 
         return detail::words(strides);
+    }
+
+    auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error> {
+        const auto given =
+            ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
+
+        return ml::convert(*given, dtype)
+            .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
+                return ml::convert(rounded.view(), ml::dtype::float64);
+            })
+            .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
     }
 
     auto merged(std::span<const detail::tensor> operands) -> detail::layout {

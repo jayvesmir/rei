@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "rei/gpu/vk/device.hpp"
 #include "rei/ml/dtype.hpp"
@@ -19,4 +20,6 @@ namespace rei::ml::vk::detail {
         -> detail::grid;
     [[nodiscard]] auto multiplies(const detail::facts& facts, const detail::block& tile, ml::dtype element,
                                   ml::dtype total, ml::dtype result) -> bool;
+    [[nodiscard]] auto lanes_of(const detail::facts& facts, std::uint32_t wanted, std::uint32_t fewest = 1)
+        -> std::vector<std::uint32_t>;
 } // namespace rei::ml::vk::detail

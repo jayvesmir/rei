@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
@@ -55,5 +56,18 @@ namespace rei::ml::vk::detail {
         }
 
         return has_product && has_store;
+    }
+
+    auto lanes_of(const detail::facts& facts, std::uint32_t wanted, std::uint32_t fewest)
+        -> std::vector<std::uint32_t> {
+        const auto& subgroups = facts.subgroups;
+        auto lanes = std::vector{std::clamp(wanted, subgroups.min, subgroups.max)};
+        for (const auto other : {subgroups.min, subgroups.max}) {
+            if (subgroups.selectable && other >= fewest && !std::ranges::contains(lanes, other)) {
+                lanes.push_back(other);
+            }
+        }
+
+        return lanes;
     }
 } // namespace rei::ml::vk::detail

@@ -265,20 +265,6 @@ namespace rei::ml::vk::detail {
             return largest <= facts.largest_buffer;
         }
 
-        auto lanes_of(const detail::facts& facts, const detail::tiling& tiling)
-            -> std::vector<std::uint32_t> {
-            const auto& subgroups = facts.subgroups;
-            auto lanes = std::vector{std::clamp(tiling.lanes, subgroups.min, subgroups.max)};
-            for (const auto other : {subgroups.min, subgroups.max}) {
-                if (subgroups.selectable && other >= tiling.fewest_lanes &&
-                    !std::ranges::contains(lanes, other)) {
-                    lanes.push_back(other);
-                }
-            }
-
-            return lanes;
-        }
-
         auto tiled_candidates(const detail::facts& facts, const detail::product_size& size, ml::dtype dtype,
                               ml::dtype result) -> std::vector<detail::candidate> {
             auto usable = tilings | std::views::filter([&](const detail::tiling& tiling) -> bool {
@@ -296,7 +282,7 @@ namespace rei::ml::vk::detail {
 
             auto found = std::vector<detail::candidate>{};
             for (const auto& tiling : usable) {
-                for (const auto lanes : lanes_of(facts, tiling)) {
+                for (const auto lanes : detail::lanes_of(facts, tiling.lanes, tiling.fewest_lanes)) {
                     found.push_back({
                         .kernel = "matrices",
                         .choice =

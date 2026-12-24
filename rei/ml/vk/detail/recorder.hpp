@@ -173,6 +173,7 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, detail::max_axes>;
     [[nodiscard]] auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes>;
+    [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto merged(std::span<const detail::tensor> operands) -> detail::layout;
     [[nodiscard]] auto contiguous(const detail::tensor& tensor) -> bool;
     [[nodiscard]] auto is_in_place(const detail::tensor& source, const detail::tensor& result) -> bool;
