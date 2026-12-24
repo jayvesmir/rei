@@ -140,8 +140,13 @@ namespace rei::ml {
             return ml::shape{std::move(extents)};
         }
 
+        struct aligned_operands {
+            std::vector<ml::array> arrays;
+            ml::shape shape;
+        };
+
         auto aligned(std::string_view name, std::initializer_list<ml::operand> operands,
-                     std::size_t conditions = 0) -> std::expected<std::vector<ml::array>, ml::array> {
+                     std::size_t conditions = 0) -> std::expected<aligned_operands, ml::array> {
             const auto location = std::next(operands.begin(), conditions)->location();
             const auto refuse = [&](ml::error_code code,
                                     std::string_view reason) -> std::unexpected<ml::array> {
@@ -167,9 +172,9 @@ namespace rei::ml {
 
                     dtype = array->dtype();
                 }
-                shape = shape.and_then([&](const ml::shape& known) -> std::optional<ml::shape> {
-                    return common_shape(known, array->shape());
-                });
+                if (shape && *shape != array->shape()) {
+                    shape = common_shape(*shape, array->shape());
+                }
             }
 
             if (!dtype) {
@@ -184,6 +189,7 @@ namespace rei::ml {
             }
 
             auto arrays = std::vector<ml::array>{};
+            arrays.reserve(operands.size());
             for (const auto& operand : operands) {
                 if (const auto* const array = std::get_if<ml::array>(&operand.value())) {
                     arrays.push_back(ml::broadcast(*array, *shape, location));
@@ -200,25 +206,26 @@ namespace rei::ml {
                 }
             }
 
-            return arrays;
+            return aligned_operands{.arrays = std::move(arrays), .shape = std::move(*shape)};
         }
 
         enum class operand_order : std::uint8_t { kept, reversed };
 
         auto combine(std::string_view name, const detail::node& node, const ml::operand& left,
                      const ml::operand& right, operand_order order = operand_order::kept) -> ml::array {
-            auto arrays = aligned(name, {left, right});
-            if (!arrays) {
-                return arrays.error();
+            auto operands = aligned(name, {left, right});
+            if (!operands) {
+                return operands.error();
             }
+
+            auto& [arrays, shape] = *operands;
             if (order == operand_order::reversed) {
-                std::ranges::reverse(*arrays);
+                std::ranges::reverse(arrays);
             }
 
             const auto is_comparison = std::holds_alternative<nodes::comparison>(node);
-            const auto dtype = is_comparison ? ml::dtype::boolean : arrays->front().dtype();
-            auto shape = arrays->front().shape();
-            return operation::make(node, std::move(*arrays), dtype, std::move(shape), left.location());
+            const auto dtype = is_comparison ? ml::dtype::boolean : arrays.front().dtype();
+            return operation::make(node, std::move(arrays), dtype, std::move(shape), left.location());
         }
 
         auto apply(std::string_view name, nodes::unary node, const ml::array& value,
@@ -429,12 +436,12 @@ namespace rei::ml {
     }
 
     auto operator-(const ml::operand& value) -> ml::array {
-        const auto arrays = aligned("negate", {value});
-        if (!arrays) {
-            return arrays.error();
+        const auto operands = aligned("negate", {value});
+        if (!operands) {
+            return operands.error();
         }
 
-        return ml::operand{-0.0, value.location()} - arrays->front();
+        return ml::operand{-0.0, value.location()} - operands->arrays.front();
     }
 
     auto operator+(const ml::operand& left, const ml::operand& right) -> ml::array {
@@ -487,16 +494,18 @@ namespace rei::ml {
 
     auto select(const ml::array& condition, const ml::operand& if_true, const ml::operand& if_false)
         -> ml::array {
-        const auto arrays = aligned("select", {condition, if_true, if_false}, 1);
-        if (!arrays) {
-            return arrays.error();
+        auto operands = aligned("select", {condition, if_true, if_false}, 1);
+        if (!operands) {
+            return operands.error();
         }
         if (condition.dtype() != ml::dtype::boolean) {
             return refused("select", {condition, if_true, if_false}, ml::error_code::no_kernel,
                            "the condition has to be boolean", if_true.location());
         }
 
-        return operation::make(nodes::select{}, *arrays, arrays->back().dtype(), arrays->back().shape(),
+        auto& [arrays, shape] = *operands;
+        const auto dtype = arrays.back().dtype();
+        return operation::make(nodes::select{}, std::move(arrays), dtype, std::move(shape),
                                if_true.location());
     }
 

@@ -116,14 +116,18 @@ namespace rei::ml::detail {
         std::uint64_t m_id;
         detail::node m_node;
         std::vector<ml::array> m_inputs;
-        std::vector<detail::output> m_outputs;
+        detail::output m_first_output;
+        std::vector<detail::output> m_more_outputs{};
         std::optional<rei::error> m_error;
         std::source_location m_location;
         bool m_let_go{false};
 
       public:
+        operation(detail::node node, std::vector<ml::array> inputs, detail::output output,
+                  std::source_location location) noexcept;
         operation(detail::node node, std::vector<ml::array> inputs, std::vector<detail::output> outputs,
-                  std::optional<rei::error> error, std::source_location location);
+                  std::source_location location);
+        explicit operation(rei::error error);
         operation(const operation&) = delete;
         auto operator=(const operation&) -> operation& = delete;
         ~operation();
@@ -139,7 +143,8 @@ namespace rei::ml::detail {
             return *array.m_source;
         }
         [[nodiscard]] static auto output_of(const ml::array& array) noexcept -> detail::output& {
-            return array.m_source->m_outputs[array.m_output];
+            auto& source = *array.m_source;
+            return array.m_output == 0 ? source.m_first_output : source.m_more_outputs[array.m_output - 1];
         }
         [[nodiscard]] static auto id_of(const ml::array& array) noexcept -> std::uint64_t {
             return array.m_source->m_id + array.m_output;
