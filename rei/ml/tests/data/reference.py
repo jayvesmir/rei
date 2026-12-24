@@ -29,6 +29,7 @@ CENTRE = [2.21791959, 0.23928301, -0.00346882478, -0.000480987743, 6.78254146e-0
 TAIL = [5.03539705, 0.132769704, -0.00163078925, 3.89628258e-05, -1.22604422e-06, 4.396097e-08, -5.57591695e-10,
         -2.937596e-11]
 
+torch.set_num_threads(1)
 chosen = numpy.random.RandomState(20261223)
 tensors = {}
 
@@ -161,7 +162,7 @@ def average_pool(index, shape, window, stride, padding):
                value=drawn(shape))
 
 
-def batch_norm(index, shape):
+def batch_norm(index, shape, momentum, epsilon):
     name = f"batch_norm.{index}"
     channels = shape[1]
     mean, variance = drawn((channels,)).detach(), drawn((channels,)).detach().square() + 0.5
@@ -169,7 +170,8 @@ def batch_norm(index, shape):
     store(f"{name}.variance", variance, "float64")
 
     def call(training):
-        return lambda value, weight, bias: functional.batch_norm(value, mean, variance, weight, bias, training, 0.1, 1e-5)
+        return lambda value, weight, bias: functional.batch_norm(value, mean, variance, weight, bias, training,
+                                                                 momentum, epsilon)
 
     store_call(f"{name}.used", call(False), value=drawn(shape), weight=drawn((channels,)), bias=drawn((channels,)))
     store_call(f"{name}.trained", call(True), value=drawn(shape), weight=drawn((channels,)), bias=drawn((channels,)))
@@ -256,7 +258,7 @@ def recurrent(name, cell):
 
 def sgd():
     parameters = [whole(shape, -16, 16).div(8).requires_grad_() for shape in [(3, 5), (4,)]]
-    optimizer = torch.optim.SGD(parameters, lr=1e-2, momentum=0.9, weight_decay=0.1)
+    optimizer = torch.optim.SGD(parameters, lr=1e-2, momentum=0.8, weight_decay=0.1)
     for place, parameter in enumerate(parameters):
         store(f"sgd.{place}.start", parameter, "float64")
 
@@ -357,17 +359,17 @@ max_pool(1, (2, 2, 7, 6), (3, 3), (2, 2), (1, 1))
 max_pool(2, (1, 3, 5, 8), (3, 2), (1, 3), (1, 0))
 average_pool(0, (2, 2, 5, 4), (2, 2), (2, 2), (0, 0))
 average_pool(1, (1, 2, 7, 6), (3, 3), (2, 2), (1, 1))
-batch_norm(0, (3, 4, 2, 5))
-batch_norm(1, (5, 3))
-store_call("group_norm", lambda value, weight, bias: functional.group_norm(value, 2, weight, bias),
+batch_norm(0, (3, 4, 2, 5), 0.1, 1e-5)
+batch_norm(1, (5, 3), 0.3, 0.02)
+store_call("group_norm", lambda value, weight, bias: functional.group_norm(value, 2, weight, bias, 0.01),
            value=drawn((2, 6, 3, 2)), weight=drawn((6,)), bias=drawn((6,)))
-store_call("layer_norm", lambda value, weight, bias: functional.layer_norm(value, (5,), weight, bias),
+store_call("layer_norm", lambda value, weight, bias: functional.layer_norm(value, (5,), weight, bias, 0.01),
            value=drawn((2, 3, 5)), weight=drawn((5,)), bias=drawn((5,)))
-store_call("rms_norm", lambda value, weight: functional.rms_norm(value, (5,), weight, 1e-5),
+store_call("rms_norm", lambda value, weight: functional.rms_norm(value, (5,), weight, 0.01),
            value=drawn((2, 3, 5)), weight=drawn((5,)))
 store_call("gelu", lambda value: functional.gelu(value * 3, approximate="tanh"), value=drawn((4, 6)))
 store_call("softmax", lambda value: torch.softmax(value * 3, 1), value=drawn((2, 5, 3)))
-store_call("log_softmax", lambda value: torch.log_softmax(value * 3, -1), value=drawn((2, 3, 5)))
+store_call("log_softmax", lambda value: torch.log_softmax(value * 3, 1), value=drawn((2, 3, 5)))
 losses()
 take(0, (6, 5), (2, 4))
 take(1, (9,), (7,))
@@ -382,6 +384,7 @@ recurrent("lstm", torch.nn.LSTMCell)
 recurrent("gru", torch.nn.GRUCell)
 sgd()
 random_numbers()
+max_pool(3, (1, 2, 7, 6), (3, 3), (3, 3), (0, 0))
 written["layers.safetensors"] = packed()
 
 assert all(len(content) < 256 * 1024 for content in written.values())

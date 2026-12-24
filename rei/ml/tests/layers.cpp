@@ -7,6 +7,7 @@
 #include <functional>
 #include <initializer_list>
 #include <numbers>
+#include <optional>
 #include <ranges>
 #include <source_location>
 #include <span>
@@ -51,8 +52,19 @@ namespace {
         ::layer layer;
     };
 
+    constexpr auto batches = std::array{
+        ml::batch_options{},
+        ml::batch_options{.epsilon = 0.02, .momentum = 0.3},
+    };
     constexpr auto dtypes =
         std::array{ml::dtype::float32, ml::dtype::float64, ml::dtype::float16, ml::dtype::bfloat16};
+
+    static_assert(ml::pool_options{}.window == std::array{2U, 2U});
+    static_assert(ml::pool_options{}.stride == std::nullopt);
+    static_assert(ml::pool_options{}.padding == std::array{0U, 0U});
+    static_assert(ml::batch_options{}.epsilon == 1e-5 && ml::batch_options{}.momentum == 0.1);
+    static_assert(ml::sgd_options{}.rate == 1e-2 && ml::sgd_options{}.momentum == 0.9);
+    static_assert(ml::sgd_options{}.weight_decay == 0);
 
     class ml_layers : public ml::tests::engines {
       protected:
@@ -200,12 +212,14 @@ namespace {
         }
 
         static auto options_of(const std::string& name) -> ml::pool_options {
-            const auto options = *reference().find(name + ".options")->get().values<std::uint32_t>();
+            const auto numbers = *reference().find(name + ".options")->get().values<std::uint32_t>();
+            const auto window = std::array{numbers[0], numbers[1]};
+            const auto stride = std::array{numbers[2], numbers[3]};
 
             return {
-                .window = {options[0], options[1]},
-                .stride = std::array{options[2], options[3]},
-                .padding = {options[4], options[5]},
+                .window = window,
+                .stride = stride == window ? std::nullopt : std::optional{stride},
+                .padding = {numbers[4], numbers[5]},
             };
         }
     };
@@ -216,9 +230,9 @@ namespace {
             return;
         }
 
-        for (const auto index : {0, 1, 2}) {
+        for (const auto index : {0, 1, 2, 3}) {
             const auto name = std::format("max_pool.{}", index);
-            const auto options = index == 0 ? ml::pool_options{} : options_of(name);
+            const auto options = options_of(name);
             expect_reference({
                 .name = name,
                 .inputs = {"value"},
@@ -230,7 +244,7 @@ namespace {
         }
         for (const auto index : {0, 1}) {
             const auto name = std::format("average_pool.{}", index);
-            const auto options = index == 0 ? ml::pool_options{} : options_of(name);
+            const auto options = options_of(name);
             expect_reference({
                 .name = name,
                 .inputs = {"value"},
@@ -298,15 +312,16 @@ namespace {
             return;
         }
 
-        const auto batch_norm_of = [](std::span<const ml::array> given) -> ml::batch_norm {
-            return {
-                .weight = given[1],
-                .bias = given[2],
-                .statistics = {.mean = given[3], .variance = given[4]},
-            };
-        };
-        for (const auto index : {0, 1}) {
+        for (auto index = 0uz; index < batches.size(); index++) {
             const auto name = std::format("batch_norm.{}", index);
+            const auto batch_norm_of = [=](std::span<const ml::array> given) -> ml::batch_norm {
+                return {
+                    .weight = given[1],
+                    .bias = given[2],
+                    .statistics = {.mean = given[3], .variance = given[4]},
+                    .options = batches[index],
+                };
+            };
             expect_reference({
                 .name = name + ".used",
                 .inputs = {"value", "weight", "bias"},
@@ -329,23 +344,31 @@ namespace {
             .name = "group_norm",
             .inputs = {"value", "weight", "bias"},
             .layer = [](std::span<const ml::array> given) -> ml::array {
-                return ml::group_norm{.weight = given[1], .bias = given[2], .groups = 2}(given[0]);
+                const auto norm =
+                    ml::group_norm{.weight = given[1], .bias = given[2], .groups = 2, .epsilon = 0.01};
+                return norm(given[0]);
             },
         });
         expect_reference({
             .name = "layer_norm",
             .inputs = {"value", "weight", "bias"},
             .layer = [](std::span<const ml::array> given) -> ml::array {
-                return ml::layer_norm{.weight = given[1], .bias = given[2]}(given[0]);
+                return ml::layer_norm{.weight = given[1], .bias = given[2], .epsilon = 0.01}(given[0]);
             },
         });
         expect_reference({
             .name = "rms_norm",
             .inputs = {"value", "weight"},
             .layer = [](std::span<const ml::array> given) -> ml::array {
-                return ml::rms_norm{.weight = given[1]}(given[0]);
+                return ml::rms_norm{.weight = given[1], .epsilon = 0.01}(given[0]);
             },
         });
+
+        EXPECT_EQ(ml::group_norm::make(4, 2).epsilon, 1e-5);
+        EXPECT_EQ(ml::layer_norm::make(4).epsilon, 1e-5);
+        EXPECT_EQ(ml::rms_norm::make(4).epsilon, 1e-5);
+        const auto value = stored(ml::dtype::float32, "layer_norm.value") * 0.01;
+        EXPECT_EQ(read<double>(ml::normalize(value, {-1})), read<double>(ml::normalize(value, {-1}, 1e-5)));
     }
 
     TEST_F(ml_layers, running_statistics_equal_pytorch_and_serve_inference) {
@@ -354,8 +377,9 @@ namespace {
             return;
         }
 
-        for (const auto index : {0, 1}) {
+        for (auto index = 0uz; index < batches.size(); index++) {
             const auto name = std::format("batch_norm.{}", index);
+            const auto momentum = batches[index].momentum;
             SCOPED_TRACE(name);
             const auto begun = [&](ml::dtype dtype, ml::dtype stored_in) -> ml::batch_norm {
                 return {
@@ -366,6 +390,7 @@ namespace {
                             .mean = ml::convert(stored(stored_in, name + ".mean"), dtype),
                             .variance = ml::convert(stored(stored_in, name + ".variance"), dtype),
                         },
+                    .options = batches[index],
                 };
             };
             const auto statistics_of = [&](const ml::batch_norm& layer) -> std::vector<std::vector<double>> {
@@ -392,13 +417,14 @@ namespace {
                      {std::tuple{0uz, 2.0, 3.0}, std::tuple{1uz, 4.0, 0.0}}) {
                     expect_near(dtype, found[place], once[place], error);
 
-                    const auto expected = std::views::zip(before[place], once[place]) |
-                                          std::views::transform([&](const auto& pair) -> double {
-                                              const auto [start, next] = pair;
-                                              const auto of_batch = (next - (0.9 * start)) / 0.1;
-                                              return (0.9 * next) + (0.1 * ((factor * of_batch) + moved));
-                                          }) |
-                                          std::ranges::to<std::vector>();
+                    const auto expected =
+                        std::views::zip(before[place], once[place]) |
+                        std::views::transform([&](const auto& pair) -> double {
+                            const auto [start, next] = pair;
+                            const auto of_batch = (next - ((1 - momentum) * start)) / momentum;
+                            return ((1 - momentum) * next) + (momentum * ((factor * of_batch) + moved));
+                        }) |
+                        std::ranges::to<std::vector>();
                     expect_near(dtype, twice[place], expected, error);
                 }
 
@@ -415,13 +441,20 @@ namespace {
                 const auto value = stored(dtype, name + ".trained.value");
                 const auto computed = [&](const ml::array& batch,
                                           const ml::batch_norm& layer) -> std::vector<std::vector<double>> {
-                    const auto& [result, moved] = ml::normalize_batch(batch, layer.statistics);
+                    const auto& [result, moved] = ml::normalize_batch(batch, layer.statistics, layer.options);
+                    EXPECT_EQ(result.dtype(), batch.dtype());
+                    EXPECT_EQ(moved.mean.dtype(), layer.statistics.mean.dtype());
+                    EXPECT_EQ(moved.variance.dtype(), layer.statistics.variance.dtype());
                     return read_all(std::array{result, moved.mean, moved.variance});
                 };
 
+                const auto in_float32 = begun(ml::dtype::float32, dtype);
                 const auto found = computed(value, begun(dtype, dtype));
-                const auto exact =
-                    computed(ml::convert(value, ml::dtype::float32), begun(ml::dtype::float32, dtype));
+                const auto exact = computed(ml::convert(value, ml::dtype::float32), in_float32);
+                const auto kept_in_float32 = computed(value, in_float32);
+                EXPECT_EQ(kept_in_float32[0], found[0]);
+                EXPECT_EQ(kept_in_float32[1], exact[1]);
+                EXPECT_EQ(kept_in_float32[2], exact[2]);
                 for (auto place = 0uz; place < found.size(); place++) {
                     EXPECT_EQ(found[place], rounded<double>(dtype, exact[place]));
                 }
@@ -452,7 +485,7 @@ namespace {
             .inputs = {"value"},
             .factor = 3,
             .layer = [](std::span<const ml::array> given) -> ml::array {
-                return ml::log_softmax(given[0], -1);
+                return ml::log_softmax(given[0], 1);
             },
         });
         expect_reference({
@@ -635,6 +668,16 @@ namespace {
         expect("log_softmax", ml::log_softmax(whole, 1), no_kernel);
         expect("log_softmax", ml::log_softmax(rows, -3), invalid_argument);
         expect("pad", ml::pad(rows, 2, {.before = 1}), invalid_argument);
+        const auto half = ml::pad(whole, 0, {.after = 1}, 0.5);
+        expect("pad", half, invalid_argument);
+        EXPECT_TRUE(half.error()->detail().contains("0.5: int32 does not hold the number"));
+        for (const auto dtype : {ml::dtype::float8_e4m3, ml::dtype::complex64}) {
+            const auto small = ml::array{*ml::tensor::make(dtype, {2, 6})};
+            const auto unwritten = ml::pad(small, 0, {.before = 1});
+            expect("pad", unwritten, invalid_argument);
+            EXPECT_TRUE(unwritten.error()->detail().contains("no number can be written in"));
+            EXPECT_FALSE(ml::pad(small, 0, {}).error());
+        }
         expect("pixel_shuffle", ml::pixel_shuffle(rows, 2), shape_mismatch);
         for (const auto factor : {std::uint64_t{0}, std::uint64_t{2}, std::uint64_t{1} << 32U}) {
             expect("pixel_shuffle", ml::pixel_shuffle(picture, factor), shape_mismatch);
@@ -696,6 +739,8 @@ namespace {
         const auto outside = ml::cross_entropy(rows, classes);
         expect("cross_entropy", outside, invalid_argument);
         EXPECT_TRUE(outside.error()->detail().contains("the target 6 is outside the 6 classes"));
+        const auto unsigned_classes = array_of<std::uint32_t>(ml::dtype::uint32, {2}, std::array{5U, 6U});
+        expect("cross_entropy", ml::cross_entropy(rows, unsigned_classes), invalid_argument);
         expect("binary_cross_entropy", ml::binary_cross_entropy(rows, exact), shape_mismatch);
         expect("binary_cross_entropy", ml::binary_cross_entropy(rows, ml::full({6}, 1)), shape_mismatch);
         expect("binary_cross_entropy", ml::binary_cross_entropy(whole, whole), no_kernel);
@@ -740,7 +785,7 @@ namespace {
                 };
                 const auto wanted =
                     ml::sgd(parameters, slopes, state,
-                            {.rate = 1e-2 / (step + 1), .momentum = 0.9, .weight_decay = 0.1});
+                            {.rate = 1e-2 / (step + 1), .momentum = 0.8, .weight_decay = 0.1});
                 const auto done = engine().evaluate(wanted);
                 ASSERT_TRUE(done) << done.error();
                 EXPECT_EQ(wanted | std::views::transform(operation::id_of) | std::ranges::to<std::vector>(),
