@@ -288,6 +288,32 @@ namespace {
             ASSERT_TRUE(engine().evaluate({of_the_host + 1}));
             EXPECT_EQ(read<double>(ml::take(table, of_the_host)), (std::vector<double>{0, 0, 3, 4}));
 
+            const auto of_three = numbers<double>(ml::dtype::float32, {3, 1}, {1, 2, 3});
+            const auto slope_through = [&](const ml::array& places, double far) -> ml::array {
+                const auto shares = numbers<double>(ml::dtype::float32, {4, 1}, {1, 2, far, 4});
+                return ml::gradients(ml::sum(ml::take(of_three, places) * shares), {of_three}).front();
+            };
+            for (const auto far : {1e15, std::numeric_limits<double>::infinity()}) {
+                if (!adds_up()) {
+                    continue;
+                }
+                for (const auto& places : {
+                         on_the_gpu(ml::dtype::int32, {0, 1, -1, 1}),
+                         on_the_gpu(ml::dtype::int32, {0, 1, 3, 1}),
+                         on_the_gpu(ml::dtype::uint32, {0, 1, 3, 1}),
+                     }) {
+                    EXPECT_EQ(read<double>(slope_through(places, far)), (std::vector<double>{1, 6, 0}));
+                }
+            }
+            const auto selects = [&](const ml::array& places) -> std::ptrdiff_t {
+                return std::ranges::count(*engine().explain({slope_through(places, 1)}), "select",
+                                          &ml::engine_step::operation);
+            };
+            if (adds_up()) {
+                EXPECT_EQ(selects(on_the_gpu(ml::dtype::int32, {0, 1, 2, 1})), 2);
+                EXPECT_EQ(selects(array_of<std::int32_t>(ml::dtype::int32, {4}, std::array{0, 1, 2, 1})), 0);
+            }
+
             if (adds_whole()) {
                 const auto endless =
                     numbers<double>(ml::dtype::float32, {2}, {std::numeric_limits<double>::infinity(), 1});

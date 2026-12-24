@@ -657,11 +657,14 @@ namespace {
             .features = {whole, floating, feature::shader_int64},
             .largest_buffer = 800,
         };
-        const auto chosen = [&](std::uint64_t elements) -> ml::vk::detail::summing {
-            return *ml::vk::detail::choose_summing(facts, "", ml::dtype::float32, elements);
+        const auto chosen = [&](std::uint64_t elements, std::uint64_t shares = 1) -> ml::vk::detail::summing {
+            return *ml::vk::detail::choose_summing(facts, "", ml::dtype::float32, elements, shares);
         };
         EXPECT_EQ(chosen(100), ml::vk::detail::summing::whole);
         EXPECT_EQ(chosen(101), ml::vk::detail::summing::floating);
+        EXPECT_EQ(chosen(1, 200), ml::vk::detail::summing::whole);
+        EXPECT_EQ(chosen(1, 201), ml::vk::detail::summing::floating);
+        EXPECT_TRUE(std::ranges::contains(ml::vk::engine::features(), whole));
         facts.features.pop_back();
         EXPECT_EQ(chosen(100), ml::vk::detail::summing::floating);
 
