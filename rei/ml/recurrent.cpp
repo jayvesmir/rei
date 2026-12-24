@@ -1,14 +1,12 @@
 #include <cmath>
 #include <cstdint>
 #include <random>
-#include <ranges>
 #include <source_location>
 #include <utility>
-#include <vector>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/first_values.hpp"
-#include "rei/ml/dtype.hpp"
+#include "rei/ml/linear.hpp"
 #include "rei/ml/parameters.hpp"
 #include "rei/ml/recurrent.hpp"
 
@@ -33,13 +31,6 @@ namespace rei::ml {
             };
         }
 
-        auto weighted(const ml::array& value, const ml::array& weight, const ml::array& bias,
-                      std::source_location location) -> ml::array {
-            const auto product = ml::matmul(value, ml::transpose(weight, {1, 0}, location), location);
-
-            return ml::operand{product, location} + ml::operand{bias, location};
-        }
-
         auto gate_of(const ml::array& gates, std::uint64_t index, std::uint64_t count,
                      std::source_location location) -> ml::array {
             if (gates.error()) {
@@ -59,8 +50,9 @@ namespace rei::ml {
     auto lstm::operator()(const ml::array& input, const ml::lstm_state& state,
                           std::source_location location) const -> ml::lstm_state {
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto gates = here(weighted(input, input_weight, input_bias, location)) +
-                           here(weighted(state.output, state_weight, state_bias, location));
+        const auto of_input = ml::linear{.weight = input_weight, .bias = input_bias};
+        const auto of_state = ml::linear{.weight = state_weight, .bias = state_bias};
+        const auto gates = here(of_input(input, location)) + here(of_state(state.output, location));
         const auto opened = ml::sigmoid(gates, ml::precision::full, location);
         const auto open = [&](std::uint64_t index) -> ml::operand {
             return here(gate_of(opened, index, 4, location));
@@ -91,8 +83,8 @@ namespace rei::ml {
     auto gru::operator()(const ml::array& input, const ml::array& state, std::source_location location) const
         -> ml::array {
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto of_input = weighted(input, input_weight, input_bias, location);
-        const auto of_state = weighted(state, state_weight, state_bias, location);
+        const auto of_input = ml::linear{.weight = input_weight, .bias = input_bias}(input, location);
+        const auto of_state = ml::linear{.weight = state_weight, .bias = state_bias}(state, location);
         const auto opened = [&](std::uint64_t index) -> ml::operand {
             const auto gate =
                 here(gate_of(of_input, index, 3, location)) + here(gate_of(of_state, index, 3, location));

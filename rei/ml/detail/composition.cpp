@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <format>
 #include <initializer_list>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -108,6 +109,31 @@ namespace rei::ml::detail {
         return counted < 0 || std::cmp_greater_equal(counted, rank)
                    ? std::nullopt
                    : std::optional{static_cast<std::size_t>(counted)};
+    }
+
+    auto every_axis(const ml::array& value) -> ml::axes {
+        return std::views::iota(0, static_cast<std::int32_t>(value.shape().extents().size())) |
+               std::ranges::to<ml::axes>();
+    }
+
+    auto turned(const ml::array& value, std::source_location location) -> ml::array {
+        if (value.error()) {
+            return value;
+        }
+
+        auto order = detail::every_axis(value);
+        std::swap(order[order.size() - 2], order[order.size() - 1]);
+        return ml::transpose(value, order, location);
+    }
+
+    auto counted(ml::dtype dtype, std::uint64_t count, std::source_location location) -> ml::array {
+        auto numbers = ml::tensor::make(dtype, {count});
+        if (!numbers) {
+            return operation::failed(numbers.error(), location);
+        }
+        std::ranges::iota(*numbers->values<std::uint32_t>(), 0U);
+
+        return ml::array{std::move(*numbers), location};
     }
 
     auto widened(ml::dtype dtype) noexcept -> ml::dtype {

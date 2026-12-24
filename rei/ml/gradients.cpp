@@ -177,12 +177,8 @@ namespace rei::ml {
 
         auto pull([[maybe_unused]] const nodes::matmul& node, const step& step) -> std::optional<ml::array> {
             const auto is_left = step.input == 0;
-            const auto rank = step.result.shape().extents().size();
-            auto order = std::views::iota(0, static_cast<std::int32_t>(rank)) | std::ranges::to<ml::axes>();
-            std::swap(order[rank - 2], order[rank - 1]);
-            const auto other =
-                ml::transpose(ml::convert(step.inputs[is_left ? 1 : 0], step.slope.dtype(), step.location),
-                              order, step.location);
+            const auto other = detail::turned(
+                ml::convert(step.inputs[is_left ? 1 : 0], step.slope.dtype(), step.location), step.location);
 
             return is_left ? ml::matmul(step.slope, other, step.location)
                            : ml::matmul(other, step.slope, step.location);

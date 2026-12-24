@@ -46,6 +46,10 @@ namespace rei::ml::detail {
 
     [[nodiscard]] auto check_indices(const ml::array& indices, std::uint64_t count) -> detail::index_check;
     [[nodiscard]] auto axis_of(std::int32_t axis, std::size_t rank) noexcept -> std::optional<std::size_t>;
+    [[nodiscard]] auto every_axis(const ml::array& value) -> ml::axes;
+    [[nodiscard]] auto turned(const ml::array& value, std::source_location location) -> ml::array;
+    [[nodiscard]] auto counted(ml::dtype dtype, std::uint64_t count, std::source_location location)
+        -> ml::array;
     [[nodiscard]] auto widened(ml::dtype dtype) noexcept -> ml::dtype;
     [[nodiscard]] auto widened(const ml::array& value, std::source_location location) -> ml::array;
 } // namespace rei::ml::detail

@@ -399,11 +399,6 @@ namespace rei::ml {
             return operation::make(nodes::convolve{.target = target, .options = options}, std::move(operands),
                                    dtype, ml::shape{std::move(extents)}, location);
         }
-
-        auto every_axis(const ml::array& value) -> ml::axes {
-            return std::views::iota(0, static_cast<std::int32_t>(value.shape().extents().size())) |
-                   std::ranges::to<std::vector>();
-        }
     } // namespace
 
     array::array(std::shared_ptr<detail::operation> source, std::uint32_t output) noexcept
@@ -546,7 +541,7 @@ namespace rei::ml {
     }
 
     auto sum(const ml::array& value, std::source_location location) -> ml::array {
-        return fold("sum", nodes::reduction::sum, value, every_axis(value), location);
+        return fold("sum", nodes::reduction::sum, value, detail::every_axis(value), location);
     }
 
     auto sum(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
@@ -554,7 +549,7 @@ namespace rei::ml {
     }
 
     auto max(const ml::array& value, std::source_location location) -> ml::array {
-        return fold("max", nodes::reduction::max, value, every_axis(value), location);
+        return fold("max", nodes::reduction::max, value, detail::every_axis(value), location);
     }
 
     auto max(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
@@ -562,7 +557,7 @@ namespace rei::ml {
     }
 
     auto mean(const ml::array& value, std::source_location location) -> ml::array {
-        return ml::mean(value, every_axis(value), location);
+        return ml::mean(value, detail::every_axis(value), location);
     }
 
     auto mean(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {

@@ -3,11 +3,8 @@
 #include <cstdint>
 #include <format>
 #include <limits>
-#include <numeric>
 #include <optional>
-#include <ranges>
 #include <source_location>
-#include <utility>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/attention.hpp"
@@ -15,17 +12,10 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/tensor.hpp"
 
 namespace rei::ml {
     auto causal_mask(std::uint64_t count, std::source_location location) -> ml::array {
-        auto numbers = ml::tensor::make(ml::dtype::uint32, {count});
-        if (!numbers) {
-            return detail::operation::failed(numbers.error(), location);
-        }
-        std::ranges::iota(*numbers->values<std::uint32_t>(), 0U);
-
-        const auto places = ml::array{std::move(*numbers), location};
+        const auto places = detail::counted(ml::dtype::uint32, count, location);
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         return here(places) <= here(ml::reshape(places, {count, 1}, location));
     }
@@ -48,11 +38,9 @@ namespace rei::ml {
                                    location);
         }
 
-        auto order = std::views::iota(0, static_cast<std::int32_t>(rank)) | std::ranges::to<ml::axes>();
-        std::swap(order[rank - 2], order[rank - 1]);
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto scale = 1 / std::sqrt(static_cast<double>(keys.back()));
-        const auto scores = ml::matmul(here(query) * scale, ml::transpose(key, order, location), location);
+        const auto scores = ml::matmul(here(query) * scale, detail::turned(key, location), location);
         if (!mask || scores.error()) {
             return ml::matmul(ml::softmax(scores, -1, location), value, location);
         }
