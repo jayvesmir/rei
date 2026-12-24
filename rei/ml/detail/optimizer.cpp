@@ -1,12 +1,15 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <initializer_list>
+#include <optional>
 #include <ranges>
 #include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -20,6 +23,22 @@
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml::detail {
+    auto shared_by_two(std::span<const ml::parameters::entry> entries) -> std::optional<std::string> {
+        auto holders =
+            std::unordered_map<std::uint64_t, std::reference_wrapper<const ml::parameters::entry>>{};
+        for (const auto& entry : entries) {
+            const auto [holder, is_new] = holders.try_emplace(operation::id_of(entry.array), entry);
+            if (!is_new && &holder->second.get().array.get() != &entry.array.get()) {
+                return std::format(
+                    "{} and {} are two members that hold one array, as after a copy of a layer; "
+                    "make each by itself, or list one member twice to share it",
+                    holder->second.get().name, entry.name);
+            }
+        }
+
+        return std::nullopt;
+    }
+
     auto flat_zeros(const ml::parameters& parameters, std::source_location location) -> ml::array {
         auto count = std::uint64_t{};
         auto dtype = ml::dtype::float32;
@@ -47,6 +66,10 @@ namespace rei::ml::detail {
         if (slopes.size() != entries.size()) {
             return refused(ml::error_code::invalid_argument,
                            std::format("{} of {} arrays got {} slopes", name, entries.size(), slopes.size()));
+        }
+
+        if (const auto shared = shared_by_two(entries)) {
+            return refused(ml::error_code::invalid_argument, std::format("{}: {}", name, *shared));
         }
 
         auto old_weights = std::vector<ml::array>{};
