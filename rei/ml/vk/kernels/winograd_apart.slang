@@ -55,12 +55,10 @@ uint windows_in(float values[most_points][most_points]) {
 }
 
 uint take_apart(uint channel, uint place) {
-    const uint number = pushed.first + place;
-    const uint line = number / pushed.across;
-    const uint picture = line / pushed.down;
-    const uint row = (line - picture * pushed.down) * tile - pushed.padding_down;
-    const uint column = (number - line * pushed.across) * tile - pushed.padding_across;
-    const uint corner = pushed.source.offset + picture * pushed.source.batch + channel * pushed.source.channel;
+    const origin from = origin_of(pushed.first + place, tile, pushed.down, pushed.across);
+    const uint row = from.row - pushed.padding_down;
+    const uint column = from.column - pushed.padding_across;
+    const uint corner = pushed.source.offset + from.picture * pushed.source.batch + channel * pushed.source.channel;
 
     float values[most_points][most_points];
     [unroll]
@@ -106,7 +104,7 @@ uint take_apart(uint channel, uint place) {
                     sum += scale * halves[i][k];
                 }
             }
-            result[((i * points + j) * pushed.tiles + place) * pushed.channels + channel] = sum;
+            result[held_at(i * points + j, place, channel, pushed.tiles, pushed.channels)] = sum;
         }
     }
     return marks ? windows_in(values) : 0u;

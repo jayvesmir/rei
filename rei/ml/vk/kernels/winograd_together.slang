@@ -94,18 +94,14 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupI
         return;
     }
 
-    const uint number = pushed.first + place;
-    const uint line = number / pushed.across;
-    const uint picture = line / pushed.down;
-    const uint first_row = (line - picture * pushed.down) * tile;
-    const uint first_column = (number - line * pushed.across) * tile;
+    const origin onto = origin_of(pushed.first + place, tile, pushed.down, pushed.across);
 
     float values[most_points][most_points];
     [unroll]
     for (uint i = 0u; i < points; i++) {
         [unroll]
         for (uint j = 0u; j < points; j++) {
-            values[i][j] = source[((i * points + j) * pushed.tiles + place) * pushed.channels + channel];
+            values[i][j] = source[held_at(i * points + j, place, channel, pushed.tiles, pushed.channels)];
         }
     }
 
@@ -126,7 +122,7 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupI
         }
     }
 
-    const uint plane = (picture * pushed.planes + channel) * pushed.height;
+    const uint plane = (onto.picture * pushed.planes + channel) * pushed.height;
     [unroll]
     for (uint i = 0u; i < reach; i++) {
         [unroll]
@@ -139,13 +135,13 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupI
                     sum += scale * halves[i][k];
                 }
             }
-            const uint row = first_row + i;
-            const uint column = first_column + j;
+            const uint row = onto.row + i;
+            const uint column = onto.column + j;
             if (row < pushed.height && column < pushed.width) {
                 const uint at = (plane + row) * pushed.width + column;
                 const bool is_finite = (asuint(sum) & 0x7F800000u) != 0x7F800000u;
                 const bool is_zero = keeps_zeros && is_finite && (found & window_bit(tile, i, j)) == 0u;
-                const float value = finished(is_zero ? 0.0 : sum, picture, channel, row, column);
+                const float value = finished(is_zero ? 0.0 : sum, onto.picture, channel, row, column);
                 result[at] = adds ? result[at] + value : value;
             }
         }

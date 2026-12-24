@@ -63,6 +63,22 @@ static const float factors_of_two[3][4][4] = {
     },
 };
 
+public struct origin {
+    public uint picture;
+    public uint row;
+    public uint column;
+}
+
+public origin origin_of(uint number, uint tile, uint down, uint across) {
+    const uint line = number / across;
+    const uint picture = line / down;
+    return { picture, (line - picture * down) * tile, (number - line * across) * tile };
+}
+
+public uint held_at(uint point, uint place, uint channel, uint tiles, uint channels) {
+    return (point * tiles + place) * channels + channel;
+}
+
 public uint window_bit(uint tile, uint row, uint column) {
     return 1u << (row * tile + column);
 }
