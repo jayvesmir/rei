@@ -26,7 +26,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
-#include "rei/ml/detail/compositions.hpp"
+#include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"

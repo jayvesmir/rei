@@ -19,7 +19,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/detail/compositions.hpp"
+#include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/optimizer.hpp"
 #include "rei/ml/detail/places.hpp"

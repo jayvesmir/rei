@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "rei/ml/array.hpp"
-#include "rei/ml/detail/compositions.hpp"
+#include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
