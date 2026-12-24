@@ -165,6 +165,9 @@ namespace rei::ml::detail {
     struct walk {
         std::vector<ml::array> order{};
         detail::places places{};
+
+        auto add(const ml::array& array) -> void;
+        auto sort() -> void;
     };
 
     [[nodiscard]] auto name_of(const detail::node& node) noexcept -> std::string_view;

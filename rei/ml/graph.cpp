@@ -284,33 +284,37 @@ namespace rei::ml::detail {
         }
     }
 
-    auto walk_from(std::span<const ml::array> arrays) -> detail::walk {
-        auto found = std::vector<ml::array>{};
-        auto places = detail::places{};
-        const auto add = [&](const ml::array& array) -> void {
-            if (places.add(operation::id_of(array))) {
-                found.push_back(array);
-            }
-        };
-
-        std::ranges::for_each(arrays, add);
-        auto next = 0uz;
-        while (next < found.size()) {
-            const auto& source = operation::of(found[next]);
-            std::ranges::for_each(source.inputs(), add);
-            if (std::holds_alternative<nodes::kernel>(source.node())) {
-                std::ranges::for_each(operation::results_of(found[next]), add);
-            }
-            next++;
+    auto walk::add(const ml::array& array) -> void {
+        if (places.add(operation::id_of(array))) {
+            order.push_back(array);
         }
+    }
 
-        auto order = std::vector<ml::array>{};
+    auto walk::sort() -> void {
+        auto found = std::exchange(order, {});
         order.reserve(found.size());
         for (const auto place : places.sort()) {
             order.push_back(std::move(found[place]));
         }
+    }
 
-        return {.order = std::move(order), .places = std::move(places)};
+    auto walk_from(std::span<const ml::array> arrays) -> detail::walk {
+        auto walk = detail::walk{};
+        const auto add = [&](const ml::array& array) -> void { walk.add(array); };
+
+        std::ranges::for_each(arrays, add);
+        auto next = 0uz;
+        while (next < walk.order.size()) {
+            const auto& source = operation::of(walk.order[next]);
+            std::ranges::for_each(source.inputs(), add);
+            if (std::holds_alternative<nodes::kernel>(source.node())) {
+                std::ranges::for_each(operation::results_of(walk.order[next]), add);
+            }
+            next++;
+        }
+        walk.sort();
+
+        return walk;
     }
 
     auto reachable(std::span<const ml::array> from) -> std::vector<ml::array> {
