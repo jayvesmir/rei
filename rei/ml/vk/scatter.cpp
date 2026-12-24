@@ -33,8 +33,7 @@ namespace rei::ml::vk::detail {
                               has(gpu::vk::feature::vulkan_memory_model_device_scope);
         const auto adds_whole = has(gpu::vk::feature::shader_int64) &&
                                 has(gpu::vk::feature::shader_buffer_int64_atomics) &&
-                                elements <= facts.largest_buffer / sizeof(std::int64_t) &&
-                                shares <= facts.largest_buffer / sizeof(float);
+                                elements <= facts.largest_buffer / sizeof(std::int64_t);
         const auto adds_floating = has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
 
         if (!in_scope || (!adds_whole && !adds_floating)) {
@@ -43,6 +42,13 @@ namespace rei::ml::vk::detail {
                 std::format("{} is a sum of atomic additions in the scope of the device, which has them "
                             "neither for {} int64 in one buffer nor for float32",
                             what, elements),
+            });
+        }
+        const auto most_shares = facts.largest_buffer / sizeof(float);
+        if (shares > most_shares) {
+            return std::unexpected(rei::error{
+                ml::error_code::too_large,
+                std::format("{} adds {} shares, and the device binds {} at most", what, shares, most_shares),
             });
         }
         if (dtype == ml::dtype::float64 && !facts.narrow_float64) {
