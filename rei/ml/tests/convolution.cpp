@@ -11,10 +11,12 @@
 #include <random>
 #include <ranges>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -28,6 +30,7 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
@@ -1331,6 +1334,54 @@ namespace {
         endless.options.padding = {1, std::numeric_limits<std::int32_t>::max()};
         EXPECT_TRUE(refuses(choose({}, ml::dtype::float64, large), ml::error_code::no_kernel));
         EXPECT_TRUE(refuses(choose(rdna4, ml::dtype::float32, endless), ml::error_code::too_large));
+    }
+
+    TEST_F(ml_convolution, a_group_has_no_more_subgroups_than_the_device_runs) {
+        namespace detail = ml::vk::detail;
+        namespace kernels = ml::vk::kernels;
+
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+        if (!std::ranges::contains(built_matrices(), ml::dtype::float16)) {
+            GTEST_SKIP() << "the device lists no matrices of float16 in a shape that was built";
+        }
+
+        const auto expect_subgroups = [&](const ml::array& array, auto constants) -> void {
+            auto resources = *detail::resources_of(device(), {});
+            resources.facts.subgroups_of_a_group = constants.subgroups;
+            auto recorder = detail::recorder{resources, "another device"};
+            const auto scratch = [&](const ml::array& each) -> detail::tensor {
+                return *recorder.scratch(each.dtype(),
+                                         std::ranges::to<detail::extents>(each.shape().extents()));
+            };
+
+            const auto& source = ml::detail::operation::of(array);
+            const auto& node = std::get<ml::detail::nodes::convolve>(source.node());
+            const auto choice = detail::choose(resources.facts, node, array);
+            ASSERT_TRUE(choice) << choice.error();
+            const auto operands =
+                source.inputs() | std::views::transform(scratch) | std::ranges::to<std::vector>();
+            const auto recorded = detail::record(recorder, node, *choice, operands, scratch(array));
+            ASSERT_TRUE(recorded) << recorded.error();
+
+            const auto kernel = choice->kernel.value_or("no kernel");
+            constants.lanes = choice->lanes.value_or(0);
+            const auto given = constants.values();
+            const auto& key =
+                recorder.key_of(kernel, choice->variant, std::span{given}.first(2), std::nullopt);
+            EXPECT_TRUE(
+                std::ranges::any_of(resources.pipelines | std::views::keys,
+                                    [&](const std::string& made) -> bool { return made.starts_with(key); }))
+                << kernel;
+        };
+
+        const auto weight = ml::full({1024, 16, 1, 1}, 1, ml::dtype::float16);
+        const auto made = ml::convolve(ml::full({1, 16, 32, 32}, 1, ml::dtype::float16), weight, {}, {});
+        expect_subgroups(made, kernels::convolve_tiles::specializations{.subgroups = 16});
+        expect_subgroups(ml::gradients(ml::sum(made), {weight})[0],
+                         kernels::correlate_tiles::specializations{.subgroups = 1});
     }
 
     TEST_F(ml_convolution, an_infinity_stays_where_its_taps_are) {
