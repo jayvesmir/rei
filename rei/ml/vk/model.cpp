@@ -5,7 +5,6 @@
 #include <expected>
 #include <format>
 #include <functional>
-#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -117,25 +116,12 @@ namespace rei::ml::vk {
 
     auto tensor::make(const gpu::vk::device& device, const vk::tensor_options& options)
         -> std::expected<vk::tensor, rei::error> {
-        const auto elements = options.shape.elements();
-        const auto width = ml::bits(options.dtype);
-        if (!elements || *elements > std::numeric_limits<std::uint64_t>::max() / width) {
-            return std::unexpected(rei::error{
-                ml::error_code::shape_mismatch,
-                std::format("the bits of {} {} do not fit 64 bits", options.dtype, options.shape),
-            });
+        const auto size = ml::detail::byte_size(options.dtype, options.shape);
+        if (!size) {
+            return std::unexpected(size.error());
         }
 
-        const auto bits = *elements * width;
-        if (bits % 8 != 0) {
-            return std::unexpected(rei::error{
-                ml::error_code::shape_mismatch,
-                std::format("{} {} takes {} bits, which is not a whole number of bytes", options.dtype,
-                            options.shape, bits),
-            });
-        }
-
-        const auto range = descriptor_range(bits / 8);
+        const auto range = descriptor_range(*size);
         const auto limit = detail::limits_of(device).bound;
         if (range > limit) {
             return std::unexpected(rei::error{

@@ -14,7 +14,7 @@
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml {
-    namespace {
+    namespace detail {
         auto byte_size(ml::dtype dtype, const ml::shape& shape) -> std::expected<std::uint64_t, rei::error> {
             const auto elements = shape.elements();
             if (!elements) {
@@ -43,10 +43,12 @@ namespace rei::ml {
 
             return total / 8;
         }
+    } // namespace detail
 
+    namespace {
         auto check_size(ml::dtype dtype, const ml::shape& shape, std::uint64_t size)
             -> std::expected<void, rei::error> {
-            const auto expected = byte_size(dtype, shape);
+            const auto expected = detail::byte_size(dtype, shape);
             if (!expected) {
                 return std::unexpected(expected.error());
             }
@@ -93,7 +95,7 @@ namespace rei::ml {
         : m_dtype(dtype), m_shape(std::move(shape)), m_bytes(std::move(bytes)) {}
 
     auto tensor::make(ml::dtype dtype, ml::shape shape) -> std::expected<ml::tensor, rei::error> {
-        const auto size = byte_size(dtype, shape);
+        const auto size = detail::byte_size(dtype, shape);
         if (!size) {
             return std::unexpected(size.error());
         }
