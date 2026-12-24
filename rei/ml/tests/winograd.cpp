@@ -412,8 +412,8 @@ namespace {
         const auto shape = ml::shape{pictures, channels, side, side};
         for (const auto bad : {infinity, no_number}) {
             auto values = drawn(shape, 2);
-            for (auto n = 0uz; n < pictures; n++) {
-                values[(((n * channels) + 3) * pictures) + n] = bad;
+            for (auto picture = 0uz; picture < pictures; picture++) {
+                values[(((picture * channels) + 3) * pictures) + picture] = bad;
             }
 
             for (const auto is_transposed : {false, true}) {
