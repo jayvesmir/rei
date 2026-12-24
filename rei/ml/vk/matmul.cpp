@@ -550,7 +550,7 @@ namespace rei::ml::vk::detail {
                     const ml::array& array) -> std::vector<detail::candidate> {
         const auto operands = ml::detail::operation::of(array).inputs();
         const auto dtype = operands[0].dtype();
-        const auto size = size_of(operands[0].shape().extents(), array.shape().extents());
+        const auto size = size_of(array);
 
         auto found = tiled_candidates(facts, size, dtype, array.dtype());
         const auto words = detail::word_variant_of<kernels::copy::variant>(facts, dtype);
