@@ -359,6 +359,7 @@ namespace rei::ml::vk {
                     m_memory.regions[region];
                 const auto begin =
                     planned_at.value_or(0) % m_resources.pool->block() * 8 / ml::bits(array.dtype());
+                const auto borrowed = detail::shared_buffer{detail::shared_buffer{}, buffer.get()};
 
                 return {
                     .dtype = array.dtype(),
@@ -366,7 +367,7 @@ namespace rei::ml::vk {
                     .storage =
                         {
                             .engine = m_resources.engine,
-                            .buffer = buffer,
+                            .buffer = borrowed,
                             .wrapped = wrapped,
                             .offset = begin + offset,
                             .strides = strides,
@@ -438,14 +439,15 @@ namespace rei::ml::vk {
                     }
 
                     const auto results = std::views::iota(index, index + m_plan.steps[index].results);
-                    operation::of(array).settle(results |
-                                                std::views::transform([&](std::size_t result) -> std::any {
-                                                    auto storage = _tensor(result).storage;
-                                                    storage.path = m_plan.steps[result].choice.path;
+                    operation::of(array).settle(
+                        results | std::views::transform([&](std::size_t result) -> std::any {
+                            auto storage = _tensor(result).storage;
+                            storage.buffer = m_memory.regions[m_memory.places[result]->region].buffer;
+                            storage.path = m_plan.steps[result].choice.path;
 
-                                                    return storage;
-                                                }) |
-                                                std::ranges::to<std::vector>());
+                            return storage;
+                        }) |
+                        std::ranges::to<std::vector>());
                 }
             }
         };
@@ -564,9 +566,9 @@ namespace rei::ml::vk {
                 }
             }
 
-            const auto planned = plan_of(arrays);
+            auto planned = plan_of(arrays);
             if (!planned) {
-                return std::unexpected(planned.error());
+                return std::unexpected(std::move(planned).error());
             }
 
             auto filled = awaited;
@@ -613,6 +615,9 @@ namespace rei::ml::vk {
             if (ticket) {
                 awaited = filled;
                 recording.settle();
+                while (!planned->order.empty()) {
+                    planned->order.pop_back();
+                }
             } else if (last.value != before.value) {
                 running.push_back(last);
             }
