@@ -74,7 +74,7 @@ namespace rei::ml::vk::detail {
 
     class buffer_pool : public std::enable_shared_from_this<detail::buffer_pool> {
       private:
-        enum class shelf : std::uint8_t { arrays, constants, workspaces };
+        enum class shelf : std::uint8_t { arrays, numbers, workspaces };
 
         struct lease;
 

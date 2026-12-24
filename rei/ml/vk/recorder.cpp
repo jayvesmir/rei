@@ -119,7 +119,7 @@ namespace rei::ml::vk::detail {
     auto buffer_pool::_lend(std::uint64_t size, buffer_pool::shelf shelf)
         -> std::expected<std::shared_ptr<buffer_pool::lease>, rei::error> {
         const auto is_workspace = shelf == buffer_pool::shelf::workspaces;
-        const auto is_constant = shelf == buffer_pool::shelf::constants;
+        const auto holds_numbers = shelf == buffer_pool::shelf::numbers;
         auto lock = std::unique_lock{m_mutex};
 
         auto& spares = m_spare[shelf];
@@ -129,7 +129,7 @@ namespace rei::ml::vk::detail {
             if (is_half_empty && !is_workspace) {
                 break;
             }
-            if ((is_constant && spare.submission > m_finished) ||
+            if ((holds_numbers && spare.submission > m_finished) ||
                 (spare.held_until && !m_device.done(*spare.held_until))) {
                 continue;
             }
@@ -165,7 +165,7 @@ namespace rei::ml::vk::detail {
                           .size = size,
                           .usage = gpu::vk::buffer_usage::storage_buffer |
                                    gpu::vk::buffer_usage::transfer_dst | gpu::vk::buffer_usage::transfer_src,
-                          .host = is_constant ? gpu::vk::host_access::write : gpu::vk::host_access::none,
+                          .host = holds_numbers ? gpu::vk::host_access::write : gpu::vk::host_access::none,
                           .name = m_name,
                       });
         if (!buffer) {
@@ -206,7 +206,7 @@ namespace rei::ml::vk::detail {
     auto buffer_pool::lend(std::span<const std::byte> content)
         -> std::expected<detail::shared_buffer, rei::error> {
         const auto lease =
-            _lend(detail::rounded_up(content.size(), memory_unit), buffer_pool::shelf::constants);
+            _lend(detail::rounded_up(content.size(), memory_unit), buffer_pool::shelf::numbers);
         if (!lease) {
             return std::unexpected(lease.error());
         }

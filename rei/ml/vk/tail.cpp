@@ -119,7 +119,7 @@ namespace rei::ml::vk::detail {
     auto join_tails(detail::plan& plan) -> void {
         const auto is_private = [&](const ml::array& array) -> bool {
             const auto& step = plan.steps[plan.index_of(array)];
-            return step.readers == 1 && !step.kept && !step.is_replaced && !array.evaluated();
+            return step.readers == 1 && !step.held && !step.is_replaced && !array.evaluated();
         };
 
         for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {

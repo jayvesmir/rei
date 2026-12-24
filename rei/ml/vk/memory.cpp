@@ -127,7 +127,7 @@ namespace rei::ml::vk::detail {
             auto _put(std::size_t index, detail::place place) -> void {
                 auto& usage = m_usage[place.region];
                 usage.pending += m_plan.steps[index].readers;
-                usage.lasts = usage.lasts || m_plan.steps[index].kept;
+                usage.lasts = usage.lasts || m_plan.steps[index].held;
                 m_made.places[index] = std::move(place);
             }
 
@@ -151,11 +151,11 @@ namespace rei::ml::vk::detail {
             auto _put_number(std::size_t index, const nodes::full& number) -> void {
                 const auto& array = m_plan.order[index];
                 _put(index, {
-                                .region = detail::region_of_constants,
-                                .offset = m_made.constants.size() * 64 / ml::bits(array.dtype()),
+                                .region = detail::region_of_numbers,
+                                .offset = m_made.numbers.size() * 64 / ml::bits(array.dtype()),
                                 .strides = detail::extents(array.shape().extents().size()),
                             });
-                m_made.constants.push_back(number.bits);
+                m_made.numbers.push_back(number.bits);
             }
 
             auto _put_given(std::size_t index) -> detail::recorded {
@@ -478,9 +478,9 @@ namespace rei::ml::vk::detail {
             const auto results = std::span{made.steps}.subspan(index, made.steps[index].results);
             const auto accounted = std::ranges::fold_left(
                 results | std::views::transform(&detail::step::readers), results.size(), std::plus{});
-            const auto kept = operation::references_to(made.order[index]) > accounted;
+            const auto held = operation::references_to(made.order[index]) > accounted;
             for (auto& result : results) {
-                result.kept = kept;
+                result.held = held;
             }
         }
 

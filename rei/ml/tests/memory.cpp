@@ -180,7 +180,7 @@ namespace {
                 }
             }
             for (auto index = 0uz; index < plan.order.size(); index++) {
-                if (plan.steps[index].kept && memory.places[index]) {
+                if (plan.steps[index].held && memory.places[index]) {
                     expect_there(index);
                 }
             }

@@ -73,7 +73,7 @@ namespace rei::ml::vk::detail {
 
             [[nodiscard]] auto _is_private(const joiner::input& input) const -> bool {
                 const auto& step = m_plan.steps[input.step];
-                return step.readers == input.readers && !step.kept;
+                return step.readers == input.readers && !step.held;
             }
 
             [[nodiscard]] auto _condition_of(std::size_t index) const -> std::optional<std::size_t> {

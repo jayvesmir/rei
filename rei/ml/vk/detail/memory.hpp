@@ -21,7 +21,7 @@
 namespace rei::ml::vk::detail {
     constexpr auto memory_unit = std::uint64_t{256};
     constexpr auto smallest_planned = std::uint64_t{256 * 1024};
-    constexpr auto region_of_constants = 0uz;
+    constexpr auto region_of_numbers = 0uz;
 
     template <typename NodeType>
     concept value_node = std::same_as<NodeType, nodes::leaf> || std::same_as<NodeType, nodes::full>;
@@ -72,7 +72,7 @@ namespace rei::ml::vk::detail {
         std::vector<std::size_t> reads{};
         std::size_t readers{};
         std::size_t results{1};
-        bool kept{false};
+        bool held{false};
         bool is_replaced{false};
         detail::choice choice{};
         std::optional<detail::tail_steps> tail{};
@@ -108,7 +108,7 @@ namespace rei::ml::vk::detail {
         std::vector<std::size_t> computed{};
         std::vector<std::uint32_t> passes{};
         std::vector<detail::taken> taken{};
-        std::vector<std::uint64_t> constants{};
+        std::vector<std::uint64_t> numbers{};
         std::uint64_t workspace{};
     };
 

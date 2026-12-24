@@ -134,21 +134,21 @@ namespace rei::ml::vk {
             bool m_writes_over_given{false};
             detail::recorder m_recorder;
 
-            auto _write_constants() -> detail::recorded {
-                auto& constants = m_memory.constants;
+            auto _write_numbers() -> detail::recorded {
+                auto& numbers = m_memory.numbers;
                 if (m_resources.overwrite_freed &&
                     std::ranges::any_of(m_memory.regions, [](const detail::region& region) -> bool {
                         return region.freed_after.has_value();
                     })) {
-                    constants.push_back(no_number);
+                    numbers.push_back(no_number);
                 }
-                if (constants.empty()) {
+                if (numbers.empty()) {
                     return {};
                 }
 
-                return m_resources.pool->lend(std::as_bytes(std::span{constants}))
+                return m_resources.pool->lend(std::as_bytes(std::span{numbers}))
                     .transform([&](detail::shared_buffer buffer) -> void {
-                        m_memory.regions[detail::region_of_constants].buffer = std::move(buffer);
+                        m_memory.regions[detail::region_of_numbers].buffer = std::move(buffer);
                     });
             }
 
@@ -293,15 +293,15 @@ namespace rei::ml::vk {
 
             auto _overwrite(const detail::shared_buffer& buffer, std::uint64_t begin, std::uint64_t size)
                 -> detail::recorded {
-                const auto& constants = m_memory.regions[detail::region_of_constants].buffer;
+                const auto& numbers = m_memory.regions[detail::region_of_numbers].buffer;
                 const auto words = detail::extents{size / 4};
                 const auto pattern = detail::tensor{
                     .dtype = ml::dtype::uint32,
                     .extents = words,
                     .storage =
                         {
-                            .buffer = constants,
-                            .offset = (m_memory.constants.size() - 1) * 2,
+                            .buffer = numbers,
+                            .offset = (m_memory.numbers.size() - 1) * 2,
                             .strides = {0},
                         },
                 };
@@ -358,7 +358,7 @@ namespace rei::ml::vk {
             [[nodiscard]] auto recorder() -> detail::recorder& { return m_recorder; }
 
             template <typename SubmitType> auto record(const SubmitType& submit) -> detail::recorded {
-                if (auto written = _write_constants(); !written) {
+                if (auto written = _write_numbers(); !written) {
                     return written;
                 }
                 if (auto uploaded = _upload(); !uploaded) {
@@ -394,7 +394,7 @@ namespace rei::ml::vk {
                 for (auto index = 0uz; index < m_plan.order.size(); index++) {
                     const auto& array = m_plan.order[index];
                     const auto& value = operation::output_of(array).value;
-                    if (!m_plan.steps[index].kept || !m_memory.places[index] ||
+                    if (!m_plan.steps[index].held || !m_memory.places[index] ||
                         value.type() == typeid(detail::storage)) {
                         continue;
                     }
@@ -459,7 +459,7 @@ namespace rei::ml::vk {
                 step.choice = std::move(*chosen);
 
                 const auto* const stored = std::any_cast<detail::storage>(&operation::output_of(array).value);
-                step.kept = step.kept || (stored != nullptr && resources.pool->is_held(*stored->buffer));
+                step.held = step.held || (stored != nullptr && resources.pool->is_held(*stored->buffer));
             }
             if (resources.fuse) {
                 detail::join_tails(made);
@@ -1007,7 +1007,7 @@ namespace rei::ml::vk {
                 .kernel = step.choice.kernel,
                 .location = source.location(),
                 .fused = names | std::views::drop(1) | std::ranges::to<std::vector>(),
-                .held = step.kept,
+                .held = step.held,
             });
         }
 
