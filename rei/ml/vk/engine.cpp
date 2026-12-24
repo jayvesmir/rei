@@ -601,18 +601,20 @@ namespace rei::ml::vk {
                 return std::unexpected(std::move(workspace).error());
             }
 
+            const auto before = last;
             auto recording = evaluation{resources, *planned, std::move(*memory), std::move(*workspace)};
             auto recorded = recording.record(
                 [&](gpu::vk::commands commands) -> std::expected<gpu::vk::ticket, rei::error> {
                     return submit_part(std::move(commands), std::exchange(waits, {}));
                 });
-            if (!recorded) {
-                return std::unexpected(std::move(recorded).error());
-            }
-            const auto ticket = submit(recording.recorder(), waits);
+            auto ticket = std::move(recorded).and_then([&] -> std::expected<gpu::vk::ticket, rei::error> {
+                return submit(recording.recorder(), waits);
+            });
             if (ticket) {
                 awaited = filled;
                 recording.settle();
+            } else if (last.value != before.value) {
+                running.push_back(last);
             }
 
             return ticket;
