@@ -41,6 +41,8 @@
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
+#include "rei/ml/vk/kernels/winograd_apart.hpp"
+#include "rei/ml/vk/kernels/winograd_together.hpp"
 #include "rei/ml/vk/tuning.hpp"
 #include "rei/ml/vk/tuning_file.hpp"
 
@@ -531,6 +533,29 @@ namespace {
         EXPECT_TRUE(all_used.unused.empty()) << testing::PrintToString(all_used.unused);
         EXPECT_EQ(all_used.choices.size(), one_of_each.operations.size());
 
+        const auto hash_with = [](std::span<const std::uint32_t> product) -> std::uint64_t {
+            return detail::hash_of(product,
+                                   detail::hash_of(kernels::winograd_together::float32_spirv,
+                                                   detail::hash_of(kernels::winograd_apart::float32_spirv)));
+        };
+        auto by_winograd = ml::vk::tuned_operation{
+            .operation = "winograd",
+            .kernel = "winograd",
+            .variant = 4,
+            .shader = hash_with(kernels::matmul::float32_spirv),
+        };
+        const auto unused_of = [&] -> std::size_t {
+            const auto table = ml::vk::tuning{.device = "this card", .operations = {by_winograd}};
+            return detail::table_of(rdna4(), table, "this card").unused.size();
+        };
+        EXPECT_EQ(unused_of(), 0U);
+        by_winograd.variant = 3;
+        EXPECT_EQ(unused_of(), 1U);
+        by_winograd.variant = 2;
+        EXPECT_EQ(unused_of(), 0U);
+        by_winograd.shader = hash_with(kernels::matmul::float16_spirv);
+        EXPECT_EQ(unused_of(), 1U);
+
         make_engine();
         if (!ready() || !std::ranges::contains(built_matrices(), ml::dtype::float16)) {
             return;
@@ -670,10 +695,53 @@ namespace {
         EXPECT_NE(last.tuning.operations[0].variant, std::to_underlying(plain::bfloat16));
         ASSERT_EQ(last.rows.size(), 1U);
 
+        const auto in_float32 = [](const ml::shape& shape) -> ml::array {
+            return zeros(shape, ml::dtype::float32);
+        };
+        const auto transformed = ml::convolve(in_float32({1, 48, 8, 8}), in_float32({48, 48, 3, 3}),
+                                              std::nullopt, {.padding = {1, 1}});
+        const auto by_tiles_of = [](std::uint32_t side) -> detail::candidate {
+            return {
+                .kernel = "winograd",
+                .choice =
+                    {
+                        .path = ml::path::generic,
+                        .variant = side,
+                        .scheme = detail::scheme::winograd,
+                    },
+                .is_exact = false,
+            };
+        };
+        const auto rounded =
+            tuned_with({&transformed, 1}, enough,
+                       [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
+                           EXPECT_EQ(given.front().kernel, "winograd");
+                           given.push_back(by_tiles_of(1));
+                       });
+        ASSERT_EQ(rounded.wrong.size(), 1U) << testing::PrintToString(rounded.wrong);
+        EXPECT_TRUE(rounded.wrong[0].contains("tiles of 1 by Winograd")) << rounded.wrong[0];
+        ASSERT_EQ(rounded.rows.size(), 1U);
+        EXPECT_EQ(rounded.rows[0].built_in, "tiles of 4 by Winograd");
+
         const auto listed = built_matrices();
         if (!std::ranges::contains(listed, ml::dtype::float16)) {
             return;
         }
+
+        const auto weight = in_float32({1, 1, 3, 3});
+        const auto long_sums = ml::convolve(in_float32({1, 1, 6, 802'822}), weight, std::nullopt,
+                                            {.multiply_in = ml::dtype::float16});
+        const auto slope = ml::gradients(ml::sum(long_sums), {weight})[0];
+        const auto beside = tuned_with(
+            {&slope, 1}, enough, [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
+                if (given.size() > 1) {
+                    given.push_back(by_tiles_of(4));
+                }
+            });
+        EXPECT_TRUE(beside.wrong.empty()) << testing::PrintToString(beside.wrong);
+        ASSERT_EQ(beside.rows.size(), 1U);
+        ASSERT_EQ(beside.not_reached.size(), 1U) << testing::PrintToString(beside.not_reached);
+        EXPECT_TRUE(beside.not_reached[0].contains("tiles of 4 by Winograd")) << beside.not_reached[0];
 
         const auto square = ml::matmul(zeros({96, 96}), zeros({96, 96}));
         const auto slowest_first = tuned_with({&square, 1}, enough, &plain_first);
