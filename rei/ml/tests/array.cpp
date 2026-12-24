@@ -11,6 +11,7 @@
 #include <ranges>
 #include <set>
 #include <source_location>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -27,6 +28,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/linear.hpp"
 #include "rei/ml/loss.hpp"
 #include "rei/ml/norm.hpp"
@@ -390,6 +392,38 @@ namespace rei::ml::tests {
                 EXPECT_GT(location.line(), line);
             }
         }
+    }
+
+    TEST(ml_array, a_shader_of_ones_own_is_refused_at_once_when_it_cannot_run) {
+        const auto input = ml::full({3}, 1);
+        const auto outputs = std::vector<ml::kernel_output>{
+            {.dtype = ml::dtype::float32, .shape = {3}},
+            {.dtype = ml::dtype::int32, .shape = {2, 2}},
+        };
+        const auto made = ml::run({.source = "text"}, {input}, outputs);
+        ASSERT_EQ(made.size(), 2U);
+        EXPECT_EQ(made[0].shape(), ml::shape{3});
+        EXPECT_EQ(made[1].dtype(), ml::dtype::int32);
+
+        const auto expect_refusals = [](const std::vector<ml::array>& results, ml::error_code code,
+                                        std::string_view wrong) -> void {
+            ASSERT_EQ(results.size(), 2U);
+            for (const auto& result : results) {
+                ASSERT_TRUE(result.error());
+                EXPECT_EQ(result.error()->code(), code);
+                EXPECT_TRUE(result.error()->detail().contains(wrong)) << result.error()->detail();
+            }
+        };
+        const auto invalid = ml::error_code::invalid_argument;
+        expect_refusals(ml::run({.source = std::string{}, .name = "twist"}, {input}, outputs), invalid,
+                        "twist: it has no shader");
+        expect_refusals(ml::run({.source = "text", .groups = {4, 0, 1}, .name = "twist"}, {input}, outputs),
+                        invalid, "twist: [4, 0, 1] work groups compute nothing");
+        expect_refusals(ml::run({.source = "text"}, {input},
+                                {outputs[0], {.dtype = ml::dtype::float32, .shape = {2, 0}}}),
+                        invalid, "[2, 0] has no elements");
+        expect_refusals(ml::run({.source = "text"}, {input, ml::sum(input, {7})}, outputs), invalid,
+                        "sum of float32 [3]");
     }
 
     TEST(ml_array, the_first_error_travels_through_every_operator) {
