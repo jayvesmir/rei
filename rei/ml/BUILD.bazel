@@ -182,6 +182,7 @@ cc_library(
         ":error",
         ":vk",
         "//rei/core:error",
+        "//rei/core:mapped_file",
         "//rei/formats:json",
     ],
 
