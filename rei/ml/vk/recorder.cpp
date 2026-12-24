@@ -157,9 +157,9 @@ namespace rei::ml::vk::detail {
         if (m_limit && held + size > *m_limit) {
             return std::unexpected(rei::error{
                 gpu::vk::error_code::out_of_memory,
-                std::format("{} bytes more are needed, the engine holds {}, and "
+                std::format("{} bytes more are needed, the engine holds {}, {} of them spare, and "
                             "engine_options::memory_limit is {}",
-                            size, held, *m_limit),
+                            size, held, m_memory.spare, *m_limit),
             });
         }
         lock.unlock();

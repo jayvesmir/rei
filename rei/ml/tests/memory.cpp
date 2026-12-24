@@ -615,7 +615,7 @@ namespace {
         EXPECT_EQ(refused.error().code(), gpu::vk::error_code::out_of_memory);
         for (const auto named : std::to_array<std::string_view>({
                  "15728640 bytes",
-                 "holds 2097152",
+                 "holds 2097152, 0 of them spare",
                  "memory_limit is 12582912",
              })) {
             EXPECT_TRUE(refused.error().detail().contains(named)) << refused.error().detail();
