@@ -8,6 +8,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -160,6 +161,10 @@ namespace rei::gpu::tests {
                               "neither SPIR-V nor Slang source"));
         EXPECT_TRUE(has_error(vk::shader::load(source("doubling.slang")), vk::error_code::invalid_spirv,
                               "doubling.slang is Slang source, load it through a vk::shader_compiler"));
+
+        const auto folder = vk::shader::load(source("doubling.slang").parent_path());
+        ASSERT_FALSE(folder);
+        EXPECT_EQ(folder.error().code(), std::errc::is_a_directory);
     }
 
     TEST(vulkan_compiler, copies_of_a_compiler_share_it_across_threads) {

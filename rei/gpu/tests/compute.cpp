@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "spirv-tools/libspirv.hpp"
 #include "gtest/gtest.h"
 
 #include "rei/core/tests.hpp"
@@ -38,9 +39,43 @@ namespace rei::gpu::tests {
             0x00010600, 0x47000000, 0x000b534c, 0x74732e4c,
         });
 
-        template <typename ValueType>
-        concept pushed =
-            requires(vk::compute_pass& pass, const ValueType& value) { pass.push_constants(value); };
+        constexpr auto sharing_shader = std::string_view{R"(
+            OpCapability Shader
+            OpCapability Float16
+            OpCapability PhysicalStorageBufferAddresses
+            {0}
+            OpExtension "SPV_KHR_physical_storage_buffer"
+            OpMemoryModel PhysicalStorageBuffer64 GLSL450
+            OpEntryPoint GLCompute %main "d" {1}
+            {2}
+            OpExecutionMode %main LocalSize 1 1 1
+            OpDecorate %count SpecId 0
+            %void = OpTypeVoid
+            %body = OpTypeFunction %void
+            %bool = OpTypeBool
+            %uint = OpTypeInt 32 0
+            %half = OpTypeFloat 16
+            %pair = OpTypeVector %half 2
+            %square = OpTypeMatrix %pair 2
+            %pointer = OpTypePointer PhysicalStorageBuffer %uint
+            %cell = OpTypeStruct %bool %square %pointer %pointer
+            %count = OpSpecConstant %uint 3
+            %formula = OpSpecConstantOp %uint IAdd %count %count
+            %cells = OpTypeArray %cell %count
+            %uncounted = OpTypeArray %cell %formula
+            %to_cells = OpTypePointer Workgroup %cells
+            %to_uncounted = OpTypePointer Workgroup %uncounted
+            %first = OpVariable %to_cells Workgroup
+            %100 = OpVariable %to_cells Workgroup
+            %third = OpVariable %to_uncounted Workgroup
+            %main = OpFunction %void None %body
+            %start = OpLabel
+            OpReturn
+            OpFunctionEnd
+        )"};
+
+        template <typename PassType, typename ValueType>
+        concept pushes = requires(PassType& pass, const ValueType& value) { pass.push_constants(value); };
 
         auto storage(const vk::device& device, std::string name, float value)
             -> std::expected<vk::buffer, rei::error> {
@@ -71,6 +106,32 @@ namespace rei::gpu::tests {
 
         EXPECT_TRUE(has_error(vk::shader::make(deep_array_spirv), vk::error_code::invalid_spirv,
                               "SPIRV-Reflect refused the module: range exceeded"));
+    }
+
+    TEST(vulkan_shaders, an_entry_point_counts_the_memory_that_its_work_groups_share) {
+        const auto shared_by = [](spv_target_env version, std::string_view layout, std::string_view interface,
+                                  std::string_view other_entry) -> std::uint64_t {
+            const auto text = std::format(sharing_shader, layout, interface, other_entry);
+            auto words = std::vector<std::uint32_t>{};
+            EXPECT_TRUE(spvtools::SpirvTools{version}.Assemble(
+                text, &words, SPV_TEXT_TO_BINARY_OPTION_PRESERVE_NUMERIC_IDS));
+            const auto shader = vk::shader::make(words, "d");
+            EXPECT_TRUE(shader) << shader.error();
+
+            return shader ? shader->shared_memory() : 0;
+        };
+
+        constexpr auto bytes_of_three_cells = 3U * (4 + 8 + 8 + 8);
+        constexpr auto listed = std::string_view{"%first %third"};
+        constexpr auto another = std::string_view{R"(OpEntryPoint GLCompute %main "another")"};
+        constexpr auto explicit_layout = std::string_view{R"(
+            OpCapability WorkgroupMemoryExplicitLayoutKHR
+            OpExtension "SPV_KHR_workgroup_memory_explicit_layout"
+        )"};
+        EXPECT_EQ(shared_by(SPV_ENV_UNIVERSAL_1_5, "", listed, ""), bytes_of_three_cells);
+        EXPECT_EQ(shared_by(SPV_ENV_UNIVERSAL_1_5, explicit_layout, listed, ""), 0U);
+        EXPECT_EQ(shared_by(SPV_ENV_UNIVERSAL_1_3, "", "", ""), 2 * bytes_of_three_cells);
+        EXPECT_EQ(shared_by(SPV_ENV_UNIVERSAL_1_3, "", "", another), 0U);
     }
 
     TEST_F(vulkan, compute_passes_double_numbers_through_a_pushed_descriptor) {
@@ -318,7 +379,10 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(target->write({{0, *canvas}}));
 
         constexpr auto magenta = std::array{1.0f, 0.0f, 1.0f, 1.0f};
-        static_assert(pushed<std::array<float, 4>> && !pushed<std::span<const float>>);
+        static_assert(pushes<vk::compute_pass, std::array<float, 4>> &&
+                      !pushes<vk::compute_pass, std::span<const float>>);
+        static_assert(pushes<vk::render_pass, std::array<float, 4>> &&
+                      !pushes<vk::render_pass, std::span<const float>>);
 
         auto commands = queue.record("fill");
         {

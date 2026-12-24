@@ -387,6 +387,7 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(quads) << quads.error();
         ASSERT_TRUE(post) << post.error();
 
+        constexpr auto yellow = std::array{1.0f, 1.0f, 0.0f, 1.0f};
         auto commands = queue.record("frame");
         {
             auto pass = commands.render({
@@ -413,7 +414,7 @@ namespace rei::gpu::tests {
             auto pass = commands.render({.color = {{.target = *output}}, .name = "post"});
             pass.bind(*post);
             pass.bind(0, *sampled);
-            pass.push_constants(std::array{1.0f, 1.0f, 0.0f, 1.0f});
+            pass.push_constants(std::as_bytes(std::span{yellow}));
             pass.draw({.vertices = 3});
         }
         commands.copy(*output, *readback);

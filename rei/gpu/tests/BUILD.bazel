@@ -238,6 +238,7 @@ cc_test(
         "//rei/core:error",
         "//rei/gpu:vk",
         "@googletest//:gtest_main",
+        "@spirv_tools",
     ] + [":" + pipeline for pipeline in PIPELINES],
 
     linkstatic = True,
