@@ -63,6 +63,12 @@ namespace rei::ml::detail {
             nodes::role target;
             ml::convolution_options options;
         };
+        struct pool {
+            nodes::role target;
+            std::array<std::uint32_t, 2> window;
+            std::array<std::uint32_t, 2> stride;
+            std::array<std::uint32_t, 2> padding;
+        };
         struct resize {
             nodes::role target;
         };
@@ -95,7 +101,7 @@ namespace rei::ml::detail {
     using node =
         std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary, nodes::comparison,
                      nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
-                     nodes::resize, nodes::sample, nodes::take, nodes::broadcast, nodes::reshape,
+                     nodes::pool, nodes::resize, nodes::sample, nodes::take, nodes::broadcast, nodes::reshape,
                      nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach, nodes::kernel>;
 
     struct output {

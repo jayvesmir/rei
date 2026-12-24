@@ -213,6 +213,18 @@ namespace rei::ml {
             return pull_role(node, step, {ml::convert(other, *slope_dtype(other.dtype()), step.location)});
         }
 
+        auto pull(nodes::pool node, const step& step) -> std::optional<ml::array> {
+            if (step.slope.error()) {
+                return step.slope;
+            }
+
+            const auto& input = step.inputs[step.input];
+            node.target = node.target == nodes::role::first ? nodes::role::second : nodes::role::first;
+
+            return operation::make(node, {step.slope, ml::detach(step.inputs.back(), step.location)},
+                                   input.dtype(), input.shape(), step.location);
+        }
+
         auto pull(const nodes::resize& node, const step& step) -> std::optional<ml::array> {
             return pull_role(node, step, {});
         }

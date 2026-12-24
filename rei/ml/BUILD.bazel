@@ -133,6 +133,7 @@ cc_library(
         "vk/memory.cpp",
         "vk/model.cpp",
         "vk/pictures.cpp",
+        "vk/pool.cpp",
         "vk/random.cpp",
         "vk/recorder.cpp",
         "vk/reduction.cpp",
