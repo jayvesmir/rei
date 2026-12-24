@@ -276,9 +276,9 @@ namespace rei::ml::vk::detail {
             for (const auto& tiling : usable) {
                 for (const auto lanes : detail::lanes_of(facts, tiling.lanes, tiling.fewest_lanes)) {
                     found.push_back({
-                        .kernel = "matrices",
                         .choice =
                             {
+                                .kernel = "matrices",
                                 .path = ml::path::hardware,
                                 .variant = std::to_underlying(tiling.variant),
                                 .lanes = lanes,
@@ -328,8 +328,7 @@ namespace rei::ml::vk::detail {
                 .lane_columns = strips.columns,
                 .left_dense = std::to_underlying(dense_in(operands[0])),
                 .right_dense = std::to_underlying(dense_right),
-                .adds_in_parts = choice.scheme == detail::scheme::winograd ||
-                                 recorder.facts().prefer == vk::preference::accuracy,
+                .adds_in_parts = choice.adds_in_parts,
             };
             const auto pipeline = detail::pipeline_of<matmul::set_0, matmul::constants>(
                 recorder, "matmul", variant, constants.values(),
@@ -617,8 +616,13 @@ namespace rei::ml::vk::detail {
             const auto is_small = std::min({size.rows, size.columns, size.inner}) < smallest_tiled_extent;
             found.insert(is_small ? found.begin() : found.end(),
                          {
-                             .kernel = "matmul",
-                             .choice = {.path = taken, .variant = std::to_underlying(variant)},
+                             .choice =
+                                 {
+                                     .kernel = "matmul",
+                                     .path = taken,
+                                     .variant = std::to_underlying(variant),
+                                     .adds_in_parts = facts.prefer == vk::preference::accuracy,
+                                 },
                          });
         }
 

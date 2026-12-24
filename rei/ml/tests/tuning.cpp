@@ -265,7 +265,8 @@ namespace {
 
         static auto plain_first([[maybe_unused]] const detail::facts& facts,
                                 std::vector<detail::candidate>& given) -> void {
-            const auto plainly = std::ranges::find(given, "matmul", &detail::candidate::kernel);
+            const auto plainly = std::ranges::find_if(
+                given, [](const detail::candidate& each) -> bool { return each.choice.kernel == "matmul"; });
             std::ranges::rotate(given.begin(), plainly, std::next(plainly));
         }
 
@@ -705,8 +706,12 @@ namespace {
 
         const auto in_float16 = ml::matmul(zeros({70, 64}), zeros({64, 90}));
         const auto wrong_type = detail::candidate{
-            .kernel = "matmul",
-            .choice = {.path = ml::path::generic, .variant = std::to_underlying(plain::bfloat16)},
+            .choice =
+                {
+                    .kernel = "matmul",
+                    .path = ml::path::generic,
+                    .variant = std::to_underlying(plain::bfloat16),
+                },
         };
         const auto last =
             tuned_with({&in_float16, 1}, enough,
@@ -726,20 +731,14 @@ namespace {
                                               std::nullopt, {.padding = {1, 1}});
         const auto by_tiles_of = [](std::uint32_t side) -> detail::candidate {
             return {
-                .kernel = "winograd",
-                .choice =
-                    {
-                        .path = ml::path::generic,
-                        .variant = side,
-                        .scheme = detail::scheme::winograd,
-                    },
+                .choice = {.kernel = "winograd", .path = ml::path::generic, .variant = side},
                 .is_exact = false,
             };
         };
         const auto rounded =
             tuned_with({&transformed, 1}, enough,
                        [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
-                           EXPECT_EQ(given.front().kernel, "winograd");
+                           EXPECT_EQ(given.front().choice.kernel, "winograd");
                            given.push_back(by_tiles_of(1));
                        });
         ASSERT_EQ(rounded.wrong.size(), 1U) << testing::PrintToString(rounded.wrong);

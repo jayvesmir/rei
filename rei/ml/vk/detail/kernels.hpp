@@ -28,17 +28,15 @@ namespace rei::ml::vk::detail {
 
     using extents = detail::small_vector<std::uint64_t, 8>;
 
-    enum class scheme : std::uint8_t { direct, winograd, taps };
-
     struct choice {
+        std::optional<std::string_view> kernel{};
         std::optional<ml::path> path{};
         std::uint32_t variant{};
         std::optional<std::uint32_t> lanes{};
-        detail::scheme scheme{detail::scheme::direct};
+        bool adds_in_parts{false};
     };
 
     struct candidate {
-        std::string_view kernel;
         detail::choice choice;
         bool is_exact{true};
     };

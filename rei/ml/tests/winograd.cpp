@@ -146,7 +146,8 @@ namespace {
             const auto found =
                 std::ranges::find(*steps, std::string_view{"convolve"}, &ml::engine_step::operation);
 
-            return found == steps->end() ? "no convolution" : std::string{found->kernel};
+            return found == steps->end() ? "no convolution"
+                                         : std::string{found->kernel.value_or("no kernel")};
         }
 
         static auto floats_in(const ml::vk::engine& engine, const ml::array& array) -> floats {
@@ -715,7 +716,7 @@ namespace {
              }) {
             const auto array = shape_of(role, given);
             const auto& node = std::get<nodes::convolve>(ml::detail::operation::of(array).node());
-            EXPECT_EQ(detail::candidates(card, node, array).back().kernel, "winograd");
+            EXPECT_EQ(detail::candidates(card, node, array).back().choice.kernel, "winograd");
         }
 
         auto small = card;

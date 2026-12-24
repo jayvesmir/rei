@@ -715,9 +715,9 @@ namespace rei::ml::vk::detail {
         auto tiled_candidate(std::string_view kernel, std::uint32_t variant, std::uint32_t lanes)
             -> detail::candidate {
             return {
-                .kernel = kernel,
                 .choice =
                     {
+                        .kernel = kernel,
                         .path = ml::path::hardware,
                         .variant = variant,
                         .lanes = lanes,
@@ -819,7 +819,7 @@ namespace rei::ml::vk::detail {
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
                 .function = function_of(tail),
-                .adds_in_parts = recorder.facts().prefer == vk::preference::accuracy,
+                .adds_in_parts = choice.adds_in_parts,
             };
             const auto pipeline = detail::pipeline_of<plain::set_0, plain::constants>(
                 recorder, "convolve", static_cast<plain::variant>(choice.variant), constants.values());
@@ -924,7 +924,7 @@ namespace rei::ml::vk::detail {
             const auto constants = summed::specializations{
                 .outputs = static_cast<std::uint32_t>(outputs),
                 .inputs = static_cast<std::uint32_t>(inputs),
-                .adds_in_parts = recorder.facts().prefer == vk::preference::accuracy,
+                .adds_in_parts = choice.adds_in_parts,
             };
             const auto pipeline = detail::pipeline_of<summed::set_0, summed::constants>(
                 recorder, "correlate", static_cast<summed::variant>(choice.variant), constants.values());
@@ -1270,14 +1270,15 @@ namespace rei::ml::vk::detail {
             const auto taken =
                 is_converted || *path == ml::path::converted ? ml::path::converted : ml::path::generic;
             found.push_back({
-                .kernel = is_slope ? "correlate" : "convolve",
                 .choice =
                     {
+                        .kernel = is_slope ? "correlate" : "convolve",
                         .path = taken,
                         .variant =
                             is_slope
                                 ? std::to_underlying(detail::plain_variant<summed::variant>(dtype, taken))
                                 : std::to_underlying(detail::plain_variant<plain::variant>(dtype, taken)),
+                        .adds_in_parts = facts.prefer == vk::preference::accuracy,
                     },
             });
         }
@@ -1296,7 +1297,7 @@ namespace rei::ml::vk::detail {
     }
 
     auto describe(const nodes::convolve& node, const detail::choice& choice) -> std::string {
-        if (choice.scheme == scheme::winograd) {
+        if (choice.kernel == "winograd") {
             return std::format("tiles of {} by Winograd", choice.variant);
         }
         if (choice.path != ml::path::hardware) {
@@ -1374,7 +1375,7 @@ namespace rei::ml::vk::detail {
     auto record(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tail& tail,
                 const detail::tensor& result) -> detail::recorded {
-        if (choice.scheme == scheme::winograd) {
+        if (choice.kernel == "winograd") {
             return detail::winograd(recorder, node, choice, inputs, tail, result);
         }
 

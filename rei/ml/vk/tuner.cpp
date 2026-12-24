@@ -115,8 +115,7 @@ namespace rei::ml::vk {
         }
 
         auto is_plain(const detail::candidate& candidate) -> bool {
-            return candidate.choice.path != ml::path::hardware &&
-                   candidate.choice.scheme == detail::scheme::direct;
+            return candidate.choice.path != ml::path::hardware && candidate.choice.kernel != "winograd";
         }
 
         auto can_be_compared(const ml::array& array, const detail::candidate& candidate) -> bool {

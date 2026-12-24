@@ -1045,18 +1045,12 @@ namespace rei::ml::vk {
             }
             names.push_back(name_of(array));
 
-            const auto candidates = detail::candidates(m_state->resources.facts,
-                                                       step.folded ? step.folded->replaced.front() : array);
-            const auto taken = std::ranges::find_if(candidates, [&](const detail::candidate& each) -> bool {
-                return each.choice.path == step.choice.path && each.choice.variant == step.choice.variant &&
-                       each.choice.scheme == step.choice.scheme;
-            });
             steps.push_back({
                 .operation = std::string{names.front()},
                 .dtype = array.dtype(),
                 .shape = array.shape(),
                 .path = step.choice.path,
-                .kernel = taken == candidates.end() ? std::string_view{} : taken->kernel,
+                .kernel = step.choice.kernel,
                 .location = source.location(),
                 .fused = names | std::views::drop(1) | std::ranges::to<std::vector>(),
                 .held = step.kept,

@@ -263,12 +263,12 @@ namespace rei::ml::vk::detail {
         }
 
         auto multiply(detail::recorder& recorder, const detail::tensor& left, const detail::tensor& right,
-                      detail::scheme adding, const detail::tensor& result) -> detail::recorded {
+                      bool adds_in_parts, const detail::tensor& result) -> detail::recorded {
             return detail::record(recorder, nodes::matmul{},
                                   {
                                       .path = ml::path::generic,
                                       .variant = std::to_underlying(kernels::matmul::variant::float32),
-                                      .scheme = adding,
+                                      .adds_in_parts = adds_in_parts,
                                   },
                                   std::array{left, right}, result);
         }
@@ -369,7 +369,7 @@ namespace rei::ml::vk::detail {
                 std::swap(weight.storage.strides[0], weight.storage.strides[1]);
             }
 
-            const auto adding = read > most_channels_of_a_plain_sum ? scheme::winograd : scheme::direct;
+            const auto adds_in_parts = read > most_channels_of_a_plain_sum;
             for (auto first = std::uint64_t{0}; first < tiles.count; first += share.tiles) {
                 auto window = window_over(tiles, first, share.tiles, padding);
                 window.stride = node.options.stride;
@@ -410,11 +410,11 @@ namespace rei::ml::vk::detail {
                                 .function = tail.function,
                             },
                     };
-                    const auto done =
-                        multiply(recorder, picture, taps, adding, sum).and_then([&] -> detail::recorded {
-                            return put_together(recorder, sum, over_results(window), ending,
-                                                block_of(result));
-                        });
+                    const auto done = multiply(recorder, picture, taps, adds_in_parts, sum)
+                                          .and_then([&] -> detail::recorded {
+                                              return put_together(recorder, sum, over_results(window), ending,
+                                                                  block_of(result));
+                                          });
                     if (!done) {
                         return done;
                     }
@@ -447,6 +447,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(slopes.error());
             }
 
+            constexpr auto adds_in_parts = true;
             for (auto first = std::uint64_t{0}; first < tiles.count; first += share.tiles) {
                 const auto window = window_over(tiles, first, share.tiles, node.options.padding);
                 auto over_slopes = over_results(window);
@@ -464,7 +465,7 @@ namespace rei::ml::vk::detail {
                         take_apart(recorder, part_of(slope, 1, begin, channels), over_slopes, std::nullopt,
                                    other)
                             .and_then([&] -> detail::recorded {
-                                return multiply(recorder, turned(other), picture, scheme::winograd, sum);
+                                return multiply(recorder, turned(other), picture, adds_in_parts, sum);
                             })
                             .and_then([&] -> detail::recorded {
                                 return put_together(recorder, sum,
@@ -515,12 +516,11 @@ namespace rei::ml::vk::detail {
         const auto side = is_small ? small_tile : large_tile;
 
         return detail::candidate{
-            .kernel = "winograd",
             .choice =
                 {
+                    .kernel = "winograd",
                     .path = narrow ? ml::path::converted : ml::path::generic,
                     .variant = side,
-                    .scheme = scheme::winograd,
                 },
             .is_exact = side == small_tile,
         };

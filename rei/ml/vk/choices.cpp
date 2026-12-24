@@ -7,7 +7,6 @@
 #include <expected>
 #include <format>
 #include <iterator>
-#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -169,11 +168,11 @@ namespace rei::ml::vk::detail {
 
     auto entry_of(const ml::array& array, const detail::candidate& candidate)
         -> std::expected<vk::tuned_operation, rei::error> {
-        return hash_of_shaders(candidate.kernel, candidate.choice.variant)
+        return hash_of_shaders(*candidate.choice.kernel, candidate.choice.variant)
             .transform([&](std::uint64_t hash) -> vk::tuned_operation {
                 return {
                     .operation = detail::operation_of(array),
-                    .kernel = std::string{candidate.kernel},
+                    .kernel = std::string{*candidate.choice.kernel},
                     .variant = candidate.choice.variant,
                     .lanes = candidate.choice.lanes,
                     .shader = hash,
@@ -241,7 +240,8 @@ namespace rei::ml::vk::detail {
 
         const auto& [operation, kernel, variant, lanes, shader] = tuned->second;
         return first_that([&](const detail::candidate& each) -> bool {
-            return each.kernel == kernel && each.choice.variant == variant && each.choice.lanes == lanes;
+            return each.choice.kernel == kernel && each.choice.variant == variant &&
+                   each.choice.lanes == lanes;
         });
     }
 } // namespace rei::ml::vk::detail
