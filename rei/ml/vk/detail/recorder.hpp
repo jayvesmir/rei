@@ -206,6 +206,8 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto is_in_place(const detail::tensor& source, const detail::tensor& result) -> bool;
     [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid;
     [[nodiscard]] auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool;
+    [[nodiscard]] auto check_words(const detail::facts& facts, ml::dtype dtype)
+        -> std::expected<void, rei::error>;
     [[nodiscard]] auto arithmetic(const detail::facts& facts, ml::dtype dtype)
         -> std::expected<ml::path, rei::error>;
 
@@ -284,27 +286,30 @@ namespace rei::ml::vk::detail {
     }
 
     template <typename VariantType>
+    auto arithmetic_choice(const detail::facts& facts, ml::dtype dtype) -> detail::chosen {
+        return detail::arithmetic(facts, dtype).transform([&](ml::path path) -> detail::choice {
+            return {
+                .path = path,
+                .variant = std::to_underlying(detail::variant_of<VariantType>(dtype, path)),
+            };
+        });
+    }
+
+    template <typename VariantType>
     auto word_variant_of(const detail::facts& facts, ml::dtype dtype)
         -> std::expected<VariantType, rei::error> {
-        const auto width = ml::bits(dtype);
-        const auto whole = width == 8 ? ml::dtype::uint8 : ml::dtype::uint16;
-        if (width <= 16 && !detail::supports(facts, whole, vk::level::storage)) {
-            return std::unexpected(rei::error{
-                ml::error_code::no_kernel,
-                std::format("the device does not read and write {} bits by themselves", width),
-            });
-        }
-
-        switch (width) {
-        case 8:
-            return VariantType::bits8;
-        case 16:
-            return VariantType::bits16;
-        case 32:
-            return VariantType::bits32;
-        default:
-            return VariantType::bits64;
-        }
+        return detail::check_words(facts, dtype).transform([&] -> VariantType {
+            switch (ml::bits(dtype)) {
+            case 8:
+                return VariantType::bits8;
+            case 16:
+                return VariantType::bits16;
+            case 32:
+                return VariantType::bits32;
+            default:
+                return VariantType::bits64;
+            }
+        });
     }
 
     template <typename SetType, typename ConstantsType, typename VariantType>

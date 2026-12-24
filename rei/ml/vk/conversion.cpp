@@ -62,10 +62,9 @@ namespace rei::ml::vk::detail {
 
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::convert& node,
                 const ml::array& array) -> detail::chosen {
-        using kernels::convert::variant;
-
-        return detail::word_variant_of<variant>(facts, array.dtype())
-            .transform([](variant) -> detail::choice { return {.path = ml::path::generic}; });
+        return detail::check_words(facts, array.dtype()).transform([] -> detail::choice {
+            return {.path = ml::path::generic};
+        });
     }
 
     auto record(detail::recorder& recorder, [[maybe_unused]] const nodes::convert& node,

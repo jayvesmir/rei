@@ -674,6 +674,19 @@ namespace rei::ml::vk::detail {
                });
     }
 
+    auto check_words(const detail::facts& facts, ml::dtype dtype) -> std::expected<void, rei::error> {
+        const auto width = ml::bits(dtype);
+        const auto whole = width == 8 ? ml::dtype::uint8 : ml::dtype::uint16;
+        if (width <= 16 && !detail::supports(facts, whole, vk::level::storage)) {
+            return std::unexpected(rei::error{
+                ml::error_code::no_kernel,
+                std::format("the device does not read and write {} bits by themselves", width),
+            });
+        }
+
+        return {};
+    }
+
     auto arithmetic(const detail::facts& facts, ml::dtype dtype) -> std::expected<ml::path, rei::error> {
         const auto has_generic = dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16;
 

@@ -9,7 +9,6 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/max_pool.hpp"
@@ -76,14 +75,7 @@ namespace rei::ml::vk::detail {
 
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::pool& node, const ml::array& array)
         -> detail::chosen {
-        const auto dtype = array.dtype();
-
-        return detail::arithmetic(facts, dtype).transform([&](ml::path path) -> detail::choice {
-            return {
-                .path = path,
-                .variant = std::to_underlying(detail::variant_of<kernel::variant>(dtype, path)),
-            };
-        });
+        return detail::arithmetic_choice<kernel::variant>(facts, array.dtype());
     }
 
     auto record(detail::recorder& recorder, const nodes::pool& node, const detail::choice& choice,

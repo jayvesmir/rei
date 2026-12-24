@@ -28,7 +28,6 @@
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
-#include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
 
@@ -609,7 +608,7 @@ namespace rei::ml::vk::detail {
         const auto size = size_of(array);
 
         auto found = tiled_candidates(facts, size, dtype, array.dtype());
-        const auto words = detail::word_variant_of<kernels::copy::variant>(facts, dtype);
+        const auto words = detail::check_words(facts, dtype);
         const auto path = dtype == array.dtype() ? detail::arithmetic(facts, dtype)
                                                  : std::expected<ml::path, rei::error>{ml::path::converted};
         if (path && (words || dtype != array.dtype())) {
@@ -654,7 +653,7 @@ namespace rei::ml::vk::detail {
         if (!found.empty()) {
             return detail::pick(facts, array, found);
         }
-        if (const auto words = detail::word_variant_of<kernels::copy::variant>(facts, dtype); !words) {
+        if (const auto words = detail::check_words(facts, dtype); !words) {
             return std::unexpected(words.error());
         }
 

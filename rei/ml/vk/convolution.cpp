@@ -32,7 +32,6 @@
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
-#include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/kernels/correlate.hpp"
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"
 
@@ -1353,7 +1352,7 @@ namespace rei::ml::vk::detail {
             }
         }
         for (const auto written : {array.dtype(), narrow.value_or(array.dtype())}) {
-            if (const auto words = detail::word_variant_of<kernels::copy::variant>(facts, written); !words) {
+            if (const auto words = detail::check_words(facts, written); !words) {
                 return std::unexpected(words.error());
             }
         }

@@ -8,7 +8,6 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
@@ -33,7 +32,7 @@ namespace rei::ml::vk::detail {
             needed && std::ranges::all_of(*needed, [&](gpu::vk::feature feature) -> bool {
                 return std::ranges::contains(facts.features, feature);
             });
-        if (!has_features || !detail::word_variant_of<kernels::copy::variant>(facts, element) ||
+        if (!has_features || !detail::check_words(facts, element) ||
             (!facts.subgroups.selectable && facts.subgroups.min != facts.subgroups.max)) {
             return false;
         }

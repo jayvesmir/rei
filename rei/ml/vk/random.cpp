@@ -12,7 +12,6 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/random.hpp"
 
 namespace rei::ml::vk::detail {
@@ -77,8 +76,9 @@ namespace rei::ml::vk::detail {
                 const ml::array& array) -> detail::chosen {
         const auto dtype = array.dtype();
 
-        return detail::word_variant_of<kernels::convert::variant>(facts, dtype)
-            .transform([&](auto) -> detail::choice { return {.path = path_of(dtype)}; });
+        return detail::check_words(facts, dtype).transform([&] -> detail::choice {
+            return {.path = path_of(dtype)};
+        });
     }
 
     auto record(detail::recorder& recorder, const nodes::random& node,

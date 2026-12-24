@@ -8,7 +8,6 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/comparison.hpp"
@@ -19,16 +18,9 @@ namespace rei::ml::vk::detail {
                 const ml::array& array) -> detail::chosen {
         const auto dtype = ml::detail::operation::of(array).inputs().front().dtype();
 
-        return detail::word_variant_of<kernels::select::variant>(facts, array.dtype())
-            .and_then(
-                [&](auto) -> std::expected<ml::path, rei::error> { return detail::arithmetic(facts, dtype); })
-            .transform([&](ml::path path) -> detail::choice {
-                return {
-                    .path = path,
-                    .variant =
-                        std::to_underlying(detail::variant_of<kernels::comparison::variant>(dtype, path)),
-                };
-            });
+        return detail::check_words(facts, array.dtype()).and_then([&] -> detail::chosen {
+            return detail::arithmetic_choice<kernels::comparison::variant>(facts, dtype);
+        });
     }
 
     auto record(detail::recorder& recorder, const nodes::comparison& node, const detail::choice& choice,
@@ -74,8 +66,8 @@ namespace rei::ml::vk::detail {
                 const ml::array& array) -> detail::chosen {
         using kernels::select::variant;
 
-        return detail::word_variant_of<variant>(facts, ml::dtype::boolean)
-            .and_then([&](variant) -> std::expected<variant, rei::error> {
+        return detail::check_words(facts, ml::dtype::boolean)
+            .and_then([&] -> std::expected<variant, rei::error> {
                 return detail::word_variant_of<variant>(facts, array.dtype());
             })
             .transform(

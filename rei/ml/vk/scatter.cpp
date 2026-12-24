@@ -15,7 +15,6 @@
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/detail/scatter.hpp"
-#include "rei/ml/vk/kernels/convert.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -58,10 +57,9 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        return detail::word_variant_of<kernels::convert::variant>(facts, dtype)
-            .transform([&](auto) -> detail::summing {
-                return adds_whole ? detail::summing::whole : detail::summing::floating;
-            });
+        return detail::check_words(facts, dtype).transform([&] -> detail::summing {
+            return adds_whole ? detail::summing::whole : detail::summing::floating;
+        });
     }
 
     auto path_of(detail::summing summing, ml::dtype dtype) noexcept -> ml::path {

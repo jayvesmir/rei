@@ -24,7 +24,6 @@
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/chain.hpp"
-#include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/largest_exponent.hpp"
 #include "rei/ml/vk/kernels/reduce.hpp"
 
@@ -217,8 +216,7 @@ namespace rei::ml::vk::detail {
 
         auto path = detail::arithmetic(facts, dtype);
         if (dtype == ml::dtype::float16 && node.kind == nodes::reduction::sum) {
-            path = detail::word_variant_of<kernels::convert::variant>(facts, dtype)
-                       .transform([](auto) -> ml::path { return ml::path::generic; });
+            path = detail::check_words(facts, dtype).transform([] -> ml::path { return ml::path::generic; });
         }
 
         return path.transform([&](ml::path chosen) -> detail::choice { return choice_of(dtype, chosen); });

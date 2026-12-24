@@ -25,14 +25,7 @@
 namespace rei::ml::vk::detail {
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::binary& node,
                 const ml::array& array) -> detail::chosen {
-        using kernels::binary::variant;
-
-        return detail::arithmetic(facts, array.dtype()).transform([&](ml::path path) -> detail::choice {
-            return {
-                .path = path,
-                .variant = std::to_underlying(detail::variant_of<variant>(array.dtype(), path)),
-            };
-        });
+        return detail::arithmetic_choice<kernels::binary::variant>(facts, array.dtype());
     }
 
     auto record(detail::recorder& recorder, const nodes::binary& node, const detail::choice& choice,
@@ -288,8 +281,7 @@ namespace rei::ml::vk::detail {
 
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::concatenate& node,
                 const ml::array& array) -> detail::chosen {
-        return detail::word_variant_of<kernels::copy::variant>(facts, array.dtype())
-            .transform([](auto) -> detail::choice { return {}; });
+        return detail::check_words(facts, array.dtype()).transform([] -> detail::choice { return {}; });
     }
 
     auto record(detail::recorder& recorder, const nodes::concatenate& node,

@@ -21,7 +21,6 @@
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/detail/scatter.hpp"
-#include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/resize.hpp"
 #include "rei/ml/vk/kernels/resize_slope.hpp"
 #include "rei/ml/vk/kernels/sample.hpp"
@@ -42,12 +41,7 @@ namespace rei::ml::vk::detail {
                 });
             }
 
-            return detail::arithmetic(facts, dtype).transform([&](ml::path path) -> detail::choice {
-                return {
-                    .path = path,
-                    .variant = std::to_underlying(detail::variant_of<VariantType>(dtype, path)),
-                };
-            });
+            return detail::arithmetic_choice<VariantType>(facts, dtype);
         }
 
         auto gather(detail::recorder& recorder, kernels::resize_slope::variant variant,
@@ -183,10 +177,9 @@ namespace rei::ml::vk::detail {
             return interpolation<kernels::resize::variant>(facts, array.dtype(), side);
         }
 
-        return detail::word_variant_of<kernels::convert::variant>(facts, array.dtype())
-            .and_then([&](auto) -> detail::chosen {
-                return interpolation<kernels::resize_slope::variant>(facts, array.dtype(), side);
-            });
+        return detail::check_words(facts, array.dtype()).and_then([&] -> detail::chosen {
+            return interpolation<kernels::resize_slope::variant>(facts, array.dtype(), side);
+        });
     }
 
     auto record(detail::recorder& recorder, const nodes::resize& node, const detail::choice& choice,
