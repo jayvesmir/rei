@@ -668,9 +668,11 @@ namespace {
         EXPECT_LT(total(), ((4 + 3) * mebibyte) + little);
         EXPECT_EQ(values_of<float>(results.front()), sum_of(2, 4));
 
+        ASSERT_TRUE(engine().evaluate({together(9, 1)}));
         engine().trim();
         EXPECT_EQ(engine().memory().spare, 0U);
         ASSERT_TRUE(engine().evaluate({together(3, 5)}));
+        EXPECT_GE(engine().memory().spare, mebibyte);
         results.push_back(together(9, 6));
         ASSERT_TRUE(engine().evaluate(results));
         EXPECT_LT(total(), ((1 + 8 + 1) * mebibyte) + little);

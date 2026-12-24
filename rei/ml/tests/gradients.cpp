@@ -123,11 +123,16 @@ namespace rei::ml::tests {
                 asked++;
                 given = slopes | std::views::transform(&ml::array::shape) | std::ranges::to<std::vector>();
                 EXPECT_EQ(made.size(), 2U);
+                EXPECT_TRUE(std::ranges::none_of(slopes, [](const ml::array& slope) -> bool {
+                    return std::holds_alternative<ml::detail::nodes::full>(
+                        ml::detail::operation::of(slope).node());
+                }));
 
                 return {inputs[0] * 2, inputs[1] * 3, std::nullopt};
             });
         ASSERT_EQ(results.size(), 2U);
-        const auto loss = ml::sum(results[0] * results[0]) + ml::sum(ml::slice(results[1], 0, {.end = 2}));
+        const auto part = ml::slice(results[0], 1, {.end = 2});
+        const auto loss = ml::sum(part * part) + ml::sum(ml::slice(results[1], 0, {.end = 2}));
         const auto slopes = ml::gradients(loss, {left, right});
         EXPECT_EQ(asked, 1);
         EXPECT_EQ(given, (std::vector<ml::shape>{{2, 3}, {4}}));

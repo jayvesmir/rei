@@ -398,6 +398,10 @@ namespace {
         }
         EXPECT_LE(engine().memory().used, used);
 
+        if (!device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext)) {
+            return;
+        }
+
         const auto two = ml::run(
             {
                 .source = warp_slopes_words,
