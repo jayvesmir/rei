@@ -84,7 +84,7 @@ namespace rei::ml::vk::detail {
         }
 
         auto pipeline_of(detail::recorder& recorder, const ml::kernel& kernel, std::size_t inputs,
-                         std::size_t outputs) -> std::expected<gpu::vk::compute_pipeline, rei::error> {
+                         std::size_t outputs) -> std::expected<detail::known_pipeline, rei::error> {
             const auto source = std::visit(
                 [](const auto& held) -> std::span<const std::byte> { return std::as_bytes(std::span{held}); },
                 kernel.source);
