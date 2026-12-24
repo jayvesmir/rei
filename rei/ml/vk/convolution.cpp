@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -11,7 +12,6 @@
 #include <ranges>
 #include <span>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,6 +34,7 @@
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
 #include "rei/ml/vk/kernels/correlate.hpp"
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"
+#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {

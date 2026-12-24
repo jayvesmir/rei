@@ -2,14 +2,12 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <limits>
 #include <optional>
 #include <random>
 #include <ranges>
-#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -27,7 +25,6 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/engine.hpp"

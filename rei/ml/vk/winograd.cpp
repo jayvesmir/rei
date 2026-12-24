@@ -2,16 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <functional>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <utility>
-#include <vector>
 
-#include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"

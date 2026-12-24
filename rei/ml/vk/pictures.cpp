@@ -9,7 +9,6 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"

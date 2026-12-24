@@ -7,6 +7,7 @@
 #include <format>
 #include <future>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <source_location>
 #include <string_view>

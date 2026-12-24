@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -20,7 +19,6 @@
 #include <system_error>
 #include <type_traits>
 #include <typeinfo>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -49,6 +47,7 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/tail.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/kernels/chain.hpp"
 #include "rei/ml/vk/support.hpp"

@@ -1,9 +1,7 @@
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <optional>
 #include <random>
 #include <ranges>
 #include <span>
@@ -19,7 +17,6 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/adamw.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"

@@ -1,10 +1,7 @@
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <format>
 #include <memory>
-#include <optional>
-#include <ranges>
 #include <source_location>
 #include <string_view>
 #include <utility>

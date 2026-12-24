@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ios>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -31,7 +32,6 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/shaders/divide.hpp"
 #include "rei/ml/tests/shaders/same.hpp"
 #include "rei/ml/tests/shaders/warp.hpp"

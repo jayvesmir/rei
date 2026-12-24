@@ -11,6 +11,7 @@
 #include <ranges>
 #include <source_location>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>

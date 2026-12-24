@@ -7,7 +7,6 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk::detail {
     enum class standing : std::uint8_t { first, before_plain, last };

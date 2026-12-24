@@ -2,7 +2,6 @@
 #include <source_location>
 #include <utility>
 
-#include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/first_values.hpp"
 #include "rei/ml/detail/graph.hpp"

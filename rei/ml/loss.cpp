@@ -1,8 +1,8 @@
 #include <algorithm>
-#include <cstdint>
 #include <format>
 #include <ranges>
 #include <source_location>
+#include <string_view>
 #include <utility>
 #include <vector>
 

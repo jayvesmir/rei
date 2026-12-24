@@ -6,6 +6,7 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"

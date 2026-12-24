@@ -2,7 +2,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <functional>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -11,7 +10,6 @@
 #include <variant>
 #include <vector>
 
-#include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
 #include "rei/ml/array.hpp"

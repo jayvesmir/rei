@@ -1,9 +1,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <functional>
 #include <numeric>
 #include <span>
 #include <utility>
@@ -11,10 +11,10 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/binary.hpp"

@@ -7,7 +7,6 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -19,7 +18,6 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/core/error.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"

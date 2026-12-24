@@ -5,7 +5,6 @@
 #include <limits>
 #include <span>
 #include <utility>
-#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"

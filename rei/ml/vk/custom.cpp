@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <functional>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -22,6 +21,7 @@
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"

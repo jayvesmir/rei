@@ -7,7 +7,6 @@
 #include <optional>
 #include <ranges>
 #include <source_location>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>

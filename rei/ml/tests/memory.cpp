@@ -7,12 +7,12 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <ranges>
 #include <source_location>
 #include <span>
-#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>

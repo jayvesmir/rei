@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 
 namespace rei::ml::vk::detail {

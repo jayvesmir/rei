@@ -7,18 +7,16 @@
 #include <cstdlib>
 #include <format>
 #include <functional>
-#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <random>
-#include <ranges>
 #include <source_location>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -26,15 +24,12 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;

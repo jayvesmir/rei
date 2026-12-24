@@ -12,6 +12,7 @@
 #include <ranges>
 #include <set>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>

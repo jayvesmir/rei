@@ -12,9 +12,11 @@
 #include <initializer_list>
 #include <random>
 #include <ranges>
+#include <ratio>
 #include <span>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -37,7 +39,6 @@
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
