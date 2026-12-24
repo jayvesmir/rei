@@ -288,14 +288,18 @@ namespace {
             return report.value_or(ml::vk::tuning_report{});
         }
 
-        [[nodiscard]] auto path_of(const ml::array& array) const -> std::optional<ml::path> {
+        [[nodiscard]] auto step_of(const ml::array& array) const -> ml::engine_step {
             const auto steps = engine().explain({array});
             EXPECT_TRUE(steps) << steps.error();
             const auto found = std::ranges::find_if(*steps, [](const ml::engine_step& step) -> bool {
                 return step.operation == "matmul" || step.operation == "convolve";
             });
 
-            return found == steps->end() ? std::nullopt : found->path;
+            return found == steps->end() ? ml::engine_step{} : *found;
+        }
+
+        [[nodiscard]] auto path_of(const ml::array& array) const -> std::optional<ml::path> {
+            return step_of(array).path;
         }
     };
 
@@ -461,12 +465,17 @@ namespace {
         ASSERT_EQ(elsewhere.unused.size(), 1U);
         EXPECT_TRUE(elsewhere.unused[0].contains("this card"));
         EXPECT_TRUE(elsewhere.unused[0].contains("that card"));
-        for (const auto prefer : {preference::matrices, preference::plain}) {
+        for (const auto& [prefer, name] : {
+                 std::pair{preference::accuracy, "accuracy"},
+                 std::pair{preference::matrices, "matrices"},
+                 std::pair{preference::plain, "plain compute"},
+             }) {
             auto facts = rdna4();
             facts.prefer = prefer;
             const auto unwanted = detail::table_of(facts, given, "this card");
             EXPECT_TRUE(unwanted.choices.empty());
-            EXPECT_EQ(unwanted.unused.size(), 1U);
+            ASSERT_EQ(unwanted.unused.size(), 1U);
+            EXPECT_TRUE(unwanted.unused[0].contains(name)) << unwanted.unused[0];
         }
         EXPECT_TRUE(detail::table_of(rdna4(), {}, "that card").unused.empty());
 
@@ -644,13 +653,14 @@ namespace {
         for (const auto dtype : built_matrices()) {
             SCOPED_TRACE(ml::to_string(dtype));
             auto results = std::vector<std::vector<std::vector<std::byte>>>{};
-            for (const auto prefer : {preference::speed, preference::matrices, preference::plain}) {
+            for (const auto prefer :
+                 {preference::speed, preference::matrices, preference::plain, preference::accuracy}) {
                 make_engine({}, {.prefer = prefer});
                 auto& given = results.emplace_back();
                 for (const auto& [name, array, is_small] : operations_in(dtype)) {
                     SCOPED_TRACE(name);
                     const auto takes_matrices =
-                        prefer == preference::matrices || (prefer == preference::speed && !is_small);
+                        prefer == preference::matrices || (prefer != preference::plain && !is_small);
                     EXPECT_EQ(path_of(array) == ml::path::hardware, takes_matrices);
 
                     const auto read = engine().read(array);
@@ -660,6 +670,7 @@ namespace {
             }
             EXPECT_EQ(results[0], results[2]);
             EXPECT_EQ(results[1], results[2]);
+            EXPECT_EQ(results[3], results[2]);
         }
 
         make_engine({}, {.prefer = preference::matrices});
@@ -668,6 +679,19 @@ namespace {
                                        whole_numbers(ml::dtype::float16, {4, 2, 3, 3}), std::nullopt,
                                        {.groups = 2})),
                   ml::path::generic);
+
+        for (const auto& [prefer, kernel] : {
+                 std::pair{preference::speed, "winograd"},
+                 std::pair{preference::matrices, "winograd"},
+                 std::pair{preference::plain, "winograd"},
+                 std::pair{preference::accuracy, "convolve"},
+             }) {
+            make_engine({}, {.prefer = prefer});
+            EXPECT_EQ(step_of(ml::convolve(zeros({1, 64, 9, 9}, ml::dtype::float32),
+                                           zeros({64, 64, 3, 3}, ml::dtype::float32), {}, {}))
+                          .kernel,
+                      kernel);
+        }
     }
 
     TEST_F(ml_tuning, a_wrong_candidate_is_refused_by_name_however_fast) {
