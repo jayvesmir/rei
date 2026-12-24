@@ -280,7 +280,7 @@ namespace {
                     }
                     return found;
                 },
-                0.03);
+                {.longest_beside_plain = std::chrono::hours{1}});
             EXPECT_TRUE(report) << report.error();
 
             return report.value_or(ml::vk::tuning_report{});
@@ -730,7 +730,7 @@ namespace {
         }
         products.push_back(ml::matmul(zeros({96, 64}), zeros({64, 64})));
         auto measured = 0uz;
-        for (const auto limit : {0, 1, 4, 16}) {
+        for (const auto limit : {0, 1, 4, 16, 64}) {
             if (measured > 0) {
                 break;
             }
@@ -763,7 +763,7 @@ namespace {
 
         const auto too_large = ml::convolve(zeros({1, 1, 65536, 33000}), zeros({1, 1, 3, 3}), std::nullopt,
                                             {.stride = {64, 64}});
-        const auto beside = ml::vk::tune(device(), {too_large, product}, {.limit = enough_for_one_more});
+        const auto beside = ml::vk::tune(device(), {too_large, product}, {.limit = std::chrono::minutes{2}});
         ASSERT_TRUE(beside) << beside.error();
         EXPECT_EQ(beside->rows.size(), 1U);
         ASSERT_EQ(beside->not_reached.size(), 1U);
