@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -180,7 +181,7 @@ namespace rei::gpu::vk {
         auto push_constants(std::span<const std::byte> data) -> void;
 
         template <typename ValueType>
-            requires std::is_trivially_copyable_v<ValueType>
+            requires(std::is_trivially_copyable_v<ValueType> && !std::ranges::view<ValueType>)
         auto push_constants(const ValueType& value) -> void {
             push_constants(
                 std::span<const std::byte>{std::bit_cast<std::array<std::byte, sizeof(ValueType)>>(value)});
