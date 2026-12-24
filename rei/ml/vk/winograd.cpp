@@ -41,6 +41,7 @@ namespace rei::ml::vk::detail {
         constexpr auto most_bytes_of_the_weights = std::uint64_t{512} << 20U;
         constexpr auto bytes_of_the_cache = std::uint64_t{64} << 20U;
         constexpr auto rows_of_a_step = std::uint64_t{64};
+        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{256};
         constexpr auto most_tiles_of_a_whole_number = std::uint64_t{200'704};
         constexpr auto fewest_channels = std::uint64_t{48};
         constexpr auto fewest_channels_beside_matrices = std::uint64_t{256};
@@ -49,7 +50,6 @@ namespace rei::ml::vk::detail {
         constexpr auto enough_channels_made = std::uint64_t{128};
         constexpr auto many_channels = std::uint64_t{1024};
         constexpr auto many_channels_made = std::uint64_t{2048};
-        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{256};
         constexpr auto most_channels_of_a_sum = std::uint64_t{8192};
         constexpr auto most_pixels_of_few_channels = std::uint64_t{16 * 16};
         constexpr auto most_pixels_of_many_channels = std::uint64_t{18 * 18};
@@ -142,6 +142,36 @@ namespace rei::ml::vk::detail {
             whole.extents[axis] = count;
 
             return whole;
+        }
+
+        auto slice_over(const detail::tiles& tiles, std::uint64_t first, std::uint64_t most,
+                        std::array<std::uint32_t, 2> padding) -> detail::slice {
+            return {
+                .transform = transform::pictures,
+                .side = tiles.side,
+                .first = first,
+                .count = std::min(most, tiles.count - first),
+                .down = tiles.down,
+                .across = tiles.across,
+                .padding = padding,
+            };
+        }
+
+        auto over_results(detail::slice slice) -> detail::slice {
+            slice.transform = transform::slopes;
+            slice.padding = {};
+
+            return slice;
+        }
+
+        auto spread(std::span<const std::uint64_t> extents, std::array<std::uint32_t, 2> stride)
+            -> std::array<std::uint64_t, 4> {
+            return {
+                extents[0],
+                extents[1],
+                ((extents[2] - 1) * stride[0]) + 1,
+                ((extents[3] - 1) * stride[1]) + 1,
+            };
         }
 
         auto take_apart(detail::recorder& recorder, const detail::tensor& source, const detail::slice& slice,
@@ -269,53 +299,6 @@ namespace rei::ml::vk::detail {
                                       .adds_in_parts = adds_in_parts,
                                   },
                                   std::array{left, right}, result);
-        }
-
-        auto weight_of(const nodes::convolve& node, const ml::array& array)
-            -> std::span<const std::uint64_t> {
-            return node.target == nodes::role::second
-                       ? array.shape().extents()
-                       : ml::detail::operation::of(array).inputs()[1].shape().extents();
-        }
-
-        auto spread(std::span<const std::uint64_t> extents, std::array<std::uint32_t, 2> stride)
-            -> std::array<std::uint64_t, 4> {
-            return {
-                extents[0],
-                extents[1],
-                ((extents[2] - 1) * stride[0]) + 1,
-                ((extents[3] - 1) * stride[1]) + 1,
-            };
-        }
-
-        auto pictures_of(const nodes::convolve& node, const ml::array& array) -> detail::pictures {
-            const auto inputs = ml::detail::operation::of(array).inputs();
-            const auto first = spread(inputs[0].shape().extents(), node.options.stride);
-            const auto& other = node.target == nodes::role::second ? inputs[1] : array;
-            const auto second = spread(other.shape().extents(), {1, 1});
-
-            return node.target == nodes::role::second ? pictures{.read = second, .made = first}
-                                                      : pictures{.read = first, .made = second};
-        }
-
-        auto slice_over(const detail::tiles& tiles, std::uint64_t first, std::uint64_t most,
-                        std::array<std::uint32_t, 2> padding) -> detail::slice {
-            return {
-                .transform = transform::pictures,
-                .side = tiles.side,
-                .first = first,
-                .count = std::min(most, tiles.count - first),
-                .down = tiles.down,
-                .across = tiles.across,
-                .padding = padding,
-            };
-        }
-
-        auto over_results(detail::slice slice) -> detail::slice {
-            slice.transform = transform::slopes;
-            slice.padding = {};
-
-            return slice;
         }
 
         auto convolve(detail::recorder& recorder, const nodes::convolve& node, std::uint32_t side,
@@ -481,6 +464,23 @@ namespace rei::ml::vk::detail {
             }
 
             return {};
+        }
+
+        auto weight_of(const nodes::convolve& node, const ml::array& array)
+            -> std::span<const std::uint64_t> {
+            return node.target == nodes::role::second
+                       ? array.shape().extents()
+                       : ml::detail::operation::of(array).inputs()[1].shape().extents();
+        }
+
+        auto pictures_of(const nodes::convolve& node, const ml::array& array) -> detail::pictures {
+            const auto inputs = ml::detail::operation::of(array).inputs();
+            const auto first = spread(inputs[0].shape().extents(), node.options.stride);
+            const auto& other = node.target == nodes::role::second ? inputs[1] : array;
+            const auto second = spread(other.shape().extents(), {1, 1});
+
+            return node.target == nodes::role::second ? pictures{.read = second, .made = first}
+                                                      : pictures{.read = first, .made = second};
         }
     } // namespace
 
