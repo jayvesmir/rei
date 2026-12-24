@@ -37,8 +37,12 @@ namespace rei::ml::vk::detail {
         constexpr auto tiles_of_a_step = std::uint64_t{64};
         constexpr auto most_rows_of_a_stack = std::uint64_t{1} << 16U;
         constexpr auto most_tiles_of_a_whole_number = std::uint64_t{200'704};
-        constexpr auto few_values = std::uint64_t{1} << 20U;
-        constexpr auto few_positions = std::uint64_t{1024};
+        constexpr auto fewest_channels = std::uint64_t{48};
+        constexpr auto fewest_channels_beside_matrices = std::uint64_t{256};
+        constexpr auto enough_channels = std::uint64_t{64};
+        constexpr auto most_pixels_of_few_channels = std::uint64_t{16 * 16};
+        constexpr auto most_pixels_beside_matrices = std::uint64_t{2 * 2};
+        constexpr auto most_pixels_of_a_slope_beside_matrices = std::uint64_t{8 * 8};
 
         enum class transform : std::uint32_t { pictures, slopes, weights };
 
@@ -67,14 +71,19 @@ namespace rei::ml::vk::detail {
             bool turned{false};
         };
 
+        auto tiles_of_a_slice(std::uint64_t points, std::uint64_t channels) noexcept -> std::uint64_t {
+            const auto wanted =
+                std::min(bytes_of_a_slice / (points * channels * sizeof(float)), most_rows_of_a_stack);
+
+            return std::max(wanted / tiles_of_a_step, std::uint64_t{1}) * tiles_of_a_step;
+        }
+
         auto tiles_over(const detail::pictures& given, std::uint32_t side) -> detail::tiles {
             const auto points = std::uint64_t{side + 2} * (side + 2);
             const auto down = detail::parts(given.made[2], side);
             const auto across = detail::parts(given.made[3], side);
             const auto count = given.made[0] * down * across;
-            const auto of_a_tile = points * std::max(given.read[1], given.made[1]) * sizeof(float);
-            const auto wanted = std::min(bytes_of_a_slice / of_a_tile, most_rows_of_a_stack);
-            const auto whole = std::max(wanted / tiles_of_a_step, std::uint64_t{1}) * tiles_of_a_step;
+            const auto channels = std::max(given.read[1], given.made[1]);
 
             return {
                 .side = side,
@@ -82,7 +91,7 @@ namespace rei::ml::vk::detail {
                 .down = down,
                 .across = across,
                 .count = count,
-                .of_a_slice = std::min(whole, count),
+                .of_a_slice = std::min(tiles_of_a_slice(points, channels), count),
             };
         }
 
@@ -244,23 +253,24 @@ namespace rei::ml::vk::detail {
         -> std::optional<detail::candidate> {
         const auto& [stride, padding, dilation, groups, narrow] = node.options;
         const auto weight = weight_of(node, array);
+        const auto [channels, most_channels] = std::minmax(weight[0], weight[1]);
         const auto takes_floats =
             array.dtype() == ml::dtype::float32 &&
             ml::detail::operation::of(array).inputs()[0].dtype() == ml::dtype::float32 &&
             (!narrow || *narrow == ml::dtype::float16 || *narrow == ml::dtype::bfloat16);
         if (!takes_floats || groups != 1 || stride != std::array{1U, 1U} || dilation != std::array{1U, 1U} ||
             weight[2] != 3 || weight[3] != 3 || std::ranges::max(padding) > widest_padding ||
-            std::max(weight[0], weight[1]) > most_rows_of_a_stack) {
+            channels < (narrow ? fewest_channels_beside_matrices : fewest_channels) ||
+            most_channels > most_rows_of_a_stack) {
             return std::nullopt;
         }
 
         const auto given = pictures_of(node, array);
         const auto shortest = std::min({given.read[2], given.read[3], given.made[2], given.made[3]});
         const auto side = shortest > small_tile ? large_tile : small_tile;
-        const auto tiles = tiles_over(given, side);
-        const auto of_a_slice = tiles.of_a_slice * std::max(given.read[1], given.made[1]);
-        const auto of_a_point = std::max(of_a_slice, weight[0] * weight[1]);
-        if (of_a_point * tiles.points * sizeof(float) > facts.largest_buffer) {
+        const auto points = std::uint64_t{side + 2} * (side + 2);
+        const auto rows = std::max(tiles_of_a_slice(points, most_channels), channels);
+        if (points * rows * most_channels * sizeof(float) > facts.largest_buffer) {
             return std::nullopt;
         }
 
@@ -276,18 +286,19 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto winograd_pays(const nodes::convolve& node, const ml::array& array, bool over_matrices) -> bool {
+    auto rank_of_winograd(const nodes::convolve& node, const ml::array& array) -> detail::rank {
         const auto weight = weight_of(node, array);
         const auto made = pictures_of(node, array).made;
+        const auto pixels = made[2] * made[3];
         const auto is_slope = node.target == nodes::role::second;
-        const auto channels = std::min(weight[0], weight[1]);
-        const auto positions = made[0] * made[2] * made[3];
-        const auto values = positions * made[1];
-        if (over_matrices) {
-            return channels >= 256 && (is_slope ? values <= few_values : positions <= few_positions);
+        if (node.options.multiply_in) {
+            const auto most = is_slope ? most_pixels_of_a_slope_beside_matrices : most_pixels_beside_matrices;
+            return pixels <= most ? rank::first : rank::before_plain;
         }
 
-        return is_slope ? channels >= 48 : channels >= 96 || (channels >= 64 && values <= few_values);
+        const auto pays = is_slope || std::min(weight[0], weight[1]) >= enough_channels ||
+                          pixels <= most_pixels_of_few_channels;
+        return pays ? rank::before_plain : rank::last;
     }
 
     auto winograd_keeps_whole_numbers(const nodes::convolve& node, const ml::array& array) -> bool {

@@ -1266,7 +1266,6 @@ namespace rei::ml::vk::detail {
             node.options.multiply_in || ml::detail::operation::of(array).inputs()[0].dtype() != dtype;
 
         auto found = is_slope ? slope_candidates(facts, node, array) : tiled_candidates(facts, node, array);
-        const auto on_matrices = found.size();
         if (const auto path = detail::arithmetic(facts, dtype)) {
             const auto taken =
                 is_converted || *path == ml::path::converted ? ml::path::converted : ml::path::generic;
@@ -1283,10 +1282,11 @@ namespace rei::ml::vk::detail {
             });
         }
         if (auto transformed = detail::by_winograd(facts, node, array)) {
+            const auto standing = detail::rank_of_winograd(node, array);
             auto place = found.end();
-            if (on_matrices > 0 && detail::winograd_pays(node, array, true)) {
+            if (standing == rank::first) {
                 place = found.begin();
-            } else if (detail::winograd_pays(node, array, false)) {
+            } else if (standing == rank::before_plain) {
                 place = std::prev(found.end());
             }
             found.insert(place, std::move(*transformed));
