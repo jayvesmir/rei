@@ -612,7 +612,7 @@ namespace rei::ml::vk::detail {
                                                  : std::expected<ml::path, rei::error>{ml::path::converted};
         if (path && (words || dtype != array.dtype())) {
             const auto taken = *path == ml::path::converted ? *path : ml::path::generic;
-            const auto variant = detail::plain_variant<matmul::variant>(array.dtype(), taken);
+            const auto variant = detail::variant_of<matmul::variant>(array.dtype(), taken);
             const auto is_small = std::min({size.rows, size.columns, size.inner}) < smallest_tiled_extent;
             found.insert(is_small ? found.begin() : found.end(),
                          {

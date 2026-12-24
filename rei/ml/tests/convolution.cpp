@@ -1019,7 +1019,8 @@ namespace {
             .options = {.padding = {1, 1}},
         };
         for (const auto& [dtype, low, tall, without_matrices] : {
-                 std::tuple{ml::dtype::float16, tiled::float16_16, tiled::float16_16_tall, plain::float16},
+                 std::tuple{ml::dtype::float16, tiled::float16_16, tiled::float16_16_tall,
+                            plain::float16_generic},
                  std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16, tiled::bfloat16_16_tall,
                             plain::bfloat16},
                  std::tuple{ml::dtype::float8_e4m3, tiled::float8_e4m3_16, tiled::float8_e4m3_16_tall,
@@ -1102,7 +1103,8 @@ namespace {
             expect_choice(choose(rdna4, ml::dtype::float16, given), ml::path::hardware, tiled::float16_16,
                           {32});
             given.options.stride[axis]++;
-            expect_choice(choose(rdna4, ml::dtype::float16, given), ml::path::generic, plain::float16, {});
+            expect_choice(choose(rdna4, ml::dtype::float16, given), ml::path::generic, plain::float16_generic,
+                          {});
         }
 
         for (const auto& [outputs, tiles] : {std::pair{16U, 1U}, std::pair{17U, 2U}, std::pair{33U, 4U}}) {
@@ -1125,7 +1127,8 @@ namespace {
         expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::hardware, tiled::float16_16_tall,
                       {32});
         narrow.subgroups = {.min = 8, .max = 32, .selectable = false};
-        expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::generic, plain::float16, {});
+        expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::generic, plain::float16_generic,
+                      {});
 
         auto lavapipe = rdna4;
         lavapipe.subgroups = {.min = 8, .max = 8, .selectable = true};
@@ -1242,7 +1245,7 @@ namespace {
         };
         for (const auto& [dtype, narrow, tiled_slope, plain_slope] : {
                  std::tuple{ml::dtype::float16, std::optional<ml::dtype>{}, summed_tiles::float16_16,
-                            summed::float16},
+                            summed::float16_generic},
                  std::tuple{ml::dtype::bfloat16, std::optional<ml::dtype>{}, summed_tiles::bfloat16_16,
                             summed::bfloat16},
                  std::tuple{ml::dtype::float32, std::optional{ml::dtype::float16}, summed_tiles::float16_16,
@@ -1312,7 +1315,7 @@ namespace {
                       ml::path::hardware, summed_tiles::float16_16, {4});
         four_lanes.matrices.clear();
         expect_choice(choose_slope(four_lanes, ml::dtype::float16, {2, 40, 6, 7}, {2, 34, 8, 9}, {}),
-                      ml::path::generic, summed::float16, {});
+                      ml::path::generic, summed::float16_generic, {});
 
         constexpr auto many = std::uint64_t{1} << 16U;
         EXPECT_TRUE(choose_slope(rdna4, ml::dtype::float32, {1, 1, many - 1, many / 2},

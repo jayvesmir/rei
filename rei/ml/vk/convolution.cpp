@@ -1274,10 +1274,9 @@ namespace rei::ml::vk::detail {
                     {
                         .kernel = is_slope ? "correlate" : "convolve",
                         .path = taken,
-                        .variant =
-                            is_slope
-                                ? std::to_underlying(detail::plain_variant<summed::variant>(dtype, taken))
-                                : std::to_underlying(detail::plain_variant<plain::variant>(dtype, taken)),
+                        .variant = is_slope
+                                       ? std::to_underlying(detail::variant_of<summed::variant>(dtype, taken))
+                                       : std::to_underlying(detail::variant_of<plain::variant>(dtype, taken)),
                         .adds_in_parts = facts.prefer == vk::preference::accuracy,
                     },
             });

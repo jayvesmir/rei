@@ -59,7 +59,7 @@ KERNELS = {
     "convert": _WORDS,
     "convolve": {
         "float32": {"ELEMENT": "plain<float>"},
-        "float16": {"ELEMENT": "float16_bits"},
+        "float16_generic": {"ELEMENT": "float16_bits"},
         "bfloat16": {"ELEMENT": "bfloat16_bits"},
         "float64": {"ELEMENT": "plain<double>", "WIDE_LEAK": "1"},
         "float64_narrowed": {"ELEMENT": "float64_bits"},
@@ -93,7 +93,7 @@ KERNELS = {
     "copy": _WORDS,
     "correlate": {
         "float32": {"ELEMENT": "plain<float>"},
-        "float16": {"ELEMENT": "float16_bits"},
+        "float16_generic": {"ELEMENT": "float16_bits"},
         "bfloat16": {"ELEMENT": "bfloat16_bits"},
         "float64": {"ELEMENT": "plain<double>"},
         "float64_narrowed": {"ELEMENT": "float64_bits"},
@@ -110,7 +110,7 @@ KERNELS = {
     "largest_exponent": {"float32": {}},
     "matmul": {
         "float32": {"ELEMENT": "plain<float>"},
-        "float16": {"ELEMENT": "float16_bits"},
+        "float16_generic": {"ELEMENT": "float16_bits"},
         "bfloat16": {"ELEMENT": "bfloat16_bits"},
         "float64": {"ELEMENT": "plain<double>"},
         "float64_narrowed": {"ELEMENT": "float64_bits"},

@@ -213,15 +213,19 @@ namespace rei::ml::vk::detail {
 
     template <typename VariantType>
     constexpr auto variant_of(ml::dtype dtype, ml::path path) noexcept -> VariantType {
-        const auto hardware = path == ml::path::hardware;
-
         switch (dtype) {
         case ml::dtype::float16:
-            return hardware ? VariantType::float16 : VariantType::float16_generic;
+            if constexpr (requires { VariantType::float16; }) {
+                if (path == ml::path::hardware) {
+                    return VariantType::float16;
+                }
+            }
+
+            return VariantType::float16_generic;
         case ml::dtype::bfloat16:
             return VariantType::bfloat16;
         case ml::dtype::float64:
-            return hardware ? VariantType::float64 : VariantType::float64_narrowed;
+            return path == ml::path::converted ? VariantType::float64_narrowed : VariantType::float64;
         default:
             break;
         }
@@ -247,6 +251,10 @@ namespace rei::ml::vk::detail {
             default:
                 break;
             }
+        } else if constexpr (requires { VariantType::int32; }) {
+            if (dtype == ml::dtype::int32 || dtype == ml::dtype::uint32) {
+                return VariantType::int32;
+            }
         }
 
         return VariantType::float32;
@@ -263,26 +271,6 @@ namespace rei::ml::vk::detail {
             .row = steps[2],
             .column = steps[3],
         };
-    }
-
-    template <typename VariantType>
-    constexpr auto plain_variant(ml::dtype dtype, ml::path path) noexcept -> VariantType {
-        if constexpr (requires { VariantType::int32; }) {
-            if (dtype == ml::dtype::int32 || dtype == ml::dtype::uint32) {
-                return VariantType::int32;
-            }
-        }
-
-        switch (dtype) {
-        case ml::dtype::float16:
-            return VariantType::float16;
-        case ml::dtype::bfloat16:
-            return VariantType::bfloat16;
-        case ml::dtype::float64:
-            return path == ml::path::converted ? VariantType::float64_narrowed : VariantType::float64;
-        default:
-            return VariantType::float32;
-        }
     }
 
     template <typename VariantType>

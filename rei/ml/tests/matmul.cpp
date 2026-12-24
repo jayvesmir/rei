@@ -327,7 +327,7 @@ namespace {
             const auto choice = detail::choice{
                 .path = ml::path::generic,
                 .variant = std::to_underlying(
-                    detail::plain_variant<kernels::matmul::variant>(left.dtype(), ml::path::generic)),
+                    detail::variant_of<kernels::matmul::variant>(left.dtype(), ml::path::generic)),
             };
             const auto recorded =
                 detail::record(recorder, ml::detail::nodes::matmul{}, choice, operands, product);
@@ -654,7 +654,7 @@ namespace {
             return chosen.value_or(detail::choice{});
         };
 
-        constexpr auto plain = std::to_underlying(kernels::matmul::variant::float16);
+        constexpr auto plain = std::to_underlying(kernels::matmul::variant::float16_generic);
         constexpr auto narrow = std::to_underlying(kernels::matrices::variant::float16_16_narrow);
         constexpr auto wide = std::to_underlying(kernels::matrices::variant::float16_16);
         for (const auto& [size, path, variant, variant_of_a_stack] : {

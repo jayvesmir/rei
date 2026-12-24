@@ -314,8 +314,8 @@ namespace {
             .device = "a \"card\" \\ of 2026\u2122",
             .operations =
                 {
-                    entry(large(), "matmul", std::to_underlying(plain::float16), {},
-                          kernels::matmul::float16_spirv),
+                    entry(large(), "matmul", std::to_underlying(plain::float16_generic), {},
+                          kernels::matmul::float16_generic_spirv),
                     entry(small(), "matrices", std::to_underlying(tiled::float16_16_narrow), 64,
                           kernels::matrices::float16_16_narrow_spirv),
                     {
@@ -533,8 +533,8 @@ namespace {
                     shader_entry("convolve", kernels::convolve::variant::bfloat16,
                                  kernels::convolve::bfloat16_spirv),
                     shader_entry("convolve_tiles", tiled::int8_8, kernels::convolve_tiles::int8_8_spirv, 32),
-                    shader_entry("correlate", kernels::correlate::variant::float16,
-                                 kernels::correlate::float16_spirv),
+                    shader_entry("correlate", kernels::correlate::variant::float16_generic,
+                                 kernels::correlate::float16_generic_spirv),
                     shader_entry("correlate_tiles", kernels::correlate_tiles::variant::int8_16,
                                  kernels::correlate_tiles::int8_16_spirv, 64),
                 },
@@ -563,7 +563,7 @@ namespace {
         EXPECT_EQ(unused_of(), 1U);
         by_winograd.variant = 2;
         EXPECT_EQ(unused_of(), 0U);
-        by_winograd.shader = hash_with(kernels::matmul::float16_spirv);
+        by_winograd.shader = hash_with(kernels::matmul::float16_generic_spirv);
         EXPECT_EQ(unused_of(), 1U);
 
         make_engine();
@@ -573,8 +573,9 @@ namespace {
 
         const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
         EXPECT_EQ(path_of(product), ml::path::hardware);
-        auto on_plain = entry(product, "matmul", std::to_underlying(kernels::matmul::variant::float16), {},
-                              kernels::matmul::float16_spirv);
+        auto on_plain =
+            entry(product, "matmul", std::to_underlying(kernels::matmul::variant::float16_generic), {},
+                  kernels::matmul::float16_generic_spirv);
         make_engine({},
                     {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
         EXPECT_EQ(path_of(product), ml::path::generic);
