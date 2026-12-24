@@ -305,7 +305,7 @@ namespace rei::ml::vk::detail {
                     const auto& usage = m_usage[region];
                     const auto reads = std::ranges::count_if(step.reads, lies_there);
 
-                    if (!usage.lasts && std::cmp_equal(usage.pending, reads) && usage.read != m_pass &&
+                    if (!usage.lasts && reads == 1 && usage.pending == 1 && usage.read != m_pass &&
                         m_made.regions[region].size <= 2 * std::max(bytes, memory_unit) &&
                         std::ranges::none_of(step.reads | std::views::take(*first), lies_there) &&
                         std::ranges::all_of(step.reads, fits)) {
