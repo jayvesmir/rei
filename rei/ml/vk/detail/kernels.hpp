@@ -26,15 +26,19 @@ namespace rei::ml::vk::detail {
 
     class recorder;
 
+    enum class scheme : std::uint8_t { direct, winograd, taps };
+
     struct choice {
         std::optional<ml::path> path{};
         std::uint32_t variant{};
         std::vector<gpu::vk::specialization> constants{};
+        detail::scheme scheme{detail::scheme::direct};
     };
 
     struct candidate {
         std::string_view kernel;
         detail::choice choice;
+        bool is_exact{true};
     };
 
     struct facts {
