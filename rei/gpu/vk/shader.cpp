@@ -10,7 +10,6 @@
 #include <format>
 #include <fstream>
 #include <ios>
-#include <iterator>
 #include <memory>
 #include <ranges>
 #include <span>
@@ -274,9 +273,21 @@ namespace rei::gpu::vk {
 
     auto detail::read_file(const std::filesystem::path& file)
         -> std::expected<std::vector<std::byte>, rei::error> {
+        if (auto status = std::error_code{}; std::filesystem::is_directory(file, status)) {
+            return std::unexpected(rei::error{
+                std::make_error_code(std::errc::is_a_directory),
+                "failed to read " + file.string(),
+            });
+        }
+
         errno = 0;
         auto source = std::ifstream{file, std::ios::binary};
-        const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{source}, {}};
+        auto bytes = std::vector<std::byte>{};
+        auto piece = std::array<char, 16uz * 1024>{};
+        while (source.read(piece.data(), static_cast<std::streamsize>(piece.size())) || source.gcount() > 0) {
+            bytes.append_range(
+                std::as_bytes(std::span{piece}.first(static_cast<std::size_t>(source.gcount()))));
+        }
 
         if (!source.is_open() || source.bad()) {
             return std::unexpected(rei::error{
@@ -285,7 +296,7 @@ namespace rei::gpu::vk {
             });
         }
 
-        return std::as_bytes(std::span{bytes}) | std::ranges::to<std::vector>();
+        return bytes;
     }
 
     auto detail::content_of(std::span<const std::byte> data) noexcept -> detail::shader_content {
