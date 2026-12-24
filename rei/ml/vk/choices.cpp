@@ -31,8 +31,6 @@
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
-#include "rei/ml/vk/kernels/winograd_apart.hpp"
-#include "rei/ml/vk/kernels/winograd_together.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
@@ -50,6 +48,9 @@ namespace rei::ml::vk::detail {
             "matrices",
             "plain compute",
         });
+
+        static_assert(names_of_roles.size() == std::to_underlying(nodes::role::second) + 1uz);
+        static_assert(names_of_preferences.size() == std::to_underlying(vk::preference::plain) + 1uz);
 
         auto shader_of(std::string_view kernel, std::uint32_t variant)
             -> std::expected<gpu::vk::shader, rei::error> {
@@ -78,11 +79,15 @@ namespace rei::ml::vk::detail {
 
         auto hash_of_shaders(std::string_view kernel, std::uint32_t variant)
             -> std::expected<std::uint64_t, rei::error> {
-            if (kernel == "winograd" && detail::is_a_tile_of_winograd(variant)) {
-                return detail::hash_of(
-                    kernels::matmul::float32_spirv,
-                    detail::hash_of(kernels::winograd_together::float32_spirv,
-                                    detail::hash_of(kernels::winograd_apart::float32_spirv)));
+            if (kernel == "winograd") {
+                if (const auto hash = detail::hash_of_winograd(variant)) {
+                    return *hash;
+                }
+
+                return std::unexpected(rei::error{
+                    ml::error_code::no_kernel,
+                    std::format("there are no tiles of {} by Winograd", variant),
+                });
             }
 
             return shader_of(kernel, variant).transform([](const gpu::vk::shader& shader) -> std::uint64_t {

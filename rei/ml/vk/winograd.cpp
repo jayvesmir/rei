@@ -18,6 +18,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -486,8 +487,14 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
-    auto is_a_tile_of_winograd(std::uint32_t side) noexcept -> bool {
-        return side == small_tile || side == large_tile;
+    auto hash_of_winograd(std::uint32_t side) noexcept -> std::optional<std::uint64_t> {
+        if (side != small_tile && side != large_tile) {
+            return std::nullopt;
+        }
+
+        return detail::hash_of(
+            kernels::matmul::float32_spirv,
+            detail::hash_of(together::float32_spirv, detail::hash_of(apart::float32_spirv)));
     }
 
     auto by_winograd(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)

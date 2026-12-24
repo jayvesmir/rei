@@ -12,7 +12,7 @@
 namespace rei::ml::vk::detail {
     enum class rank : std::uint8_t { first, before_plain, last };
 
-    [[nodiscard]] auto is_a_tile_of_winograd(std::uint32_t side) noexcept -> bool;
+    [[nodiscard]] auto hash_of_winograd(std::uint32_t side) noexcept -> std::optional<std::uint64_t>;
     [[nodiscard]] auto by_winograd(const detail::facts& facts, const nodes::convolve& node,
                                    const ml::array& array) -> std::optional<detail::candidate>;
     [[nodiscard]] auto rank_of_winograd(const nodes::convolve& node, const ml::array& array) -> detail::rank;
