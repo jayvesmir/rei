@@ -25,6 +25,7 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -38,7 +39,7 @@ namespace gpu = rei::gpu;
 namespace {
     namespace detail = ml::vk::detail;
     namespace nodes = ml::detail::nodes;
-    using gpu::vk::component_type;
+    using ml::tests::chosen;
     using ml::vk::preference;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
@@ -210,29 +211,6 @@ namespace {
 
         static auto as_it_is(const ml::array& array) -> ml::array { return array; }
 
-        static auto facts_of_a_card() -> detail::facts {
-            const auto listed = [](component_type total) -> gpu::vk::cooperative_matrix_properties {
-                return {
-                    .rows = 16,
-                    .columns = 16,
-                    .inner = 16,
-                    .left = component_type::float16,
-                    .right = component_type::float16,
-                    .addend = total,
-                    .result = total,
-                    .saturating = false,
-                    .scope = gpu::vk::scope::subgroup,
-                };
-            };
-
-            return {
-                .features = ml::vk::engine::features(),
-                .matrices = {listed(component_type::float16), listed(component_type::float32)},
-                .subgroups = {.min = 32, .max = 64, .selectable = true},
-                .largest_buffer = std::uint64_t{1} << 32U,
-            };
-        }
-
         static auto zeros(const ml::shape& shape, ml::dtype dtype = ml::dtype::float32) -> ml::array {
             return ml::full(shape, 0, dtype);
         }
@@ -263,14 +241,6 @@ namespace {
             const auto slopes = ml::gradients(ml::sum(made * zeros(made.shape())), {value, weight});
 
             return slopes[role == nodes::role::first ? 0 : 1];
-        }
-
-        static auto chosen(const detail::facts& facts, const ml::array& array) -> std::string {
-            const auto& node = std::get<nodes::convolve>(ml::detail::operation::of(array).node());
-            const auto choice = detail::choose(facts, node, array);
-            EXPECT_TRUE(choice) << choice.error();
-
-            return choice ? detail::describe(node, *choice) : "";
         }
     };
 
@@ -592,7 +562,7 @@ namespace {
         constexpr auto on_matrices = "tiles of 16";
         constexpr auto float16 = ml::dtype::float16;
 
-        const auto card = facts_of_a_card();
+        const auto card = ml::tests::rdna4();
         auto without_matrices = card;
         without_matrices.matrices.clear();
         const auto shape_of = [](nodes::role role, const outline& given,

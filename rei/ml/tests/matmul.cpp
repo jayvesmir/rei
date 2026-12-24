@@ -30,6 +30,7 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -49,6 +50,7 @@ namespace {
     namespace kernels = ml::vk::kernels;
     using gpu::vk::component_type;
     using gpu::vk::feature;
+    using ml::tests::square_matrix;
     using numbers = std::vector<std::int64_t>;
 
     struct extents {
@@ -164,21 +166,6 @@ namespace {
         }
 
         return tensor;
-    }
-
-    auto matrices_of(std::uint32_t size, component_type left, component_type right, component_type total)
-        -> gpu::vk::cooperative_matrix_properties {
-        return {
-            .rows = size,
-            .columns = size,
-            .inner = size,
-            .left = left,
-            .right = right,
-            .addend = total,
-            .result = total,
-            .saturating = false,
-            .scope = gpu::vk::scope::subgroup,
-        };
     }
 
     class ml_matmul : public ml::tests::engines {
@@ -634,10 +621,8 @@ namespace {
             .features = ml::vk::engine::features(),
             .matrices =
                 {
-                    matrices_of(16, component_type::float16, component_type::float16,
-                                component_type::float16),
-                    matrices_of(16, component_type::float16, component_type::float16,
-                                component_type::float32),
+                    square_matrix(16, component_type::float16, component_type::float16),
+                    square_matrix(16, component_type::float16, component_type::float32),
                 },
             .subgroups = {.min = 32, .max = 64, .selectable = true},
             .largest_buffer = 4 * 250 * 128 * 128 * 2,
@@ -715,29 +700,7 @@ namespace {
             return detail::choose(facts, ml::detail::nodes::matmul{}, product);
         };
 
-        auto rdna4 = detail::facts{
-            .features = ml::vk::engine::features(),
-            .subgroups = {.min = 32, .max = 64, .selectable = true},
-            .largest_buffer = std::uint64_t{1} << 32U,
-        };
-        for (const auto left : {component_type::float8_e4m3, component_type::float8_e5m2}) {
-            for (const auto right : {component_type::float8_e4m3, component_type::float8_e5m2}) {
-                rdna4.matrices.push_back(matrices_of(16, left, right, component_type::float32));
-            }
-        }
-        for (const auto left : {component_type::uint8, component_type::sint8}) {
-            for (const auto right : {component_type::uint8, component_type::sint8}) {
-                rdna4.matrices.push_back(matrices_of(16, left, right, component_type::uint32));
-                rdna4.matrices.push_back(matrices_of(16, left, right, component_type::sint32));
-                rdna4.matrices.push_back(matrices_of(16, left, right, component_type::sint32));
-                rdna4.matrices.back().saturating = true;
-            }
-        }
-        for (const auto element : {component_type::float16, component_type::bfloat16}) {
-            rdna4.matrices.push_back(matrices_of(16, element, element, element));
-            rdna4.matrices.push_back(matrices_of(16, element, element, component_type::float32));
-        }
-
+        const auto rdna4 = ml::tests::rdna4();
         for (const auto& [dtype, wide, narrow] : {
                  std::tuple{ml::dtype::float16, tiled::float16_16, tiled::float16_16_narrow},
                  std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16, tiled::bfloat16_16_narrow},
@@ -783,10 +746,8 @@ namespace {
             EXPECT_EQ(chosen->variant, std::to_underlying(variant));
         }
 
-        const auto kept_in_half =
-            matrices_of(16, component_type::float16, component_type::float16, component_type::float16);
-        const auto added_in_float =
-            matrices_of(16, component_type::float16, component_type::float16, component_type::float32);
+        const auto kept_in_half = square_matrix(16, component_type::float16, component_type::float16);
+        const auto added_in_float = square_matrix(16, component_type::float16, component_type::float32);
         auto misses = std::vector(10, std::vector{kept_in_half, added_in_float});
         misses[0][1].rows = 8;
         misses[1][1].columns = 8;
@@ -880,16 +841,12 @@ namespace {
         EXPECT_EQ(plainly->path, ml::path::generic);
         EXPECT_EQ(plainly->lanes, std::nullopt);
 
-        auto lavapipe = rdna4;
-        lavapipe.subgroups = {.min = 8, .max = 8, .selectable = true};
-        lavapipe.matrices = {
-            matrices_of(8, component_type::float16, component_type::float16, component_type::float16),
-            matrices_of(8, component_type::float16, component_type::float16, component_type::float32),
-            matrices_of(8, component_type::sint8, component_type::sint8, component_type::sint32),
-        };
+        auto lavapipe = ml::tests::lavapipe();
         EXPECT_EQ(choose(lavapipe, ml::dtype::float16)->variant, std::to_underlying(tiled::float16_8));
         EXPECT_EQ(choose(lavapipe, ml::dtype::int8)->variant, std::to_underlying(tiled::int8_8));
         EXPECT_EQ(choose(lavapipe, ml::dtype::int8)->lanes, 8U);
+        EXPECT_EQ(choose(lavapipe, ml::dtype::uint8)->variant, std::to_underlying(tiled::uint8_8));
+        lavapipe.matrices.pop_back();
         EXPECT_EQ(choose(lavapipe, ml::dtype::uint8)->path, ml::path::converted);
         EXPECT_EQ(choose(lavapipe, ml::dtype::bfloat16)->path, ml::path::generic);
         EXPECT_EQ(choose(lavapipe, ml::dtype::float8_e4m3)->variant, std::to_underlying(plain::float32));

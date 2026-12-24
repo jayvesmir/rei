@@ -31,6 +31,7 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -52,7 +53,8 @@ namespace gpu = rei::gpu;
 namespace {
     namespace detail = ml::vk::detail;
     namespace kernels = ml::vk::kernels;
-    using gpu::vk::component_type;
+    using ml::tests::chosen;
+    using ml::tests::rdna4;
     using ml::vk::preference;
 
     struct operation {
@@ -143,56 +145,8 @@ namespace {
             return made;
         }
 
-        static auto facts_with(std::uint32_t side, const gpu::vk::subgroup_sizes& subgroups)
-            -> detail::facts {
-            const auto listed = [&](component_type element,
-                                    component_type total) -> gpu::vk::cooperative_matrix_properties {
-                return {
-                    .rows = side,
-                    .columns = side,
-                    .inner = side,
-                    .left = element,
-                    .right = element,
-                    .addend = total,
-                    .result = total,
-                    .saturating = false,
-                    .scope = gpu::vk::scope::subgroup,
-                };
-            };
-
-            return {
-                .features = ml::vk::engine::features(),
-                .matrices =
-                    {
-                        listed(component_type::float16, component_type::float16),
-                        listed(component_type::float16, component_type::float32),
-                        listed(component_type::sint8, component_type::sint32),
-                    },
-                .subgroups = subgroups,
-                .largest_buffer = std::uint64_t{1} << 32U,
-            };
-        }
-
-        static auto rdna4() -> detail::facts {
-            return facts_with(16, {.min = 32, .max = 64, .selectable = true});
-        }
-
         static auto zeros(const ml::shape& shape, ml::dtype dtype = ml::dtype::float16) -> ml::array {
             return ml::full(shape, 0, dtype);
-        }
-
-        static auto chosen(const detail::facts& facts, const ml::array& array) -> std::string {
-            return std::visit(
-                [&]<typename NodeType>(const NodeType& node) -> std::string {
-                    if constexpr (requires { detail::describe(node, detail::choice{}); }) {
-                        const auto choice = detail::choose(facts, node, array);
-                        EXPECT_TRUE(choice) << choice.error();
-                        return choice ? detail::describe(node, *choice) : "";
-                    } else {
-                        return "it is no product";
-                    }
-                },
-                ml::detail::operation::of(array).node());
         }
 
         static auto entry(const ml::array& array, std::string kernel, std::uint32_t variant,
@@ -590,7 +544,7 @@ namespace {
     }
 
     TEST_F(ml_tuning, without_a_table_the_choice_is_the_built_in_one) {
-        const auto lavapipe = facts_with(8, {.min = 8, .max = 8, .selectable = true});
+        const auto lavapipe = ml::tests::lavapipe();
         const auto padded = ml::convolution_options{.padding = {1, 1}};
         const auto weight = zeros({32, 32, 3, 3});
         const auto slope = ml::gradients(

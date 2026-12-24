@@ -28,6 +28,7 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -954,20 +955,6 @@ namespace {
         using summed_tiles = ml::vk::kernels::correlate_tiles::variant;
         using summed = ml::vk::kernels::correlate::variant;
 
-        const auto entry = [](std::uint32_t size, component_type element,
-                              component_type total) -> gpu::vk::cooperative_matrix_properties {
-            return {
-                .rows = size,
-                .columns = size,
-                .inner = size,
-                .left = element,
-                .right = element,
-                .addend = total,
-                .result = total,
-                .saturating = false,
-                .scope = gpu::vk::scope::subgroup,
-            };
-        };
         const auto choose = [](const ml::vk::detail::facts& facts, ml::dtype dtype,
                                const outline& given) -> ml::vk::detail::chosen {
             const auto zeros = [&](const std::array<std::uint64_t, 4>& extents) -> ml::array {
@@ -995,20 +982,7 @@ namespace {
             EXPECT_EQ(chosen->lanes, lanes);
         };
 
-        auto rdna4 = ml::vk::detail::facts{
-            .features = ml::vk::engine::features(),
-            .subgroups = {.min = 32, .max = 64, .selectable = true},
-            .largest_buffer = std::uint64_t{1} << 32U,
-        };
-        for (const auto element : {component_type::float16, component_type::bfloat16}) {
-            rdna4.matrices.push_back(entry(16, element, element));
-            rdna4.matrices.push_back(entry(16, element, component_type::float32));
-        }
-        rdna4.matrices.push_back(entry(16, component_type::float8_e4m3, component_type::float32));
-        rdna4.matrices.push_back(entry(16, component_type::float8_e5m2, component_type::float32));
-        rdna4.matrices.push_back(entry(16, component_type::sint8, component_type::sint32));
-        rdna4.matrices.push_back(entry(16, component_type::uint8, component_type::uint32));
-
+        const auto rdna4 = ml::tests::rdna4();
         constexpr auto small = outline{
             .name = "2016 pixels",
             .value = {1, 3, 32, 63},
@@ -1133,14 +1107,7 @@ namespace {
         expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::generic, plain::float16_generic,
                       {});
 
-        auto lavapipe = rdna4;
-        lavapipe.subgroups = {.min = 8, .max = 8, .selectable = true};
-        lavapipe.matrices = {
-            entry(8, component_type::float16, component_type::float16),
-            entry(8, component_type::float16, component_type::float32),
-            entry(8, component_type::sint8, component_type::sint32),
-            entry(8, component_type::uint8, component_type::uint32),
-        };
+        const auto lavapipe = ml::tests::lavapipe();
         expect_choice(choose(lavapipe, ml::dtype::float16, large), ml::path::hardware, tiled::float16_8, {8});
         expect_choice(choose(lavapipe, ml::dtype::bfloat16, large), ml::path::generic, plain::bfloat16, {});
         expect_choice(choose(lavapipe, ml::dtype::int8, large), ml::path::hardware, tiled::int8_8, {8});

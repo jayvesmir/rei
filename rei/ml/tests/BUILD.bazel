@@ -7,7 +7,10 @@ cc_library(
     name = "support",
     testonly = True,
 
-    hdrs = ["support.hpp"],
+    hdrs = [
+        "devices.hpp",
+        "support.hpp",
+    ],
 
     deps = [
         "//rei/core:error",
