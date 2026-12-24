@@ -140,6 +140,7 @@ ENGINE_TESTS = {
     "sequences": ["sequences.cpp"],
     "training": ["training.cpp"],
     "tuning": ["tuning.cpp"],
+    "winograd": ["winograd.cpp"],
 }
 
 REFERENCES = {
