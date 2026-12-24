@@ -8,8 +8,9 @@
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/attention.hpp"
-#include "rei/ml/detail/composition.hpp"
+#include "rei/ml/detail/compositions.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 

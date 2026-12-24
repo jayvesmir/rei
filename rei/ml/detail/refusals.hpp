@@ -39,6 +39,7 @@ namespace rei::ml::detail {
     [[nodiscard]] auto missing_axis(std::int32_t axis) -> std::string;
     [[nodiscard]] auto refused_unless_floating(std::string_view name, std::initializer_list<ml::array> values,
                                                std::source_location location) -> std::optional<ml::array>;
+
     struct index_check {
         bool is_done{false};
         std::optional<std::int64_t> outside{};
@@ -46,10 +47,4 @@ namespace rei::ml::detail {
 
     [[nodiscard]] auto check_indices(const ml::array& indices, std::uint64_t count) -> detail::index_check;
     [[nodiscard]] auto axis_of(std::int32_t axis, std::size_t rank) noexcept -> std::optional<std::size_t>;
-    [[nodiscard]] auto every_axis(const ml::array& value) -> ml::axes;
-    [[nodiscard]] auto turned(const ml::array& value, std::source_location location) -> ml::array;
-    [[nodiscard]] auto counted(ml::dtype dtype, std::uint64_t count, std::source_location location)
-        -> ml::array;
-    [[nodiscard]] auto widened(ml::dtype dtype) noexcept -> ml::dtype;
-    [[nodiscard]] auto widened(const ml::array& value, std::source_location location) -> ml::array;
 } // namespace rei::ml::detail
