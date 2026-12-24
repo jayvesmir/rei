@@ -34,6 +34,7 @@
 #include "rei/ml/vk/kernels/correlate.hpp"
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"
 #include "rei/ml/vk/support.hpp"
+#include "rei/ml/vk/tuning.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -588,6 +589,45 @@ namespace {
                        std::vector<double>(192uz * 17, 127.0 * 127 * 8384 * 16), ml::path::hardware);
             }
         }
+    }
+
+    TEST_F(ml_convolution, accuracy_keeps_what_one_long_sum_would_lose) {
+        constexpr auto large = 0x1p24;
+        constexpr auto lanes = std::uint64_t{64};
+        constexpr auto channels = std::uint64_t{4096};
+        constexpr auto rows = std::uint64_t{68};
+        constexpr auto of_a_step = std::uint64_t{4};
+
+        make_engine({}, {.prefer = ml::vk::preference::accuracy});
+        if (!ready()) {
+            return;
+        }
+
+        const auto one_large = [&](std::uint64_t count, std::uint64_t of_a_kind) -> std::vector<double> {
+            auto values = std::vector<double>(count, 1);
+            std::ranges::fill_n(values.begin(), static_cast<std::ptrdiff_t>(of_a_step * of_a_kind), 0);
+            std::ranges::fill_n(values.begin(), static_cast<std::ptrdiff_t>(of_a_kind), large);
+
+            return values;
+        };
+        const auto expect_all = [&](const ml::array& array, double expected) -> void {
+            const auto tensor = engine().read(array);
+            ASSERT_TRUE(tensor) << tensor.error();
+            for (const auto value : *tensor->values<float>()) {
+                ASSERT_EQ(value, expected);
+            }
+        };
+
+        const auto value = array_of(ml::dtype::float32, {1, channels, 1, 1}, one_large(channels, 1));
+        const auto over_channels = large + channels - of_a_step;
+        expect_all(ml::convolve(value, ml::full({3, channels, 1, 1}, 1), {}, {}), over_channels);
+        expect_all(ml::convolve_transposed(value, ml::full({channels, 3, 1, 1}, 1), {}, {}), over_channels);
+
+        const auto weight = ml::full({lanes, lanes, 3, 3}, 1);
+        const auto made = ml::convolve(ml::full({1, lanes, rows + 2, lanes + 2}, 1), weight, {}, {});
+        const auto slope = ml::broadcast(
+            array_of(ml::dtype::float32, {1, 1, rows, lanes}, one_large(rows * lanes, lanes)), made.shape());
+        expect_all(ml::gradients(ml::sum(made * slope), {weight})[0], lanes * (large + rows - of_a_step));
     }
 
     TEST_F(ml_convolution, multiply_in_reaches_values_far_below_the_types_range) {
