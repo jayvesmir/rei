@@ -6,6 +6,7 @@
 #include <format>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <ranges>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -262,11 +264,19 @@ namespace {
         }
 
         const auto slopes_of = [&](ml::dtype dtype, const std::vector<double>& values,
-                                   const ml::pool_options& options) -> std::vector<double> {
+                                   const ml::pool_options& options) -> std::vector<std::vector<double>> {
             const auto value = numbers<double>(dtype, {1, 1, 3, 3}, values);
             const auto slope = numbers<double>(dtype, {1, 1, 2, 2}, {12, 24, 36, 48});
-            return read<double>(
-                ml::gradients(ml::sum(ml::max_pool(value, options) * slope), {value}).front());
+            const auto other = numbers<double>(dtype, {1, 1, 3, 3}, {4, 8, 12, 16, 20, 24, 28, 32, 36});
+            const auto pulled = [](const ml::array& result, const ml::array& by,
+                                   const ml::array& from) -> ml::array {
+                return ml::gradients(ml::sum(turned(result) * turned(by)), {from}).front();
+            };
+
+            const auto first = pulled(ml::max_pool(value, options), slope, value);
+            const auto second = pulled(first, other, slope);
+            const auto third = pulled(second, slope, other);
+            return read_all(std::array{first, second, third});
         };
 
         for (const auto dtype : dtypes) {
@@ -275,11 +285,69 @@ namespace {
                      ml::pool_options{.window = {2, 2}, .stride = std::array{1U, 1U}},
                      ml::pool_options{.window = {3, 3}, .stride = std::array{2U, 2U}, .padding = {1, 1}},
                  }) {
+                const auto of_equals = std::vector<double>{3, 9, 6, 12, 30, 18, 9, 21, 12};
                 EXPECT_EQ(slopes_of(dtype, std::vector(9, -7.0), options),
-                          (std::vector<double>{3, 9, 6, 12, 30, 18, 9, 21, 12}));
+                          (std::vector<std::vector<double>>{of_equals, {12, 16, 24, 28}, of_equals}));
+
+                const auto of_some = std::vector<double>{6, 0, 0, 24, 0, 48, 18, 0, 24};
                 EXPECT_EQ(slopes_of(dtype, {5, 1, 1, 5, 1, 2, 5, 1, 2}, options),
-                          (std::vector<double>{6, 0, 0, 24, 0, 48, 18, 0, 24}));
+                          (std::vector<std::vector<double>>{of_some, {10, 24, 22, 30}, of_some}));
             }
+        }
+    }
+
+    TEST_F(ml_layers, pools_take_each_pixel_of_their_windows_and_no_other) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto slope_of = [](const ml::array& result, const ml::array& value) -> ml::array {
+            return ml::gradients(ml::sum(result * 48), {value}).front();
+        };
+        for (const auto& [side, is_a_kernel] :
+             {std::pair{5U, true}, std::pair{64U, true}, std::pair{65U, false}}) {
+            SCOPED_TRACE(side);
+            const auto drawn = ml::uniform({side}, {2, 3, side, side}) * 64;
+            const auto value = ml::convert(ml::convert(drawn, ml::dtype::int32), ml::dtype::float32);
+            const auto pooled = ml::max_pool(value, {.window = {side, side}});
+            const auto largest = ml::max(value, {2, 3});
+
+            const auto steps = engine().explain({pooled});
+            ASSERT_TRUE(steps) << steps.error();
+            EXPECT_EQ(std::ranges::contains(*steps, "max_pool", &ml::engine_step::operation), is_a_kernel);
+
+            const auto found =
+                read_all(std::array{pooled, slope_of(pooled, value), largest, slope_of(largest, value)});
+            EXPECT_EQ(found[0], found[2]);
+            EXPECT_EQ(found[1], found[3]);
+        }
+
+        const auto even = ml::full({1, 1, 15, 15}, 7);
+        const auto overlapping = ml::max_pool(even, {.window = {8, 8}, .stride = std::array{1U, 1U}});
+        const auto slopes = read<double>(ml::gradients(ml::sum(overlapping * 64), {even}).front());
+        const auto windows_over = [](std::size_t place) -> std::size_t {
+            return std::min(place, 14 - place) + 1;
+        };
+        ASSERT_EQ(slopes.size(), 225U);
+        for (auto i = 0uz; i < slopes.size(); i++) {
+            EXPECT_EQ(slopes[i], windows_over(i / 15) * windows_over(i % 15)) << "element " << i;
+        }
+
+        constexpr auto none = std::numeric_limits<double>::quiet_NaN();
+        const auto apart =
+            ml::pool_options{.window = {2, 2}, .stride = std::array{3U, 3U}, .padding = {1, 1}};
+        for (const auto dtype : dtypes) {
+            SCOPED_TRACE(ml::to_string(dtype));
+            const auto value =
+                numbers<double>(dtype, {1, 1, 4, 4}, {none, 9, 2, 5, 9, 9, 9, 9, 1, 9, 4, 1, 3, 9, 4, 0});
+            const auto pooled = ml::max_pool(value, apart);
+            const auto found = read_all(std::array{pooled, slope_of(pooled, value)});
+            ASSERT_EQ(found[0].size(), 4U);
+            EXPECT_TRUE(std::isnan(found[0][0])) << found[0][0];
+            EXPECT_EQ(found[0] | std::views::drop(1) | std::ranges::to<std::vector>(),
+                      (std::vector<double>{5, 3, 4}));
+            EXPECT_EQ(found[1], (std::vector<double>{0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 24, 0, 48, 0, 24, 0}));
         }
     }
 
