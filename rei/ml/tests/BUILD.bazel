@@ -99,7 +99,7 @@ ENGINE_TESTS = {
 
 REFERENCES = {
     name: "data/layers.safetensors"
-    for name in ["layers", "lookups", "random", "sequences"]
+    for name in ["layers", "lookups", "matmul", "random", "sequences"]
 }
 
 [
