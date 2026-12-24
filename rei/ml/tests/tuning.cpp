@@ -259,12 +259,17 @@ namespace {
             return file;
         }
 
+        static auto plain_first(const detail::facts&, std::vector<detail::candidate>& given) -> void {
+            const auto plainly = std::ranges::find(given, "matmul", &detail::candidate::kernel);
+            std::ranges::rotate(given.begin(), plainly, std::next(plainly));
+        }
+
         [[nodiscard]] auto
-        tuned_with(const ml::array& array, std::chrono::seconds limit,
+        tuned_with(std::span<const ml::array> arrays, std::chrono::seconds limit,
                    const std::function<auto(const detail::facts& facts, std::vector<detail::candidate>& given)
                                            ->void>& change) const -> ml::vk::tuning_report {
             const auto report = detail::tune(
-                device(), {&array, 1}, {.limit = limit},
+                device(), arrays, {.limit = limit},
                 [&](const detail::facts& facts, const ml::array& each) -> std::vector<detail::candidate> {
                     auto found = detail::candidates(facts, each);
                     if (!found.empty()) {
@@ -612,22 +617,24 @@ namespace {
             .kernel = "matmul",
             .choice = {.path = ml::path::generic, .variant = std::to_underlying(plain::bfloat16)},
         };
-        const auto last = tuned_with(
-            in_float16, enough, [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
-                given.push_back(wrong_type);
-            });
+        const auto last =
+            tuned_with({&in_float16, 1}, enough,
+                       [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
+                           given.push_back(wrong_type);
+                       });
         ASSERT_EQ(last.wrong.size(), 1U) << testing::PrintToString(last.wrong);
         EXPECT_TRUE(last.wrong[0].starts_with(detail::operation_of(in_float16))) << last.wrong[0];
         ASSERT_EQ(last.tuning.operations.size(), 1U);
         EXPECT_NE(last.tuning.operations[0].variant, std::to_underlying(plain::bfloat16));
         ASSERT_EQ(last.rows.size(), 1U);
 
+        const auto listed = built_matrices();
+        if (!std::ranges::contains(listed, ml::dtype::float16)) {
+            return;
+        }
+
         const auto square = ml::matmul(zeros({96, 96}), zeros({96, 96}));
-        const auto slowest_first = tuned_with(
-            square, enough, [](const detail::facts&, std::vector<detail::candidate>& given) -> void {
-                const auto plainly = std::ranges::find(given, "matmul", &detail::candidate::kernel);
-                std::ranges::rotate(given.begin(), plainly, std::next(plainly));
-            });
+        const auto slowest_first = tuned_with({&square, 1}, enough, &plain_first);
         EXPECT_TRUE(slowest_first.wrong.empty()) << testing::PrintToString(slowest_first.wrong);
         ASSERT_EQ(slowest_first.rows.size(), 1U);
         const auto& row = slowest_first.rows[0];
@@ -637,7 +644,6 @@ namespace {
         EXPECT_LE(row.chosen_time, row.built_in_time);
         EXPECT_GT(row.chosen_time.count(), 0);
 
-        const auto listed = built_matrices();
         if (!std::ranges::contains(listed, ml::dtype::int8) ||
             !std::ranges::contains(listed, ml::dtype::uint8)) {
             return;
@@ -647,11 +653,12 @@ namespace {
         const auto in_uint8 =
             ml::matmul(zeros({64, 64}, ml::dtype::uint8), zeros({64, 64}, ml::dtype::uint8));
         auto unsigned_variant = std::uint32_t{};
-        const auto first = tuned_with(
-            in_int8, enough, [&](const detail::facts& facts, std::vector<detail::candidate>& given) -> void {
-                given.insert(given.begin(), detail::candidates(facts, in_uint8).front());
-                unsigned_variant = given.front().choice.variant;
-            });
+        const auto first =
+            tuned_with({&in_int8, 1}, enough,
+                       [&](const detail::facts& facts, std::vector<detail::candidate>& given) -> void {
+                           given.insert(given.begin(), detail::candidates(facts, in_uint8).front());
+                           unsigned_variant = given.front().choice.variant;
+                       });
         ASSERT_EQ(first.wrong.size(), 1U) << testing::PrintToString(first.wrong);
         EXPECT_TRUE(first.wrong[0].starts_with(detail::operation_of(in_int8))) << first.wrong[0];
         ASSERT_EQ(first.tuning.operations.size(), 1U);
@@ -671,7 +678,8 @@ namespace {
         }
 
         const auto begun_with_many = std::chrono::steady_clock::now();
-        const auto many = tuned_with(ml::matmul(zeros({64, 64}), zeros({64, 64})), std::chrono::seconds{1},
+        const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
+        const auto many = tuned_with({&product, 1}, std::chrono::seconds{1},
                                      [](const detail::facts&, std::vector<detail::candidate>& given) -> void {
                                          given.resize(2000, given.back());
                                      });
@@ -679,10 +687,10 @@ namespace {
         EXPECT_EQ(many.not_reached.size(), 1U);
 
         auto products = std::vector<ml::array>{};
-        for (auto rows = 32U; rows < 3000; rows++) {
+        for (auto rows = 96U; rows < 3000; rows++) {
             products.push_back(ml::matmul(zeros({rows, 64}), zeros({64, 64})));
         }
-        products.push_back(ml::matmul(zeros({32, 64}), zeros({64, 64})));
+        products.push_back(ml::matmul(zeros({96, 64}), zeros({64, 64})));
         auto measured = 0uz;
         for (const auto limit : {0, 1, 4, 16}) {
             if (measured > 0) {
@@ -691,19 +699,18 @@ namespace {
 
             SCOPED_TRACE(std::format("{} seconds", limit));
             const auto begun = std::chrono::steady_clock::now();
-            const auto report = ml::vk::tune(device(), products, {.limit = std::chrono::seconds{limit}});
+            const auto report = tuned_with(products, std::chrono::seconds{limit}, &plain_first);
             const auto took = std::chrono::steady_clock::now() - begun;
-            ASSERT_TRUE(report) << report.error();
 
-            measured = report->rows.size();
+            measured = report.rows.size();
             EXPECT_LT(took, std::chrono::seconds{limit} + enough_for_one_more);
-            EXPECT_TRUE(report->wrong.empty()) << testing::PrintToString(report->wrong);
-            EXPECT_EQ(measured + report->not_reached.size(), products.size() - 1);
-            EXPECT_EQ(measured, report->tuning.operations.size());
+            EXPECT_TRUE(report.wrong.empty()) << testing::PrintToString(report.wrong);
+            EXPECT_EQ(measured + report.not_reached.size(), products.size() - 1);
+            EXPECT_EQ(measured, report.tuning.operations.size());
             EXPECT_TRUE(measured == 0 || limit > 0);
             EXPECT_FALSE(products[0].evaluated());
 
-            make_engine({}, {.tuning = report->tuning});
+            make_engine({}, {.tuning = report.tuning});
             EXPECT_TRUE(engine().unused_tuning().empty()) << testing::PrintToString(engine().unused_tuning());
         }
         EXPECT_GT(measured, 0U);

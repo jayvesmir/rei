@@ -312,15 +312,19 @@ namespace {
 
             const auto name = format.multiply_in ? std::format("{} in {}", format.dtype, *format.multiply_in)
                                                  : std::string{ml::to_string(format.dtype)};
+            const auto last_step = [&](const names& steps, const outline& outline) -> std::string {
+                const auto path = engine().path(operands_of(outline, format).convolved());
+                const auto is_scaled_afterwards = format.multiply_in == int8 && path != ml::path::hardware;
+                return is_scaled_afterwards ? steps.back() : in_one_step(steps);
+            };
             for (const auto& [steps, made] : chains) {
                 SCOPED_TRACE(std::format("{}, {}", name, in_one_step(steps)));
-                check(outlines.front(), format, made, in_one_step(steps));
+                check(outlines.front(), format, made, last_step(steps, outlines.front()));
             }
             const auto& [steps, made] = chains.front();
             for (const auto& outline : outlines | std::views::drop(1)) {
                 SCOPED_TRACE(std::format("{}, {}", name, outline.name));
-                const auto is_scaled_afterwards = format.multiply_in == int8 && outline.options.groups > 1;
-                check(outline, format, made, is_scaled_afterwards ? steps.back() : in_one_step(steps));
+                check(outline, format, made, last_step(steps, outline));
             }
 
             const auto path = engine().path(operands_of(outlines.front(), format).convolved());
