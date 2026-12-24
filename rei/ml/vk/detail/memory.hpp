@@ -18,6 +18,7 @@
 
 namespace rei::ml::vk::detail {
     constexpr auto memory_unit = std::uint64_t{256};
+    constexpr auto smallest_planned = std::uint64_t{256 * 1024};
     constexpr auto region_of_constants = 0uz;
 
     template <typename NodeType>
@@ -47,6 +48,11 @@ namespace rei::ml::vk::detail {
         std::uint64_t size;
         std::uint32_t first;
         std::uint32_t last;
+    };
+
+    struct taken {
+        std::uint64_t begin;
+        detail::claim claim;
     };
 
     struct placement {
@@ -90,6 +96,8 @@ namespace rei::ml::vk::detail {
         std::vector<detail::region> regions{};
         std::vector<std::optional<detail::place>> places{};
         std::vector<std::size_t> computed{};
+        std::vector<std::uint32_t> passes{};
+        std::vector<detail::taken> taken{};
         std::vector<std::uint64_t> constants{};
         std::uint64_t workspace{};
     };
@@ -99,6 +107,9 @@ namespace rei::ml::vk::detail {
         std::uint64_t allocated;
     };
 
+    [[nodiscard]] auto lowest_free(std::span<const detail::taken> places, const detail::claim& claim,
+                                   std::uint64_t block) -> std::uint64_t;
+    auto take(std::vector<detail::taken>& places, const detail::taken& place) -> void;
     [[nodiscard]] auto placed(std::span<const detail::claim> claims, std::uint64_t block)
         -> detail::placement;
     [[nodiscard]] auto plan_of(std::span<const ml::array> arrays) -> detail::plan;

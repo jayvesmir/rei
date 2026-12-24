@@ -30,7 +30,6 @@ namespace rei::ml::vk::detail {
     namespace {
         using ml::detail::operation;
 
-        constexpr auto smallest_planned = std::uint64_t{256 * 1024};
         constexpr auto most_planned = 4096uz;
 
         struct usage {
@@ -240,6 +239,7 @@ namespace rei::ml::vk::detail {
                     }
                 }
                 m_made.computed.push_back(index);
+                m_made.passes.push_back(m_pass);
 
                 auto touched = reads;
                 touched.append_range(results);
@@ -279,9 +279,12 @@ namespace rei::ml::vk::detail {
                                     }) |
                                     std::ranges::to<std::vector>();
                 const auto placement = detail::placed(claims, m_limits.allocated);
-                for (const auto& [region, offset] : std::views::zip(large, placement.offsets)) {
+                for (const auto& [region, offset, claim] :
+                     std::views::zip(large, placement.offsets, claims)) {
                     m_made.regions[region].planned_at = offset;
+                    m_made.taken.push_back({.begin = offset, .claim = claim});
                 }
+                std::ranges::sort(m_made.taken, {}, &detail::taken::begin);
                 m_made.workspace = placement.size;
             }
 
@@ -392,41 +395,43 @@ namespace rei::ml::vk::detail {
         return found != m_ranges.end() && found->begin < range.end;
     }
 
-    auto placed(std::span<const detail::claim> claims, std::uint64_t block) -> detail::placement {
-        struct taken {
-            std::uint64_t begin;
-            std::uint64_t end;
-            std::uint32_t first;
-            std::uint32_t last;
+    auto lowest_free(std::span<const detail::taken> places, const detail::claim& claim, std::uint64_t block)
+        -> std::uint64_t {
+        const auto& [size, first, last] = claim;
+        const auto within_a_block = [&](std::uint64_t begin) -> std::uint64_t {
+            return (begin % block) + size > block ? ((begin / block) + 1) * block : begin;
         };
 
+        auto begin = std::uint64_t{};
+        for (const auto& [start, other] : places) {
+            if (other.first > last || first > other.last) {
+                continue;
+            }
+            if (start >= begin + size) {
+                break;
+            }
+            begin = within_a_block(std::max(begin, start + other.size));
+        }
+
+        return begin;
+    }
+
+    auto take(std::vector<detail::taken>& places, const detail::taken& place) -> void {
+        places.insert(std::ranges::upper_bound(places, place.begin, {}, &detail::taken::begin), place);
+    }
+
+    auto placed(std::span<const detail::claim> claims, std::uint64_t block) -> detail::placement {
         auto order = std::views::iota(0uz, claims.size()) | std::ranges::to<std::vector>();
         std::ranges::stable_sort(order, std::ranges::greater{},
                                  [&](std::size_t index) -> std::uint64_t { return claims[index].size; });
 
         auto result = detail::placement{.offsets = std::vector<std::uint64_t>(claims.size())};
-        auto places = std::vector<taken>{};
+        auto places = std::vector<detail::taken>{};
         for (const auto index : order) {
-            const auto& [size, first, last] = claims[index];
-            const auto within_a_block = [&](std::uint64_t begin) -> std::uint64_t {
-                return (begin % block) + size > block ? ((begin / block) + 1) * block : begin;
-            };
-
-            auto begin = std::uint64_t{};
-            for (const auto& other : places) {
-                if (other.first > last || first > other.last) {
-                    continue;
-                }
-                if (other.begin >= begin + size) {
-                    break;
-                }
-                begin = within_a_block(std::max(begin, other.end));
-            }
-
-            const auto after = std::ranges::upper_bound(places, begin, {}, &taken::begin);
-            places.insert(after, {.begin = begin, .end = begin + size, .first = first, .last = last});
+            const auto begin = detail::lowest_free(places, claims[index], block);
+            detail::take(places, {.begin = begin, .claim = claims[index]});
             result.offsets[index] = begin;
-            result.size = std::max(result.size, begin + size);
+            result.size = std::max(result.size, begin + claims[index].size);
         }
 
         return result;

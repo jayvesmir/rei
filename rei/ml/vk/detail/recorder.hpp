@@ -64,6 +64,13 @@ namespace rei::ml::vk::detail {
 
     using shared_buffer = std::shared_ptr<const gpu::vk::buffer>;
 
+    struct hole {
+        detail::shared_buffer buffer;
+        std::uint64_t begin{};
+    };
+
+    using hole_source = std::function<auto(std::uint64_t size)->std::optional<detail::hole>>;
+
     class pool : public std::enable_shared_from_this<detail::pool> {
       private:
         enum class shelf : std::uint8_t { arrays, constants, workspaces };
@@ -141,7 +148,7 @@ namespace rei::ml::vk::detail {
         std::unique_ptr<recorder::state> m_state;
 
       public:
-        recorder(detail::resources& resources, std::string_view name);
+        recorder(detail::resources& resources, std::string_view name, detail::hole_source holes = {});
         recorder(const recorder&) = delete;
         auto operator=(const recorder&) -> recorder& = delete;
         ~recorder();

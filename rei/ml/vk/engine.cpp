@@ -169,6 +169,7 @@ namespace rei::ml::vk {
             const detail::plan& m_plan;
             detail::memory_plan m_memory;
             std::vector<detail::shared_buffer> m_workspace;
+            std::uint32_t m_pass{};
             detail::recorder m_recorder;
 
             auto _write_constants() -> detail::recorded {
@@ -265,6 +266,26 @@ namespace rei::ml::vk {
                                       result);
             }
 
+            auto _hole_of(std::uint64_t bytes) -> std::optional<detail::hole> {
+                if (bytes < detail::smallest_planned) {
+                    return std::nullopt;
+                }
+
+                const auto block = m_resources.pool->block();
+                const auto claim = detail::claim{
+                    .size = (bytes + detail::memory_unit - 1) / detail::memory_unit * detail::memory_unit,
+                    .first = m_pass,
+                    .last = m_pass,
+                };
+                const auto begin = detail::lowest_free(m_memory.taken, claim, block);
+                if (begin + claim.size > m_memory.workspace) {
+                    return std::nullopt;
+                }
+                detail::take(m_memory.taken, {.begin = begin, .claim = claim});
+
+                return detail::hole{.buffer = m_workspace[begin / block], .begin = begin % block};
+            }
+
             auto _lend(detail::region& region) -> detail::recorded {
                 if (region.buffer) {
                     return {};
@@ -355,7 +376,11 @@ namespace rei::ml::vk {
             evaluation(detail::resources& resources, const detail::plan& plan, detail::memory_plan memory,
                        std::vector<detail::shared_buffer> workspace)
                 : m_resources(resources), m_plan(plan), m_memory(std::move(memory)),
-                  m_workspace(std::move(workspace)), m_recorder(resources, "evaluate") {}
+                  m_workspace(std::move(workspace)),
+                  m_recorder(resources, "evaluate",
+                             [this](std::uint64_t bytes) -> std::optional<detail::hole> {
+                                 return _hole_of(bytes);
+                             }) {}
 
             [[nodiscard]] auto recorder() -> detail::recorder& { return m_recorder; }
 
@@ -367,8 +392,9 @@ namespace rei::ml::vk {
                     return uploaded;
                 }
 
-                for (const auto index : m_memory.computed) {
+                for (const auto& [index, pass] : std::views::zip(m_memory.computed, m_memory.passes)) {
                     const auto& step = m_plan.steps[index];
+                    m_pass = pass;
                     const auto done =
                         _compute(index)
                             .and_then([&] -> detail::recorded { return _free_after(index, step.reads); })

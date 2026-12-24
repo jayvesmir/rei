@@ -318,6 +318,7 @@ namespace rei::ml::vk::detail {
 
         detail::resources& resources;
         gpu::vk::commands commands;
+        detail::hole_source holes;
         std::optional<state::open_pass> open{};
 
         auto close() -> void {
@@ -373,8 +374,9 @@ namespace rei::ml::vk::detail {
         }
     };
 
-    recorder::recorder(detail::resources& resources, std::string_view name)
-        : m_state(std::make_unique<recorder::state>(resources, resources.queue.record(name))) {
+    recorder::recorder(detail::resources& resources, std::string_view name, detail::hole_source holes)
+        : m_state(
+              std::make_unique<recorder::state>(resources, resources.queue.record(name), std::move(holes))) {
         resources.pool->next_pass();
     }
 
@@ -411,14 +413,18 @@ namespace rei::ml::vk::detail {
     auto recorder::scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
         -> std::expected<detail::tensor, rei::error> {
         const auto shape = ml::shape{extents};
+        const auto bytes = detail::bytes_of(dtype, shape, facts().largest_buffer);
+        if (!bytes) {
+            return std::unexpected(bytes.error());
+        }
 
-        auto buffer =
-            detail::bytes_of(dtype, shape, facts().largest_buffer)
-                .and_then([&](std::uint64_t bytes) -> std::expected<detail::shared_buffer, rei::error> {
-                    return m_state->resources.pool->lend(bytes);
-                });
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
+        auto place = m_state->holes ? m_state->holes(*bytes) : std::nullopt;
+        if (!place) {
+            auto lent = m_state->resources.pool->lend(*bytes);
+            if (!lent) {
+                return std::unexpected(std::move(lent).error());
+            }
+            place = detail::hole{.buffer = std::move(*lent)};
         }
 
         return detail::tensor{
@@ -427,7 +433,8 @@ namespace rei::ml::vk::detail {
             .storage =
                 {
                     .engine = m_state->resources.engine,
-                    .buffer = std::move(*buffer),
+                    .buffer = std::move(place->buffer),
+                    .offset = place->begin * 8 / ml::bits(dtype),
                     .strides = *shape.strides(),
                 },
         };
