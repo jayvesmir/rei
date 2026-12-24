@@ -58,6 +58,7 @@ namespace rei::ml::vk {
         using ml::detail::operation;
 
         constexpr auto most_running = 2uz;
+        constexpr auto dispatches_of_the_first_part = 8uz;
         constexpr auto no_number = std::uint64_t{0x7FFF7FFF7FFF7FFF};
 
         constinit auto next_engine = std::atomic<std::uint64_t>{1};
@@ -172,6 +173,7 @@ namespace rei::ml::vk {
             detail::memory_plan m_memory;
             std::vector<detail::shared_buffer> m_workspace;
             std::uint32_t m_pass{};
+            bool m_writes_over_given{false};
             detail::recorder m_recorder;
 
             auto _write_constants() -> detail::recorded {
@@ -220,7 +222,9 @@ namespace rei::ml::vk {
 
                 const auto made = std::views::iota(index, index + step.results);
                 for (const auto result : made) {
-                    if (auto lent = _lend(m_memory.regions[m_memory.places[result]->region]); !lent) {
+                    auto& region = m_memory.regions[m_memory.places[result]->region];
+                    m_writes_over_given = m_writes_over_given || region.given;
+                    if (auto lent = _lend(region); !lent) {
                         return lent;
                     }
                 }
@@ -318,6 +322,7 @@ namespace rei::ml::vk {
 
                     const auto buffer = std::exchange(region.buffer, {});
                     if (buffer && m_resources.overwrite_freed) {
+                        m_writes_over_given = m_writes_over_given || region.given;
                         const auto place = region.planned_at.value_or(0) % m_resources.pool->block();
                         if (auto written = _overwrite(buffer, place, region.size); !written) {
                             return written;
@@ -354,7 +359,8 @@ namespace rei::ml::vk {
             [[nodiscard]] auto _tensor(std::size_t index) const -> detail::tensor {
                 const auto& array = m_plan.order[index];
                 const auto& [region, offset, strides] = *m_memory.places[index];
-                const auto& [size, buffer, wrapped, planned_at, freed_after] = m_memory.regions[region];
+                const auto& [size, buffer, given, wrapped, planned_at, freed_after] =
+                    m_memory.regions[region];
                 const auto begin =
                     planned_at.value_or(0) % m_resources.pool->block() * 8 / ml::bits(array.dtype());
 
@@ -392,7 +398,7 @@ namespace rei::ml::vk {
 
             [[nodiscard]] auto recorder() -> detail::recorder& { return m_recorder; }
 
-            auto record() -> detail::recorded {
+            template <typename SubmitType> auto record(const SubmitType& submit) -> detail::recorded {
                 if (auto written = _write_constants(); !written) {
                     return written;
                 }
@@ -400,7 +406,15 @@ namespace rei::ml::vk {
                     return uploaded;
                 }
 
+                auto most = dispatches_of_the_first_part;
                 for (const auto& [index, pass] : std::views::zip(m_memory.computed, m_memory.passes)) {
+                    if (!m_writes_over_given && m_recorder.dispatches() >= most) {
+                        if (auto submitted = submit(m_recorder.take_part()); !submitted) {
+                            return std::unexpected(std::move(submitted).error());
+                        }
+                        most *= 2;
+                    }
+
                     const auto& step = m_plan.steps[index];
                     m_pass = pass;
                     const auto done =
@@ -511,13 +525,22 @@ namespace rei::ml::vk {
             return {};
         }
 
-        auto submit(detail::recorder& recorder, std::span<const gpu::vk::ticket> after)
+        auto submit_part(gpu::vk::commands commands, std::span<const gpu::vk::ticket> after)
             -> std::expected<gpu::vk::ticket, rei::error> {
-            auto ticket = resources.queue.submit(std::move(recorder.commands()), after);
+            auto ticket = resources.queue.submit(std::move(commands), after);
             if (ticket) {
                 resources.pool->submitted(*ticket);
-                running.push_back(*ticket);
                 last = *ticket;
+            }
+
+            return ticket;
+        }
+
+        auto submit(detail::recorder& recorder, std::span<const gpu::vk::ticket> after)
+            -> std::expected<gpu::vk::ticket, rei::error> {
+            auto ticket = submit_part(std::move(recorder.commands()), after);
+            if (ticket) {
+                running.push_back(*ticket);
             }
 
             return ticket;
@@ -583,7 +606,11 @@ namespace rei::ml::vk {
             }
 
             auto recording = evaluation{resources, *planned, std::move(*memory), std::move(*workspace)};
-            if (auto recorded = recording.record(); !recorded) {
+            auto recorded = recording.record(
+                [&](gpu::vk::commands commands) -> std::expected<gpu::vk::ticket, rei::error> {
+                    return submit_part(std::move(commands), std::exchange(waits, {}));
+                });
+            if (!recorded) {
                 return std::unexpected(std::move(recorded).error());
             }
             const auto ticket = submit(recording.recorder(), waits);

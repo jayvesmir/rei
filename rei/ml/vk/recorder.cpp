@@ -323,10 +323,12 @@ namespace rei::ml::vk::detail {
         };
 
         detail::resources& resources;
+        std::string name;
         gpu::vk::commands commands;
         detail::hole_source holes;
         std::optional<state::open_pass> open{};
         std::uint64_t passes{};
+        std::size_t dispatches{};
         std::unordered_map<VkBuffer, state::touched> buffers{};
         std::vector<state::operand> reads{};
         std::vector<state::operand> writes{};
@@ -392,8 +394,8 @@ namespace rei::ml::vk::detail {
     };
 
     recorder::recorder(detail::resources& resources, std::string_view name, detail::hole_source holes)
-        : m_state(
-              std::make_unique<recorder::state>(resources, resources.queue.record(name), std::move(holes))) {
+        : m_state(std::make_unique<recorder::state>(resources, std::string{name},
+                                                    resources.queue.record(name), std::move(holes))) {
         resources.pool->next_pass();
     }
 
@@ -527,6 +529,7 @@ namespace rei::ml::vk::detail {
         }
         self.remember(self.reads, &state::touched::read);
         self.remember(self.writes, &state::touched::written);
+        self.dispatches++;
 
         return self.open->pass;
     }
@@ -534,6 +537,16 @@ namespace rei::ml::vk::detail {
     auto recorder::commands() -> gpu::vk::commands& {
         m_state->close();
         return m_state->commands;
+    }
+
+    auto recorder::take_part() -> gpu::vk::commands {
+        m_state->close();
+        m_state->dispatches = 0;
+        return std::exchange(m_state->commands, m_state->resources.queue.record(m_state->name));
+    }
+
+    auto recorder::dispatches() const noexcept -> std::size_t {
+        return m_state->dispatches;
     }
 
     auto recorder::bind(const detail::tensor& tensor) const -> detail::binding {

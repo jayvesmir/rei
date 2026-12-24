@@ -85,6 +85,7 @@ namespace rei::ml::vk::detail {
     struct region {
         std::uint64_t size{};
         std::shared_ptr<const gpu::vk::buffer> buffer{};
+        bool given{false};
         bool wrapped{false};
         std::optional<std::uint64_t> planned_at{};
         std::optional<std::size_t> freed_after{};

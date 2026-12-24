@@ -186,6 +186,8 @@ namespace rei::ml::vk::detail {
         auto pass(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes)
             -> gpu::vk::compute_pass&;
         auto commands() -> gpu::vk::commands&;
+        auto take_part() -> gpu::vk::commands;
+        [[nodiscard]] auto dispatches() const noexcept -> std::size_t;
         [[nodiscard]] auto bind(const detail::tensor& tensor) const -> detail::binding;
     };
 

@@ -134,8 +134,14 @@ namespace rei::ml::vk::detail {
             auto _put_stored(std::size_t index, const detail::storage& stored) -> void {
                 const auto [known, is_new] = m_stored.try_emplace(stored.buffer->handle(), m_usage.size());
                 if (is_new) {
-                    _add({.size = stored.buffer->size(), .buffer = stored.buffer, .wrapped = stored.wrapped},
-                         {.lasts = stored.wrapped});
+                    _add(
+                        {
+                            .size = stored.buffer->size(),
+                            .buffer = stored.buffer,
+                            .given = true,
+                            .wrapped = stored.wrapped,
+                        },
+                        {.lasts = stored.wrapped});
                 }
 
                 m_usage[known->second].owners++;
@@ -300,6 +306,7 @@ namespace rei::ml::vk::detail {
                 const auto bytes = *array.shape().elements() * ml::bits(array.dtype()) / 8;
                 for (const auto read : step.reads | std::views::drop(*first)) {
                     const auto region = _region_of(read);
+                    const auto& there = m_made.regions[region];
                     const auto lies_there = [&](std::size_t each) -> bool {
                         return _region_of(each) == region;
                     };
@@ -310,7 +317,8 @@ namespace rei::ml::vk::detail {
                     const auto reads = std::ranges::count_if(step.reads, lies_there);
 
                     if (!usage.lasts && reads == 1 && usage.pending == 1 && usage.read != m_pass &&
-                        m_made.regions[region].size <= 2 * std::max(bytes, memory_unit) &&
+                        (!there.given || there.size >= smallest_planned) &&
+                        there.size <= 2 * std::max(bytes, memory_unit) &&
                         std::ranges::none_of(step.reads | std::views::take(*first), lies_there) &&
                         std::ranges::all_of(step.reads, fits)) {
                         return region;
