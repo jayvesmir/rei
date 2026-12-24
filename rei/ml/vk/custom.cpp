@@ -51,6 +51,11 @@ namespace rei::ml::vk::detail {
                                    std::span{limits.maxComputeWorkGroupSize});
             }
 
+            if (shader.shared_memory() > limits.maxComputeSharedMemorySize) {
+                return std::format("its shader shares {} bytes in a work group, and the device has {}",
+                                   shader.shared_memory(), limits.maxComputeSharedMemorySize);
+            }
+
             const auto bindings = shader.bindings();
             for (const auto& [set, binding, type, count, writable, name] : bindings) {
                 if (set != 0 || binding >= inputs + outputs) {
