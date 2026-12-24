@@ -609,7 +609,7 @@ namespace {
     }
 
     TEST_F(ml_memory, a_limit_is_named_and_spare_memory_goes_first) {
-        make_engine({}, {.memory_limit = 12 * mebibyte});
+        make_engine({}, {.fuse = false, .memory_limit = 12 * mebibyte});
         if (!ready()) {
             return;
         }
@@ -656,7 +656,7 @@ namespace {
             return;
         }
 
-        constexpr auto side = std::uint64_t{512};
+        constexpr auto side = std::uint64_t{508};
         constexpr auto divisor = std::uint32_t{3};
         auto given = *ml::tensor::make(ml::dtype::uint32, {side, side});
         std::ranges::iota(*given.values<std::uint32_t>(), 0U);
@@ -698,7 +698,7 @@ namespace {
     }
 
     TEST_F(ml_memory, one_workspace_serves_evaluation_after_evaluation) {
-        make_engine();
+        make_engine({}, {.fuse = false});
         if (!ready()) {
             return;
         }
