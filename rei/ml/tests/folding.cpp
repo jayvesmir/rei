@@ -620,6 +620,50 @@ namespace {
         }
     }
 
+    TEST_F(ml_folding, what_a_folded_step_reads_is_not_written_over) {
+        make_engines();
+        if (!ready()) {
+            return;
+        }
+
+        const auto padded = ml::convolution_options{.padding = {1, 1}};
+        const auto large = outline{.value = {1, 16, 256, 256}, .weight = {16, 16, 3, 3}, .options = padded};
+        const auto residuals = [&](ml::dtype dtype) -> ml::array {
+            const auto given = operands_of(large, {.dtype = dtype});
+            auto state = ml::tanh(given.value);
+            for (auto i = 0; i < 2; i++) {
+                state = ml::leaky_relu((ml::convolve(state, given.weight, given.bias, padded) * 0.5) + state,
+                                       0.2);
+            }
+
+            return state;
+        };
+        const auto beside_the_addend = [&](ml::dtype dtype) -> std::vector<ml::array> {
+            const auto addend = ml::absolute(ml::full({1, 16, 256, 256}, -1, dtype));
+            const auto source = ml::absolute(ml::full({1, 4, 256, 256}, -2, dtype));
+            const auto small = ml::absolute(ml::full({1, 1, 1, 256}, -3, dtype)) + 1;
+            const auto folded =
+                ml::convolve(source, ml::full({16, 4, 3, 3}, 0.25, dtype), {}, padded) + addend;
+            const auto takes_its_place = ml::broadcast(small, addend.shape()) * 2;
+
+            return {folded, ml::max(takes_its_place)};
+        };
+        for (const auto dtype : {ml::dtype::float16, ml::dtype::float32}) {
+            SCOPED_TRACE(ml::to_string(dtype));
+            const auto last = residuals(dtype);
+            EXPECT_EQ(std::ranges::count(steps_of(engine(), last), "convolve multiply add leaky_relu"), 2);
+            expect_as_apart(last, residuals(dtype));
+
+            for (auto round = 0; round < 4; round++) {
+                const auto together = beside_the_addend(dtype);
+                ASSERT_TRUE(engine().evaluate(together));
+                const auto apart = beside_the_addend(dtype);
+                expect_as_apart(together.front(), apart.front());
+                expect_as_apart(together.back(), apart.back());
+            }
+        }
+    }
+
     TEST_F(ml_folding, explain_names_what_was_taken_up) {
         make_engines();
         if (!ready()) {
