@@ -15,8 +15,8 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/places.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
-#include "rei/ml/vk/detail/folding.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/tail.hpp"
 
 namespace rei::ml::vk::detail {
     constexpr auto memory_unit = std::uint64_t{256};
@@ -75,7 +75,7 @@ namespace rei::ml::vk::detail {
         bool kept{false};
         bool is_replaced{false};
         detail::choice choice{};
-        std::optional<detail::folded> folded{};
+        std::optional<detail::tail_steps> tail{};
         std::optional<detail::chain> chain{};
     };
 

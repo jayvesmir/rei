@@ -43,7 +43,6 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
-#include "rei/ml/vk/detail/folding.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -125,43 +124,6 @@ namespace rei::ml::vk {
             };
         }
 
-        auto fold_steps(detail::plan& plan) -> void {
-            const auto is_private = [&](const ml::array& array) -> bool {
-                const auto& step = plan.steps[plan.index_of(array)];
-                return step.readers == 1 && !step.kept && !step.is_replaced && !array.evaluated();
-            };
-
-            for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {
-                const auto& array = plan.order[index];
-                auto& step = plan.steps[index];
-                if (step.is_replaced || array.evaluated()) {
-                    continue;
-                }
-
-                auto folded = detail::fold(array, is_private);
-                if (!folded) {
-                    continue;
-                }
-                const auto& source = folded->replaced.front();
-                const auto& node = std::get<nodes::convolve>(operation::of(source).node());
-                const auto& choice = plan.steps[plan.index_of(source)].choice;
-                if (!detail::takes_a_tail(node, choice, source)) {
-                    continue;
-                }
-
-                step.choice = choice;
-                auto reads = std::move(step.reads);
-                for (const auto& each : folded->replaced) {
-                    auto& replaced = plan.steps[plan.index_of(each)];
-                    replaced.is_replaced = true;
-                    reads.append_range(replaced.reads);
-                }
-                std::erase_if(reads, [&](std::size_t read) -> bool { return plan.steps[read].is_replaced; });
-                step.reads = std::move(reads);
-                step.folded = std::move(folded);
-            }
-        }
-
         class evaluation {
           private:
             detail::resources& m_resources;
@@ -224,8 +186,8 @@ namespace rei::ml::vk {
                     }
                 }
                 const auto results = _tensors(made);
-                if (step.folded) {
-                    return _compute_folded(step, results.front());
+                if (step.tail) {
+                    return _compute_with_tail(step, results.front());
                 }
                 if (step.chain) {
                     const auto* const reduce = std::get_if<nodes::reduce>(&source.node());
@@ -254,8 +216,9 @@ namespace rei::ml::vk {
                     source.node());
             }
 
-            auto _compute_folded(const detail::step& step, const detail::tensor& result) -> detail::recorded {
-                const auto& [replaced, factor, addend, function] = *step.folded;
+            auto _compute_with_tail(const detail::step& step, const detail::tensor& result)
+                -> detail::recorded {
+                const auto& [replaced, factor, addend, function] = *step.tail;
                 const auto& source = operation::of(replaced.front());
                 const auto tensor_of = [&](const ml::array& array) -> detail::tensor {
                     return _tensor(m_plan.index_of(array));
@@ -499,7 +462,7 @@ namespace rei::ml::vk {
                 step.kept = step.kept || (stored != nullptr && resources.pool->is_held(*stored->buffer));
             }
             if (resources.fuse) {
-                fold_steps(made);
+                detail::join_tails(made);
             }
             if (resources.fuse && resources.facts.joins_steps) {
                 detail::join_chains(made);
@@ -1026,8 +989,8 @@ namespace rei::ml::vk {
                 return ml::detail::name_of(operation::of(each).node());
             };
             auto names = std::vector<std::string_view>{};
-            if (step.folded) {
-                names.append_range(step.folded->replaced | std::views::transform(name_of));
+            if (step.tail) {
+                names.append_range(step.tail->replaced | std::views::transform(name_of));
             }
             for (const auto& [index, word] : step.chain.value_or(detail::chain{})) {
                 if (planned->steps[index].is_replaced) {

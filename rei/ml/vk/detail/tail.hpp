@@ -8,7 +8,9 @@
 #include "rei/ml/detail/graph.hpp"
 
 namespace rei::ml::vk::detail {
-    struct folded {
+    struct plan;
+
+    struct tail_steps {
         std::vector<ml::array> replaced;
         std::optional<ml::array> factor{};
         std::optional<ml::array> addend{};
@@ -17,6 +19,7 @@ namespace rei::ml::vk::detail {
 
     using is_private = std::function<auto(const ml::array& array)->bool>;
 
-    [[nodiscard]] auto fold(const ml::array& last, const detail::is_private& is_private)
-        -> std::optional<detail::folded>;
+    [[nodiscard]] auto tail_ending_in(const ml::array& last, const detail::is_private& is_private)
+        -> std::optional<detail::tail_steps>;
+    auto join_tails(detail::plan& plan) -> void;
 } // namespace rei::ml::vk::detail

@@ -1,13 +1,18 @@
+#include <cstddef>
 #include <optional>
+#include <ranges>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
-#include "rei/ml/vk/detail/folding.hpp"
+#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/tail.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
-        namespace nodes = ml::detail::nodes;
         using ml::detail::operation;
 
         auto is_convolution(const ml::array& array) -> bool {
@@ -39,9 +44,9 @@ namespace rei::ml::vk::detail {
         }
 
         auto up_to_the_factor(const ml::array& last, const detail::is_private& is_private)
-            -> std::optional<detail::folded> {
+            -> std::optional<detail::tail_steps> {
             if (is_convolution(last)) {
-                return detail::folded{};
+                return detail::tail_steps{};
             }
             if (!is_binary(last, nodes::binary::multiply)) {
                 return std::nullopt;
@@ -49,10 +54,10 @@ namespace rei::ml::vk::detail {
 
             const auto inputs = operation::of(last).inputs();
             for (const auto side : {0uz, 1uz}) {
-                const auto& chain = inputs[side];
+                const auto& before = inputs[side];
                 const auto& factor = inputs[1 - side];
-                if (is_convolution(chain) && is_private(chain) && is_one_a_channel(factor)) {
-                    return detail::folded{.replaced = {chain}, .factor = factor};
+                if (is_convolution(before) && is_private(before) && is_one_a_channel(factor)) {
+                    return detail::tail_steps{.replaced = {before}, .factor = factor};
                 }
             }
 
@@ -60,19 +65,19 @@ namespace rei::ml::vk::detail {
         }
 
         auto up_to_the_addend(const ml::array& last, const detail::is_private& is_private)
-            -> std::optional<detail::folded> {
+            -> std::optional<detail::tail_steps> {
             if (!is_binary(last, nodes::binary::add)) {
                 return up_to_the_factor(last, is_private);
             }
 
             const auto inputs = operation::of(last).inputs();
             for (const auto side : {0uz, 1uz}) {
-                const auto& chain = inputs[side];
-                if (!is_private(chain)) {
+                const auto& before = inputs[side];
+                if (!is_private(before)) {
                     continue;
                 }
-                if (auto found = up_to_the_factor(chain, is_private)) {
-                    found->replaced.push_back(chain);
+                if (auto found = up_to_the_factor(before, is_private)) {
+                    found->replaced.push_back(before);
                     found->addend = inputs[1 - side];
 
                     return found;
@@ -83,7 +88,8 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
-    auto fold(const ml::array& last, const detail::is_private& is_private) -> std::optional<detail::folded> {
+    auto tail_ending_in(const ml::array& last, const detail::is_private& is_private)
+        -> std::optional<detail::tail_steps> {
         if (is_convolution(last)) {
             return std::nullopt;
         }
@@ -108,5 +114,42 @@ namespace rei::ml::vk::detail {
         }
 
         return found;
+    }
+
+    auto join_tails(detail::plan& plan) -> void {
+        const auto is_private = [&](const ml::array& array) -> bool {
+            const auto& step = plan.steps[plan.index_of(array)];
+            return step.readers == 1 && !step.kept && !step.is_replaced && !array.evaluated();
+        };
+
+        for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {
+            const auto& array = plan.order[index];
+            auto& step = plan.steps[index];
+            if (step.is_replaced || array.evaluated()) {
+                continue;
+            }
+
+            auto tail = detail::tail_ending_in(array, is_private);
+            if (!tail) {
+                continue;
+            }
+            const auto& source = tail->replaced.front();
+            const auto& node = std::get<nodes::convolve>(operation::of(source).node());
+            const auto& choice = plan.steps[plan.index_of(source)].choice;
+            if (!detail::takes_a_tail(node, choice, source)) {
+                continue;
+            }
+
+            step.choice = choice;
+            auto reads = std::move(step.reads);
+            for (const auto& each : tail->replaced) {
+                auto& replaced = plan.steps[plan.index_of(each)];
+                replaced.is_replaced = true;
+                reads.append_range(replaced.reads);
+            }
+            std::erase_if(reads, [&](std::size_t read) -> bool { return plan.steps[read].is_replaced; });
+            step.reads = std::move(reads);
+            step.tail = std::move(tail);
+        }
     }
 } // namespace rei::ml::vk::detail

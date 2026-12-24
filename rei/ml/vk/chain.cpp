@@ -100,7 +100,7 @@ namespace rei::ml::vk::detail {
                 const auto& array = m_plan.order[index];
                 const auto& step = m_plan.steps[index];
                 if (array.dtype() != ml::dtype::float32 || array.evaluated() || step.is_replaced ||
-                    step.folded || !word_of(operation::of(array).node())) {
+                    step.tail || !word_of(operation::of(array).node())) {
                     return false;
                 }
 

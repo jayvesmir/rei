@@ -298,7 +298,7 @@ namespace rei::ml::vk::detail {
                 const auto& step = m_plan.steps[index];
                 const auto first =
                     step.chain ? std::optional{0uz} : first_replaceable(operation::of(array).node());
-                if (!first || step.folded) {
+                if (!first || step.tail) {
                     return std::nullopt;
                 }
 
