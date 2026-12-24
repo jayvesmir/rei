@@ -126,7 +126,7 @@ namespace rei::ml::vk {
         if (range > limit) {
             return std::unexpected(rei::error{
                 ml::error_code::too_large,
-                std::format("{} {} needs {} bytes and the device's limit for one buffer is {}", options.dtype,
+                std::format("{} {} takes {} bytes, and the device binds {} at most", options.dtype,
                             options.shape, range, limit),
             });
         }
@@ -220,10 +220,12 @@ namespace rei::ml::vk {
                 }
                 quoted += '"';
 
+                const auto reason = limit < device_limit
+                                        ? std::format("the limit for one buffer is {}", limit)
+                                        : std::format("the device binds {} at most", limit);
                 return std::unexpected(rei::error{
                     ml::error_code::too_large,
-                    std::format("tensor {} needs {} bytes and the limit for one buffer is {}", quoted, range,
-                                limit),
+                    std::format("tensor {} takes {} bytes, and {}", quoted, range, reason),
                 });
             }
 

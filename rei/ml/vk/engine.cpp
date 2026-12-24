@@ -898,7 +898,7 @@ namespace rei::ml::vk {
         if (const auto& limits = m_state->resources.device.limits();
             (offset % limits.minStorageBufferOffsetAlignment) + *size > limits.maxStorageBufferRange) {
             return refuse(ml::error_code::too_large,
-                          std::format("{} bytes at offset {} are more than the {} that the device binds",
+                          std::format("it takes {} bytes at offset {}, and the device binds {} at most",
                                       *size, offset, limits.maxStorageBufferRange));
         }
 
