@@ -121,6 +121,7 @@ cc_test(
 )
 
 ENGINE_TESTS = {
+    "chains": ["chains.cpp"],
     "convolution": ["convolution.cpp"],
     "engine": ["engine.cpp"],
     "folding": ["folding.cpp"],
