@@ -33,13 +33,16 @@ namespace rei::ml::vk::detail {
         constexpr auto inputs_id = 1U;
         constexpr auto steps_id = 2U;
         constexpr auto in_place_id = 3U;
-        constexpr auto first_step_id = 4U;
+        constexpr auto fold_id = 4U;
+        constexpr auto folded_axis_id = 5U;
+        constexpr auto first_step_id = 6U;
 
         constexpr auto most_axes = std::tuple_size_v<decltype(kernel::constants::extents)>;
         constexpr auto most_inputs = std::tuple_size_v<decltype(kernel::constants::sources)>;
         constexpr auto most_steps = 16uz;
 
         enum class step_kind : std::uint32_t { unary, binary, comparison, select };
+        enum class fold_kind : std::uint32_t { none, sum, max };
 
         auto word_of(const ml::detail::node& node) -> std::optional<std::uint32_t> {
             const auto packed = [](step_kind kind, auto operation) -> std::uint32_t {
@@ -92,6 +95,12 @@ namespace rei::ml::vk::detail {
                 return !array.evaluated() &&
                        std::holds_alternative<nodes::comparison>(operation::of(array).node()) &&
                        m_plan.order[m_plan.steps[index].reads.front()].dtype() == ml::dtype::float32;
+            }
+
+            [[nodiscard]] auto _is_fold(std::size_t index) const -> bool {
+                const auto& array = m_plan.order[index];
+                return !array.evaluated() &&
+                       std::holds_alternative<nodes::reduce>(operation::of(array).node());
             }
 
             [[nodiscard]] auto _is_joinable(std::size_t index) const -> bool {
@@ -187,27 +196,110 @@ namespace rei::ml::vk::detail {
             explicit joiner(detail::plan& plan) : m_plan(plan) {}
 
             auto join(std::size_t last) -> void {
+                const auto folds = _is_fold(last);
+                if (!folds && !_is_joinable(last)) {
+                    return;
+                }
+
+                const auto end = folds ? m_plan.steps[last].reads.front() : last;
                 const auto wide =
-                    std::ranges::count_if(m_plan.order[last].shape().extents(),
+                    std::ranges::count_if(m_plan.order[end].shape().extents(),
                                           [](std::uint64_t extent) -> bool { return extent != 1; });
-                if (!_is_joinable(last) || std::cmp_greater(wide, most_axes)) {
+                if (std::cmp_greater(wide, most_axes)) {
                     return;
                 }
 
                 m_steps.clear();
-                m_inputs.assign(1, {.step = last, .readers = 0});
-                _take_up(0);
+                m_inputs.assign(1, {.step = end, .readers = 1});
+                if (!folds) {
+                    _take_up(0);
+                }
                 for (auto i = 0uz; i < m_inputs.size();) {
                     const auto& input = m_inputs[i];
                     if (!_is_private(input) || !_is_joinable(input.step) || !_take_up(i)) {
                         i++;
                     }
                 }
-                if (m_steps.size() > 1) {
+                if (m_steps.size() + (folds ? 1 : 0) > 1) {
                     _link(last);
                 }
             }
         };
+
+        auto run(detail::recorder& recorder, const detail::chain& chain,
+                 std::span<const detail::tensor> inputs, const detail::layout& layout,
+                 const std::optional<detail::folding>& folding, const detail::tensor& result)
+            -> detail::recorded {
+            auto in_place = 0U;
+            for (const auto& input : inputs | std::views::reverse) {
+                in_place = (in_place << 1U) | (detail::is_in_place(input, result) ? 1U : 0U);
+            }
+            auto constants = std::vector<gpu::vk::specialization>{
+                {rank_id, static_cast<std::uint32_t>(layout.extents.size())},
+                {inputs_id, static_cast<std::uint32_t>(inputs.size())},
+                {steps_id, static_cast<std::uint32_t>(chain.size())},
+                {in_place_id, in_place},
+            };
+            if (folding) {
+                const auto kind = folding->kind == nodes::reduction::sum ? fold_kind::sum : fold_kind::max;
+                constants.emplace_back(fold_id, std::to_underlying(kind));
+                constants.emplace_back(folded_axis_id, static_cast<std::uint32_t>(folding->axis));
+            }
+            for (const auto& [constant, link] : std::views::zip(std::views::iota(first_step_id), chain)) {
+                constants.emplace_back(constant, link.word);
+            }
+            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
+                recorder, "chain", kernel::variant::float32, constants);
+            if (!pipeline) {
+                return std::unexpected(pipeline.error());
+            }
+
+            const auto bound = inputs |
+                               std::views::transform([&](const detail::tensor& input) -> detail::binding {
+                                   return recorder.bind(input);
+                               }) |
+                               std::ranges::to<std::vector>();
+            const auto range_of = [&](std::size_t input) -> const gpu::vk::buffer_range& {
+                return bound[std::min(input, bound.size() - 1)].range;
+            };
+            auto extents = layout.extents;
+            if (folding) {
+                extents[folding->axis] = folding->pieces;
+            }
+            const auto count = detail::elements(extents);
+            const auto grid = detail::grid_of(count, kernel::local_size.width);
+            auto pushed = kernel::constants{};
+            pushed.count = static_cast<std::uint32_t>(count);
+            pushed.row = grid.row;
+            if (folding) {
+                pushed.folded = static_cast<std::uint32_t>(layout.extents[folding->axis]);
+                pushed.pieces = static_cast<std::uint32_t>(folding->pieces);
+            }
+            std::ranges::copy_n(detail::words(extents).begin(), most_axes, pushed.extents.begin());
+            for (const auto& [source, binding, strides] :
+                 std::views::zip(pushed.sources, bound, layout.strides)) {
+                source.offset = binding.offset;
+                std::ranges::copy_n(detail::words(strides).begin(), most_axes, source.strides.begin());
+            }
+
+            auto& pass = recorder.pass(inputs, result);
+            pass.bind(*pipeline);
+            pass.push_descriptors(kernel::set_0{
+                .input_0 = range_of(0),
+                .input_1 = range_of(1),
+                .input_2 = range_of(2),
+                .input_3 = range_of(3),
+                .input_4 = range_of(4),
+                .input_5 = range_of(5),
+                .input_6 = range_of(6),
+                .input_7 = range_of(7),
+                .result = recorder.bind(result).range,
+            });
+            pass.push_constants(pushed);
+            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
+
+            return {};
+        }
     } // namespace
 
     auto join_chains(detail::plan& plan) -> void {
@@ -219,62 +311,12 @@ namespace rei::ml::vk::detail {
 
     auto record(detail::recorder& recorder, const detail::chain& chain,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
-        const auto layout = detail::merged(inputs);
-        auto in_place = 0U;
-        for (const auto& input : inputs | std::views::reverse) {
-            in_place = (in_place << 1U) | (detail::is_in_place(input, result) ? 1U : 0U);
-        }
-        auto constants = std::vector<gpu::vk::specialization>{
-            {rank_id, static_cast<std::uint32_t>(layout.extents.size())},
-            {inputs_id, static_cast<std::uint32_t>(inputs.size())},
-            {steps_id, static_cast<std::uint32_t>(chain.size())},
-            {in_place_id, in_place},
-        };
-        for (const auto& [id, link] : std::views::zip(std::views::iota(first_step_id), chain)) {
-            constants.emplace_back(id, link.word);
-        }
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "chain", kernel::variant::float32, constants);
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
+        return run(recorder, chain, inputs, detail::merged(inputs), std::nullopt, result);
+    }
 
-        const auto bound = inputs |
-                           std::views::transform([&](const detail::tensor& input) -> detail::binding {
-                               return recorder.bind(input);
-                           }) |
-                           std::ranges::to<std::vector>();
-        const auto range_of = [&](std::size_t input) -> const gpu::vk::buffer_range& {
-            return bound[std::min(input, bound.size() - 1)].range;
-        };
-        const auto count = detail::elements(result.extents);
-        const auto grid = detail::grid_of(count, kernel::local_size.width);
-        auto pushed = kernel::constants{};
-        pushed.count = static_cast<std::uint32_t>(count);
-        pushed.row = grid.row;
-        std::ranges::copy_n(detail::words(layout.extents).begin(), most_axes, pushed.extents.begin());
-        for (const auto& [source, binding, strides] :
-             std::views::zip(pushed.sources, bound, layout.strides)) {
-            source.offset = binding.offset;
-            std::ranges::copy_n(detail::words(strides).begin(), most_axes, source.strides.begin());
-        }
-
-        auto& pass = recorder.pass(inputs, result);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .input_0 = range_of(0),
-            .input_1 = range_of(1),
-            .input_2 = range_of(2),
-            .input_3 = range_of(3),
-            .input_4 = range_of(4),
-            .input_5 = range_of(5),
-            .input_6 = range_of(6),
-            .input_7 = range_of(7),
-            .result = recorder.bind(result).range,
-        });
-        pass.push_constants(pushed);
-        pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-        return {};
+    auto fold(detail::recorder& recorder, const detail::chain& chain, std::span<const detail::tensor> inputs,
+              const detail::layout& layout, const detail::folding& folding, const detail::tensor& target)
+        -> detail::recorded {
+        return run(recorder, chain, inputs, layout, folding, target);
     }
 } // namespace rei::ml::vk::detail

@@ -229,7 +229,10 @@ namespace rei::ml::vk {
                     return _compute_folded(step, results.front());
                 }
                 if (step.chain) {
-                    return detail::record(m_recorder, *step.chain, reads, results.front());
+                    const auto* const reduce = std::get_if<nodes::reduce>(&source.node());
+                    return reduce == nullptr ? detail::record(m_recorder, *step.chain, reads, results.front())
+                                             : detail::record(m_recorder, *step.chain, *reduce, step.choice,
+                                                              reads, results.front());
                 }
 
                 return std::visit(
@@ -1004,11 +1007,10 @@ namespace rei::ml::vk {
             if (step.folded) {
                 names.append_range(step.folded->replaced | std::views::transform(name_of));
             }
-            if (step.chain) {
-                names.append_range(*step.chain | std::views::take(step.chain->size() - 1) |
-                                   std::views::transform([&](const detail::link& link) -> std::string_view {
-                                       return name_of(planned->order[link.step]);
-                                   }));
+            for (const auto& [index, word] : step.chain.value_or(detail::chain{})) {
+                if (planned->steps[index].is_replaced) {
+                    names.push_back(name_of(planned->order[index]));
+                }
             }
             names.push_back(name_of(array));
             steps.push_back({
