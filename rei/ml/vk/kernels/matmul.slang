@@ -10,6 +10,7 @@ import rei.ml.vk.kernels.element;
 [vk::constant_id(7)] const uint lane_columns = 1u;
 [vk::constant_id(8)] const uint left_dense = 0u;
 [vk::constant_id(9)] const uint right_dense = 0u;
+[vk::constant_id(10)] const bool adds_in_parts = false;
 
 struct operand {
     uint offset;
@@ -184,13 +185,28 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
                     lefts[u][i] = left_factor(left_at, i, base + turn + u);
                 }
             }
-            [unroll]
-            for (uint u = 0u; u < turns; u++) {
+            if (adds_in_parts) {
                 [unroll]
                 for (uint i = 0u; i < block_rows; i++) {
                     [unroll]
                     for (uint j = 0u; j < lane_columns; j++) {
-                        sums[i][j] += lefts[u][i] * rights[u][j];
+                        kind.value part = lefts[0][i] * rights[0][j];
+                        [unroll]
+                        for (uint u = 1u; u < turns; u++) {
+                            part += lefts[u][i] * rights[u][j];
+                        }
+                        sums[i][j] += part;
+                    }
+                }
+            } else {
+                [unroll]
+                for (uint u = 0u; u < turns; u++) {
+                    [unroll]
+                    for (uint i = 0u; i < block_rows; i++) {
+                        [unroll]
+                        for (uint j = 0u; j < lane_columns; j++) {
+                            sums[i][j] += lefts[u][i] * rights[u][j];
+                        }
                     }
                 }
             }
