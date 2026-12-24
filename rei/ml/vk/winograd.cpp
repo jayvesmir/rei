@@ -46,7 +46,7 @@ namespace rei::ml::vk::detail {
         constexpr auto enough_channels_beside_few = std::uint64_t{128};
         constexpr auto many_channels = std::uint64_t{1024};
         constexpr auto many_channels_made = std::uint64_t{2048};
-        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{640};
+        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{448};
         constexpr auto most_channels_of_a_sum = std::uint64_t{8192};
         constexpr auto most_pixels_of_few_channels = std::uint64_t{16 * 16};
         constexpr auto most_pixels_of_many_channels = std::uint64_t{18 * 18};
@@ -223,7 +223,6 @@ namespace rei::ml::vk::detail {
             const auto bound_bias = recorder.bind(shift);
             const auto bound_factor = recorder.bind(factor);
             const auto bound_addend = recorder.bind(addend);
-            const auto bound_result = recorder.bind(result);
             auto& pass = recorder.pass(read, result);
             pass.bind(*pipeline);
             pass.push_descriptors(together::set_0{
@@ -232,10 +231,9 @@ namespace rei::ml::vk::detail {
                 .scales = bound_factor.range,
                 .addend = bound_addend.range,
                 .seen = recorder.bind(marked).range,
-                .result = bound_result.range,
+                .result = recorder.bind(result).range,
             });
             pass.push_constants(together::constants{
-                .result = bound_result.offset,
                 .planes = static_cast<std::uint32_t>(result.storage.strides[0] / result.storage.strides[1]),
                 .channels = static_cast<std::uint32_t>(channels),
                 .words = seen ? static_cast<std::uint32_t>(seen->extents[1]) : 0U,
