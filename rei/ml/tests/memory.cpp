@@ -650,6 +650,53 @@ namespace {
         EXPECT_EQ(values_of<float>(held), sum_of(2, 1));
     }
 
+    TEST_F(ml_memory, a_kernels_own_memory_lies_in_a_hole_of_the_workspace) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        constexpr auto side = std::uint64_t{512};
+        constexpr auto divisor = std::uint32_t{3};
+        auto given = *ml::tensor::make(ml::dtype::uint32, {side, side});
+        std::ranges::iota(*given.values<std::uint32_t>(), 0U);
+
+        const auto constants = shaders::divide::constants{.count = side * side, .divisor = divisor};
+        const auto joined = [&](const ml::array& numbers) -> ml::array {
+            const auto moved = numbers + 5;
+            const auto results = ml::run(
+                {
+                    .source = std::ranges::to<std::vector>(shaders::divide::spirv),
+                    .groups = {side * side / 4, 1, 1},
+                    .constants = std::ranges::to<std::vector>(std::as_bytes(std::span{&constants, 1})),
+                },
+                {ml::transpose(numbers, {1, 0})},
+                {
+                    {.dtype = ml::dtype::uint32, .shape = {side, side}},
+                    {.dtype = ml::dtype::uint32, .shape = {side, side}},
+                    {.dtype = ml::dtype::uint32, .shape = {divisor}, .zeroed = true},
+                });
+
+            const auto total = ml::sum(results[0], {0}) + ml::sum(results[1], {0}) + ml::sum(moved, {0});
+            const auto large = ml::broadcast(total, {5 * side, side}) + 1;
+            return ml::max(large, {0});
+        }(ml::array{given} * 1);
+
+        auto expected = std::vector<std::uint32_t>(side, 1);
+        for (auto column = std::uint32_t{}; column < side; column++) {
+            for (auto row = std::uint32_t{}; row < side; row++) {
+                const auto turned = (column * std::uint32_t{side}) + row;
+                expected[column] +=
+                    (turned / divisor) + (turned % divisor) + (row * std::uint32_t{side}) + column + 5;
+            }
+        }
+
+        const auto found = engine().read(joined);
+        ASSERT_TRUE(found) << found.error();
+        EXPECT_TRUE(std::ranges::equal(*found->values<std::uint32_t>(), expected));
+        EXPECT_LT(engine().memory().peak, 6 * mebibyte + (mebibyte / 2));
+    }
+
     TEST_F(ml_memory, one_workspace_serves_evaluation_after_evaluation) {
         make_engine();
         if (!ready()) {
