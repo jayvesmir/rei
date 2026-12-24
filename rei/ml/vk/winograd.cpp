@@ -48,7 +48,7 @@ namespace rei::ml::vk::detail {
         constexpr auto enough_channels_made = std::uint64_t{128};
         constexpr auto many_channels = std::uint64_t{1024};
         constexpr auto many_channels_made = std::uint64_t{2048};
-        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{448};
+        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{256};
         constexpr auto most_channels_of_a_sum = std::uint64_t{8192};
         constexpr auto most_pixels_of_few_channels = std::uint64_t{16 * 16};
         constexpr auto most_pixels_of_many_channels = std::uint64_t{18 * 18};
