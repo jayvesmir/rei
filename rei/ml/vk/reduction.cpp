@@ -25,6 +25,7 @@
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/kernels/chain.hpp"
 #include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/largest_exponent.hpp"
 #include "rei/ml/vk/kernels/reduce.hpp"
@@ -38,6 +39,7 @@ namespace rei::ml::vk::detail {
         constexpr auto rank_id = 1U;
         constexpr auto most_id = 2U;
         constexpr auto most_for_one_lane = 128U;
+        static_assert(kernels::chain::specializations{}.most_joined == most_for_one_lane);
         constexpr auto exponents_of_a_burst = std::uint64_t{8};
         constexpr auto most_turns = std::uint64_t{16};
         constexpr auto most_elements = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};

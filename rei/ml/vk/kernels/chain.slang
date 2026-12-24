@@ -17,8 +17,7 @@ static const uint most_inputs = 8u;
 static const uint most_steps = 16u;
 static const uint most_axes = 4u;
 static const uint most_operands = 3u;
-static const uint most_folded = 128u;
-static const uint burst = 8u;
+static const uint most_at_once = 8u;
 
 [vk::constant_id(0)] const uint rank = 1u;
 [vk::constant_id(1)] const uint inputs = 1u;
@@ -26,22 +25,23 @@ static const uint burst = 8u;
 [vk::constant_id(3)] const uint in_place = 0u;
 [vk::constant_id(4)] const uint fold = 0u;
 [vk::constant_id(5)] const uint folded_axis = 0u;
-[vk::constant_id(6)] const uint step_0 = 0u;
-[vk::constant_id(7)] const uint step_1 = 0u;
-[vk::constant_id(8)] const uint step_2 = 0u;
-[vk::constant_id(9)] const uint step_3 = 0u;
-[vk::constant_id(10)] const uint step_4 = 0u;
-[vk::constant_id(11)] const uint step_5 = 0u;
-[vk::constant_id(12)] const uint step_6 = 0u;
-[vk::constant_id(13)] const uint step_7 = 0u;
-[vk::constant_id(14)] const uint step_8 = 0u;
-[vk::constant_id(15)] const uint step_9 = 0u;
-[vk::constant_id(16)] const uint step_10 = 0u;
-[vk::constant_id(17)] const uint step_11 = 0u;
-[vk::constant_id(18)] const uint step_12 = 0u;
-[vk::constant_id(19)] const uint step_13 = 0u;
-[vk::constant_id(20)] const uint step_14 = 0u;
-[vk::constant_id(21)] const uint step_15 = 0u;
+[vk::constant_id(6)] const uint most_joined = 128u;
+[vk::constant_id(7)] const uint step_0 = 0u;
+[vk::constant_id(8)] const uint step_1 = 0u;
+[vk::constant_id(9)] const uint step_2 = 0u;
+[vk::constant_id(10)] const uint step_3 = 0u;
+[vk::constant_id(11)] const uint step_4 = 0u;
+[vk::constant_id(12)] const uint step_5 = 0u;
+[vk::constant_id(13)] const uint step_6 = 0u;
+[vk::constant_id(14)] const uint step_7 = 0u;
+[vk::constant_id(15)] const uint step_8 = 0u;
+[vk::constant_id(16)] const uint step_9 = 0u;
+[vk::constant_id(17)] const uint step_10 = 0u;
+[vk::constant_id(18)] const uint step_11 = 0u;
+[vk::constant_id(19)] const uint step_12 = 0u;
+[vk::constant_id(20)] const uint step_13 = 0u;
+[vk::constant_id(21)] const uint step_14 = 0u;
+[vk::constant_id(22)] const uint step_15 = 0u;
 
 struct source {
     uint offset;
@@ -196,24 +196,27 @@ void chain(uint3 thread : SV_DispatchThreadID) {
         strides[i] = pushed.pieces * pushed.sources[i].strides[folded_axis];
     }
 
-    float total = compute(index, at);
-    if (fold_kind(fold) != fold_kind.none) {
-        const uint joins = min((pushed.folded - 1u - place[folded_axis]) / pushed.pieces, most_folded - 1u);
-        for (uint first = 1u; first <= joins; first += burst) {
-            float found[burst];
+    const bool folds = fold_kind(fold) != fold_kind.none;
+    const uint burst = folds ? most_at_once : 1u;
+    const uint joins = folds ? min((pushed.folded - 1u - place[folded_axis]) / pushed.pieces, most_joined - 1u) : 0u;
+    float total = 0.0;
+    for (uint first = 0u; first <= joins; first += burst) {
+        float found[most_at_once];
+        [unroll]
+        for (uint k = 0u; k < burst; k++) {
+            uint there[most_inputs];
             [unroll]
-            for (uint k = 0u; k < burst; k++) {
-                uint there[most_inputs];
-                [unroll]
-                for (uint i = 0u; i < inputs; i++) {
-                    there[i] = at[i] + min(first + k, joins) * strides[i];
-                }
-                found[k] = compute(index, there);
+            for (uint i = 0u; i < inputs; i++) {
+                there[i] = at[i] + min(first + k, joins) * strides[i];
             }
-            [unroll]
-            for (uint k = 0u; k < burst; k++) {
-                const float joined = fold_kind(fold) == fold_kind.sum ? total + found[k] : max(total, found[k]);
-                total = first + k <= joins ? joined : total;
+            found[k] = compute(index, there);
+        }
+        [unroll]
+        for (uint k = 0u; k < burst; k++) {
+            if (first + k == 0u) {
+                total = found[k];
+            } else if (first + k <= joins) {
+                total = fold_kind(fold) == fold_kind.sum ? total + found[k] : max(total, found[k]);
             }
         }
     }

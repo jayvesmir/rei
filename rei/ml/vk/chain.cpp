@@ -35,7 +35,7 @@ namespace rei::ml::vk::detail {
         constexpr auto in_place_id = 3U;
         constexpr auto fold_id = 4U;
         constexpr auto folded_axis_id = 5U;
-        constexpr auto first_step_id = 6U;
+        constexpr auto first_step_id = 7U;
 
         constexpr auto most_axes = std::tuple_size_v<decltype(kernel::constants::extents)>;
         constexpr auto most_inputs = std::tuple_size_v<decltype(kernel::constants::sources)>;
