@@ -261,7 +261,8 @@ namespace {
             return file;
         }
 
-        static auto plain_first(const detail::facts&, std::vector<detail::candidate>& given) -> void {
+        static auto plain_first([[maybe_unused]] const detail::facts& facts,
+                                std::vector<detail::candidate>& given) -> void {
             const auto plainly = std::ranges::find(given, "matmul", &detail::candidate::kernel);
             std::ranges::rotate(given.begin(), plainly, std::next(plainly));
         }
