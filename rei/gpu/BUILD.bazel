@@ -49,7 +49,6 @@ cc_library(
         "vk/detail/loader.cpp",
         "vk/detail/loader.hpp",
         "vk/detail/local_size.hpp",
-        "vk/detail/shared_memory.hpp",
         "vk/detail/spirv.hpp",
         "vk/detail/state.hpp",
 
