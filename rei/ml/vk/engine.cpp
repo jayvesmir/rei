@@ -711,13 +711,13 @@ namespace rei::ml::vk {
         auto copy_into(const gpu::vk::image& image, const ml::array& texels)
             -> std::expected<gpu::vk::ticket, rei::error> {
             const auto graphics = resources.device.queue();
-            const auto refused = [&](const rei::error& error) -> rei::error {
+            const auto refuse = [&](const rei::error& error) -> rei::error {
                 return ml::detail::error_of(texels, error);
             };
             if (const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(texels).value)) {
                 auto commands = graphics.record("to an image");
                 commands.upload(image, host->bytes());
-                return graphics.submit(std::move(commands)).transform_error(refused);
+                return graphics.submit(std::move(commands)).transform_error(refuse);
             }
 
             auto computed = evaluate({&texels, 1}, {});
@@ -735,7 +735,7 @@ namespace rei::ml::vk {
                 auto recorder = detail::recorder{resources, "to an image"};
                 auto packed = detail::copied(recorder, source, source.extents);
                 if (!packed) {
-                    return std::unexpected(refused(packed.error()));
+                    return std::unexpected(refuse(packed.error()));
                 }
                 computed = submit(recorder, {});
                 if (!computed) {
@@ -747,7 +747,7 @@ namespace rei::ml::vk {
             auto commands = graphics.record("to an image");
             commands.copy(*source.storage.buffer, image,
                           {.buffer_offset = source.storage.offset * ml::bits(source.dtype) / 8});
-            auto ticket = graphics.submit(std::move(commands), {*computed}).transform_error(refused);
+            auto ticket = graphics.submit(std::move(commands), {*computed}).transform_error(refuse);
             if (ticket) {
                 resources.pool->hold(*source.storage.buffer, *ticket);
             }
@@ -887,7 +887,7 @@ namespace rei::ml::vk {
             return made;
         }
 
-        const auto refused = [&](std::error_code code, std::string_view reason) -> ml::array {
+        const auto refuse = [&](std::error_code code, std::string_view reason) -> ml::array {
             return operation::failed(ml::detail::error_of(made, code, reason));
         };
         const auto width = std::uint64_t{ml::bits(dtype)} / 8;
@@ -895,32 +895,32 @@ namespace rei::ml::vk {
             detail::bytes_of(dtype, made.shape().extents(), m_state->resources.facts.largest_buffer);
 
         if (!buffer) {
-            return refused(ml::error_code::invalid_argument, "there is no buffer to wrap");
+            return refuse(ml::error_code::invalid_argument, "there is no buffer to wrap");
         }
         if (buffer->device().handle() != m_state->resources.device.handle()) {
-            return refused(ml::error_code::invalid_argument, "the buffer belongs to another device");
+            return refuse(ml::error_code::invalid_argument, "the buffer belongs to another device");
         }
         if (!gpu::vk::has(buffer->usage(), gpu::vk::buffer_usage::storage_buffer)) {
-            return refused(ml::error_code::invalid_argument,
-                           "the buffer was made without storage_buffer usage");
+            return refuse(ml::error_code::invalid_argument,
+                          "the buffer was made without storage_buffer usage");
         }
         if (!size) {
-            return refused(size.error().code(), size.error().detail());
+            return refuse(size.error().code(), size.error().detail());
         }
         if (offset % width != 0) {
-            return refused(ml::error_code::invalid_argument,
-                           std::format("the offset {} is no multiple of {} bytes", offset, width));
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("the offset {} is no multiple of {} bytes", offset, width));
         }
         if (offset > buffer->size() || *size > buffer->size() - offset) {
-            return refused(ml::error_code::invalid_argument,
-                           std::format("{} bytes at offset {} go past the end of the buffer at {}", *size,
-                                       offset, buffer->size()));
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("{} bytes at offset {} go past the end of the buffer at {}", *size,
+                                      offset, buffer->size()));
         }
         if (const auto& limits = m_state->resources.device.limits();
             (offset % limits.minStorageBufferOffsetAlignment) + *size > limits.maxStorageBufferRange) {
-            return refused(ml::error_code::too_large,
-                           std::format("{} bytes at offset {} are more than the {} that the device binds",
-                                       *size, offset, limits.maxStorageBufferRange));
+            return refuse(ml::error_code::too_large,
+                          std::format("{} bytes at offset {} are more than the {} that the device binds",
+                                      *size, offset, limits.maxStorageBufferRange));
         }
 
         operation::output_of(made).value = detail::storage{

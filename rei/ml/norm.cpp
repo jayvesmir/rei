@@ -90,18 +90,18 @@ namespace rei::ml {
 
         auto measured(const ml::array& value, const ml::batch_statistics& statistics,
                       const ml::batch_options& options, std::source_location location) -> measured_batch {
-            const auto refused = [&](const ml::array& reason) -> measured_batch {
+            const auto refuse = [&](const ml::array& reason) -> measured_batch {
                 return {.centered = reason, .deviation = reason, .statistics = statistics};
             };
             if (const auto reason = refused_statistics("normalize_batch", value, statistics, location)) {
-                return refused(*reason);
+                return refuse(*reason);
             }
 
             const auto channels = value.shape().extents()[1];
             const auto count = static_cast<double>(*value.shape().elements() / channels);
             if (count < 2) {
-                return refused(detail::refused("normalize_batch", {value}, ml::error_code::invalid_argument,
-                                               "one value a channel has no variance", location));
+                return refuse(detail::refused("normalize_batch", {value}, ml::error_code::invalid_argument,
+                                              "one value a channel has no variance", location));
             }
 
             const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };

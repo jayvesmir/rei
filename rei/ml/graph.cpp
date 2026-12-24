@@ -75,24 +75,24 @@ namespace rei::ml::detail {
         auto refusal_of(const ml::array& array) -> std::optional<rei::error> {
             const auto dtype = array.dtype();
             const auto& shape = array.shape();
-            const auto refused = [&](ml::error_code code, std::string_view reason) -> rei::error {
+            const auto refuse = [&](ml::error_code code, std::string_view reason) -> rei::error {
                 return detail::error_of(array, code, reason);
             };
 
             if (ml::bits(dtype) < 8) {
-                return refused(ml::error_code::no_kernel,
-                               std::format("no kernel takes the {} bits of a {}", ml::bits(dtype), dtype));
+                return refuse(ml::error_code::no_kernel,
+                              std::format("no kernel takes the {} bits of a {}", ml::bits(dtype), dtype));
             }
             if (shape.extents().size() > max_rank) {
-                return refused(ml::error_code::too_large,
-                               std::format("{} has more than {} axes", shape, max_rank));
+                return refuse(ml::error_code::too_large,
+                              std::format("{} has more than {} axes", shape, max_rank));
             }
             if (std::ranges::contains(shape.extents(), std::uint64_t{})) {
-                return refused(ml::error_code::invalid_argument, std::format("{} has no elements", shape));
+                return refuse(ml::error_code::invalid_argument, std::format("{} has no elements", shape));
             }
             if (const auto elements = shape.elements(); !elements || *elements > max_elements) {
-                return refused(ml::error_code::too_large,
-                               std::format("the size of {} does not fit 64 bits", shape));
+                return refuse(ml::error_code::too_large,
+                              std::format("the size of {} does not fit 64 bits", shape));
             }
 
             return std::nullopt;

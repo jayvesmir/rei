@@ -27,7 +27,7 @@ namespace rei::ml {
             return {outputs.size(), *failed};
         }
 
-        const auto refused = [&](std::string_view reason) -> std::vector<ml::array> {
+        const auto refuse = [&](std::string_view reason) -> std::vector<ml::array> {
             return {
                 outputs.size(),
                 operation::failed(rei::error{
@@ -38,10 +38,10 @@ namespace rei::ml {
             };
         };
         if (std::visit([](const auto& source) -> bool { return source.empty(); }, kernel.source)) {
-            return refused("it has no shader");
+            return refuse("it has no shader");
         }
         if (std::ranges::contains(kernel.groups, 0U)) {
-            return refused(std::format("{} work groups compute nothing", kernel.groups));
+            return refuse(std::format("{} work groups compute nothing", kernel.groups));
         }
 
         auto results = std::vector<detail::output>{};

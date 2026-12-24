@@ -446,7 +446,7 @@ namespace rei::ml {
             const auto& inputs = place.inputs;
             const auto& name = place.kernel->name;
             const auto outputs = operation::results_of(array);
-            const auto refused = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
                 return operation::failed(
                     rei::error{code, std::format("gradients of {}: {}", name, reason), location});
             };
@@ -472,19 +472,19 @@ namespace rei::ml {
 
                 auto slope = std::optional<ml::array>{};
                 if (!given) {
-                    slope = refused(ml::error_code::no_kernel, "it was given no gradient");
+                    slope = refuse(ml::error_code::no_kernel, "it was given no gradient");
                 } else if (given->size() != inputs.size()) {
-                    slope = refused(ml::error_code::invalid_argument,
-                                    std::format("its gradient gives {} slopes for {} inputs", given->size(),
-                                                inputs.size()));
+                    slope = refuse(ml::error_code::invalid_argument,
+                                   std::format("its gradient gives {} slopes for {} inputs", given->size(),
+                                               inputs.size()));
                 } else if (!(*given)[i]) {
-                    slope = refused(ml::error_code::no_kernel,
-                                    std::format("its gradient gives none for input {}", i));
+                    slope = refuse(ml::error_code::no_kernel,
+                                   std::format("its gradient gives none for input {}", i));
                 } else if (const auto& own = *(*given)[i];
                            !own.error() && (own.dtype() != *dtype || own.shape() != inputs[i].shape())) {
-                    slope = refused(ml::error_code::shape_mismatch,
-                                    std::format("its gradient gives {} {} for input {}, {} {}", own.dtype(),
-                                                own.shape(), i, inputs[i].dtype(), inputs[i].shape()));
+                    slope = refuse(ml::error_code::shape_mismatch,
+                                   std::format("its gradient gives {} {} for input {}, {} {}", own.dtype(),
+                                               own.shape(), i, inputs[i].dtype(), inputs[i].shape()));
                 } else {
                     slope = own;
                 }
@@ -505,7 +505,7 @@ namespace rei::ml {
             return slopes;
         }
 
-        const auto refused = [&](std::string_view reason) -> ml::array {
+        const auto refuse = [&](std::string_view reason) -> ml::array {
             return operation::failed(rei::error{
                 ml::error_code::invalid_argument,
                 std::format("gradients of {} {}: {}", loss.dtype(), loss.shape(), reason),
@@ -514,7 +514,7 @@ namespace rei::ml {
         };
         const auto dtype = slope_dtype(loss.dtype());
         if (!dtype || loss.shape().elements() != 1) {
-            std::ranges::fill(slopes, refused("the loss has to be one number of a floating element type"));
+            std::ranges::fill(slopes, refuse("the loss has to be one number of a floating element type"));
             return slopes;
         }
 
@@ -535,7 +535,7 @@ namespace rei::ml {
 
             if (source.let_go() && !place.is_wanted && !is_constant) {
                 std::ranges::fill(
-                    slopes, refused(std::format(
+                    slopes, refuse(std::format(
                                 "the {} at {}:{} was evaluated before, so what it was computed from is gone; "
                                 "ask for gradients first, or detach it",
                                 detail::name_of(source.node()), source.location().file_name(),
@@ -610,9 +610,9 @@ namespace rei::ml {
             } else if (found) {
                 slopes[i] = *found->get().slope;
             } else {
-                slopes[i] = refused(std::format("it does not depend on parameter {}, {} {}, or only through "
-                                                "detach, a comparison or integers",
-                                                i, parameter.dtype(), parameter.shape()));
+                slopes[i] = refuse(std::format("it does not depend on parameter {}, {} {}, or only through "
+                                               "detach, a comparison or integers",
+                                               i, parameter.dtype(), parameter.shape()));
             }
         }
 

@@ -58,18 +58,18 @@ namespace rei::ml::detail {
     auto flat_step_of(std::string_view name, const ml::parameters& parameters,
                       std::span<const ml::array> slopes, std::initializer_list<ml::array> averages,
                       std::source_location location) -> std::expected<detail::flat_step, ml::array> {
-        const auto refused = [&](ml::error_code code, std::string reason) -> std::unexpected<ml::array> {
+        const auto refuse = [&](ml::error_code code, std::string reason) -> std::unexpected<ml::array> {
             return std::unexpected(operation::failed(rei::error{code, std::move(reason), location}));
         };
 
         const auto entries = parameters.trained();
         if (slopes.size() != entries.size()) {
-            return refused(ml::error_code::invalid_argument,
-                           std::format("{} of {} arrays got {} slopes", name, entries.size(), slopes.size()));
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("{} of {} arrays got {} slopes", name, entries.size(), slopes.size()));
         }
 
         if (const auto shared = shared_by_two(entries)) {
-            return refused(ml::error_code::invalid_argument, std::format("{}: {}", name, *shared));
+            return refuse(ml::error_code::invalid_argument, std::format("{}: {}", name, *shared));
         }
 
         auto old_weights = std::vector<ml::array>{};
@@ -81,9 +81,9 @@ namespace rei::ml::detail {
                 return std::unexpected(weight.error() ? weight : slope);
             }
             if (slope.shape() != weight.shape()) {
-                return refused(ml::error_code::shape_mismatch,
-                               std::format("{}: {} is {} and its slope {}", name, entry.name, weight.shape(),
-                                           slope.shape()));
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("{}: {} is {} and its slope {}", name, entry.name, weight.shape(),
+                                          slope.shape()));
             }
 
             const auto count = *weight.shape().elements();
@@ -97,9 +97,9 @@ namespace rei::ml::detail {
                 return std::unexpected(average);
             }
             if (average.shape() != ml::shape{total}) {
-                return refused(ml::error_code::shape_mismatch,
-                               std::format("{}: an average is {} and the arrays have {} elements", name,
-                                           average.shape(), total));
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("{}: an average is {} and the arrays have {} elements", name,
+                                          average.shape(), total));
             }
         }
 
