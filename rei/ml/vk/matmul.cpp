@@ -52,6 +52,7 @@ namespace rei::ml::vk::detail {
         constexpr auto columns_of_a_lane = std::uint64_t{4};
         constexpr auto turns_of_a_line = std::uint64_t{32};
         constexpr auto enough_results = std::uint64_t{1} << 20U;
+        constexpr auto enough_results_for_wide_blocks = std::uint64_t{1} << 21U;
         constexpr auto smallest_tiled_extent = std::uint64_t{32};
         constexpr auto tile_alignment = std::uint64_t{16};
 
@@ -265,11 +266,19 @@ namespace rei::ml::vk::detail {
                                      fits(facts, tiling, size, result);
                           }) |
                           std::ranges::to<std::vector>();
-            const auto whole = std::ranges::find_if(usable, [&](const detail::tiling& tiling) -> bool {
-                return size.columns % block_of_a_group(tiling, tiling.subgroups).columns == 0;
-            });
-            if (whole != usable.end()) {
-                std::ranges::rotate(usable.begin(), whole, std::next(whole));
+            const auto columns_of = [](const detail::tiling& tiling) -> std::uint32_t {
+                return block_of_a_group(tiling, tiling.subgroups).columns;
+            };
+            const auto results = size.layers.result * size.rows * size.columns;
+            const auto first = results < enough_results_for_wide_blocks
+                                   ? std::ranges::min_element(usable, {}, columns_of)
+                                   : std::ranges::find_if(
+                                         usable,
+                                         [&](const detail::tiling& tiling) -> bool {
+                                             return size.columns % columns_of(tiling) == 0;
+                                         });
+            if (first != usable.end()) {
+                std::ranges::rotate(usable.begin(), first, std::next(first));
             }
 
             auto found = std::vector<detail::candidate>{};
