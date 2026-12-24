@@ -339,6 +339,10 @@ namespace {
             }
         }
 
+        std::filesystem::create_directory(file.string() + ".partial");
+        EXPECT_FALSE(ml::vk::save_tuning(file, {}));
+        EXPECT_EQ(ml::vk::open_tuning(file)->device, stored.device);
+
         const auto next_start = detail::table_of(rdna4(), *ml::vk::open_tuning(file), stored.device);
         auto facts = rdna4();
         facts.tuned = next_start.choices;
