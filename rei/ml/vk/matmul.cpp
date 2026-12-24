@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -11,7 +10,6 @@
 #include <span>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -34,15 +32,6 @@ namespace rei::ml::vk::detail {
         namespace matmul = kernels::matmul;
         namespace matrices = kernels::matrices;
 
-        constexpr auto wanted_lanes = 64U;
-        constexpr auto fewest_lanes_of_a_strip = 4U;
-        constexpr auto most_strips_of_a_group = std::uint64_t{8};
-        constexpr auto rows_of_a_strip = std::uint64_t{8};
-        constexpr auto widths_of_a_lane = std::array<std::uint64_t, 3>{4, 2, 1};
-        constexpr auto turns_of_a_line = std::uint64_t{matmul::specializations{}.line};
-        constexpr auto few_strips = std::uint64_t{96};
-        constexpr auto enough_results = std::uint64_t{1} << 20U;
-        constexpr auto enough_results_for_wide_lanes = enough_results / 12;
         constexpr auto enough_results_for_wide_blocks = std::uint64_t{1} << 21U;
         constexpr auto smallest_tiled_extent = std::uint64_t{32};
         constexpr auto tile_alignment = std::uint64_t{16};
@@ -509,76 +498,6 @@ namespace rei::ml::vk::detail {
                 result);
         }
     } // namespace
-
-    auto is_one_matrix(const ml::array& stack) -> bool {
-        if (stack.evaluated()) {
-            return false;
-        }
-
-        const auto& source = ml::detail::operation::of(stack);
-        const auto front = stack.shape().extents().size() - 2;
-        if (const auto* const turned = std::get_if<nodes::transpose>(&source.node())) {
-            return std::ranges::all_of(turned->order | std::views::take(front),
-                                       [&](std::uint32_t axis) -> bool { return axis < front; }) &&
-                   detail::is_one_matrix(source.inputs()[0]);
-        }
-        if (!std::holds_alternative<nodes::broadcast>(source.node())) {
-            return false;
-        }
-
-        const auto given = source.inputs()[0].shape().extents();
-        return given.size() <= 2 || detail::elements(given.first(given.size() - 2)) == 1;
-    }
-
-    auto strips_of(const detail::facts& facts, const detail::product_size& size, detail::dense right,
-                   std::uint64_t bytes_of_a_sum) -> detail::strips {
-        const auto& offered = facts.subgroups;
-        const auto pinned =
-            (offered.selectable || offered.min == offered.max) && offered.max >= fewest_lanes_of_a_strip;
-        const auto lanes = pinned ? std::clamp(wanted_lanes, offered.min, offered.max) : wanted_lanes;
-        const auto most_subgroups =
-            pinned ? detail::subgroups_within(facts, lanes) : facts.threads_of_a_group / lanes;
-        const auto bytes_of_a_column = lanes * bytes_of_a_sum;
-        const auto most_columns = facts.shared_memory / (turns_of_a_line * bytes_of_a_column);
-
-        const auto results = size.rows * size.columns;
-        const auto all_results = size.layers.result * results;
-        const auto narrow_blocks = detail::parts(size.columns, lanes);
-        const auto is_short_of_strips =
-            detail::parts(size.rows, rows_of_a_strip) * narrow_blocks <= few_strips ||
-            results < size.inner * wanted_lanes;
-        const auto most_parts = is_short_of_strips ? 8U : 4U;
-        const auto wanted_parts = std::uint64_t{results < enough_results ? most_parts : 1U};
-        const auto lines = std::bit_ceil(detail::parts(size.inner, turns_of_a_line));
-        const auto split = std::bit_floor(
-            std::max(std::min({wanted_parts, lines, most_subgroups, most_columns}), std::uint64_t{1}));
-
-        const auto widest = *std::ranges::find_if(widths_of_a_lane, [&](std::uint64_t width) -> bool {
-            const auto blocks = width * detail::parts(size.columns, width * lanes);
-            return 4 * blocks <= 5 * narrow_blocks;
-        });
-        const auto is_large =
-            split == 1 && size.columns >= widths_of_a_lane.front() * lanes && all_results >= enough_results;
-        const auto packs = (is_large || right == detail::dense::in_columns) && most_columns > 0;
-        const auto is_wide = is_large || (!packs && all_results >= enough_results_for_wide_lanes);
-        const auto rows = std::bit_floor(std::min(size.rows, rows_of_a_strip));
-        const auto columns =
-            std::bit_floor(is_wide ? std::min(widest, packs ? most_columns : widest) : std::uint64_t{1});
-        const auto most_sums = facts.shared_memory / (split * rows_of_a_strip * bytes_of_a_column);
-        const auto most_below = split > 1 ? most_sums : most_strips_of_a_group;
-        const auto strips_below =
-            packs ? std::min({most_subgroups / split, most_strips_of_a_group, most_below}) : 1;
-
-        return {
-            .lanes = lanes,
-            .subgroups = static_cast<std::uint32_t>(split * std::bit_floor(strips_below)),
-            .split = static_cast<std::uint32_t>(split),
-            .rows = static_cast<std::uint32_t>(rows),
-            .columns = static_cast<std::uint32_t>(columns),
-            .packs = packs,
-            .pinned = pinned,
-        };
-    }
 
     auto candidates(const detail::facts& facts, [[maybe_unused]] const nodes::matmul& node,
                     const ml::array& array) -> std::vector<detail::candidate> {

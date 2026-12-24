@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 
@@ -45,6 +46,7 @@ namespace rei::ml::vk::detail {
         -> std::vector<std::uint32_t>;
     [[nodiscard]] auto subgroups_within(const detail::facts& facts, std::uint32_t lanes) noexcept
         -> std::uint64_t;
+    [[nodiscard]] auto is_one_matrix(const ml::array& stack) -> bool;
     [[nodiscard]] auto strips_of(const detail::facts& facts, const detail::product_size& size,
                                  detail::dense right, std::uint64_t bytes_of_a_sum) -> detail::strips;
 } // namespace rei::ml::vk::detail

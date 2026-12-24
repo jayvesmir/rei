@@ -24,6 +24,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"

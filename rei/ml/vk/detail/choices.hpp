@@ -40,7 +40,6 @@ namespace rei::ml::vk::detail {
     using candidate_source = std::function<
         auto(const detail::facts& facts, const ml::array& array)->std::vector<detail::candidate>>;
 
-    [[nodiscard]] auto is_one_matrix(const ml::array& stack) -> bool;
     [[nodiscard]] auto operands_of(const ml::array& array) -> std::vector<ml::shape>;
     [[nodiscard]] auto operation_of(const ml::array& array) -> std::string;
     [[nodiscard]] auto candidates(const detail::facts& facts, const ml::array& array)
