@@ -327,6 +327,42 @@ namespace {
         }));
     }
 
+    TEST_F(ml_memory, extents_grow_past_their_own_room) {
+        auto extents = detail::extents{2, 3, 4, 5, 6};
+        extents.insert(extents.begin(), 1);
+        extents.append_range(std::array<std::uint64_t, 2>{7, 8});
+        const auto full = extents;
+        EXPECT_EQ(full, (detail::extents{1, 2, 3, 4, 5, 6, 7, 8}));
+
+        extents.insert(extents.begin() + 4, 2, 0);
+        extents.push_back(9);
+        const auto grown = detail::extents{1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 9};
+        EXPECT_EQ(extents, grown);
+        EXPECT_NE(extents, full);
+        EXPECT_EQ(detail::extents(9), (detail::extents{0, 0, 0, 0, 0, 0, 0, 0, 0}));
+
+        auto moved = std::move(extents);
+        EXPECT_EQ(moved, grown);
+        extents = full;
+        EXPECT_EQ(extents, full);
+
+        const auto assign = [](detail::extents& onto, const detail::extents& from) -> void { onto = from; };
+        assign(moved, moved);
+        EXPECT_EQ(moved, grown);
+        assign(extents, extents);
+        EXPECT_EQ(extents, full);
+
+        moved.erase(moved.begin() + 4, moved.begin() + 6);
+        moved.pop_back();
+        EXPECT_EQ(moved, full);
+        moved.assign(2, 7);
+        EXPECT_EQ(moved, (detail::extents{7, 7}));
+        moved.resize(0);
+        EXPECT_TRUE(moved.empty());
+        moved = full;
+        EXPECT_EQ(moved, full);
+    }
+
     TEST_F(ml_memory, ranges_join_and_meet) {
         auto random = std::mt19937{1};
         for (auto round = 0; round < 40; round++) {

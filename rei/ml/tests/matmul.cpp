@@ -312,8 +312,8 @@ namespace {
 
             auto operands = std::vector<detail::tensor>{};
             for (const auto& tensor : {left, right}) {
-                operands.push_back(*recorder.scratch(tensor.dtype(),
-                                                     std::ranges::to<std::vector>(tensor.shape().extents())));
+                operands.push_back(*recorder.scratch(
+                    tensor.dtype(), std::ranges::to<detail::extents>(tensor.shape().extents())));
                 recorder.commands().upload(*operands.back().storage.buffer, tensor.bytes());
             }
             if (turns_right) {
