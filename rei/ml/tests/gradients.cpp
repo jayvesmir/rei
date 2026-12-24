@@ -77,6 +77,18 @@ namespace rei::ml::tests {
         }
     }
 
+    TEST(ml_gradients, a_slope_that_failed_keeps_its_reason_behind_a_lookup) {
+        const auto table = ml::full({5}, 1);
+        const auto places = ml::array{*ml::tensor::make(ml::dtype::int32, {1, 2, 1, 3})};
+        const auto sampled = ml::sample(ml::full({1, 1, 4, 4}, 1), ml::take(table, places));
+        const auto slope = ml::gradients(ml::sum(sampled * sampled), {table}).front();
+        ASSERT_FALSE(slope.error()) << slope.error()->detail();
+
+        const auto second = ml::gradients(ml::sum(slope * slope), {table}).front();
+        ASSERT_TRUE(second.error());
+        EXPECT_TRUE(second.error()->detail().contains("sample")) << second.error()->detail();
+    }
+
     TEST(ml_gradients, slopes_of_slices_are_joined_into_one_array) {
         const auto pictures = ml::full({2, 13, 4}, 1);
         const auto flow = ml::slice(pictures, 1, {.begin = 0, .end = 4});

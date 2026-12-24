@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <set>
 #include <source_location>
@@ -21,10 +22,17 @@
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/attention.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/linear.hpp"
+#include "rei/ml/loss.hpp"
+#include "rei/ml/norm.hpp"
+#include "rei/ml/pool.hpp"
+#include "rei/ml/random.hpp"
+#include "rei/ml/recurrent.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 
@@ -326,6 +334,62 @@ namespace rei::ml::tests {
         EXPECT_EQ(refusal(ml::take(rows, ml::full({3}, 1))), make_error_code(ml::error_code::no_kernel));
         EXPECT_EQ(refusal(ml::take(ml::full({}, 1), computed)),
                   make_error_code(ml::error_code::shape_mismatch));
+    }
+
+    TEST(ml_array, every_step_of_a_composed_operator_stands_at_the_callers_line) {
+        const auto value = ml::full({4, 6}, 1);
+        const auto pictures = ml::full({2, 4, 6, 6}, 1);
+        const auto numbers = indices({4}, {0, 5, 1, 2});
+        const auto cell = ml::recurrent_shape{.inputs = 6, .outputs = 3};
+        const auto state = ml::full({4, 3}, 1);
+        auto random = std::mt19937{7};
+        const auto lstm = ml::lstm::make(random, cell);
+        const auto gru = ml::gru::make(random, cell);
+        const auto linear = ml::linear::make(random, {.inputs = 6, .outputs = 2});
+        auto norm = ml::batch_norm::make(4);
+        const auto given = detail::reachable(
+            std::vector{value, pictures, numbers, state, lstm.input_weight, lstm.state_weight,
+                        lstm.input_bias, lstm.state_bias, gru.input_weight, gru.state_weight, gru.input_bias,
+                        gru.state_bias, linear.weight, *linear.bias, norm.weight, norm.bias,
+                        norm.statistics.mean, norm.statistics.variance});
+
+        const auto line = std::source_location::current().line();
+        const auto results = std::vector<ml::array>{
+            ml::gelu(value),
+            ml::softmax(value, 1),
+            ml::log_softmax(value, 1),
+            ml::pad(value, 0, {.before = 1, .after = 2}, 3),
+            ml::pixel_shuffle(pictures, 2),
+            ml::max_pool(pictures, {.window = {3, 3}, .stride = {{2, 2}}, .padding = {1, 1}}),
+            ml::average_pool(pictures),
+            ml::normalize(value, {1}),
+            norm(pictures),
+            norm.train(pictures),
+            ml::group_norm::make(4, 2)(pictures),
+            ml::layer_norm::make(6)(value),
+            ml::rms_norm::make(6)(value),
+            ml::cross_entropy(value, numbers),
+            ml::binary_cross_entropy(value, value),
+            ml::dropout(value, {7}, 0.5),
+            ml::attention(value, value, value, ml::causal_mask(4)),
+            linear(value),
+            lstm(value, {.output = state, .cell = state}).cell,
+            gru(value, state),
+        };
+        for (auto i = 0uz; i < results.size(); i++) {
+            ASSERT_FALSE(results[i].error()) << results[i].error()->detail();
+            for (const auto& array : detail::reachable(std::array{results[i]})) {
+                if (std::ranges::contains(given, operation::id_of(array), &operation::id_of)) {
+                    continue;
+                }
+
+                const auto location = operation::of(array).location();
+                EXPECT_TRUE(std::string_view{location.file_name()}.ends_with("tests/array.cpp"))
+                    << i << ": " << detail::name_of(operation::of(array).node()) << " at "
+                    << location.file_name() << ':' << location.line();
+                EXPECT_GT(location.line(), line);
+            }
+        }
     }
 
     TEST(ml_array, the_first_error_travels_through_every_operator) {

@@ -445,7 +445,8 @@ namespace {
             return;
         }
 
-        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
+                          device().has(gpu::vk::feature::shader_buffer_int64_atomics);
         auto differentiated = std::set<std::string_view>{};
         for (const auto& rule : rules()) {
             if (!rule.scatters || adds) {
@@ -508,7 +509,8 @@ namespace {
             return;
         }
 
-        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
+                          device().has(gpu::vk::feature::shader_buffer_int64_atomics);
         for (const auto& rule : rules()) {
             if (rule.scatters && !adds) {
                 continue;

@@ -28,6 +28,7 @@
 #include "rei/ml/norm.hpp"
 #include "rei/ml/parameters.hpp"
 #include "rei/ml/pool.hpp"
+#include "rei/ml/random.hpp"
 #include "rei/ml/sgd.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
@@ -264,6 +265,29 @@ namespace {
                           (std::vector<double>{3, 9, 6, 12, 30, 18, 9, 21, 12}));
                 EXPECT_EQ(slopes_of(dtype, {5, 1, 1, 5, 1, 2, 5, 1, 2}, options),
                           (std::vector<double>{6, 0, 0, 24, 0, 48, 18, 0, 24}));
+            }
+        }
+    }
+
+    TEST_F(ml_layers, slopes_of_pools_are_rounded_once_where_windows_overlap) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto options = ml::pool_options{.window = {3, 3}, .stride = std::array{1U, 1U}};
+        for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
+            for (const auto pool : {&ml::max_pool, &ml::average_pool}) {
+                const auto slope_in = [&](ml::dtype computed_in) -> std::vector<double> {
+                    const auto stored = [&](std::uint32_t key, const ml::shape& shape) -> ml::array {
+                        return ml::convert(ml::normal({key}, shape, dtype), computed_in);
+                    };
+                    const auto value = stored(3, {1, 2, 9, 9});
+                    const auto pooled = pool(value, options, std::source_location::current());
+                    const auto loss = ml::sum(pooled * stored(4, {1, 2, 7, 7}));
+                    return read<double>(ml::convert(ml::gradients(loss, {value}).front(), dtype));
+                };
+                EXPECT_EQ(slope_in(dtype), slope_in(ml::dtype::float32)) << ml::to_string(dtype);
             }
         }
     }

@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <future>
 #include <limits>
 #include <ranges>
 #include <source_location>
@@ -149,6 +151,31 @@ namespace {
         expect_refusal(ml::take(ml::array{bytes}, places), ml::error_code::no_kernel);
         EXPECT_EQ(read<double>(ml::take(numbers<double>(ml::dtype::float32, {2}, {3, 4}), places)),
                   std::vector{4.0});
+    }
+
+    TEST_F(ml_lookups, an_index_is_checked_while_another_thread_evaluates_its_array) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto table = numbers<double>(ml::dtype::float32, {3}, {5, 6, 7});
+        const auto order = std::vector<std::int32_t>(std::size_t{1} << 20U, 2);
+        for (auto turn = 0; turn < 10; turn++) {
+            const auto places = array_of<std::int32_t>(ml::dtype::int32, {order.size()}, order);
+            auto is_done = std::atomic<bool>{false};
+            auto evaluation = std::async(std::launch::async, [&] -> bool {
+                const auto done = engine().evaluate({ml::sum(places)});
+                is_done = true;
+                return done.has_value();
+            });
+            auto refused = 0;
+            do {
+                refused += ml::take(table, places).error() ? 1 : 0;
+            } while (!is_done);
+            EXPECT_TRUE(evaluation.get());
+            EXPECT_EQ(refused, 0);
+        }
     }
 
     TEST_F(ml_lookups, slopes_equal_pytorch_on_every_path) {

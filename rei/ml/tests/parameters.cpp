@@ -182,6 +182,30 @@ namespace rei::ml::tests {
                            }));
     }
 
+    TEST(ml_parameters, two_members_that_hold_one_array_are_refused_by_name) {
+        const auto made = ml::batch_norm::make(3);
+        auto first = made;
+        auto second = made;
+        const auto copied = ml::parameters{{"first", first}, {"second", second}};
+        const auto input = ml::full({2, 3}, 1);
+        const auto expect_refusal = [](const std::vector<ml::array>& arrays) -> void {
+            ASSERT_FALSE(arrays.empty());
+            ASSERT_TRUE(arrays.front().error());
+            const auto& detail = arrays.front().error()->detail();
+            EXPECT_TRUE(detail.contains("first.weight and second.weight are two members")) << detail;
+        };
+        const auto slopes = ml::gradients(ml::sum(second(first(input))), copied);
+        EXPECT_EQ(slopes.size(), 4U);
+        expect_refusal(slopes);
+        auto state = ml::adamw_state::make(copied);
+        expect_refusal(ml::adamw(copied, std::vector(4, ml::full({3}, 1)), state));
+
+        const auto twice = ml::parameters{{"first", first}, {"again", first}};
+        for (const auto& slope : ml::gradients(ml::sum(first(input)), twice)) {
+            EXPECT_FALSE(slope.error());
+        }
+    }
+
     TEST(ml_parameters, kept_arrays_are_saved_and_get_no_slope) {
         auto norm = ml::batch_norm::make(3);
         const auto parameters = ml::parameters{{"norm", norm}};

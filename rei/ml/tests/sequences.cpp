@@ -277,6 +277,22 @@ namespace {
             EXPECT_NEAR(hidden[i], absent[i], 0x1p-20) << i;
         }
 
+        const auto blind = array_of<std::uint32_t>(ml::dtype::uint32, {3, 1}, std::array{5U, 0U, 5U});
+        const auto partly = ml::attention(query, key, value, places < blind);
+        const auto slopes = ml::gradients(ml::sum(partly), {query, key, value});
+        const auto numbers = values_of<float>(partly);
+        const auto open = values_of<float>(ml::attention(query, key, value));
+        const auto width = value.shape().extents().back();
+        ASSERT_EQ(numbers.size(), open.size());
+        for (auto i = 0uz; i < numbers.size(); i++) {
+            const auto is_blind = i / width % 3 == 1;
+            EXPECT_NEAR(numbers[i], is_blind ? 0 : open[i], 0x1p-20) << i;
+        }
+        for (const auto& slope : slopes) {
+            EXPECT_TRUE(std::ranges::all_of(values_of<float>(slope),
+                                            [](float number) -> bool { return std::isfinite(number); }));
+        }
+
         const auto rows = [](std::uint64_t count, std::uint64_t width,
                              ml::dtype dtype = ml::dtype::float32) -> ml::array {
             return ml::full({count, width}, 1, dtype);
