@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <memory>
@@ -45,13 +46,20 @@ namespace rei::ml {
             return refused(std::format("{} work groups compute nothing", kernel.groups));
         }
 
-        auto results = outputs | std::views::as_rvalue |
-                       std::views::transform([](ml::kernel_output&& output) -> detail::output {
-                           return {.dtype = output.dtype, .shape = std::move(output.shape)};
-                       }) |
-                       std::ranges::to<std::vector>();
+        auto results = std::vector<detail::output>{};
+        auto zeroed = std::vector<std::size_t>{};
+        for (auto& output : outputs) {
+            if (output.zeroed) {
+                zeroed.push_back(results.size());
+            }
+            results.push_back({.dtype = output.dtype, .shape = std::move(output.shape)});
+        }
 
-        return operation::make(nodes::kernel{std::make_shared<const ml::kernel>(std::move(kernel))},
-                               std::move(inputs), std::move(results), location);
+        return operation::make(
+            nodes::kernel{
+                .kernel = std::make_shared<const ml::kernel>(std::move(kernel)),
+                .zeroed = std::move(zeroed),
+            },
+            std::move(inputs), std::move(results), location);
     }
 } // namespace rei::ml

@@ -19,6 +19,7 @@ namespace rei::ml {
     struct kernel_output {
         ml::dtype dtype;
         ml::shape shape;
+        bool zeroed{false};
     };
 
     using kernel_gradient =

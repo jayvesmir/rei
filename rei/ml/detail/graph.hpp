@@ -87,6 +87,7 @@ namespace rei::ml::detail {
         struct detach {};
         struct kernel {
             std::shared_ptr<const ml::kernel> kernel;
+            std::vector<std::size_t> zeroed;
         };
     } // namespace nodes
 
