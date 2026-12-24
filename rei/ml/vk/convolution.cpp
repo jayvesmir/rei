@@ -17,7 +17,6 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -487,12 +486,11 @@ namespace rei::ml::vk::detail {
             return parts(whole, parts(whole, most));
         }
 
-        auto portions_of(const gpu::vk::device& device, const detail::tiling& tiling, std::uint32_t lanes,
+        auto portions_of(const detail::facts& facts, const detail::tiling& tiling, std::uint32_t lanes,
                          const detail::work& work) -> detail::portions {
-            const auto& limits = device.limits();
             const auto width = std::uint64_t{ml::bits(tiling.dtype)} / 8;
             const auto width_of_a_result = std::uint64_t{ml::bits(tiling.result)} / 8;
-            const auto shared = std::uint64_t{limits.maxComputeSharedMemorySize};
+            const auto shared = facts.shared_memory;
             const auto of_a_subgroup = tiling.side * ((tiling.lines * tiling.side * width_of_a_result) +
                                                       (work.tiles * sizeof(float)));
             const auto box_of = [&](std::uint64_t rows, std::uint64_t columns,
@@ -514,8 +512,7 @@ namespace rei::ml::vk::detail {
             const auto subgroups = evenly(gathered ? work.units * work.phases : work.units,
                                           std::min({
                                               most_subgroups,
-                                              std::uint64_t{limits.maxComputeWorkGroupInvocations / lanes},
-                                              std::uint64_t{limits.maxComputeWorkGroupSize[1]},
+                                              detail::subgroups_within(facts, lanes),
                                               (shared - box) / of_a_subgroup,
                                           }));
             const auto cover_of = [&](const detail::reach& reach, std::uint64_t pixels,
@@ -603,7 +600,7 @@ namespace rei::ml::vk::detail {
                 .tiles = tiles_of_a_unit,
                 .steps = tiles[1],
             };
-            const auto portions = portions_of(recorder.device(), tiling, lanes, work);
+            const auto portions = portions_of(recorder.facts(), tiling, lanes, work);
             const auto unrolled = tiling.side == 16 ? tiled_taps_of_a_burst : 1U;
 
             const auto constants = tiled::specializations{
@@ -1072,16 +1069,15 @@ namespace rei::ml::vk::detail {
             const auto pieces_in = whole[2] / tiling.side / share.inputs;
             const auto pieces_out = whole[3] / tiling.side / share.outputs;
 
-            const auto& limits = recorder.device().limits();
+            const auto& facts = recorder.facts();
             const auto of_a_tile = std::uint64_t{tiling.side} * tiling.side * ml::bits(tiling.dtype) / 8;
             const auto box = share.rows * share.columns * share.inputs * of_a_tile;
-            const auto subgroups = evenly(
-                pieces_out, std::min({
-                                most_subgroups_of_a_slope,
-                                std::uint64_t{limits.maxComputeWorkGroupInvocations / lanes},
-                                std::uint64_t{limits.maxComputeWorkGroupSize[1]},
-                                (limits.maxComputeSharedMemorySize - box) / (share.outputs * of_a_tile),
-                            }));
+            const auto subgroups =
+                evenly(pieces_out, std::min({
+                                       most_subgroups_of_a_slope,
+                                       detail::subgroups_within(facts, lanes),
+                                       (facts.shared_memory - box) / (share.outputs * of_a_tile),
+                                   }));
 
             const auto shares = bands_down * bands_across * pieces_in * parts(pieces_out, subgroups);
             const auto height = small.extents[2];

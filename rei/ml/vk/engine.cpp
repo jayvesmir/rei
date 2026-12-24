@@ -806,8 +806,11 @@ namespace rei::ml::vk {
             .subgroups = device.subgroups(),
             .largest_buffer = detail::buffer_limit(device),
             .shared_memory = device.limits().maxComputeSharedMemorySize,
-            .threads_of_a_group = std::min(device.limits().maxComputeWorkGroupInvocations,
-                                           device.limits().maxComputeWorkGroupSize[0]),
+            .threads_of_a_group = std::min({
+                device.limits().maxComputeWorkGroupInvocations,
+                device.limits().maxComputeWorkGroupSize[0],
+                device.limits().maxComputeWorkGroupSize[1],
+            }),
             .subgroups_of_a_group = detail::most_subgroups(device),
             .most_groups = std::to_array(device.limits().maxComputeWorkGroupCount),
             .joins_steps = device.limits().maxPerStageDescriptorStorageBuffers >=

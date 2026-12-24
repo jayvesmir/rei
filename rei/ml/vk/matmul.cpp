@@ -553,10 +553,8 @@ namespace rei::ml::vk::detail {
         const auto pinned =
             (offered.selectable || offered.min == offered.max) && offered.max >= fewest_lanes_of_a_strip;
         const auto lanes = pinned ? std::clamp(wanted_lanes, offered.min, offered.max) : wanted_lanes;
-        const auto subgroups_that_fit = facts.threads_of_a_group / lanes;
-        const auto subgroups_that_run =
-            pinned ? std::min(subgroups_that_fit, facts.subgroups_of_a_group) : subgroups_that_fit;
-        const auto most_subgroups = std::uint64_t{subgroups_that_run};
+        const auto most_subgroups =
+            pinned ? detail::subgroups_within(facts, lanes) : facts.threads_of_a_group / lanes;
         const auto bytes_of_a_column = lanes * bytes_of_a_sum;
         const auto most_columns = facts.shared_memory / (turns_of_a_line * bytes_of_a_column);
 

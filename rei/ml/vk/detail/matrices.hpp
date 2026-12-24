@@ -46,6 +46,8 @@ namespace rei::ml::vk::detail {
                                   ml::dtype total, ml::dtype result) -> bool;
     [[nodiscard]] auto lanes_of(const detail::facts& facts, std::uint32_t wanted, std::uint32_t fewest = 1)
         -> std::vector<std::uint32_t>;
+    [[nodiscard]] auto subgroups_within(const detail::facts& facts, std::uint32_t lanes) noexcept
+        -> std::uint64_t;
     [[nodiscard]] auto strips_of(const detail::facts& facts, const detail::product_size& size,
                                  detail::dense right, std::uint64_t bytes_of_a_sum) -> detail::strips;
 } // namespace rei::ml::vk::detail

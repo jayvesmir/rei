@@ -67,4 +67,8 @@ namespace rei::ml::vk::detail {
 
         return lanes;
     }
+
+    auto subgroups_within(const detail::facts& facts, std::uint32_t lanes) noexcept -> std::uint64_t {
+        return std::min(facts.threads_of_a_group / lanes, facts.subgroups_of_a_group);
+    }
 } // namespace rei::ml::vk::detail
