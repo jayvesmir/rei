@@ -694,7 +694,7 @@ namespace {
         const auto found = engine().read(joined);
         ASSERT_TRUE(found) << found.error();
         EXPECT_TRUE(std::ranges::equal(*found->values<std::uint32_t>(), expected));
-        EXPECT_LT(engine().memory().peak, 6 * mebibyte + (mebibyte / 2));
+        EXPECT_LT(engine().memory().peak, (6 * mebibyte) + (mebibyte / 2));
     }
 
     TEST_F(ml_memory, one_workspace_serves_evaluation_after_evaluation) {
