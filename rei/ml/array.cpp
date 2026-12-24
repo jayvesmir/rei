@@ -106,6 +106,12 @@ namespace rei::ml {
 
             const auto number =
                 std::visit([](auto plain) -> double { return static_cast<double>(plain); }, value);
+            const auto size = std::abs(number);
+            if (dtype == ml::dtype::float32 && (size == 0 || (size >= std::numeric_limits<float>::min() &&
+                                                              size <= std::numeric_limits<float>::max()))) {
+                return std::bit_cast<std::uint32_t>(static_cast<float>(number));
+            }
+
             const auto source =
                 ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
             const auto converted = ml::convert(*source, dtype);

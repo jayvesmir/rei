@@ -596,6 +596,10 @@ namespace rei::ml::vk::detail {
     }
 
     auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error> {
+        if (number == 0) {
+            return number;
+        }
+
         const auto given =
             ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
 
