@@ -208,7 +208,7 @@ namespace rei::ml::vk::detail {
                 .biased = bias.has_value(),
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
-                .function = detail::function_of(tail),
+                .function = std::to_underlying(detail::function_of(tail)),
                 .keeps_zeros = seen.has_value(),
             };
             const auto pipeline = detail::pipeline_of<together::set_0, together::constants>(

@@ -1,5 +1,11 @@
 import rei.ml.vk.kernels.element;
 
+enum dense : uint {
+    in_neither,
+    in_columns,
+    in_rows,
+}
+
 [vk::constant_id(0)] const uint rank = 0u;
 [vk::constant_id(1)] const uint lanes = 64u;
 [vk::constant_id(2)] const uint width = 64u;
@@ -42,8 +48,6 @@ StructuredBuffer<kind.stored> left;
 StructuredBuffer<kind.stored> right;
 RWStructuredBuffer<kind.stored> result;
 
-static const uint in_columns = 1u;
-static const uint in_rows = 2u;
 static const uint turns = 8u;
 static const uint quad = 4u;
 static const uint subgroups = width / lanes;
@@ -58,19 +62,19 @@ static const uint partial_sums = split > 1u ? width * cells : 1u;
 groupshared kind.value held[packed_factors > partial_sums ? packed_factors : partial_sums];
 
 kind.value left_factor(uint first, uint row, uint turn) {
-    const uint row_step = left_dense == in_columns ? 1u : pushed.left.row;
-    const uint turn_step = left_dense == in_rows ? 1u : pushed.left.column;
+    const uint row_step = dense(left_dense) == dense.in_columns ? 1u : pushed.left.row;
+    const uint turn_step = dense(left_dense) == dense.in_rows ? 1u : pushed.left.column;
     return kind.widen(left[first + row * row_step + turn * turn_step]);
 }
 
 kind.value right_factor(uint first, uint turn, uint column) {
-    const uint turn_step = right_dense == in_columns ? 1u : pushed.right.row;
-    const uint column_step = right_dense == in_rows ? 1u : pushed.right.column;
+    const uint turn_step = dense(right_dense) == dense.in_columns ? 1u : pushed.right.row;
+    const uint column_step = dense(right_dense) == dense.in_rows ? 1u : pushed.right.column;
     return kind.widen(right[first + turn * turn_step + column * column_step]);
 }
 
 void pack(uint first, uint column, uint thread, uint part, uint base, uint count) {
-    const bool is_down = right_dense == in_columns;
+    const bool is_down = dense(right_dense) == dense.in_columns;
     const uint down = is_down ? 1u : 0u;
     const uint across = 1u - down;
     kind.value taken[reads][quad];

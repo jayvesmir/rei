@@ -1,3 +1,4 @@
+import rei.ml.vk.kernels.element;
 import rei.ml.vk.kernels.pictures;
 import rei.ml.vk.kernels.winograd;
 
@@ -39,8 +40,6 @@ RWStructuredBuffer<float> result;
 
 static const uint points = tile + 2u;
 static const uint reach = transform(chosen) == transform.weights ? 3u : tile;
-static const uint relu = 1u;
-static const uint leaky_relu = 2u;
 
 groupshared uint windows[channels_of_a_group * tiles_of_a_group];
 
@@ -76,9 +75,9 @@ float finished(float sum, uint picture, uint channel, uint row, uint column) {
         precise const float total = value + addend[corner + row * pushed.addend.row + column * pushed.addend.column];
         value = total;
     }
-    if (function == relu) {
+    if (rectifier(function) == rectifier.relu) {
         value = value < 0.0 ? 0.0 : value;
-    } else if (function == leaky_relu) {
+    } else if (rectifier(function) == rectifier.leaky_relu) {
         precise const float leaked = value * pushed.leak;
         value = value > 0.0 ? value : leaked;
     }

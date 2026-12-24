@@ -635,7 +635,7 @@ namespace rei::ml::vk::detail {
                 .hides_nan = scaling.hides_nan,
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
-                .function = function_of(tail),
+                .function = std::to_underlying(function_of(tail)),
             };
             const auto pipeline = detail::pipeline_of<tiled::set_0, tiled::constants>(
                 recorder, "convolve_tiles", tiling.variant, constants.values(), lanes);
@@ -816,7 +816,7 @@ namespace rei::ml::vk::detail {
                 .apart_across = across.apart,
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
-                .function = function_of(tail),
+                .function = std::to_underlying(function_of(tail)),
                 .adds_in_parts = choice.adds_in_parts,
             };
             const auto pipeline = detail::pipeline_of<plain::set_0, plain::constants>(
@@ -1247,12 +1247,12 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
-    auto function_of(const detail::tail& tail) noexcept -> std::uint32_t {
+    auto function_of(const detail::tail& tail) noexcept -> detail::rectifier {
         if (!tail.function) {
-            return 0;
+            return rectifier::none;
         }
 
-        return tail.function->function == nodes::function::relu ? 1 : 2;
+        return tail.function->function == nodes::function::relu ? rectifier::relu : rectifier::leaky_relu;
     }
 
     auto candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)

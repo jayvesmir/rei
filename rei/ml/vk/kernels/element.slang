@@ -151,6 +151,12 @@ public enum comparison_operation : uint {
     less_equal,
 }
 
+public enum rectifier : uint {
+    none,
+    relu,
+    leaky_relu,
+}
+
 #if !defined(NO_FUNCTIONS)
 T logistic<T : __BuiltinFloatingPointType>(T x) {
     const T decay = exp(-abs(x));

@@ -58,8 +58,6 @@ static const uint lanes = 64u;
 static const uint taps = rows * columns;
 static const uint taps_down = (rows - 1u) / apart_down + 1u;
 static const uint taps_across = (columns - 1u) / apart_across + 1u;
-static const uint relu = 1u;
-static const uint leaky_relu = 2u;
 
 uint place_of(uint pixel, uint phase, uint tap, uint padding, uint stride, uint dilation) {
     if (transposed) {
@@ -85,10 +83,10 @@ kind.value finished(kind.value sum, uint picture, uint channel, uint row, uint c
         precise const kind.value total = stored_and_read(value) + more;
         value = total;
     }
-    if (function == relu) {
+    if (rectifier(function) == rectifier.relu) {
         value = stored_and_read(value);
         value = value < kind.value(0) ? kind.value(0) : value;
-    } else if (function == leaky_relu) {
+    } else if (rectifier(function) == rectifier.leaky_relu) {
 #if defined(WIDE_LEAK)
         const double leak = asdouble(pushed.leak[0], pushed.leak[1]);
 #else

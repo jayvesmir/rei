@@ -27,7 +27,7 @@ namespace rei::ml::vk::detail {
         std::uint64_t inner;
     };
 
-    enum class dense : std::uint8_t { in_neither, in_columns, in_rows };
+    enum class dense : std::uint32_t { in_neither, in_columns, in_rows };
 
     struct strips {
         std::uint32_t lanes;

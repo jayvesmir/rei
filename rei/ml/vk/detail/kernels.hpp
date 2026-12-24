@@ -73,6 +73,8 @@ namespace rei::ml::vk::detail {
         detail::storage storage;
     };
 
+    enum class rectifier : std::uint32_t { none, relu, leaky_relu };
+
     struct tail {
         std::optional<detail::tensor> factor{};
         std::optional<detail::tensor> addend{};
@@ -122,7 +124,7 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto describe(const nodes::convolve& node, const detail::choice& choice) -> std::string;
     [[nodiscard]] auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice,
                                     const ml::array& array) -> bool;
-    [[nodiscard]] auto function_of(const detail::tail& tail) noexcept -> std::uint32_t;
+    [[nodiscard]] auto function_of(const detail::tail& tail) noexcept -> detail::rectifier;
 
     auto record(detail::recorder& recorder, const nodes::random& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
