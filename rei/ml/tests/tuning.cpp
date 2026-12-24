@@ -207,11 +207,13 @@ namespace {
 
         template <typename VariantType>
         static auto shader_entry(std::string_view kernel, VariantType variant,
-                                 std::span<const std::uint32_t> words) -> ml::vk::tuned_operation {
+                                 std::span<const std::uint32_t> words,
+                                 std::optional<std::uint32_t> lanes = {}) -> ml::vk::tuned_operation {
             return {
                 .operation = std::string{kernel},
                 .kernel = std::string{kernel},
                 .variant = std::to_underlying(variant),
+                .lanes = lanes,
                 .shader = detail::hash_of(words),
             };
         }
@@ -337,8 +339,7 @@ namespace {
             }
         }
 
-        const auto next_start =
-            detail::table_of(*ml::vk::open_tuning(file), stored.device, preference::speed);
+        const auto next_start = detail::table_of(rdna4(), *ml::vk::open_tuning(file), stored.device);
         auto facts = rdna4();
         facts.tuned = next_start.choices;
         EXPECT_EQ(next_start.unused.size(), 2U);
@@ -443,22 +444,28 @@ namespace {
             return facts;
         };
 
-        const auto used = detail::table_of(given, "this card", preference::speed);
+        const auto used = detail::table_of(rdna4(), given, "this card");
         EXPECT_TRUE(used.unused.empty()) << testing::PrintToString(used.unused);
         EXPECT_EQ(chosen(facts_after(used), convolution(1)), tall);
         EXPECT_EQ(chosen(facts_after(used), convolution(2)), built_in);
 
-        const auto elsewhere = detail::table_of(given, "that card", preference::speed);
+        const auto elsewhere = detail::table_of(rdna4(), given, "that card");
         EXPECT_TRUE(elsewhere.choices.empty());
         ASSERT_EQ(elsewhere.unused.size(), 1U);
         EXPECT_TRUE(elsewhere.unused[0].contains("this card"));
         EXPECT_TRUE(elsewhere.unused[0].contains("that card"));
         for (const auto prefer : {preference::matrices, preference::plain}) {
-            const auto unwanted = detail::table_of(given, "this card", prefer);
+            auto facts = rdna4();
+            facts.prefer = prefer;
+            const auto unwanted = detail::table_of(facts, given, "this card");
             EXPECT_TRUE(unwanted.choices.empty());
             EXPECT_EQ(unwanted.unused.size(), 1U);
         }
-        EXPECT_TRUE(detail::table_of({}, "that card", preference::plain).unused.empty());
+        EXPECT_TRUE(detail::table_of(rdna4(), {}, "that card").unused.empty());
+
+        auto without_matrices = rdna4();
+        std::erase(without_matrices.features, gpu::vk::feature::cooperative_matrix_khr);
+        EXPECT_EQ(detail::table_of(without_matrices, given, "this card").unused.size(), 1U);
 
         for (const auto& [name, change] : {
                  std::pair{"another shader",
@@ -469,6 +476,11 @@ namespace {
                            }}},
                  std::pair{"no such variant", std::function{[](ml::vk::tuned_operation& entry) -> void {
                                entry.variant = 1000;
+                           }}},
+                 std::pair{"more lanes than there are",
+                           std::function{[](ml::vk::tuned_operation& entry) -> void { entry.lanes = 128; }}},
+                 std::pair{"no lanes", std::function{[](ml::vk::tuned_operation& entry) -> void {
+                               entry.lanes.reset();
                            }}},
                  std::pair{"no such kernel", std::function{[](ml::vk::tuned_operation& entry) -> void {
                                entry.kernel = "convolve_faster";
@@ -481,7 +493,7 @@ namespace {
                                                std::to_underlying(tiled::float16_16_tall), 32,
                                                kernels::convolve_tiles::float16_16_tall_spirv));
 
-            const auto table = detail::table_of(changed, "this card", preference::speed);
+            const auto table = detail::table_of(rdna4(), changed, "this card");
             ASSERT_EQ(table.unused.size(), 1U);
             EXPECT_TRUE(table.unused[0].starts_with(good.operation)) << table.unused[0];
             EXPECT_EQ(chosen(facts_after(table), convolution(1)), built_in);
@@ -490,7 +502,7 @@ namespace {
 
         auto twice = given;
         twice.operations.push_back(good);
-        EXPECT_EQ(detail::table_of(twice, "this card", preference::speed).unused.size(), 1U);
+        EXPECT_EQ(detail::table_of(rdna4(), twice, "this card").unused.size(), 1U);
 
         const auto one_of_each = ml::vk::tuning{
             .device = "this card",
@@ -498,17 +510,17 @@ namespace {
                 {
                     shader_entry("matmul", kernels::matmul::variant::int32, kernels::matmul::int32_spirv),
                     shader_entry("matrices", kernels::matrices::variant::uint8_8,
-                                 kernels::matrices::uint8_8_spirv),
+                                 kernels::matrices::uint8_8_spirv, 32),
                     shader_entry("convolve", kernels::convolve::variant::bfloat16,
                                  kernels::convolve::bfloat16_spirv),
-                    shader_entry("convolve_tiles", tiled::int8_8, kernels::convolve_tiles::int8_8_spirv),
+                    shader_entry("convolve_tiles", tiled::int8_8, kernels::convolve_tiles::int8_8_spirv, 32),
                     shader_entry("correlate", kernels::correlate::variant::float16,
                                  kernels::correlate::float16_spirv),
                     shader_entry("correlate_tiles", kernels::correlate_tiles::variant::int8_16,
-                                 kernels::correlate_tiles::int8_16_spirv),
+                                 kernels::correlate_tiles::int8_16_spirv, 64),
                 },
         };
-        const auto all_used = detail::table_of(one_of_each, "this card", preference::speed);
+        const auto all_used = detail::table_of(rdna4(), one_of_each, "this card");
         EXPECT_TRUE(all_used.unused.empty()) << testing::PrintToString(all_used.unused);
         EXPECT_EQ(all_used.choices.size(), one_of_each.operations.size());
     }
@@ -722,5 +734,13 @@ namespace {
         ASSERT_TRUE(nothing) << nothing.error();
         EXPECT_TRUE(nothing->rows.empty() && nothing->not_reached.empty());
         EXPECT_FALSE(ml::vk::tune(device(), {ml::matmul(computed, zeros({3, 3}))}));
+
+        const auto too_large = ml::convolve(zeros({1, 1, 65536, 33000}), zeros({1, 1, 3, 3}), std::nullopt,
+                                            {.stride = {64, 64}});
+        const auto beside = ml::vk::tune(device(), {too_large, product}, {.limit = enough_for_one_more});
+        ASSERT_TRUE(beside) << beside.error();
+        EXPECT_EQ(beside->rows.size(), 1U);
+        ASSERT_EQ(beside->not_reached.size(), 1U);
+        EXPECT_TRUE(beside->not_reached[0].starts_with(detail::operation_of(too_large)));
     }
 } // namespace
