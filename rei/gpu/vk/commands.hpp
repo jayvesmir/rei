@@ -163,7 +163,6 @@ namespace rei::gpu::vk {
 
         auto _open(std::string_view call) -> bool;
         auto _dispatching(std::string_view call, bool indirect) -> bool;
-        auto _push_constants(std::span<const std::byte> data) -> void;
 
       public:
         compute_pass(compute_pass&& other) = delete;
@@ -178,10 +177,13 @@ namespace rei::gpu::vk {
             push_descriptors(BlockType::set, std::span<const vk::descriptor>{block.descriptors()});
         }
 
+        auto push_constants(std::span<const std::byte> data) -> void;
+
         template <typename ValueType>
             requires std::is_trivially_copyable_v<ValueType>
         auto push_constants(const ValueType& value) -> void {
-            _push_constants(std::bit_cast<std::array<std::byte, sizeof(ValueType)>>(value));
+            push_constants(
+                std::span<const std::byte>{std::bit_cast<std::array<std::byte, sizeof(ValueType)>>(value)});
         }
 
         auto dispatch(std::uint32_t groups_x, std::uint32_t groups_y = 1, std::uint32_t groups_z = 1) -> void;

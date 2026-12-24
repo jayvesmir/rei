@@ -59,7 +59,7 @@ namespace rei::gpu::vk {
         return true;
     }
 
-    auto compute_pass::_push_constants(std::span<const std::byte> data) -> void {
+    auto compute_pass::push_constants(std::span<const std::byte> data) -> void {
         if (_open("push_constants")) {
             m_commands.m_state->push_constants(*m_commands.m_state->compute, data);
         }
