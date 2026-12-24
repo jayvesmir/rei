@@ -350,6 +350,54 @@ namespace {
         EXPECT_EQ(values_of<std::uint32_t>(alone), counted);
     }
 
+    TEST_F(ml_custom, a_gradient_may_read_values_and_every_result_has_a_slope) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto sizes = bytes_of(shaders::warp::constants{
+            .channels = 1,
+            .height = 4,
+            .width = 4,
+            .source_height = 4,
+            .source_width = 4,
+        });
+        const auto positions = ml::full({1, 2, 4, 4}, 1);
+        const auto start = ml::full({1, 1, 4, 4}, 3);
+        const auto warped = ml::run(
+            {
+                .source = warp_words,
+                .constants = sizes,
+                .gradient = [&](std::span<const ml::array>, std::span<const ml::array> outputs,
+                                std::span<const ml::array> slopes) -> std::vector<std::optional<ml::array>> {
+                    const auto largest = values_of<float>(ml::max(outputs[0]));
+                    return {slopes[0] * largest.front(), std::nullopt};
+                },
+            },
+            {start * start, positions}, {{.dtype = ml::dtype::float32, .shape = start.shape()}});
+        const auto slope = ml::gradients(ml::sum(warped.front()), {start}).front();
+        EXPECT_EQ(values_of<float>(slope), std::vector<float>(16, 2 * 3 * 9));
+
+        const auto two = ml::run(
+            {
+                .source = warp_slopes_words,
+                .constants = sizes,
+            },
+            {start, positions, start},
+            {
+                {.dtype = ml::dtype::float32, .shape = start.shape(), .zeroed = true},
+                {.dtype = ml::dtype::float32, .shape = positions.shape()},
+            });
+        ASSERT_TRUE(engine().evaluate(two));
+        for (const auto& [result, other] : {std::pair{two[0], two[1] + 1}, std::pair{two[1], two[0]}}) {
+            const auto expected = values_of<float>(ml::sum(other)).front();
+            const auto loss = ml::sum(two[0]) * ml::sum(two[1] + 1);
+            EXPECT_EQ(values_of<float>(ml::gradients(loss, {result}).front()),
+                      std::vector<float>(*result.shape().elements(), expected));
+        }
+    }
+
     TEST_F(ml_custom, a_shader_that_does_not_fit_its_arrays_is_refused_by_name) {
         make_engine({}, {.compiler = {.library = path_in("REI_GPU_VK_SDK") / sdk_libraries}});
         if (!ready()) {
