@@ -1,0 +1,131 @@
+import rei.ml.vk.kernels.pictures;
+import rei.ml.vk.kernels.winograd;
+
+[vk::constant_id(0)] const uint tile = 4u;
+[vk::constant_id(1)] const uint chosen = 1u;
+[vk::constant_id(2)] const bool adds = false;
+[vk::constant_id(3)] const bool biased = false;
+[vk::constant_id(4)] const bool has_factor = false;
+[vk::constant_id(5)] const bool has_addend = false;
+[vk::constant_id(6)] const uint function = 0u;
+
+struct sizes {
+    uint count;
+    uint row;
+    uint channels;
+    uint tiles;
+    uint first;
+    uint down;
+    uint across;
+    uint height;
+    uint width;
+    uint bias;
+    uint bias_stride;
+    uint factor;
+    uint factor_stride;
+    operand addend;
+    float leak;
+}
+
+[[vk::push_constant]] ConstantBuffer<sizes> pushed;
+
+StructuredBuffer<float> source;
+StructuredBuffer<float> bias;
+StructuredBuffer<float> scales;
+StructuredBuffer<float> addend;
+RWStructuredBuffer<float> result;
+
+static const uint points = tile + 2u;
+static const uint reach = transform(chosen) == transform.weights ? 3u : tile;
+static const uint relu = 1u;
+static const uint leaky_relu = 2u;
+
+float finished(float sum, uint picture, uint channel, uint row, uint column) {
+    float value = sum;
+    if (biased) {
+        precise const float total = value + bias[pushed.bias + channel * pushed.bias_stride];
+        value = total;
+    }
+    if (has_factor) {
+        precise const float product = value * scales[pushed.factor + channel * pushed.factor_stride];
+        value = product;
+    }
+    if (has_addend) {
+        const uint corner = pushed.addend.offset + picture * pushed.addend.batch + channel * pushed.addend.channel;
+        precise const float total = value + addend[corner + row * pushed.addend.row + column * pushed.addend.column];
+        value = total;
+    }
+    if (function == relu) {
+        value = value < 0.0 ? 0.0 : value;
+    } else if (function == leaky_relu) {
+        precise const float leaked = value * pushed.leak;
+        value = value > 0.0 ? value : leaked;
+    }
+    return value;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void winograd_together(uint3 thread : SV_DispatchThreadID) {
+    const uint index = thread.y * pushed.row + thread.x;
+    if (index >= pushed.count) {
+        return;
+    }
+
+    const uint place = index / pushed.channels;
+    const uint channel = index - place * pushed.channels;
+    const uint number = pushed.first + place;
+    const uint line = number / pushed.across;
+    const uint picture = line / pushed.down;
+    const uint first_row = (line - picture * pushed.down) * tile;
+    const uint first_column = (number - line * pushed.across) * tile;
+
+    float values[most_points][most_points];
+    [unroll]
+    for (uint i = 0u; i < points; i++) {
+        [unroll]
+        for (uint j = 0u; j < points; j++) {
+            values[i][j] = source[((i * points + j) * pushed.tiles + place) * pushed.channels + channel];
+        }
+    }
+
+    float halves[most_points][most_points];
+    [unroll]
+    for (uint i = 0u; i < reach; i++) {
+        [unroll]
+        for (uint j = 0u; j < points; j++) {
+            float sum = 0.0;
+            [unroll]
+            for (uint k = 0u; k < points; k++) {
+                const float scale = factor(transform(chosen), tile, k, i);
+                if (scale != 0.0) {
+                    sum += scale * values[k][j];
+                }
+            }
+            halves[i][j] = sum;
+        }
+    }
+
+    const uint plane = (picture * pushed.channels + channel) * pushed.height;
+    [unroll]
+    for (uint i = 0u; i < reach; i++) {
+        [unroll]
+        for (uint j = 0u; j < reach; j++) {
+            float sum = 0.0;
+            [unroll]
+            for (uint k = 0u; k < points; k++) {
+                const float scale = factor(transform(chosen), tile, k, j);
+                if (scale != 0.0) {
+                    sum += scale * halves[i][k];
+                }
+            }
+            const uint row = first_row + i;
+            const uint column = first_column + j;
+            if (row < pushed.height && column < pushed.width) {
+                const uint at = (plane + row) * pushed.width + column;
+                const float value = finished(sum, picture, channel, row, column);
+                result[at] = adds ? result[at] + value : value;
+            }
+        }
+    }
+}

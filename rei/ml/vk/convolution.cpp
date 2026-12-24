@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -28,6 +29,7 @@
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
 #include "rei/ml/vk/kernels/copy.hpp"
@@ -584,14 +586,6 @@ namespace rei::ml::vk::detail {
             }
 
             return tiles;
-        }
-
-        auto function_of(const detail::tail& tail) noexcept -> std::uint32_t {
-            if (!tail.function) {
-                return 0;
-            }
-
-            return tail.function->function == nodes::function::relu ? 1 : 2;
         }
 
         auto convolve_tiles(detail::recorder& recorder, const nodes::convolve& node,
@@ -1256,6 +1250,14 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
+    auto function_of(const detail::tail& tail) noexcept -> std::uint32_t {
+        if (!tail.function) {
+            return 0;
+        }
+
+        return tail.function->function == nodes::function::relu ? 1 : 2;
+    }
+
     auto candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> std::vector<detail::candidate> {
         const auto is_slope = node.target == nodes::role::second;
@@ -1264,6 +1266,7 @@ namespace rei::ml::vk::detail {
             node.options.multiply_in || ml::detail::operation::of(array).inputs()[0].dtype() != dtype;
 
         auto found = is_slope ? slope_candidates(facts, node, array) : tiled_candidates(facts, node, array);
+        const auto on_matrices = found.size();
         if (const auto path = detail::arithmetic(facts, dtype)) {
             const auto taken =
                 is_converted || *path == ml::path::converted ? ml::path::converted : ml::path::generic;
@@ -1279,11 +1282,23 @@ namespace rei::ml::vk::detail {
                     },
             });
         }
+        if (auto transformed = detail::by_winograd(facts, node, array)) {
+            auto place = found.end();
+            if (on_matrices > 0 && detail::winograd_pays(node, array, true)) {
+                place = found.begin();
+            } else if (detail::winograd_pays(node, array, false)) {
+                place = std::prev(found.end());
+            }
+            found.insert(place, std::move(*transformed));
+        }
 
         return found;
     }
 
     auto describe(const nodes::convolve& node, const detail::choice& choice) -> std::string {
+        if (choice.scheme == scheme::winograd) {
+            return std::format("tiles of {} by Winograd", choice.variant);
+        }
         if (choice.path != ml::path::hardware) {
             return "plain";
         }
@@ -1360,6 +1375,10 @@ namespace rei::ml::vk::detail {
     auto record(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tail& tail,
                 const detail::tensor& result) -> detail::recorded {
+        if (choice.scheme == scheme::winograd) {
+            return detail::winograd(recorder, node, choice, inputs, tail, result);
+        }
+
         const auto narrow = node.options.multiply_in;
         const auto dtype = narrow ? ml::dtype::float32 : result.dtype;
         auto operands = std::ranges::to<std::vector>(inputs);

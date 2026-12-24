@@ -35,6 +35,8 @@ namespace rei::ml::vk::detail {
         double chosen_time;
     };
 
+    constexpr auto hash_of_nothing = std::uint64_t{0xCBF29CE484222325};
+
     using candidate_source = std::function<
         auto(const detail::facts& facts, const ml::array& array)->std::vector<detail::candidate>>;
 
@@ -44,7 +46,8 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto candidates(const detail::facts& facts, const ml::array& array)
         -> std::vector<detail::candidate>;
 
-    [[nodiscard]] auto hash_of(std::span<const std::uint32_t> words) noexcept -> std::uint64_t;
+    [[nodiscard]] auto hash_of(std::span<const std::uint32_t> words,
+                               std::uint64_t before = detail::hash_of_nothing) noexcept -> std::uint64_t;
     [[nodiscard]] auto entry_of(const ml::array& array, const detail::candidate& candidate)
         -> std::expected<vk::tuned_operation, rei::error>;
     [[nodiscard]] auto table_of(const detail::facts& facts, const vk::tuning& tuning, std::string_view device)

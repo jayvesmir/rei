@@ -95,6 +95,7 @@ cc_library(
         deps = [
             "vk/kernels/element.slang",
             "vk/kernels/pictures.slang",
+            "vk/kernels/winograd.slang",
         ],
         defines = defines,
     )
@@ -145,6 +146,7 @@ cc_library(
         "vk/support.cpp",
         "vk/tensor.cpp",
         "vk/tuner.cpp",
+        "vk/winograd.cpp",
     ],
 
     hdrs = [
@@ -159,6 +161,7 @@ cc_library(
         "vk/detail/scaling.hpp",
         "vk/detail/scatter.hpp",
         "vk/detail/small_vector.hpp",
+        "vk/detail/winograd.hpp",
         "vk/engine.hpp",
         "vk/model.hpp",
         "vk/support.hpp",

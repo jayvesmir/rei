@@ -1,0 +1,66 @@
+module winograd;
+
+public enum transform : uint {
+    pictures,
+    slopes,
+    weights,
+}
+
+public static const uint most_points = 6u;
+
+static const float root = 1.4142135623730951;
+
+// Winograd's minimal filtering after Lavin and Gray, "Fast Algorithms for Convolutional Neural Networks" (2015,
+// https://arxiv.org/abs/1509.09308); the points 0, +-1/sqrt(2), +-sqrt(2) and infinity are those of ncnn
+// (https://github.com/Tencent/ncnn, Copyright 2019 Tencent, BSD 3-Clause license).
+static const float factors_of_four[3][most_points][most_points] = {
+    {
+        { 1.0, 0.0, -2.5, 0.0, 1.0, 0.0 },
+        { 0.0, root * 2.0 / 3.0, 4.0 / 3.0, -root / 3.0, -2.0 / 3.0, 0.0 },
+        { 0.0, -root * 2.0 / 3.0, 4.0 / 3.0, root / 3.0, -2.0 / 3.0, 0.0 },
+        { 0.0, -root / 12.0, -1.0 / 12.0, root / 6.0, 1.0 / 6.0, 0.0 },
+        { 0.0, root / 12.0, -1.0 / 12.0, -root / 6.0, 1.0 / 6.0, 0.0 },
+        { 0.0, 1.0, 0.0, -2.5, 0.0, 1.0 },
+    },
+    {
+        { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+        { 1.0, root / 2.0, 0.5, root / 4.0, 0.0, 0.0 },
+        { 1.0, -root / 2.0, 0.5, -root / 4.0, 0.0, 0.0 },
+        { 1.0, root, 2.0, 2.0 * root, 0.0, 0.0 },
+        { 1.0, -root, 2.0, -2.0 * root, 0.0, 0.0 },
+        { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0 },
+    },
+    {
+        { 1.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+        { 1.0, root / 2.0, 0.5, 0.0, 0.0, 0.0 },
+        { 1.0, -root / 2.0, 0.5, 0.0, 0.0, 0.0 },
+        { 1.0, root, 2.0, 0.0, 0.0, 0.0 },
+        { 1.0, -root, 2.0, 0.0, 0.0, 0.0 },
+        { 0.0, 0.0, 1.0, 0.0, 0.0, 0.0 },
+    },
+};
+
+static const float factors_of_two[3][4][4] = {
+    {
+        { 1.0, 0.0, -1.0, 0.0 },
+        { 0.0, 0.5, 0.5, 0.0 },
+        { 0.0, -0.5, 0.5, 0.0 },
+        { 0.0, -1.0, 0.0, 1.0 },
+    },
+    {
+        { 1.0, 0.0, 0.0, 0.0 },
+        { 1.0, 1.0, 0.0, 0.0 },
+        { 1.0, -1.0, 0.0, 0.0 },
+        { 0.0, 1.0, 0.0, 0.0 },
+    },
+    {
+        { 1.0, 0.0, 0.0, 0.0 },
+        { 1.0, 1.0, 1.0, 0.0 },
+        { 1.0, -1.0, 1.0, 0.0 },
+        { 0.0, 0.0, 1.0, 0.0 },
+    },
+};
+
+public float factor(transform chosen, uint tile, uint point, uint at) {
+    return tile == 2u ? factors_of_two[uint(chosen)][point][at] : factors_of_four[uint(chosen)][point][at];
+}

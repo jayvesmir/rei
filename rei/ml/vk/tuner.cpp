@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <expected>
 #include <format>
@@ -37,6 +38,7 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -113,7 +115,30 @@ namespace rei::ml::vk {
         }
 
         auto is_plain(const detail::candidate& candidate) -> bool {
-            return candidate.choice.path != ml::path::hardware;
+            return candidate.choice.path != ml::path::hardware &&
+                   candidate.choice.scheme == detail::scheme::direct;
+        }
+
+        auto can_be_compared(const ml::array& array, std::span<const detail::candidate> candidates) -> bool {
+            const auto* const node = std::get_if<nodes::convolve>(&operation::of(array).node());
+
+            return node == nullptr || std::ranges::all_of(candidates, &detail::candidate::is_exact) ||
+                   detail::winograd_keeps_whole_numbers(*node, array);
+        }
+
+        auto are_the_same_whole_numbers(std::span<const std::byte> found, std::span<const std::byte> expected)
+            -> bool {
+            const auto number_at = [](std::span<const std::byte> bytes, std::size_t index) -> float {
+                auto number = float{};
+                std::memcpy(&number, &bytes[index * sizeof(number)], sizeof(number));
+
+                return std::round(number);
+            };
+
+            return std::ranges::all_of(std::views::iota(0uz, found.size() / sizeof(float)),
+                                       [&](std::size_t index) -> bool {
+                                           return number_at(found, index) == number_at(expected, index);
+                                       });
         }
 
         auto describe(const ml::array& array, const detail::candidate& candidate) -> std::string {
@@ -319,7 +344,10 @@ namespace rei::ml::vk {
             }
 
             return bytes_of(session, given, other.choice)
-                .transform([&](const std::vector<std::byte>& found) -> bool { return found == *expected; });
+                .transform([&](const std::vector<std::byte>& found) -> bool {
+                    return trusted.is_exact && other.is_exact ? found == *expected
+                                                              : are_the_same_whole_numbers(found, *expected);
+                });
         }
 
         auto check(session& session, const ml::array& array, const std::string& name,
@@ -508,6 +536,10 @@ namespace rei::ml::vk {
             }
             const auto name = detail::operation_of(array);
             if (!known.insert(name).second) {
+                continue;
+            }
+            if (!can_be_compared(array, found)) {
+                report.not_reached.push_back(std::format("{}: its sums are too long to be compared", name));
                 continue;
             }
             if (session.is_over(share_of_the_checks)) {

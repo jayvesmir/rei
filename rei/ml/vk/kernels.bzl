@@ -158,4 +158,6 @@ KERNELS = {
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
     },
+    "winograd_apart": {"float32": {}},
+    "winograd_together": {"float32": {}},
 }
