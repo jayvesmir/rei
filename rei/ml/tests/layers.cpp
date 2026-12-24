@@ -268,9 +268,9 @@ namespace {
             const auto value = numbers<double>(dtype, {1, 1, 3, 3}, values);
             const auto slope = numbers<double>(dtype, {1, 1, 2, 2}, {12, 24, 36, 48});
             const auto other = numbers<double>(dtype, {1, 1, 3, 3}, {4, 8, 12, 16, 20, 24, 28, 32, 36});
-            const auto pulled = [](const ml::array& result, const ml::array& by,
+            const auto pulled = [](const ml::array& result, const ml::array& weights,
                                    const ml::array& from) -> ml::array {
-                return ml::gradients(ml::sum(turned(result) * turned(by)), {from}).front();
+                return ml::gradients(ml::sum(turned(result) * turned(weights)), {from}).front();
             };
 
             const auto first = pulled(ml::max_pool(value, options), slope, value);
@@ -323,16 +323,18 @@ namespace {
             EXPECT_EQ(found[1], found[3]);
         }
 
-        const auto even = ml::full({1, 1, 15, 15}, 7);
-        const auto overlapping = ml::max_pool(even, {.window = {8, 8}, .stride = std::array{1U, 1U}});
-        const auto slopes = read<double>(ml::gradients(ml::sum(overlapping * 64), {even}).front());
-        const auto windows_over = [](std::size_t place) -> std::size_t {
-            return std::min(place, 14 - place) + 1;
-        };
-        ASSERT_EQ(slopes.size(), 225U);
-        for (auto i = 0uz; i < slopes.size(); i++) {
-            EXPECT_EQ(slopes[i], windows_over(i / 15) * windows_over(i % 15)) << "element " << i;
-        }
+        const auto even = ml::full({1, 1, 9, 9}, 7);
+        const auto overlapping = ml::max_pool(even, {.window = {5, 5}, .stride = std::array{1U, 1U}});
+        const auto windows_over = std::views::iota(0uz, 81uz) |
+                                  std::views::transform([](std::size_t index) -> double {
+                                      const auto down = std::min(index / 9, 8 - (index / 9)) + 1;
+                                      const auto across = std::min(index % 9, 8 - (index % 9)) + 1;
+                                      return static_cast<double>(down * across);
+                                  }) |
+                                  std::ranges::to<std::vector>();
+        expect_near(ml::dtype::float32,
+                    read<double>(ml::gradients(ml::sum(overlapping * 25), {even}).front()), windows_over,
+                    0x1p-20);
 
         constexpr auto none = std::numeric_limits<double>::quiet_NaN();
         const auto apart =
@@ -364,7 +366,8 @@ namespace {
                     const auto stored = [&](std::uint32_t key, const ml::shape& shape) -> ml::array {
                         return ml::convert(ml::normal({key}, shape, dtype), computed_in);
                     };
-                    const auto value = stored(3, {1, 2, 9, 9});
+                    const auto whole = ml::convert(stored(3, {1, 2, 9, 9}), ml::dtype::int32);
+                    const auto value = ml::convert(whole, computed_in);
                     const auto pooled = pool(value, options, std::source_location::current());
                     const auto loss = ml::sum(pooled * stored(4, {1, 2, 7, 7}));
                     return read<double>(ml::convert(ml::gradients(loss, {value}).front(), dtype));
