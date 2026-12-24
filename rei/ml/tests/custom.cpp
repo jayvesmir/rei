@@ -365,19 +365,38 @@ namespace {
         });
         const auto positions = ml::full({1, 2, 4, 4}, 1);
         const auto start = ml::full({1, 1, 4, 4}, 3);
-        const auto warped = ml::run(
-            {
-                .source = warp_words,
-                .constants = sizes,
-                .gradient = [&](std::span<const ml::array>, std::span<const ml::array> outputs,
-                                std::span<const ml::array> slopes) -> std::vector<std::optional<ml::array>> {
-                    const auto largest = values_of<float>(ml::max(outputs[0]));
-                    return {slopes[0] * largest.front(), std::nullopt};
-                },
+        const auto kernel = ml::kernel{
+            .source = warp_words,
+            .constants = sizes,
+            .gradient = [&](std::span<const ml::array>, std::span<const ml::array> outputs,
+                            std::span<const ml::array> slopes) -> std::vector<std::optional<ml::array>> {
+                const auto largest = values_of<float>(ml::max(outputs[0]));
+                return {slopes[0] * largest.front(), std::nullopt};
             },
-            {start * start, positions}, {{.dtype = ml::dtype::float32, .shape = start.shape()}});
-        const auto slope = ml::gradients(ml::sum(warped.front()), {start}).front();
-        EXPECT_EQ(values_of<float>(slope), std::vector<float>(16, 2 * 3 * 9));
+        };
+        auto warped = start * start;
+        for (auto i = 0; i < 2; i++) {
+            warped = ml::run(kernel, {warped, positions},
+                             {{.dtype = ml::dtype::float32, .shape = start.shape()}})[0];
+        }
+        const auto slope = ml::gradients(ml::sum(warped), {start}).front();
+        EXPECT_EQ(values_of<float>(slope), std::vector<float>(16, 2 * 3 * 9 * 9));
+
+        auto state = start;
+        auto used = std::uint64_t{};
+        for (auto i = 0; i < 20; i++) {
+            auto holding = kernel;
+            holding.gradient =
+                [state](std::span<const ml::array>, std::span<const ml::array>,
+                        std::span<const ml::array> slopes) -> std::vector<std::optional<ml::array>> {
+                return {ml::reshape(slopes[0], state.shape()), std::nullopt};
+            };
+            state = ml::run(holding, {state, positions},
+                            {{.dtype = ml::dtype::float32, .shape = start.shape()}})[0];
+            ASSERT_TRUE(engine().evaluate({state}));
+            used = i == 9 ? engine().memory().used : used;
+        }
+        EXPECT_LE(engine().memory().used, used);
 
         const auto two = ml::run(
             {

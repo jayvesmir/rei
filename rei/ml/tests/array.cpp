@@ -620,6 +620,19 @@ namespace rei::ml::tests {
         constexpr auto length = 100'000uz;
 
         const auto start = ml::full({1}, 1);
+        {
+            auto state = start;
+            for (auto i = 0uz; i < length; i++) {
+                const auto holding =
+                    [state](std::span<const ml::array>, std::span<const ml::array>,
+                            std::span<const ml::array>) -> std::vector<std::optional<ml::array>> {
+                    return {state};
+                };
+                state = ml::run({.source = std::string{"text"}, .gradient = holding}, {state},
+                                {{.dtype = ml::dtype::float32, .shape = {1}}})[0];
+            }
+        }
+
         auto end = start;
         auto middle = start;
         for (auto i = 0uz; i < length; i++) {
