@@ -1,14 +1,5 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//rei:copts.bzl", "CXXOPTS")
-
-config_setting(
-    name = "linux_arm64",
-
-    constraint_values = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-    ],
-)
+load("//rei:copts.bzl", "CXXOPTS", "SHADER_COMPILER")
 
 cc_test(
     name = "tests",
@@ -164,10 +155,7 @@ cc_test(
     linkstatic = True,
 
     cxxopts = CXXOPTS,
-    target_compatible_with = select({
-        ":linux_arm64": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
+    target_compatible_with = SHADER_COMPILER,
 )
 
 cc_test(
@@ -217,10 +205,7 @@ cc_test(
     linkstatic = True,
 
     cxxopts = CXXOPTS,
-    target_compatible_with = select({
-        ":linux_arm64": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
+    target_compatible_with = SHADER_COMPILER,
 )
 
 cc_test(

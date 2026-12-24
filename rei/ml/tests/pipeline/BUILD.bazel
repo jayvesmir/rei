@@ -1,15 +1,6 @@
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//rei:copts.bzl", "CXXOPTS")
+load("//rei:copts.bzl", "CXXOPTS", "SHADER_COMPILER")
 load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
-
-config_setting(
-    name = "linux_arm64",
-
-    constraint_values = [
-        "@platforms//os:linux",
-        "@platforms//cpu:aarch64",
-    ],
-)
 
 slang_spirv(
     name = "decode_spirv",
@@ -48,8 +39,5 @@ cc_test(
     linkstatic = True,
 
     cxxopts = CXXOPTS,
-    target_compatible_with = select({
-        ":linux_arm64": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
+    target_compatible_with = SHADER_COMPILER,
 )
