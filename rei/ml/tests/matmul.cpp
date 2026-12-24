@@ -867,14 +867,6 @@ namespace {
         }
 
         auto random = std::mt19937{7};
-        const auto fractions = [&](const ml::shape& shape) -> ml::array {
-            auto tensor = *ml::tensor::make(ml::dtype::float32, shape);
-            std::ranges::generate(*tensor.values<float>(), [&] -> float {
-                return (static_cast<float>(random() >> 8U) / 0x1p23F) - 1.0F;
-            });
-
-            return ml::array{std::move(tensor)};
-        };
         const auto three_of = [](const ml::array& matrix) -> ml::array {
             const auto extents = matrix.shape().extents();
             const auto layer = ml::reshape(matrix, {1, extents[0], extents[1]});
@@ -888,8 +880,8 @@ namespace {
                  extents{.rows = 1030, .inner = 9, .columns = 1030},
              }) {
             SCOPED_TRACE(std::format("{} x {} x {}", rows, inner, columns));
-            const auto left = fractions({rows, inner});
-            const auto right = fractions({inner, columns});
+            const auto left = fractions(random, {rows, inner});
+            const auto right = fractions(random, {inner, columns});
             const auto expected = engine().read(ml::matmul(left, right));
             ASSERT_TRUE(expected) << expected.error();
 
@@ -929,7 +921,7 @@ namespace {
         auto values = std::vector<float>(inner, 1);
         std::ranges::fill_n(values.begin(), of_a_part, 0.0F);
         values[0] = large;
-        const auto factors = array_of<float>(ml::dtype::float32, {1, inner}, values);
+        const auto factors = floats({1, inner}, values);
         for (const auto& [rows, columns] : {std::pair{3U, 5U}, std::pair{100U, 70U}}) {
             const auto turned = ml::transpose(ml::broadcast(factors, {columns, inner}), {1, 0});
             for (const auto& [name, product] : {

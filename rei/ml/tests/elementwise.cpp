@@ -314,18 +314,8 @@ namespace {
             return;
         }
 
-        for (const auto dtype :
-             {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64}) {
-            check_arithmetic<double>(dtype);
-        }
-        check_arithmetic<std::int8_t>(ml::dtype::int8);
-        check_arithmetic<std::uint8_t>(ml::dtype::uint8);
-        check_arithmetic<std::int16_t>(ml::dtype::int16);
-        check_arithmetic<std::uint16_t>(ml::dtype::uint16);
-        check_arithmetic<std::int32_t>(ml::dtype::int32);
-        check_arithmetic<std::uint32_t>(ml::dtype::uint32);
-        check_arithmetic<std::int64_t>(ml::dtype::int64);
-        check_arithmetic<std::uint64_t>(ml::dtype::uint64);
+        in_every_dtype(
+            [&]<typename HostType>(ml::dtype dtype) -> void { check_arithmetic<HostType>(dtype); });
     }
 
     TEST_F(ml_elementwise, the_generic_float16_kernels_give_the_hardwares_bits) {

@@ -508,8 +508,7 @@ namespace {
             }
 
             for (auto index = 0uz; index < problems.size(); index++) {
-                for (const auto dtype :
-                     {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64}) {
+                for (const auto dtype : ml::detail::floating_dtypes) {
                     if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
                         continue;
                     }

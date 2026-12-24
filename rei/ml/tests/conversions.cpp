@@ -51,12 +51,6 @@ namespace {
         ml::dtype::uint32,
         ml::dtype::uint64,
     };
-    constexpr auto floats = std::array{
-        ml::dtype::float16,
-        ml::dtype::bfloat16,
-        ml::dtype::float32,
-        ml::dtype::float64,
-    };
     constexpr auto only_sources = std::array{
         ml::dtype::boolean,         ml::dtype::float8_e5m2,     ml::dtype::float8_e4m3,
         ml::dtype::float8_e4m3fnuz, ml::dtype::float8_e5m2fnuz,
@@ -246,7 +240,7 @@ namespace {
 
         auto targets = std::ranges::to<std::vector>(signed_integers);
         targets.append_range(unsigned_integers);
-        targets.append_range(floats);
+        targets.append_range(ml::detail::floating_dtypes);
         auto sources = targets;
         sources.append_range(only_sources);
 
@@ -310,7 +304,7 @@ namespace {
 
             const auto view = ml::tensor_view::make(ml::dtype::float64, {numbers.size()},
                                                     std::as_bytes(std::span{numbers}));
-            for (const auto from : floats) {
+            for (const auto from : ml::detail::floating_dtypes) {
                 SCOPED_TRACE(std::format("{} to {}", from, target));
                 const auto array = ml::array{*ml::convert(*view, from)};
                 EXPECT_EQ(values_of<IntegerType>(ml::convert(array, target)), expected);
@@ -446,17 +440,8 @@ namespace {
             return;
         }
 
-        for (const auto dtype : floats) {
-            check_comparisons<double>(dtype);
-        }
-        check_comparisons<std::int8_t>(ml::dtype::int8);
-        check_comparisons<std::uint8_t>(ml::dtype::uint8);
-        check_comparisons<std::int16_t>(ml::dtype::int16);
-        check_comparisons<std::uint16_t>(ml::dtype::uint16);
-        check_comparisons<std::int32_t>(ml::dtype::int32);
-        check_comparisons<std::uint32_t>(ml::dtype::uint32);
-        check_comparisons<std::int64_t>(ml::dtype::int64);
-        check_comparisons<std::uint64_t>(ml::dtype::uint64);
+        in_every_dtype(
+            [&]<typename HostType>(ml::dtype dtype) -> void { check_comparisons<HostType>(dtype); });
 
         constexpr auto fragile_bits = std::uint64_t{0x7FF0'0001'7F81'0001};
         const auto asked = tensor_of(ml::dtype::boolean, {3, 1}, {1, 0, 2});

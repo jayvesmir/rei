@@ -36,8 +36,6 @@ namespace {
     using ml::detail::operation;
     namespace nodes = ml::detail::nodes;
 
-    constexpr auto floats =
-        std::array{ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64};
     constexpr auto wide = std::uint64_t{2049};
     static_assert(wide * wide > 65535 * 64);
 
@@ -81,13 +79,6 @@ namespace {
             -> ml::array {
             return operation::make(nodes::take{.target = nodes::role::first}, {slope, indices}, slope.dtype(),
                                    table, std::source_location::current());
-        }
-
-        [[nodiscard]] auto adds_whole() const -> bool {
-            return device().has(feature::shader_buffer_int64_atomics);
-        }
-        [[nodiscard]] auto adds_up() const -> bool {
-            return adds_whole() || device().has(feature::shader_buffer_float32_atomic_add_ext);
         }
     };
 
@@ -175,13 +166,12 @@ namespace {
             if (!ready()) {
                 return;
             }
-            if (!adds_up()) {
+            if (!path_of_sums()) {
                 continue;
             }
 
-            for (const auto dtype : floats) {
-                const auto in_a_type = adds_whole() ? ml::path::hardware : ml::path::generic;
-                const auto path = dtype == ml::dtype::float64 ? ml::path::converted : in_a_type;
+            for (const auto dtype : ml::detail::floating_dtypes) {
+                const auto path = dtype == ml::dtype::float64 ? ml::path::converted : *path_of_sums();
 
                 for (const auto index : {0U, 1U, 2U}) {
                     SCOPED_TRACE(std::format("lookup {} in {}", index, dtype));
@@ -229,7 +219,7 @@ namespace {
                 ml::broadcast(numbers<double>(ml::dtype::float32, {wide}, columns), {wide, wide});
             EXPECT_EQ(read<double>(slope_of(slopes, places, {3, wide})), totals);
 
-            if (adds_whole()) {
+            if (path_of_sums() == ml::path::hardware) {
                 const auto uneven = ml::normal({5}, {wide, 7});
                 const auto bits = values_of<std::uint32_t>(slope_of(uneven, places, {3, 7}));
                 for (auto turn = 0; turn < 4; turn++) {
@@ -288,7 +278,7 @@ namespace {
                     EXPECT_EQ(read<double>(ml::take(view, indices)),
                               (std::vector<double>{0, 0, 5, 6, 0, 0, 1, 2, 0, 0, 5, 6, 0, 0}));
                 }
-                if (adds_up()) {
+                if (path_of_sums()) {
                     EXPECT_EQ(read<double>(slope_of(slope, indices, table.shape())),
                               (std::vector<double>{10, 20, 0, 0, 4, 6}));
                 }
@@ -305,7 +295,7 @@ namespace {
                 return ml::gradients(ml::sum(ml::take(of_three, places) * shares), {of_three}).front();
             };
             for (const auto far : {1e15, std::numeric_limits<double>::infinity()}) {
-                if (!adds_up()) {
+                if (!path_of_sums()) {
                     continue;
                 }
                 for (const auto& places : {
@@ -320,12 +310,12 @@ namespace {
                 return std::ranges::count(*engine().explain({slope_through(places, 1)}), "select",
                                           &ml::engine_step::operation);
             };
-            if (adds_up()) {
+            if (path_of_sums()) {
                 EXPECT_EQ(selects(on_the_gpu(ml::dtype::int32, {0, 1, 2, 1})), 2);
                 EXPECT_EQ(selects(array_of<std::int32_t>(ml::dtype::int32, {4}, std::array{0, 1, 2, 1})), 0);
             }
 
-            if (adds_whole()) {
+            if (path_of_sums() == ml::path::hardware) {
                 const auto endless =
                     numbers<double>(ml::dtype::float32, {2}, {std::numeric_limits<double>::infinity(), 1});
                 const auto added =

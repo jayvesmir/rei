@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <span>
 #include <string>
@@ -30,6 +31,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
+#include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/model.hpp"
@@ -173,6 +175,21 @@ namespace rei::ml::tests {
             return ml::array{std::move(*tensor)};
         }
 
+        static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
+            return array_of<float>(ml::dtype::float32, std::move(shape), values);
+        }
+
+        static auto fraction(std::mt19937& random) -> float {
+            return (static_cast<float>(random() >> 8U) / 0x1p23F) - 1.0F;
+        }
+
+        static auto fractions(std::mt19937& random, const ml::shape& shape) -> ml::array {
+            auto values = std::vector<float>(*shape.elements());
+            std::ranges::generate(values, [&] -> float { return fraction(random); });
+
+            return floats(shape, values);
+        }
+
         template <ml::element ValueType>
         static auto values_of(const ml::vk::engine& engine, const ml::array& array)
             -> std::vector<ValueType> {
@@ -264,6 +281,18 @@ namespace rei::ml::tests {
         }
 
         template <typename HostType>
+        [[nodiscard]] auto read_all(std::span<const ml::array> arrays) const
+            -> std::vector<std::vector<HostType>> {
+            const auto done = engine().evaluate(arrays);
+            EXPECT_TRUE(done) << done.error();
+
+            return arrays | std::views::transform([&](const ml::array& array) -> std::vector<HostType> {
+                       return read<HostType>(array);
+                   }) |
+                   std::ranges::to<std::vector>();
+        }
+
+        template <typename HostType>
         [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
             -> std::vector<HostType> {
             return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
@@ -315,6 +344,31 @@ namespace rei::ml::tests {
             return dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16
                        ? std::optional{ml::path::generic}
                        : std::nullopt;
+        }
+
+        [[nodiscard]] auto path_of_sums() const -> std::optional<ml::path> {
+            if (device().has(gpu::vk::feature::shader_buffer_int64_atomics)) {
+                return ml::path::hardware;
+            }
+            if (device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext)) {
+                return ml::path::generic;
+            }
+
+            return std::nullopt;
+        }
+
+        template <typename CheckType> static auto in_every_dtype(const CheckType& check) -> void {
+            for (const auto dtype : ml::detail::floating_dtypes) {
+                check.template operator()<double>(dtype);
+            }
+            check.template operator()<std::int8_t>(ml::dtype::int8);
+            check.template operator()<std::uint8_t>(ml::dtype::uint8);
+            check.template operator()<std::int16_t>(ml::dtype::int16);
+            check.template operator()<std::uint16_t>(ml::dtype::uint16);
+            check.template operator()<std::int32_t>(ml::dtype::int32);
+            check.template operator()<std::uint32_t>(ml::dtype::uint32);
+            check.template operator()<std::int64_t>(ml::dtype::int64);
+            check.template operator()<std::uint64_t>(ml::dtype::uint64);
         }
 
         static auto product_step_of(const ml::vk::engine& engine, const ml::array& array) -> ml::engine_step {

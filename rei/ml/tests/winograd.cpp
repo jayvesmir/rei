@@ -45,8 +45,6 @@ namespace {
     constexpr auto infinity = std::numeric_limits<float>::infinity();
     constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
 
-    using floats = std::vector<float>;
-
     struct outline {
         std::string_view name{};
         std::array<std::uint64_t, 4> value{};
@@ -101,25 +99,17 @@ namespace {
 
         [[nodiscard]] auto direct() const -> const ml::vk::engine& { return *m_direct; }
 
-        static auto drawn(const ml::shape& shape, std::uint32_t seed) -> floats {
+        static auto drawn(const ml::shape& shape, std::uint32_t seed) -> std::vector<float> {
             auto random = std::mt19937{seed};
-            auto values = floats(*shape.elements());
+            auto values = std::vector<float>(*shape.elements());
             std::ranges::generate(values, [&] -> float { return static_cast<float>(random() % 11) - 5; });
 
             return values;
         }
 
-        static auto array_of(const ml::shape& shape, const floats& values) -> ml::array {
-            return engines::array_of<float>(ml::dtype::float32, shape, values);
-        }
-
         static auto fractions(const ml::shape& shape, std::uint32_t seed) -> ml::array {
             auto random = std::mt19937{seed};
-            auto values = floats(*shape.elements());
-            std::ranges::generate(
-                values, [&] -> float { return (static_cast<float>(random() >> 8U) / 0x1p23F) - 1.0F; });
-
-            return array_of(shape, values);
+            return engines::fractions(random, shape);
         }
 
         static auto arrays_of(const outline& given) -> arrays {
@@ -134,10 +124,10 @@ namespace {
             };
 
             return {
-                .value = array_of(value, drawn(value, 1)),
-                .weight = array_of(weight, drawn(weight, 2)),
-                .bias = array_of({given.outputs}, drawn({given.outputs}, 3)),
-                .slope = array_of(slope, drawn(slope, 4)),
+                .value = floats(value, drawn(value, 1)),
+                .weight = floats(weight, drawn(weight, 2)),
+                .bias = floats({given.outputs}, drawn({given.outputs}, 3)),
+                .slope = floats(slope, drawn(slope, 4)),
             };
         }
 
@@ -146,7 +136,8 @@ namespace {
         }
 
         template <typename MakeType>
-        [[nodiscard]] auto by_both(const MakeType& make) const -> std::pair<floats, floats> {
+        [[nodiscard]] auto by_both(const MakeType& make) const
+            -> std::pair<std::vector<float>, std::vector<float>> {
             const auto array = make();
             EXPECT_EQ(kernel_of(engine(), array), "winograd");
             const auto again = make();
@@ -182,7 +173,7 @@ namespace {
                     const auto all = arrays_of(given);
                     const auto inputs = given.value[1];
                     return ml::convolve_transposed(lay(all.slope), lay(all.weight),
-                                                   array_of({inputs}, drawn({inputs}, 5)), options);
+                                                   floats({inputs}, drawn({inputs}, 5)), options);
                 });
             }
             {
@@ -363,7 +354,7 @@ namespace {
             expect_the_direct_sums([&] -> ml::array {
                 const auto all = arrays_of(given);
                 const auto inputs = given.value[1];
-                return ml::convolve_transposed(all.slope, all.weight, array_of({inputs}, drawn({inputs}, 5)),
+                return ml::convolve_transposed(all.slope, all.weight, floats({inputs}, drawn({inputs}, 5)),
                                                options);
             });
         }
@@ -381,13 +372,13 @@ namespace {
         }
 
         const auto one_large = [&](const ml::shape& shape, float others) -> ml::array {
-            auto values = floats(terms, others);
+            auto values = std::vector<float>(terms, others);
             std::ranges::fill_n(values.begin(), of_a_part, 0.0F);
             values[0] = large;
             const auto along_the_sum =
                 shape.extents()[0] == 1 ? ml::shape{1, terms, 1, 1} : ml::shape{terms, 1, 1, 1};
 
-            return ml::broadcast(array_of(along_the_sum, values), shape);
+            return ml::broadcast(floats(along_the_sum, values), shape);
         };
         const auto expect_all = [&](const ml::array& array, float expected) -> void {
             EXPECT_EQ(kernel_of(engine(), array), "winograd");
@@ -464,7 +455,7 @@ namespace {
             for (const auto& [name, stride] : ways) {
                 SCOPED_TRACE(std::format("{}, {}", bad, name));
                 const auto [found, expected] = by_both([&] -> ml::array {
-                    const auto value = array_of(shape, values);
+                    const auto value = floats(shape, values);
                     const auto taps = fractions({channels, channels, 3, 3}, 1);
                     return made_in(value, taps, stride);
                 });
@@ -483,7 +474,7 @@ namespace {
             const auto [found, expected] = by_both([&] -> ml::array {
                 const auto taps = zeros({channels, channels, 3, 3}) + 1;
                 const auto made =
-                    ml::convolve(array_of(shape, values), taps, std::nullopt, {.padding = {1, 1}});
+                    ml::convolve(floats(shape, values), taps, std::nullopt, {.padding = {1, 1}});
                 return ml::gradients(ml::sum(made * fractions(shape, 3)), {taps})[0];
             });
             for (auto i = 0uz; i < found.size(); i++) {
@@ -522,7 +513,7 @@ namespace {
                     SCOPED_TRACE(std::format("a weight of {}, {}, {}", bad,
                                              has_an_object ? "an object" : "nothing at all", name));
                     const auto [found, expected] = by_both([&] -> ml::array {
-                        return made_in(array_of(shape, values), array_of(taps, weights), stride);
+                        return made_in(floats(shape, values), floats(taps, weights), stride);
                     });
                     const auto step = std::max(stride, 1U);
                     const auto made = ((side - 1) * step) + 1;

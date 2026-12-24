@@ -43,8 +43,6 @@ namespace {
     namespace nodes = ml::detail::nodes;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
-    constexpr auto dtypes =
-        std::array{ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64};
 
     const auto as_it_is = ml::axes{0, 1, 2, 3};
     const auto turned = ml::axes{1, 0, 3, 2};
@@ -76,17 +74,6 @@ namespace {
             default:
                 return ml::path::hardware;
             }
-        }
-
-        [[nodiscard]] auto path_of_sums() const -> std::optional<ml::path> {
-            if (device().has(feature::shader_buffer_int64_atomics)) {
-                return ml::path::hardware;
-            }
-            if (device().has(feature::shader_buffer_float32_atomic_add_ext)) {
-                return ml::path::generic;
-            }
-
-            return std::nullopt;
         }
 
         static auto slope_of_picture(const ml::array& slope, const ml::array& positions,
@@ -151,7 +138,7 @@ namespace {
                 return;
             }
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 for (auto index = 0; index < 6; index++) {
                     const auto name = std::format("resize.{}", index);
                     SCOPED_TRACE(std::format("{} in {}", name, dtype));
@@ -211,7 +198,7 @@ namespace {
                 return;
             }
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 for (auto index = 0; index < 6; index++) {
                     const auto name = std::format("resize.{}", index);
                     SCOPED_TRACE(std::format("{} in {}", name, dtype));
@@ -273,7 +260,7 @@ namespace {
                 return;
             }
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 for (auto index = 0; index < 2; index++) {
                     const auto name = std::format("sample.{}", index);
                     SCOPED_TRACE(std::format("{} in {}", name, dtype));
@@ -362,7 +349,7 @@ namespace {
             }
             const auto adds = path_of_sums();
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 const auto is_converted = dtype == ml::dtype::float64;
                 const auto scatters = adds && (!is_converted || path_of(dtype) == ml::path::converted);
                 const auto expect_slopes = [&](std::span<const ml::array> slopes, const ml::array& of_value,
@@ -666,7 +653,7 @@ namespace {
 
         const auto pixels = std::vector<double>{11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34};
         const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 3, 4}, pixels);
-        const auto place = array_of<float>(ml::dtype::float32, {1, 2, 2, count}, positions);
+        const auto place = floats({1, 2, 2, count}, positions);
         const auto sampled = ml::sample(part_of_a_larger_one(picture, as_it_is), place);
         const auto slopes = ml::gradients(ml::sum(sampled), {picture, place});
         const auto result = read<double>(sampled);

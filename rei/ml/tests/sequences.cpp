@@ -211,17 +211,6 @@ namespace {
         [[nodiscard]] auto first_of(const ml::array& array) const -> float {
             return values_of<float>(array).front();
         }
-
-        [[nodiscard]] auto evaluated(const std::vector<ml::array>& arrays) const
-            -> std::vector<std::vector<float>> {
-            const auto done = engine().evaluate(arrays);
-            EXPECT_TRUE(done) << done.error();
-
-            return arrays | std::views::transform([&](const ml::array& array) -> std::vector<float> {
-                       return values_of<float>(array);
-                   }) |
-                   std::ranges::to<std::vector>();
-        }
     };
 
     TEST_F(ml_sequences, attention_equals_pytorch_with_and_without_a_mask) {
@@ -455,7 +444,7 @@ namespace {
         auto hot = std::vector<float>(1024);
         hot[3] = 1;
         hot[512 + 511] = 1;
-        const auto scores = values_of<float>(layers.last(array_of<float>(ml::dtype::float32, {2, 512}, hot)));
+        const auto scores = values_of<float>(layers.last(floats({2, 512}, hot)));
         ASSERT_EQ(scores.size(), 2000U);
         for (const auto& [row, input] : {std::pair{0U, 3U}, std::pair{1U, 511U}}) {
             for (const auto output : {0U, 1U, 999U}) {
@@ -511,10 +500,10 @@ namespace {
         const auto made = generator(noise);
         auto together = slopes_of_generator(made);
         together.append_range(slopes_of_critic(made));
-        const auto at_once = evaluated(together);
+        const auto at_once = read_all<float>(together);
 
-        auto apart = evaluated(slopes_of_generator(generator(noise)));
-        apart.append_range(evaluated(slopes_of_critic(generator(noise))));
+        auto apart = read_all<float>(slopes_of_generator(generator(noise)));
+        apart.append_range(read_all<float>(slopes_of_critic(generator(noise))));
 
         ASSERT_EQ(at_once.size(), 8U);
         for (const auto& [slope, expected] : std::views::zip(at_once, apart)) {

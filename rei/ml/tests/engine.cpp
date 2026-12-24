@@ -73,10 +73,6 @@ namespace {
 
     class ml_engine : public ml::tests::engines {
       protected:
-        static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
-            return array_of<float>(ml::dtype::float32, std::move(shape), values);
-        }
-
         [[nodiscard]] auto image_of(gpu::vk::format format, gpu::vk::extent extent,
                                     std::span<const std::byte> texels) const -> gpu::vk::image {
             auto image = gpu::vk::image::make(device(), {

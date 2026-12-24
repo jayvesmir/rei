@@ -126,18 +126,8 @@ namespace {
             return;
         }
 
-        for (const auto dtype :
-             {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64}) {
-            check_every_choice_of_axes<double>(dtype);
-        }
-        check_every_choice_of_axes<std::int8_t>(ml::dtype::int8);
-        check_every_choice_of_axes<std::uint8_t>(ml::dtype::uint8);
-        check_every_choice_of_axes<std::int16_t>(ml::dtype::int16);
-        check_every_choice_of_axes<std::uint16_t>(ml::dtype::uint16);
-        check_every_choice_of_axes<std::int32_t>(ml::dtype::int32);
-        check_every_choice_of_axes<std::uint32_t>(ml::dtype::uint32);
-        check_every_choice_of_axes<std::int64_t>(ml::dtype::int64);
-        check_every_choice_of_axes<std::uint64_t>(ml::dtype::uint64);
+        in_every_dtype(
+            [&]<typename HostType>(ml::dtype dtype) -> void { check_every_choice_of_axes<HostType>(dtype); });
     }
 
     TEST_F(ml_reductions, small_dtypes_add_in_32_bits_and_round_once) {
@@ -236,7 +226,7 @@ namespace {
         }
         values.back() = 7.0F;
 
-        const auto array = array_of<float>(ml::dtype::float32, {count}, values);
+        const auto array = floats({count}, values);
         EXPECT_EQ(values_of<float>(ml::sum(array)), std::vector{25'165'828.0F});
         EXPECT_EQ(values_of<float>(ml::max(array)), std::vector{7.0F});
 
