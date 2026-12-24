@@ -443,14 +443,12 @@ namespace rei::ml::vk::detail {
     }
 
     auto plan::index_of(const ml::array& array) const -> std::size_t {
-        const auto found = std::ranges::lower_bound(ids, operation::id_of(array));
-
-        return static_cast<std::size_t>(found - ids.begin());
+        return *places.find(operation::id_of(array));
     }
 
     auto plan_of(std::span<const ml::array> arrays) -> detail::plan {
-        auto made = detail::plan{.order = ml::detail::reachable(arrays)};
-        made.ids = made.order | std::views::transform(&operation::id_of) | std::ranges::to<std::vector>();
+        auto [order, places] = ml::detail::walk_from(arrays);
+        auto made = detail::plan{.order = std::move(order), .places = std::move(places)};
         made.steps.resize(made.order.size());
 
         for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {

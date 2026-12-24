@@ -16,6 +16,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
@@ -134,14 +135,20 @@ namespace rei::ml::detail {
             -> std::vector<ml::array>;
         static auto failed(rei::error error) -> ml::array;
 
-        [[nodiscard]] static auto of(const ml::array& array) noexcept -> detail::operation&;
-        [[nodiscard]] static auto output_of(const ml::array& array) noexcept -> detail::output&;
-        [[nodiscard]] static auto id_of(const ml::array& array) noexcept -> std::uint64_t;
+        [[nodiscard]] static auto of(const ml::array& array) noexcept -> detail::operation& {
+            return *array.m_source;
+        }
+        [[nodiscard]] static auto output_of(const ml::array& array) noexcept -> detail::output& {
+            return array.m_source->m_outputs[array.m_output];
+        }
+        [[nodiscard]] static auto id_of(const ml::array& array) noexcept -> std::uint64_t {
+            return array.m_source->m_id + array.m_output;
+        }
         [[nodiscard]] static auto references_to(const ml::array& array) noexcept -> std::size_t;
         [[nodiscard]] static auto results_of(const ml::array& array) -> std::vector<ml::array>;
 
-        [[nodiscard]] auto node() const noexcept -> const detail::node&;
-        [[nodiscard]] auto inputs() const noexcept -> std::span<const ml::array>;
+        [[nodiscard]] auto node() const noexcept -> const detail::node& { return m_node; }
+        [[nodiscard]] auto inputs() const noexcept -> std::span<const ml::array> { return m_inputs; }
         [[nodiscard]] auto error() const noexcept -> const std::optional<rei::error>&;
         [[nodiscard]] auto location() const noexcept -> std::source_location;
         [[nodiscard]] auto let_go() const noexcept -> bool;
@@ -150,8 +157,14 @@ namespace rei::ml::detail {
         auto settle(std::vector<std::any> values) -> void;
     };
 
+    struct walk {
+        std::vector<ml::array> order{};
+        detail::places places{};
+    };
+
     [[nodiscard]] auto name_of(const detail::node& node) noexcept -> std::string_view;
     [[nodiscard]] auto error_of(const ml::array& array, std::error_code code, std::string_view reason)
         -> rei::error;
+    [[nodiscard]] auto walk_from(std::span<const ml::array> arrays) -> detail::walk;
     [[nodiscard]] auto reachable(std::span<const ml::array> from) -> std::vector<ml::array>;
 } // namespace rei::ml::detail

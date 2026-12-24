@@ -13,6 +13,7 @@
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/folding.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -75,7 +76,7 @@ namespace rei::ml::vk::detail {
 
     struct plan {
         std::vector<ml::array> order{};
-        std::vector<std::uint64_t> ids{};
+        ml::detail::places places{};
         std::vector<detail::step> steps{};
 
         [[nodiscard]] auto index_of(const ml::array& array) const -> std::size_t;

@@ -16,7 +16,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -24,6 +23,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
@@ -209,18 +209,6 @@ namespace rei::ml::detail {
         };
     }
 
-    auto operation::of(const ml::array& array) noexcept -> detail::operation& {
-        return *array.m_source;
-    }
-
-    auto operation::output_of(const ml::array& array) noexcept -> detail::output& {
-        return array.m_source->m_outputs[array.m_output];
-    }
-
-    auto operation::id_of(const ml::array& array) noexcept -> std::uint64_t {
-        return array.m_source->m_id + array.m_output;
-    }
-
     auto operation::references_to(const ml::array& array) noexcept -> std::size_t {
         return static_cast<std::size_t>(array.m_source.use_count());
     }
@@ -232,14 +220,6 @@ namespace rei::ml::detail {
                std::views::transform(
                    [&](std::uint32_t output) -> ml::array { return ml::array{source, output}; }) |
                std::ranges::to<std::vector>();
-    }
-
-    auto operation::node() const noexcept -> const detail::node& {
-        return m_node;
-    }
-
-    auto operation::inputs() const noexcept -> std::span<const ml::array> {
-        return m_inputs;
     }
 
     auto operation::error() const noexcept -> const std::optional<rei::error>& {
@@ -276,26 +256,34 @@ namespace rei::ml::detail {
         }
     }
 
-    auto reachable(std::span<const ml::array> from) -> std::vector<ml::array> {
+    auto walk_from(std::span<const ml::array> arrays) -> detail::walk {
         auto found = std::vector<ml::array>{};
-        auto seen = std::unordered_set<std::uint64_t>{};
-        auto waiting = std::ranges::to<std::vector>(from);
-
-        while (!waiting.empty()) {
-            const auto array = std::move(waiting.back());
-            waiting.pop_back();
-
-            if (seen.insert(operation::id_of(array)).second) {
-                const auto& source = operation::of(array);
-                waiting.append_range(source.inputs());
-                if (std::holds_alternative<nodes::kernel>(source.node())) {
-                    waiting.append_range(operation::results_of(array));
-                }
+        auto places = detail::places{};
+        const auto add = [&](const ml::array& array) -> void {
+            if (places.add(operation::id_of(array))) {
                 found.push_back(array);
+            }
+        };
+
+        std::ranges::for_each(arrays, add);
+        for (auto i = 0uz; i < found.size(); i++) {
+            const auto& source = operation::of(found[i]);
+            std::ranges::for_each(source.inputs(), add);
+            if (std::holds_alternative<nodes::kernel>(source.node())) {
+                std::ranges::for_each(operation::results_of(found[i]), add);
             }
         }
 
-        std::ranges::sort(found, {}, &operation::id_of);
-        return found;
+        auto order = std::vector<ml::array>{};
+        order.reserve(found.size());
+        for (const auto place : places.sort()) {
+            order.push_back(std::move(found[place]));
+        }
+
+        return {.order = std::move(order), .places = std::move(places)};
+    }
+
+    auto reachable(std::span<const ml::array> from) -> std::vector<ml::array> {
+        return detail::walk_from(from).order;
     }
 } // namespace rei::ml::detail
