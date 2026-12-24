@@ -110,6 +110,107 @@ public struct widened<S : __BuiltinIntegerType, T : __BuiltinIntegerType> : elem
     public static S narrow(T source) { return __intCast<S>(source); }
 }
 
+public enum unary_operation : uint {
+    exp,
+    log,
+    sqrt,
+    reciprocal,
+    tanh,
+    sigmoid,
+    relu,
+    leaky_relu,
+    absolute,
+}
+
+public enum binary_operation : uint {
+    add,
+    subtract,
+    multiply,
+    divide,
+    maximum,
+    minimum,
+}
+
+public enum comparison_operation : uint {
+    equal,
+    not_equal,
+    less,
+    less_equal,
+}
+
+#if !defined(NO_FUNCTIONS)
+T logistic<T : __BuiltinFloatingPointType>(T x) {
+    const T decay = exp(-abs(x));
+    return (x < T(0) ? decay : T(1)) / (T(1) + decay);
+}
+
+T hyperbolic_tangent<T : __BuiltinFloatingPointType>(T x) {
+    const T square = x * x;
+    T series = T(62.0 / 2835.0);
+    series = T(17.0 / 315.0) - square * series;
+    series = T(2.0 / 15.0) - square * series;
+    series = T(1.0 / 3.0) - square * series;
+    return abs(x) < T(0.25) ? x - x * square * series : tanh(x);
+}
+#endif
+
+public T apply<T : __BuiltinFloatingPointType>(unary_operation operation, T x, T slope) {
+    switch (operation) {
+#if !defined(NO_FUNCTIONS)
+    case unary_operation.exp:
+        return exp(x);
+    case unary_operation.log:
+        return log(x);
+    case unary_operation.tanh:
+        return hyperbolic_tangent(x);
+    case unary_operation.sigmoid:
+        return logistic(x);
+#endif
+    case unary_operation.sqrt:
+        return sqrt(x);
+    case unary_operation.reciprocal:
+        return T(1) / x;
+    case unary_operation.relu:
+        return x < T(0) ? T(0) : x;
+    case unary_operation.leaky_relu:
+        return x > T(0) ? x : x * slope;
+    case unary_operation.absolute:
+        return abs(x);
+    default:
+        return x;
+    }
+}
+
+public T apply<T : __BuiltinArithmeticType>(binary_operation operation, T a, T b) {
+    switch (operation) {
+    case binary_operation.add:
+        return a + b;
+    case binary_operation.subtract:
+        return a - b;
+    case binary_operation.multiply:
+        return a * b;
+    case binary_operation.divide:
+        return a / b;
+    case binary_operation.maximum:
+        return max(a, b);
+    default:
+        return min(a, b);
+    }
+}
+
+public bool holds<T : __BuiltinArithmeticType>(comparison_operation operation, T a, T b) {
+    switch (operation) {
+    case comparison_operation.equal:
+        return a == b;
+    case comparison_operation.not_equal:
+        return a != b;
+    case comparison_operation.less:
+        return a < b;
+    default:
+        return a <= b;
+    }
+}
+
 public static const uint max_rank = 8u;
 
 public struct placement {
