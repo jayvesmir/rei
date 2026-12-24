@@ -31,6 +31,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
+#include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -105,6 +106,11 @@ namespace rei::ml::vk {
             const auto* const product = std::get_if<nodes::matmul>(&node);
 
             return product == nullptr ? call(std::get<nodes::convolve>(node)) : call(*product);
+        }
+
+        auto does_not_fit(const rei::error& error) -> bool {
+            return error.code() == gpu::vk::error_code::out_of_memory ||
+                   error.code() == ml::error_code::too_large;
         }
 
         auto is_plain(const detail::candidate& candidate) -> bool {
@@ -341,7 +347,7 @@ namespace rei::ml::vk {
             for (auto i = 0U; i < candidates.size(); i++) {
                 const auto& each = candidates[i];
                 const auto is_right = agree(session, *given, i, trusted, each);
-                if (!is_right && is_right.error().code() == gpu::vk::error_code::out_of_memory) {
+                if (!is_right && does_not_fit(is_right.error())) {
                     report.not_reached.push_back(
                         std::format("{} by {}: {}", name, describe(array, each), is_right.error().detail()));
                 } else if (!is_right) {
@@ -477,14 +483,15 @@ namespace rei::ml::vk {
         };
         auto report = vk::tuning_report{};
         report.tuning.device = device.physical().name;
-        const auto is_left_out = [&](const std::string& name, const rei::error& error) -> bool {
-            const auto has_no_memory = error.code() == gpu::vk::error_code::out_of_memory;
-            if (error.code() != std::errc::timed_out && !has_no_memory) {
-                return false;
+        const auto leave_out = [&](const ml::array& array, const std::string& name,
+                                   const rei::error& error) -> std::expected<void, rei::error> {
+            if (error.code() != std::errc::timed_out && !does_not_fit(error)) {
+                return std::unexpected(ml::detail::error_of(array, error.code(), error.detail()));
             }
 
-            report.not_reached.push_back(has_no_memory ? std::format("{}: {}", name, error.detail()) : name);
-            return true;
+            report.not_reached.push_back(does_not_fit(error) ? std::format("{}: {}", name, error.detail())
+                                                             : name);
+            return {};
         };
 
         auto known = std::unordered_set<std::string>{};
@@ -508,10 +515,11 @@ namespace rei::ml::vk {
             }
 
             auto contenders = check(session, array, name, std::move(found), report);
-            if (!contenders && !is_left_out(name, contenders.error())) {
-                return std::unexpected(std::move(contenders).error());
-            }
-            if (contenders && !contenders->empty()) {
+            if (!contenders) {
+                if (auto left_out = leave_out(array, name, contenders.error()); !left_out) {
+                    return std::unexpected(std::move(left_out).error());
+                }
+            } else if (!contenders->empty()) {
                 matches.push_back({.array = array, .name = name, .contenders = std::move(*contenders)});
             }
         }
@@ -524,8 +532,10 @@ namespace rei::ml::vk {
             }
 
             const auto measured = measure(session, each, std::exchange(to_settle, time_to_settle));
-            if (!measured && !is_left_out(each.name, measured.error())) {
-                return std::unexpected(measured.error());
+            if (!measured) {
+                if (auto left_out = leave_out(each.array, each.name, measured.error()); !left_out) {
+                    return std::unexpected(std::move(left_out).error());
+                }
             }
         }
         for (auto& each : matches) {
@@ -537,8 +547,10 @@ namespace rei::ml::vk {
             each.contenders = {each.contenders.front(), each.contenders[winner]};
             each.rounds.clear();
             const auto confirmed = measure(session, each, time_to_settle);
-            if (!confirmed && !is_left_out(each.name, confirmed.error())) {
-                return std::unexpected(confirmed.error());
+            if (!confirmed) {
+                if (auto left_out = leave_out(each.array, each.name, confirmed.error()); !left_out) {
+                    return std::unexpected(std::move(left_out).error());
+                }
             }
         }
         for (const auto& each : matches) {
