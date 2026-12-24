@@ -1,0 +1,34 @@
+load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
+
+SHADERS = [
+    "divide",
+    "same",
+    "warp",
+    "warp_slopes",
+]
+
+exports_files(
+    ["divide.slang"],
+    visibility = ["//rei/ml/tests:__pkg__"],
+)
+
+[
+    slang_spirv(
+        name = shader + "_spirv",
+
+        src = shader + ".slang",
+        out = shader + ".spv",
+    )
+    for shader in SHADERS
+]
+
+[
+    vk_shaders(
+        name = shader,
+
+        srcs = [":" + shader + "_spirv"],
+
+        visibility = ["//rei/ml/tests:__pkg__"],
+    )
+    for shader in SHADERS
+]
