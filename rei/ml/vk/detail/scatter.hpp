@@ -22,7 +22,8 @@ namespace rei::ml::vk::detail {
     };
 
     [[nodiscard]] auto choose_summing(const detail::facts& facts, std::string_view what, ml::dtype dtype,
-                                      std::uint64_t elements) -> std::expected<detail::summing, rei::error>;
+                                      std::uint64_t elements, std::uint64_t shares)
+        -> std::expected<detail::summing, rei::error>;
     [[nodiscard]] auto path_of(detail::summing summing, ml::dtype dtype) noexcept -> ml::path;
     [[nodiscard]] auto begin_sums(detail::recorder& recorder, detail::summing summing,
                                   const detail::tensor& shares, std::uint64_t most_shares,

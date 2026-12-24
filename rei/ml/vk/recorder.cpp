@@ -74,11 +74,13 @@ namespace rei::ml::vk::detail {
         };
         device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
 
-        return std::min({
+        const auto largest = std::min({
             vulkan_11.maxMemoryAllocationSize,
             maintenance.maxBufferSize,
             VkDeviceSize{properties.properties.limits.maxStorageBufferRange},
         });
+
+        return largest / size_unit * size_unit;
     }
 
     struct pool::lease {
@@ -95,7 +97,7 @@ namespace rei::ml::vk::detail {
 
     pool::pool(gpu::vk::device device, std::string_view name)
         : m_device(std::move(device)), m_name(name.empty() ? "array" : std::format("{} array", name)),
-          m_limit((detail::buffer_limit(m_device) / size_unit) * size_unit) {}
+          m_limit(detail::buffer_limit(m_device)) {}
 
     auto pool::_lend(std::uint64_t size, gpu::vk::host_access host)
         -> std::expected<std::shared_ptr<pool::lease>, rei::error> {

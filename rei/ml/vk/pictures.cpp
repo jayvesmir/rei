@@ -290,7 +290,8 @@ namespace rei::ml::vk::detail {
         }
 
         const auto summing = detail::choose_summing(facts, "the slope for a sampled picture", dtype,
-                                                    detail::elements(array.shape().extents()));
+                                                    detail::elements(array.shape().extents()),
+                                                    detail::elements(inputs[0].shape().extents()));
         if (!summing) {
             return std::unexpected(summing.error());
         }

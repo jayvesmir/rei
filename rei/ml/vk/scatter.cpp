@@ -24,7 +24,8 @@ namespace rei::ml::vk::detail {
     } // namespace
 
     auto choose_summing(const detail::facts& facts, std::string_view what, ml::dtype dtype,
-                        std::uint64_t elements) -> std::expected<detail::summing, rei::error> {
+                        std::uint64_t elements, std::uint64_t shares)
+        -> std::expected<detail::summing, rei::error> {
         const auto has = [&](gpu::vk::feature feature) -> bool {
             return std::ranges::contains(facts.features, feature);
         };
@@ -32,7 +33,8 @@ namespace rei::ml::vk::detail {
                               has(gpu::vk::feature::vulkan_memory_model_device_scope);
         const auto adds_whole = has(gpu::vk::feature::shader_int64) &&
                                 has(gpu::vk::feature::shader_buffer_int64_atomics) &&
-                                elements <= facts.largest_buffer / sizeof(std::int64_t);
+                                elements <= facts.largest_buffer / sizeof(std::int64_t) &&
+                                shares <= facts.largest_buffer / sizeof(float);
         const auto adds_floating = has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
 
         if (!in_scope || (!adds_whole && !adds_floating)) {

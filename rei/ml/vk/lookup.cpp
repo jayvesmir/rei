@@ -146,7 +146,9 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        return detail::choose_summing(facts, "the slope for a table", array.dtype(), detail::elements(table))
+        return detail::choose_summing(
+                   facts, "the slope for a table", array.dtype(), detail::elements(table),
+                   detail::elements(ml::detail::operation::of(array).inputs()[0].shape().extents()))
             .transform([&](detail::summing summing) -> detail::choice {
                 using kernels::take_slope::variant;
 
