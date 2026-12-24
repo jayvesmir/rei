@@ -13,6 +13,7 @@
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/folding.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 
@@ -68,6 +69,7 @@ namespace rei::ml::vk::detail {
         bool is_replaced{false};
         detail::choice choice{};
         std::optional<detail::folded> folded{};
+        std::optional<detail::chain> chain{};
     };
 
     struct plan {

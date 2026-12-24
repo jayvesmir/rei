@@ -41,12 +41,14 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/folding.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/engine.hpp"
+#include "rei/ml/vk/kernels/chain.hpp"
 #include "rei/ml/vk/support.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -225,6 +227,9 @@ namespace rei::ml::vk {
                 const auto results = _tensors(made);
                 if (step.folded) {
                     return _compute_folded(step, results.front());
+                }
+                if (step.chain) {
+                    return detail::record(m_recorder, *step.chain, reads, results.front());
                 }
 
                 return std::visit(
@@ -482,6 +487,9 @@ namespace rei::ml::vk {
             }
             if (resources.fuse) {
                 fold_steps(made);
+            }
+            if (resources.fuse && resources.facts.joins_steps) {
+                detail::join_chains(made);
             }
 
             return made;
@@ -768,7 +776,8 @@ namespace rei::ml::vk {
             .threads_of_a_group = std::min(device.limits().maxComputeWorkGroupInvocations,
                                            device.limits().maxComputeWorkGroupSize[0]),
             .subgroups_of_a_group = detail::most_subgroups(device),
-            .joins_steps = detail::keeps_every_float32(device),
+            .joins_steps = device.limits().maxPerStageDescriptorStorageBuffers >=
+                           kernels::chain::set_0::bindings().size(),
             .narrow_float64 = options.narrow_float64,
             .prefer = options.prefer,
         };
@@ -988,15 +997,20 @@ namespace rei::ml::vk {
                 continue;
             }
 
-            auto names = std::vector<std::string_view>{ml::detail::name_of(source.node())};
+            const auto name_of = [](const ml::array& each) -> std::string_view {
+                return ml::detail::name_of(operation::of(each).node());
+            };
+            auto names = std::vector<std::string_view>{};
             if (step.folded) {
-                names = step.folded->replaced |
-                        std::views::transform([](const ml::array& each) -> std::string_view {
-                            return ml::detail::name_of(operation::of(each).node());
-                        }) |
-                        std::ranges::to<std::vector>();
-                names.push_back(ml::detail::name_of(source.node()));
+                names.append_range(step.folded->replaced | std::views::transform(name_of));
             }
+            if (step.chain) {
+                names.append_range(*step.chain | std::views::take(step.chain->size() - 1) |
+                                   std::views::transform([&](const detail::link& link) -> std::string_view {
+                                       return name_of(planned->order[link.step]);
+                                   }));
+            }
+            names.push_back(name_of(array));
             steps.push_back({
                 .operation = std::string{names.front()},
                 .dtype = array.dtype(),

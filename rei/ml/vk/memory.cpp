@@ -291,7 +291,8 @@ namespace rei::ml::vk::detail {
             [[nodiscard]] auto _replaced_by(std::size_t index) const -> std::optional<std::size_t> {
                 const auto& array = m_plan.order[index];
                 const auto& step = m_plan.steps[index];
-                const auto first = first_replaceable(operation::of(array).node());
+                const auto first =
+                    step.chain ? std::optional{0uz} : first_replaceable(operation::of(array).node());
                 if (!first || step.folded) {
                     return std::nullopt;
                 }

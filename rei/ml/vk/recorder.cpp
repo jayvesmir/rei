@@ -92,19 +92,6 @@ namespace rei::ml::vk::detail {
         return detail::limits_of(device).bound;
     }
 
-    auto keeps_every_float32(const gpu::vk::device& device) -> bool {
-        auto controls = VkPhysicalDeviceFloatControlsProperties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
-        };
-        auto properties = VkPhysicalDeviceProperties2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &controls,
-        };
-        device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
-
-        return controls.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE;
-    }
-
     auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t {
         auto vulkan_13 = VkPhysicalDeviceVulkan13Properties{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,

@@ -54,6 +54,7 @@ def _convolved(side, lines, element, products, total, result, **more):
 
 KERNELS = {
     "binary": _FLOATS | _INTEGERS,
+    "chain": {"float32": {}},
     "comparison": _FLOATS | _INTEGERS,
     "convert": _WORDS,
     "convolve": {
