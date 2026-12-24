@@ -12,7 +12,8 @@ import rei.ml.vk.kernels.winograd;
 
 struct sizes {
     uint channels;
-    uint channels_read;
+    uint words;
+    uint blocks;
     uint tiles;
     uint first;
     uint down;
@@ -44,12 +45,11 @@ static const uint leaky_relu = 2u;
 groupshared uint windows[channels_of_a_group * tiles_of_a_group];
 
 uint windows_of(uint place, uint lane) {
-    const uint blocks = blocks_of(pushed.channels_read);
     const uint begin = lane / channels_of_a_group * channels_of_a_group;
     uint found = 0u;
     if (place < pushed.tiles) {
-        for (uint block = lane - begin; block < blocks; block += channels_of_a_group) {
-            found |= seen[place * blocks + block];
+        for (uint word = lane - begin; word < pushed.words; word += channels_of_a_group) {
+            found |= seen[place * pushed.words + word];
         }
     }
     windows[lane] = found;
@@ -107,6 +107,18 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupI
         [unroll]
         for (uint j = 0u; j < points; j++) {
             values[i][j] = source[((i * points + j) * pushed.tiles + place) * pushed.channels + channel];
+        }
+    }
+    if (transform(chosen) == transform.weights) {
+        for (uint block = 1u; block < pushed.blocks; block++) {
+            [unroll]
+            for (uint i = 0u; i < points; i++) {
+                [unroll]
+                for (uint j = 0u; j < points; j++) {
+                    const uint point = (block * points + i) * points + j;
+                    values[i][j] += source[(point * pushed.tiles + place) * pushed.channels + channel];
+                }
+            }
         }
     }
 

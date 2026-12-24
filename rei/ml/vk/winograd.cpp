@@ -36,6 +36,7 @@ namespace rei::ml::vk::detail {
         constexpr auto bytes_of_a_slice = std::uint64_t{16} << 20U;
         constexpr auto tiles_of_a_step = std::uint64_t{64};
         constexpr auto most_rows_of_a_stack = std::uint64_t{1} << 16U;
+        constexpr auto most_tiles_of_a_sum = std::uint64_t{256};
         constexpr auto most_tiles_of_a_whole_number = std::uint64_t{200'704};
         constexpr auto fewest_channels = std::uint64_t{48};
         constexpr auto fewest_channels_beside_matrices = std::uint64_t{256};
@@ -60,6 +61,11 @@ namespace rei::ml::vk::detail {
             std::uint64_t of_a_slice;
         };
 
+        struct blocks {
+            std::uint64_t count;
+            std::uint64_t rows;
+        };
+
         struct window {
             detail::transform transform;
             std::uint32_t side;
@@ -69,6 +75,13 @@ namespace rei::ml::vk::detail {
             std::uint64_t across{1};
             std::array<std::uint32_t, 2> padding{};
             bool turned{false};
+        };
+
+        struct ending {
+            std::optional<detail::tensor> seen{};
+            std::optional<detail::tensor> bias{};
+            detail::tail tail{};
+            bool adds{false};
         };
 
         auto tiles_of_a_slice(std::uint64_t points, std::uint64_t channels) noexcept -> std::uint64_t {
@@ -95,16 +108,30 @@ namespace rei::ml::vk::detail {
             };
         }
 
-        auto stack_in(detail::tensor memory, std::uint64_t rows) -> detail::tensor {
-            memory.extents[1] = rows;
-            memory.storage.strides = detail::dense_strides(memory.extents);
+        auto blocks_of(std::uint64_t tiles) noexcept -> detail::blocks {
+            const auto count = detail::parts(tiles, most_tiles_of_a_sum);
 
-            return memory;
+            return {.count = count, .rows = detail::parts(tiles, count)};
+        }
+
+        auto cut_to(detail::tensor stack, std::uint64_t rows) -> detail::tensor {
+            stack.extents[2] = rows;
+            stack.storage.strides = detail::dense_strides(stack.extents);
+
+            return stack;
+        }
+
+        auto in_blocks(detail::tensor stack, const detail::blocks& blocks) -> detail::tensor {
+            stack.extents[0] = blocks.count;
+            stack.extents[2] = blocks.rows;
+            stack.storage.strides[0] = blocks.rows * stack.storage.strides[2];
+
+            return stack;
         }
 
         auto turned(detail::tensor stack) -> detail::tensor {
-            std::swap(stack.extents[1], stack.extents[2]);
-            std::swap(stack.storage.strides[1], stack.storage.strides[2]);
+            std::swap(stack.extents[2], stack.extents[3]);
+            std::swap(stack.storage.strides[2], stack.storage.strides[3]);
 
             return stack;
         }
@@ -125,6 +152,7 @@ namespace rei::ml::vk::detail {
             }
 
             const auto channels = source.extents[1];
+            const auto rows = target.extents[2];
             const auto from = recorder.bind(source);
             const auto written = std::array{target, seen.value_or(target)};
             auto& pass = recorder.pass({&source, 1}, written);
@@ -136,6 +164,7 @@ namespace rei::ml::vk::detail {
             });
             pass.push_constants(apart::constants{
                 .channels = static_cast<std::uint32_t>(channels),
+                .rows = static_cast<std::uint32_t>(rows),
                 .tiles = static_cast<std::uint32_t>(window.count),
                 .first = static_cast<std::uint32_t>(window.first),
                 .down = static_cast<std::uint32_t>(window.down),
@@ -147,16 +176,15 @@ namespace rei::ml::vk::detail {
                 .source = detail::operand_of<apart::operand>(source, from),
             });
             pass.dispatch(static_cast<std::uint32_t>(detail::parts(channels, apart::local_size.width)),
-                          static_cast<std::uint32_t>(detail::parts(window.count, apart::local_size.height)),
-                          1);
+                          static_cast<std::uint32_t>(detail::parts(rows, apart::local_size.height)), 1);
 
             return {};
         }
 
         auto put_together(detail::recorder& recorder, const detail::tensor& source,
-                          const detail::window& window, const std::optional<detail::tensor>& seen,
-                          const std::optional<detail::tensor>& bias, const detail::tail& tail, bool adds,
-                          std::uint64_t channels_read, const detail::tensor& result) -> detail::recorded {
+                          const detail::window& window, const detail::ending& ending,
+                          const detail::tensor& result) -> detail::recorded {
+            const auto& [seen, bias, tail, adds] = ending;
             const auto constants = together::specializations{
                 .tile = window.side,
                 .chosen = std::to_underlying(window.transform),
@@ -173,7 +201,7 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto channels = source.extents[2];
+            const auto channels = source.extents[3];
             const auto read = std::array{
                 source,
                 bias.value_or(source),
@@ -197,7 +225,8 @@ namespace rei::ml::vk::detail {
             });
             pass.push_constants(together::constants{
                 .channels = static_cast<std::uint32_t>(channels),
-                .channels_read = static_cast<std::uint32_t>(channels_read),
+                .words = seen ? static_cast<std::uint32_t>(seen->extents[1]) : 0U,
+                .blocks = static_cast<std::uint32_t>(source.extents[0]),
                 .tiles = static_cast<std::uint32_t>(window.count),
                 .first = static_cast<std::uint32_t>(window.first),
                 .down = static_cast<std::uint32_t>(window.down),
@@ -243,6 +272,158 @@ namespace rei::ml::vk::detail {
                        ? pictures{.read = inputs[1].shape().extents(), .made = first}
                        : pictures{.read = first, .made = array.shape().extents()};
         }
+
+        auto window_over(const detail::tiles& tiles, std::uint64_t first) -> detail::window {
+            return {
+                .transform = transform::pictures,
+                .side = tiles.side,
+                .first = first,
+                .count = std::min(tiles.of_a_slice, tiles.count - first),
+                .down = tiles.down,
+                .across = tiles.across,
+            };
+        }
+
+        auto over_results(detail::window window) -> detail::window {
+            window.transform = transform::slopes;
+            window.padding = {};
+
+            return window;
+        }
+
+        auto convolve(detail::recorder& recorder, const nodes::convolve& node, std::uint32_t side,
+                      std::span<const detail::tensor> inputs, const detail::tail& tail,
+                      const detail::tensor& result) -> detail::recorded {
+            const auto& value = inputs[0];
+            const auto tiles = tiles_over({.read = value.extents, .made = result.extents}, side);
+            const auto read = value.extents[1];
+            const auto made = result.extents[1];
+            const auto weights = recorder.scratch(ml::dtype::float32, {1, tiles.points, read, made});
+            if (!weights) {
+                return std::unexpected(weights.error());
+            }
+            const auto pictures =
+                recorder.scratch(ml::dtype::float32, {1, tiles.points, tiles.of_a_slice, read});
+            if (!pictures) {
+                return std::unexpected(pictures.error());
+            }
+            const auto sums = recorder.scratch(ml::dtype::float32, {1, tiles.points, tiles.of_a_slice, made});
+            if (!sums) {
+                return std::unexpected(sums.error());
+            }
+
+            auto ending = detail::ending{.tail = tail};
+            if (inputs.size() == 3) {
+                ending.bias = inputs[2];
+            }
+            if (side == large_tile) {
+                auto seen = recorder.scratch(
+                    ml::dtype::uint32, {tiles.of_a_slice, detail::parts(read, apart::local_size.width)});
+                if (!seen) {
+                    return std::unexpected(std::move(seen).error());
+                }
+                ending.seen = std::move(*seen);
+            }
+
+            const auto is_turned = node.target == nodes::role::first;
+            auto weight = inputs[1];
+            if (!is_turned) {
+                std::swap(weight.extents[0], weight.extents[1]);
+                std::swap(weight.storage.strides[0], weight.storage.strides[1]);
+            }
+            const auto over_weights = detail::window{
+                .transform = transform::weights,
+                .side = side,
+                .count = read,
+                .turned = is_turned,
+            };
+            if (auto taken = take_apart(recorder, weight, over_weights, std::nullopt, *weights); !taken) {
+                return taken;
+            }
+
+            for (auto first = std::uint64_t{0}; first < tiles.count; first += tiles.of_a_slice) {
+                auto window = window_over(tiles, first);
+                window.padding = node.options.padding;
+                if (is_turned) {
+                    window.padding = {
+                        widest_padding - window.padding[0],
+                        widest_padding - window.padding[1],
+                    };
+                }
+                const auto picture = cut_to(*pictures, window.count);
+                const auto sum = cut_to(*sums, window.count);
+                const auto done =
+                    take_apart(recorder, value, window, ending.seen, picture)
+                        .and_then(
+                            [&] -> detail::recorded { return multiply(recorder, picture, *weights, sum); })
+                        .and_then([&] -> detail::recorded {
+                            return put_together(recorder, sum, over_results(window), ending, result);
+                        });
+                if (!done) {
+                    return done;
+                }
+            }
+
+            return {};
+        }
+
+        auto correlate(detail::recorder& recorder, const nodes::convolve& node, std::uint32_t side,
+                       std::span<const detail::tensor> inputs, const detail::tensor& result)
+            -> detail::recorded {
+            const auto& slope = inputs[0];
+            const auto& value = inputs[1];
+            const auto tiles = tiles_over({.read = value.extents, .made = slope.extents}, side);
+            const auto outputs = result.extents[0];
+            const auto most = blocks_of(tiles.of_a_slice);
+            const auto rows = most.count * most.rows;
+            const auto sums =
+                recorder.scratch(ml::dtype::float32, {most.count, tiles.points, outputs, result.extents[1]});
+            if (!sums) {
+                return std::unexpected(sums.error());
+            }
+            const auto pictures =
+                recorder.scratch(ml::dtype::float32, {1, tiles.points, rows, result.extents[1]});
+            if (!pictures) {
+                return std::unexpected(pictures.error());
+            }
+            const auto slopes = recorder.scratch(ml::dtype::float32, {1, tiles.points, rows, outputs});
+            if (!slopes) {
+                return std::unexpected(slopes.error());
+            }
+
+            for (auto first = std::uint64_t{0}; first < tiles.count; first += tiles.of_a_slice) {
+                auto window = window_over(tiles, first);
+                window.padding = node.options.padding;
+                const auto blocks = blocks_of(window.count);
+                const auto picture = cut_to(*pictures, blocks.count * blocks.rows);
+                const auto others = cut_to(*slopes, blocks.count * blocks.rows);
+                auto sum = *sums;
+                sum.extents[0] = blocks.count;
+                const auto done =
+                    take_apart(recorder, value, window, std::nullopt, picture)
+                        .and_then([&] -> detail::recorded {
+                            return take_apart(recorder, slope, over_results(window), std::nullopt, others);
+                        })
+                        .and_then([&] -> detail::recorded {
+                            return multiply(recorder, turned(in_blocks(others, blocks)),
+                                            in_blocks(picture, blocks), sum);
+                        })
+                        .and_then([&] -> detail::recorded {
+                            return put_together(recorder, sum,
+                                                {
+                                                    .transform = transform::weights,
+                                                    .side = side,
+                                                    .count = outputs,
+                                                },
+                                                {.adds = first > 0}, result);
+                        });
+                if (!done) {
+                    return done;
+                }
+            }
+
+            return {};
+        }
     } // namespace
 
     auto is_a_tile_of_winograd(std::uint32_t side) noexcept -> bool {
@@ -269,7 +450,8 @@ namespace rei::ml::vk::detail {
         const auto shortest = std::min({given.read[2], given.read[3], given.made[2], given.made[3]});
         const auto side = shortest > small_tile ? large_tile : small_tile;
         const auto points = std::uint64_t{side + 2} * (side + 2);
-        const auto rows = std::max(tiles_of_a_slice(points, most_channels), channels);
+        const auto of_a_slice = tiles_of_a_slice(points, most_channels);
+        const auto rows = std::max(of_a_slice, channels * blocks_of(of_a_slice).count);
         if (points * rows * most_channels * sizeof(float) > facts.largest_buffer) {
             return std::nullopt;
         }
@@ -309,106 +491,8 @@ namespace rei::ml::vk::detail {
     auto winograd(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
                   std::span<const detail::tensor> inputs, const detail::tail& tail,
                   const detail::tensor& result) -> detail::recorded {
-        const auto is_slope = node.target == nodes::role::second;
-        const auto is_turned = node.target == nodes::role::first;
-        const auto& read = inputs[is_slope ? 1 : 0];
-        const auto& made = is_slope ? inputs[0] : result;
-        const auto tiles = tiles_over({.read = read.extents, .made = made.extents}, choice.variant);
-        const auto channels_read = read.extents[1];
-        const auto channels_made = made.extents[1];
-
-        auto stacks = std::vector<detail::tensor>{};
-        for (const auto& [rows, columns] : {
-                 std::pair{is_slope ? channels_made : channels_read,
-                           is_slope ? channels_read : channels_made},
-                 std::pair{tiles.of_a_slice, channels_read},
-                 std::pair{tiles.of_a_slice, channels_made},
-             }) {
-            auto lent = recorder.scratch(ml::dtype::float32, {tiles.points, rows, columns});
-            if (!lent) {
-                return std::unexpected(std::move(lent).error());
-            }
-            stacks.push_back(std::move(*lent));
-        }
-        const auto& weights = stacks[0];
-
-        auto seen = std::optional<detail::tensor>{};
-        if (!is_slope && tiles.side == large_tile) {
-            auto lent = recorder.scratch(
-                ml::dtype::uint32, {tiles.of_a_slice, detail::parts(channels_read, apart::local_size.width)});
-            if (!lent) {
-                return std::unexpected(std::move(lent).error());
-            }
-            seen = std::move(*lent);
-        }
-
-        if (!is_slope) {
-            auto weight = inputs[1];
-            if (!is_turned) {
-                std::swap(weight.extents[0], weight.extents[1]);
-                std::swap(weight.storage.strides[0], weight.storage.strides[1]);
-            }
-            const auto window = detail::window{
-                .transform = transform::weights,
-                .side = tiles.side,
-                .count = channels_read,
-                .turned = is_turned,
-            };
-            if (auto taken = take_apart(recorder, weight, window, std::nullopt, weights); !taken) {
-                return taken;
-            }
-        }
-
-        const auto bias = inputs.size() == 3 ? std::optional{inputs[2]} : std::nullopt;
-        for (auto first = std::uint64_t{0}; first < tiles.count; first += tiles.of_a_slice) {
-            const auto count = std::min(tiles.of_a_slice, tiles.count - first);
-            auto window = detail::window{
-                .transform = transform::pictures,
-                .side = tiles.side,
-                .first = first,
-                .count = count,
-                .down = tiles.down,
-                .across = tiles.across,
-                .padding = node.options.padding,
-            };
-            if (is_turned) {
-                window.padding = {widest_padding - window.padding[0], widest_padding - window.padding[1]};
-            }
-            auto over_results = window;
-            over_results.transform = transform::slopes;
-            over_results.padding = {};
-
-            const auto picture = stack_in(stacks[1], count);
-            const auto other = stack_in(stacks[2], count);
-            const auto done =
-                take_apart(recorder, read, window, seen, picture).and_then([&] -> detail::recorded {
-                    if (!is_slope) {
-                        return multiply(recorder, picture, weights, other).and_then([&] -> detail::recorded {
-                            return put_together(recorder, other, over_results, seen, bias, tail, false,
-                                                channels_read, result);
-                        });
-                    }
-
-                    return take_apart(recorder, made, over_results, std::nullopt, other)
-                        .and_then([&] -> detail::recorded {
-                            return multiply(recorder, turned(other), picture, weights);
-                        })
-                        .and_then([&] -> detail::recorded {
-                            return put_together(recorder, weights,
-                                                {
-                                                    .transform = transform::weights,
-                                                    .side = tiles.side,
-                                                    .count = channels_made,
-                                                },
-                                                std::nullopt, std::nullopt, {}, first > 0, channels_read,
-                                                result);
-                        });
-                });
-            if (!done) {
-                return done;
-            }
-        }
-
-        return {};
+        return node.target == nodes::role::second
+                   ? correlate(recorder, node, choice.variant, inputs, result)
+                   : convolve(recorder, node, choice.variant, inputs, tail, result);
     }
 } // namespace rei::ml::vk::detail

@@ -63,10 +63,6 @@ static const float factors_of_two[3][4][4] = {
     },
 };
 
-public uint blocks_of(uint channels) {
-    return (channels - 1u) / channels_of_a_group + 1u;
-}
-
 public uint window_bit(uint tile, uint row, uint column) {
     return 1u << (row * tile + column);
 }
