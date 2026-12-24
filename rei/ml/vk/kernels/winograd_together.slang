@@ -8,11 +8,11 @@ import rei.ml.vk.kernels.winograd;
 [vk::constant_id(4)] const bool has_factor = false;
 [vk::constant_id(5)] const bool has_addend = false;
 [vk::constant_id(6)] const uint function = 0u;
+[vk::constant_id(7)] const bool keeps_zeros = false;
 
 struct sizes {
-    uint count;
-    uint row;
     uint channels;
+    uint channels_read;
     uint tiles;
     uint first;
     uint down;
@@ -33,12 +33,33 @@ StructuredBuffer<float> source;
 StructuredBuffer<float> bias;
 StructuredBuffer<float> scales;
 StructuredBuffer<float> addend;
+StructuredBuffer<uint> seen;
 RWStructuredBuffer<float> result;
 
 static const uint points = tile + 2u;
 static const uint reach = transform(chosen) == transform.weights ? 3u : tile;
 static const uint relu = 1u;
 static const uint leaky_relu = 2u;
+
+groupshared uint windows[channels_of_a_group * tiles_of_a_group];
+
+uint windows_of(uint place, uint lane) {
+    const uint blocks = blocks_of(pushed.channels_read);
+    const uint begin = lane / channels_of_a_group * channels_of_a_group;
+    uint found = 0u;
+    if (place < pushed.tiles) {
+        for (uint block = lane - begin; block < blocks; block += channels_of_a_group) {
+            found |= seen[place * blocks + block];
+        }
+    }
+    windows[lane] = found;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint i = 0u; i < channels_of_a_group; i++) {
+        found |= windows[begin + i];
+    }
+    return found;
+}
 
 float finished(float sum, uint picture, uint channel, uint row, uint column) {
     float value = sum;
@@ -65,15 +86,15 @@ float finished(float sum, uint picture, uint channel, uint row, uint column) {
 }
 
 [shader("compute")]
-[numthreads(64, 1, 1)]
-void winograd_together(uint3 thread : SV_DispatchThreadID) {
-    const uint index = thread.y * pushed.row + thread.x;
-    if (index >= pushed.count) {
+[numthreads(channels_of_a_group, tiles_of_a_group, 1)]
+void winograd_together(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+    const uint channel = thread.x;
+    const uint place = thread.y;
+    const uint found = keeps_zeros ? windows_of(place, lane) : 0u;
+    if (channel >= pushed.channels || place >= pushed.tiles) {
         return;
     }
 
-    const uint place = index / pushed.channels;
-    const uint channel = index - place * pushed.channels;
     const uint number = pushed.first + place;
     const uint line = number / pushed.across;
     const uint picture = line / pushed.down;
@@ -123,7 +144,9 @@ void winograd_together(uint3 thread : SV_DispatchThreadID) {
             const uint column = first_column + j;
             if (row < pushed.height && column < pushed.width) {
                 const uint at = (plane + row) * pushed.width + column;
-                const float value = finished(sum, picture, channel, row, column);
+                const bool is_finite = (asuint(sum) & 0x7F800000u) != 0x7F800000u;
+                const bool is_zero = keeps_zeros && is_finite && (found & window_bit(tile, i, j)) == 0u;
+                const float value = finished(is_zero ? 0.0 : sum, picture, channel, row, column);
                 result[at] = adds ? result[at] + value : value;
             }
         }

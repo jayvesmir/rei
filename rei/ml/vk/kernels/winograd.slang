@@ -7,6 +7,8 @@ public enum transform : uint {
 }
 
 public static const uint most_points = 6u;
+public static const uint channels_of_a_group = 16u;
+public static const uint tiles_of_a_group = 4u;
 
 static const float root = 1.4142135623730951;
 
@@ -60,6 +62,14 @@ static const float factors_of_two[3][4][4] = {
         { 0.0, 0.0, 1.0, 0.0 },
     },
 };
+
+public uint blocks_of(uint channels) {
+    return (channels - 1u) / channels_of_a_group + 1u;
+}
+
+public uint window_bit(uint tile, uint row, uint column) {
+    return 1u << (row * tile + column);
+}
 
 public float factor(transform chosen, uint tile, uint point, uint at) {
     return tile == 2u ? factors_of_two[uint(chosen)][point][at] : factors_of_four[uint(chosen)][point][at];

@@ -4,10 +4,9 @@ import rei.ml.vk.kernels.winograd;
 [vk::constant_id(0)] const uint tile = 4u;
 [vk::constant_id(1)] const uint chosen = 0u;
 [vk::constant_id(2)] const bool turned = false;
+[vk::constant_id(3)] const bool marks = false;
 
 struct sizes {
-    uint count;
-    uint row;
     uint channels;
     uint tiles;
     uint first;
@@ -24,21 +23,36 @@ struct sizes {
 
 StructuredBuffer<float> source;
 RWStructuredBuffer<float> result;
+RWStructuredBuffer<uint> seen;
 
 static const uint points = tile + 2u;
 static const uint made = transform(chosen) == transform.weights ? 3u : tile;
 static const uint reach = transform(chosen) == transform.pictures ? points : made;
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void winograd_apart(uint3 thread : SV_DispatchThreadID) {
-    const uint index = thread.y * pushed.row + thread.x;
-    if (index >= pushed.count) {
-        return;
-    }
+groupshared uint windows[channels_of_a_group * tiles_of_a_group];
 
-    const uint place = index / pushed.channels;
-    const uint channel = index - place * pushed.channels;
+uint windows_in(float values[most_points][most_points]) {
+    uint across[most_points][most_points];
+    [unroll]
+    for (uint i = 0u; i < points; i++) {
+        [unroll]
+        for (uint j = 0u; j < tile; j++) {
+            across[i][j] = asuint(values[i][j]) | asuint(values[i][j + 1u]) | asuint(values[i][j + 2u]);
+        }
+    }
+    uint found = 0u;
+    [unroll]
+    for (uint i = 0u; i < tile; i++) {
+        [unroll]
+        for (uint j = 0u; j < tile; j++) {
+            const uint window = across[i][j] | across[i + 1u][j] | across[i + 2u][j];
+            found |= (window & 0x7FFFFFFFu) != 0u ? window_bit(tile, i, j) : 0u;
+        }
+    }
+    return found;
+}
+
+uint take_apart(uint channel, uint place) {
     const uint number = pushed.first + place;
     const uint line = number / pushed.across;
     const uint picture = line / pushed.down;
@@ -90,6 +104,29 @@ void winograd_apart(uint3 thread : SV_DispatchThreadID) {
                 }
             }
             result[((i * points + j) * pushed.tiles + place) * pushed.channels + channel] = sum;
+        }
+    }
+    return marks ? windows_in(values) : 0u;
+}
+
+[shader("compute")]
+[numthreads(channels_of_a_group, tiles_of_a_group, 1)]
+void winograd_apart(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+    const uint channel = thread.x;
+    const uint place = thread.y;
+    uint found = 0u;
+    if (channel < pushed.channels && place < pushed.tiles) {
+        found = take_apart(channel, place);
+    }
+    if (marks) {
+        windows[lane] = found;
+        GroupMemoryBarrierWithGroupSync();
+        if (channel % channels_of_a_group == 0u && place < pushed.tiles) {
+            [unroll]
+            for (uint i = 1u; i < channels_of_a_group; i++) {
+                found |= windows[lane + i];
+            }
+            seen[place * blocks_of(pushed.channels) + channel / channels_of_a_group] = found;
         }
     }
 }
