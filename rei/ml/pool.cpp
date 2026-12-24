@@ -21,7 +21,6 @@
 namespace rei::ml {
     namespace {
         constexpr auto most_for_one_lane = std::uint64_t{4096};
-        constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
 
         auto windows(const ml::array& value, std::int32_t axis, std::uint64_t window, std::uint64_t stride,
                      std::uint64_t count, std::source_location location) -> ml::array {
@@ -121,7 +120,7 @@ namespace rei::ml {
 
         const auto extents = value.shape().extents();
         if (std::uint64_t{options.window[0]} * options.window[1] > most_for_one_lane ||
-            std::ranges::max(extents) > largest_picture) {
+            std::ranges::max(extents) > detail::largest_picture) {
             const auto lowest = -std::numeric_limits<double>::infinity();
             const auto largest = ml::max(windows(value, options, lowest, location), {3, 5}, location);
 

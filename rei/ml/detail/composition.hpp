@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -26,6 +27,8 @@ namespace rei::ml::detail {
         ml::dtype::int8,    ml::dtype::uint8,    ml::dtype::int16,   ml::dtype::uint16,
         ml::dtype::int32,   ml::dtype::uint32,   ml::dtype::int64,   ml::dtype::uint64,
     };
+
+    inline constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
 
     [[nodiscard]] auto refused(std::string_view name, std::initializer_list<ml::operand> operands,
                                ml::error_code code, std::string_view reason, std::source_location location)

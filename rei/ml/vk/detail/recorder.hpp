@@ -41,8 +41,6 @@ namespace rei::ml::vk {
 } // namespace rei::ml::vk
 
 namespace rei::ml::vk::detail {
-    constexpr auto max_axes = 8uz;
-
     struct layout {
         detail::extents extents{};
         std::vector<detail::extents> strides{};
@@ -198,8 +196,9 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> detail::extents;
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
-        -> std::array<std::uint32_t, detail::max_axes>;
-    [[nodiscard]] auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes>;
+        -> std::array<std::uint32_t, ml::detail::max_rank>;
+    [[nodiscard]] auto steps_of(const detail::tensor& tensor)
+        -> std::array<std::uint32_t, ml::detail::max_rank>;
     [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto merged(std::span<const detail::tensor> operands) -> detail::layout;
     [[nodiscard]] auto contiguous(const detail::tensor& tensor) -> bool;

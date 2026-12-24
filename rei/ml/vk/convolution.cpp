@@ -19,6 +19,7 @@
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/composition.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
@@ -60,9 +61,9 @@ namespace rei::ml::vk::detail {
         constexpr auto most_outputs_of_a_subgroup = std::uint64_t{4};
         constexpr auto most_tiles_of_a_box = std::uint64_t{16};
         constexpr auto registers_of_sums = std::uint64_t{144};
-        constexpr auto longest_axis = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
+        constexpr auto largest_int = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
         constexpr auto longest_tile = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
-        constexpr auto most_products_in_int8 = longest_axis / (127 * 127);
+        constexpr auto most_products_in_int8 = largest_int / (127 * 127);
 
         struct axis {
             std::uint32_t stride;
@@ -999,7 +1000,7 @@ namespace rei::ml::vk::detail {
         }
 
         auto most_products(ml::dtype dtype) noexcept -> std::uint64_t {
-            return dtype == ml::dtype::int8 ? most_products_in_int8 : longest_axis;
+            return dtype == ml::dtype::int8 ? most_products_in_int8 : largest_int;
         }
 
         auto slope_candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
@@ -1330,20 +1331,21 @@ namespace rei::ml::vk::detail {
         const auto& large = node.target == nodes::role::first ? array : inputs[is_slope ? 1 : 0];
         for (const auto [extent, padding] :
              std::views::zip(large.shape().extents() | std::views::drop(2), node.options.padding)) {
-            if (extent + (2 * std::uint64_t{padding}) > longest_axis) {
+            if (extent + (2 * std::uint64_t{padding}) > ml::detail::largest_picture) {
                 return std::unexpected(rei::error{
                     ml::error_code::too_large,
-                    std::format("a picture has at most {} pixels an axis with its padding", longest_axis),
+                    std::format("a picture has at most {} pixels an axis with its padding",
+                                ml::detail::largest_picture),
                 });
             }
         }
 
         if (is_slope) {
             const auto small = inputs[0].shape().extents();
-            if (small[0] * small[2] * small[3] > longest_axis) {
+            if (small[0] * small[2] * small[3] > largest_int) {
                 return std::unexpected(rei::error{
                     ml::error_code::too_large,
-                    std::format("a kernel adds {} products at most", longest_axis),
+                    std::format("a kernel adds {} products at most", largest_int),
                 });
             }
         }

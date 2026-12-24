@@ -37,6 +37,7 @@ namespace rei::ml {
     namespace {
         using detail::computed_dtypes;
         using detail::floating_dtypes;
+        using detail::largest_picture;
         using detail::missing_kernel;
         using detail::missing_number;
         using detail::operation;
@@ -52,8 +53,6 @@ namespace rei::ml {
             ml::dtype::float16,     ml::dtype::bfloat16, ml::dtype::float8_e4m3,
             ml::dtype::float8_e5m2, ml::dtype::int8,
         };
-
-        constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
 
         template <std::integral TargetType>
         auto held(detail::plain_number value) -> std::optional<std::uint64_t> {

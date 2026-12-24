@@ -27,7 +27,7 @@ namespace rei::ml::vk::detail {
 
     class recorder;
 
-    using extents = detail::small_vector<std::uint64_t, 8>;
+    using extents = detail::small_vector<std::uint64_t, ml::detail::max_rank>;
 
     struct choice {
         std::optional<std::string_view> kernel{};

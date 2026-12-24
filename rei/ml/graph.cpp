@@ -31,7 +31,6 @@
 
 namespace rei::ml::detail {
     namespace {
-        constexpr auto max_rank = 8uz;
         constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / 64;
 
         constinit auto next_id = std::atomic<std::uint64_t>{};

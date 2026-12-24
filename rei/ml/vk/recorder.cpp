@@ -577,8 +577,8 @@ namespace rei::ml::vk::detail {
         return strides;
     }
 
-    auto words(std::span<const std::uint64_t> values) -> std::array<std::uint32_t, detail::max_axes> {
-        auto result = std::array<std::uint32_t, detail::max_axes>{};
+    auto words(std::span<const std::uint64_t> values) -> std::array<std::uint32_t, ml::detail::max_rank> {
+        auto result = std::array<std::uint32_t, ml::detail::max_rank>{};
         std::ranges::transform(values, result.begin(), [](std::uint64_t value) -> std::uint32_t {
             return static_cast<std::uint32_t>(value);
         });
@@ -586,7 +586,7 @@ namespace rei::ml::vk::detail {
         return result;
     }
 
-    auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes> {
+    auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, ml::detail::max_rank> {
         auto strides = tensor.storage.strides;
         for (auto i = 0uz; i < strides.size(); i++) {
             strides[i] = tensor.extents[i] == 1 ? 0 : strides[i];

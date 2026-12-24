@@ -22,6 +22,8 @@
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml::detail {
+    inline constexpr auto max_rank = 8uz;
+
     namespace nodes {
         enum class function : std::uint8_t {
             exp,
