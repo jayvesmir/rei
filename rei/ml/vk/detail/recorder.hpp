@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -135,7 +136,7 @@ namespace rei::ml::vk::detail {
         bool overwrite_freed{false};
         std::vector<std::string> unused_tuning{};
         std::map<std::string, gpu::vk::shader> shaders{};
-        std::map<std::string, gpu::vk::compute_pipeline> pipelines{};
+        std::unordered_map<std::string, gpu::vk::compute_pipeline> pipelines{};
     };
 
     [[nodiscard]] auto resources_of(const gpu::vk::device& device, const vk::engine_options& options)
@@ -159,7 +160,9 @@ namespace rei::ml::vk::detail {
 
         auto shader(const std::string& name, const detail::shader_source& make)
             -> std::expected<gpu::vk::shader, rei::error>;
-        auto pipeline(const std::string& name, const detail::pipeline_source& make)
+        [[nodiscard]] auto finished_pipeline(const std::string& key) const
+            -> std::optional<gpu::vk::compute_pipeline>;
+        auto pipeline(const std::string& key, const detail::pipeline_source& make)
             -> std::expected<gpu::vk::compute_pipeline, rei::error>;
         auto scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
             -> std::expected<detail::tensor, rei::error>;
@@ -292,16 +295,34 @@ namespace rei::ml::vk::detail {
                      const std::vector<gpu::vk::specialization>& constants,
                      std::optional<std::uint32_t> subgroup_size = {})
         -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-        const auto module = std::format("{} {}", kernel, std::to_underlying(variant));
-        auto name = module;
+        auto key = std::string{kernel};
+        const auto add = [&](const auto& value) -> void {
+            const auto bytes = std::bit_cast<std::array<char, sizeof(value)>>(value);
+            key.append(bytes.data(), bytes.size());
+        };
+        key.push_back('\0');
+        add(variant);
         for (const auto& constant : constants) {
-            std::format_to(std::back_inserter(name), " {}={}", constant.id, constant.bits);
+            add(constant.id);
+            add(constant.bits);
         }
         if (subgroup_size) {
-            std::format_to(std::back_inserter(name), " lanes={}", *subgroup_size);
+            add(*subgroup_size);
+        }
+        if (auto finished = recorder.finished_pipeline(key)) {
+            return *std::move(finished);
         }
 
-        return recorder.pipeline(name, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
+        return recorder.pipeline(key, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
+            const auto module = std::format("{} {}", kernel, std::to_underlying(variant));
+            auto name = module;
+            for (const auto& constant : constants) {
+                std::format_to(std::back_inserter(name), " {}={}", constant.id, constant.bits);
+            }
+            if (subgroup_size) {
+                std::format_to(std::back_inserter(name), " lanes={}", *subgroup_size);
+            }
+
             auto shader = recorder.shader(
                 module, [&] -> std::expected<gpu::vk::shader, rei::error> { return compute(variant); });
             if (!shader) {
@@ -319,7 +340,7 @@ namespace rei::ml::vk::detail {
                 .subgroup_size = subgroup_size,
                 .sets = {std::move(*set)},
                 .push_constant_size = sizeof(ConstantsType),
-                .name = name,
+                .name = std::move(name),
             };
         });
     }

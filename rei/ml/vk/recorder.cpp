@@ -48,9 +48,9 @@ namespace rei::ml::vk::detail {
             return ((value + unit - 1) / unit) * unit;
         }
 
-        template <typename ValueType, typename MakeType>
-        auto made_once(std::map<std::string, ValueType>& known, const std::string& name, const MakeType& make)
-            -> std::expected<ValueType, rei::error> {
+        template <typename KnownType, typename MakeType>
+        auto made_once(KnownType& known, const std::string& name, const MakeType& make)
+            -> std::expected<typename KnownType::mapped_type, rei::error> {
             if (const auto found = known.find(name); found != known.end()) {
                 return found->second;
             }
@@ -399,10 +399,18 @@ namespace rei::ml::vk::detail {
         return made_once(m_state->resources.shaders, name, make);
     }
 
-    auto recorder::pipeline(const std::string& name, const detail::pipeline_source& make)
+    auto recorder::finished_pipeline(const std::string& key) const
+        -> std::optional<gpu::vk::compute_pipeline> {
+        const auto& pipelines = m_state->resources.pipelines;
+        const auto found = pipelines.find(key);
+
+        return found == pipelines.end() ? std::nullopt : std::optional{found->second};
+    }
+
+    auto recorder::pipeline(const std::string& key, const detail::pipeline_source& make)
         -> std::expected<gpu::vk::compute_pipeline, rei::error> {
         return made_once(
-            m_state->resources.pipelines, name, [&] -> std::expected<gpu::vk::compute_pipeline, rei::error> {
+            m_state->resources.pipelines, key, [&] -> std::expected<gpu::vk::compute_pipeline, rei::error> {
                 return make().and_then([&](const gpu::vk::compute_pipeline_options& options)
                                            -> std::expected<gpu::vk::compute_pipeline, rei::error> {
                     return gpu::vk::compute_pipeline::make(device(), options);
