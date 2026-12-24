@@ -42,6 +42,9 @@ namespace rei::ml::vk::detail {
         std::vector<gpu::vk::cooperative_matrix_properties> matrices{};
         gpu::vk::subgroup_sizes subgroups{};
         std::uint64_t largest_buffer{};
+        std::uint64_t shared_memory{};
+        std::uint32_t threads_of_a_group{};
+        bool joins_steps{false};
         bool narrow_float64{false};
         vk::preference prefer{vk::preference::speed};
         std::unordered_map<std::string, vk::tuned_operation> tuned{};

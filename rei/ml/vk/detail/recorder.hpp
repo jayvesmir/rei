@@ -177,6 +177,7 @@ namespace rei::ml::vk::detail {
 
     [[nodiscard]] auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits;
     [[nodiscard]] auto buffer_limit(const gpu::vk::device& device) -> std::uint64_t;
+    [[nodiscard]] auto keeps_every_float32(const gpu::vk::device& device) -> bool;
     [[nodiscard]] auto bytes_of(ml::dtype dtype, const ml::shape& shape, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error>;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;

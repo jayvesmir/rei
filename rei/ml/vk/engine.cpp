@@ -764,6 +764,9 @@ namespace rei::ml::vk {
             .matrices = std::move(*matrices),
             .subgroups = device.subgroups(),
             .largest_buffer = detail::buffer_limit(device),
+            .shared_memory = device.limits().maxComputeSharedMemorySize,
+            .threads_of_a_group = device.limits().maxComputeWorkGroupInvocations,
+            .joins_steps = detail::keeps_every_float32(device),
             .narrow_float64 = options.narrow_float64,
             .prefer = options.prefer,
         };
