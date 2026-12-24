@@ -38,6 +38,7 @@ RWStructuredBuffer<kind.value> result;
 
 static const uint lanes = 64u;
 static const uint most_channels = 8u;
+static const uint turns = 4u;
 
 groupshared kind.value parts[lanes * outputs * inputs];
 
@@ -90,41 +91,51 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     uint column = (begin + lane) % width;
     uint row = (begin + lane) / width % height;
     uint picture = (begin + lane) / width / height;
-    for (uint position = begin + lane; position < end; position += lanes) {
-        const uint from_row = row * pushed.stride_down + tap_row;
-        const uint from_column = column * pushed.stride_across + tap_column;
-        const uint held_row = min(from_row, pushed.large_height - 1u);
-        const uint held_column = min(from_column, pushed.large_width - 1u);
-        const bool inside = from_row == held_row && from_column == held_column;
-        const uint at_small = picture * pushed.small.batch + row * pushed.small.row + column * pushed.small.column;
-        const uint at_large = picture * pushed.large.batch + held_row * pushed.large.row + held_column * pushed.large.column;
+    for (uint position = begin + lane; position < end; position += lanes * turns) {
+        kind.value lefts[turns * most_channels];
+        kind.value rights[turns * most_channels];
+        [ForceUnroll]
+        for (uint turn = 0u; turn < turns; turn++) {
+            const bool counts = position + turn * lanes < end;
+            const uint held_picture = min(picture, pushed.pictures - 1u);
+            const uint from_row = row * pushed.stride_down + tap_row;
+            const uint from_column = column * pushed.stride_across + tap_column;
+            const uint held_row = min(from_row, pushed.large_height - 1u);
+            const uint held_column = min(from_column, pushed.large_width - 1u);
+            const bool inside = counts && from_row == held_row && from_column == held_column;
+            const uint at_small = held_picture * pushed.small.batch + row * pushed.small.row + column * pushed.small.column;
+            const uint at_large = held_picture * pushed.large.batch + held_row * pushed.large.row + held_column * pushed.large.column;
 
-        kind.value lefts[most_channels];
-        kind.value rights[most_channels];
-        [unroll]
-        for (uint i = 0u; i < outputs; i++) {
-            lefts[i] = kind.widen(small[planes_small[i] + at_small]);
-        }
-        [unroll]
-        for (uint j = 0u; j < inputs; j++) {
-            const kind.value read = kind.widen(large[planes_large[j] + at_large]);
-            rights[j] = inside ? read : kind.value(0);
-        }
-        [unroll]
-        for (uint i = 0u; i < outputs; i++) {
+            [unroll]
+            for (uint i = 0u; i < outputs; i++) {
+                const kind.value read = kind.widen(small[planes_small[i] + at_small]);
+                lefts[turn * outputs + i] = counts ? read : kind.value(0);
+            }
             [unroll]
             for (uint j = 0u; j < inputs; j++) {
-                sums[i * inputs + j] += lefts[i] * rights[j];
+                const kind.value read = kind.widen(large[planes_large[j] + at_large]);
+                rights[turn * inputs + j] = inside ? read : kind.value(0);
             }
+
+            column += next_column;
+            const bool next_line = column >= width;
+            column -= next_line ? width : 0u;
+            row += next_row + (next_line ? 1u : 0u);
+            const bool wraps = row >= height;
+            row -= wraps ? height : 0u;
+            picture += next_picture + (wraps ? 1u : 0u);
         }
 
-        column += next_column;
-        const bool next_line = column >= width;
-        column -= next_line ? width : 0u;
-        row += next_row + (next_line ? 1u : 0u);
-        const bool wraps = row >= height;
-        row -= wraps ? height : 0u;
-        picture += next_picture + (wraps ? 1u : 0u);
+        [ForceUnroll]
+        for (uint turn = 0u; turn < turns; turn++) {
+            [unroll]
+            for (uint i = 0u; i < outputs; i++) {
+                [unroll]
+                for (uint j = 0u; j < inputs; j++) {
+                    sums[i * inputs + j] += lefts[turn * outputs + i] * rights[turn * inputs + j];
+                }
+            }
+        }
     }
 
     [unroll]
