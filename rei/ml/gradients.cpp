@@ -228,6 +228,21 @@ namespace rei::ml {
                                    : pull_role(node, step, {step.inputs[0], positions});
         }
 
+        auto inside_the_table(const step& step, std::uint64_t rows) -> ml::array {
+            const auto& indices = step.inputs[1];
+            auto extents = std::ranges::to<std::vector>(indices.shape().extents());
+            extents.resize(step.slope.shape().extents().size(), 1);
+            const auto places = step.here(ml::reshape(indices, ml::shape{std::move(extents)}, step.location));
+            const auto none = ml::operand{0, step.location};
+
+            const auto from_zero = indices.dtype() == ml::dtype::int32
+                                       ? ml::select(places < 0, none, step.slope)
+                                       : ml::array{step.slope};
+            return rows > std::numeric_limits<std::int32_t>::max()
+                       ? from_zero
+                       : ml::select(places < rows, from_zero, none);
+        }
+
         auto pull(const nodes::take& node, const step& step) -> std::optional<ml::array> {
             if (step.slope.error()) {
                 return step.slope;
@@ -235,10 +250,17 @@ namespace rei::ml {
 
             const auto is_lookup = node.target == nodes::role::result;
             const auto& input = step.inputs[0];
+            const auto& indices = step.inputs[1];
+            const auto slope = is_lookup && !node.is_checked
+                                   ? inside_the_table(step, input.shape().extents()[0])
+                                   : step.slope;
 
-            return operation::make(nodes::take{is_lookup ? nodes::role::first : nodes::role::result},
-                                   {step.slope, step.inputs[1]}, *slope_dtype(input.dtype()), input.shape(),
-                                   step.location);
+            return operation::make(
+                nodes::take{
+                    .target = is_lookup ? nodes::role::first : nodes::role::result,
+                    .is_checked = node.is_checked,
+                },
+                {slope, indices}, *slope_dtype(input.dtype()), input.shape(), step.location);
         }
 
         auto pull([[maybe_unused]] const nodes::broadcast& node, const step& step)

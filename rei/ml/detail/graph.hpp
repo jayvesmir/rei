@@ -69,6 +69,7 @@ namespace rei::ml::detail {
         };
         struct take {
             nodes::role target;
+            bool is_checked{false};
         };
         struct broadcast {};
         struct reshape {};

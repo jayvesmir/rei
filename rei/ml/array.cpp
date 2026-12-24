@@ -730,15 +730,16 @@ namespace rei::ml {
         if (rows.empty()) {
             return refuse(ml::error_code::shape_mismatch, "one number has no rows");
         }
-        if (const auto outside = detail::index_outside(indices, rows[0])) {
+        const auto [is_checked, outside] = detail::check_indices(indices, rows[0]);
+        if (outside) {
             return refuse(ml::error_code::invalid_argument,
                           std::format("the index {} is outside the {} rows", *outside, rows[0]));
         }
 
         auto extents = std::ranges::to<std::vector>(indices.shape().extents());
         extents.append_range(rows.subspan(1));
-        return operation::make(nodes::take{nodes::role::result}, {table, indices}, table.dtype(),
-                               ml::shape{std::move(extents)}, location);
+        return operation::make(nodes::take{.target = nodes::role::result, .is_checked = is_checked},
+                               {table, indices}, table.dtype(), ml::shape{std::move(extents)}, location);
     }
 
     auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)
