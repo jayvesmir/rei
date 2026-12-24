@@ -344,7 +344,8 @@ namespace rei::ml::vk::detail {
                 .lane_columns = strips.columns,
                 .left_dense = std::to_underlying(dense_in(operands[0])),
                 .right_dense = std::to_underlying(dense_right),
-                .adds_in_parts = choice.scheme == detail::scheme::winograd,
+                .adds_in_parts = choice.scheme == detail::scheme::winograd ||
+                                 recorder.facts().prefer == vk::preference::accuracy,
             };
             const auto pipeline = detail::pipeline_of<matmul::set_0, matmul::constants>(
                 recorder, "matmul", variant, constants.values(),
