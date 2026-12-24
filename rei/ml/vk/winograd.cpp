@@ -41,6 +41,7 @@ namespace rei::ml::vk::detail {
         constexpr auto fewest_channels = std::uint64_t{48};
         constexpr auto fewest_channels_beside_matrices = std::uint64_t{256};
         constexpr auto enough_channels = std::uint64_t{64};
+        constexpr auto most_channels_of_a_sum = std::uint64_t{2560};
         constexpr auto most_pixels_of_few_channels = std::uint64_t{16 * 16};
         constexpr auto most_pixels_beside_matrices = std::uint64_t{2 * 2};
         constexpr auto most_pixels_of_a_slope_beside_matrices = std::uint64_t{8 * 8};
@@ -447,6 +448,10 @@ namespace rei::ml::vk::detail {
         }
 
         const auto given = pictures_of(node, array);
+        if (node.target != nodes::role::second && given.read[1] > most_channels_of_a_sum) {
+            return std::nullopt;
+        }
+
         const auto shortest = std::min({given.read[2], given.read[3], given.made[2], given.made[3]});
         const auto side = shortest > small_tile ? large_tile : small_tile;
         const auto points = std::uint64_t{side + 2} * (side + 2);
