@@ -38,7 +38,7 @@ namespace rei::ml {
             return refuse(ml::error_code::shape_mismatch, "it takes a target for each row of scores");
         }
         const auto classes = extents.back();
-        if (const auto outside = detail::index_outside(targets, classes)) {
+        if (const auto outside = detail::check_indices(targets, classes).outside) {
             return refuse(ml::error_code::invalid_argument,
                           std::format("the target {} is outside the {} classes", *outside, classes));
         }

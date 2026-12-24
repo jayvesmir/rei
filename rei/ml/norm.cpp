@@ -25,13 +25,6 @@ namespace rei::ml {
             return ml::reshape(detail::widened(value, location), ml::shape{std::move(extents)}, location);
         }
 
-        auto all_but_channels(std::size_t rank) -> ml::axes {
-            auto axes = ml::axes{0};
-            axes.append_range(std::views::iota(2, static_cast<std::int32_t>(rank)));
-
-            return axes;
-        }
-
         auto refused_statistics(std::string_view name, const ml::array& value,
                                 const ml::batch_statistics& statistics, std::source_location location)
             -> std::optional<ml::array> {
@@ -130,7 +123,8 @@ namespace rei::ml {
         }
 
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto axes = all_but_channels(value.shape().extents().size());
+        auto axes = ml::axes{0};
+        axes.append_range(std::views::iota(2, static_cast<std::int32_t>(value.shape().extents().size())));
         const auto wide = detail::widened(value, location);
         const auto mean = ml::mean(wide, axes, location);
         const auto centered = here(here(wide) - here(mean));

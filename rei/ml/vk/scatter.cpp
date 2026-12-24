@@ -24,7 +24,8 @@ namespace rei::ml::vk::detail {
     } // namespace
 
     auto choose_summing(const detail::facts& facts, std::string_view what, ml::dtype dtype,
-                        std::uint64_t elements) -> std::expected<detail::summing, rei::error> {
+                        std::uint64_t elements, std::uint64_t shares)
+        -> std::expected<detail::summing, rei::error> {
         const auto has = [&](gpu::vk::feature feature) -> bool {
             return std::ranges::contains(facts.features, feature);
         };
@@ -41,6 +42,13 @@ namespace rei::ml::vk::detail {
                 std::format("{} is a sum of atomic additions in the scope of the device, which has them "
                             "neither for {} int64 in one buffer nor for float32",
                             what, elements),
+            });
+        }
+        const auto most_shares = facts.largest_buffer / sizeof(float);
+        if (shares > most_shares) {
+            return std::unexpected(rei::error{
+                ml::error_code::too_large,
+                std::format("{} adds {} shares, and the device binds {} at most", what, shares, most_shares),
             });
         }
         if (dtype == ml::dtype::float64 && !facts.narrow_float64) {

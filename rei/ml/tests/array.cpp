@@ -331,6 +331,16 @@ namespace rei::ml::tests {
                 << refused.error()->detail();
         }
 
+        auto places = *ml::tensor::make(ml::dtype::uint32, {2});
+        for (const auto outside : {5U, std::numeric_limits<std::uint32_t>::max()}) {
+            places.values<std::uint32_t>()->back() = outside;
+            const auto refused = ml::take(rows, ml::array{places});
+            ASSERT_TRUE(refused.error()) << outside;
+            EXPECT_TRUE(refused.error()->detail().contains(
+                std::format("uint32 [2]: the index {} is outside the 5 rows", outside)))
+                << refused.error()->detail();
+        }
+
         const auto computed = ml::convert(ml::full({3}, 9), ml::dtype::uint32);
         EXPECT_FALSE(ml::take(rows, computed).error());
         EXPECT_EQ(refusal(ml::take(rows, ml::full({3}, 1))), make_error_code(ml::error_code::no_kernel));
@@ -349,11 +359,26 @@ namespace rei::ml::tests {
         const auto gru = ml::gru::make(random, cell);
         const auto linear = ml::linear::make(random, {.inputs = 6, .outputs = 2});
         auto norm = ml::batch_norm::make(4);
-        const auto given = detail::reachable(
-            std::vector{value, pictures, numbers, state, lstm.input_weight, lstm.state_weight,
-                        lstm.input_bias, lstm.state_bias, gru.input_weight, gru.state_weight, gru.input_bias,
-                        gru.state_bias, linear.weight, *linear.bias, norm.weight, norm.bias,
-                        norm.statistics.mean, norm.statistics.variance});
+        const auto given = detail::reachable(std::vector{
+            value,
+            pictures,
+            numbers,
+            state,
+            lstm.input_weight,
+            lstm.state_weight,
+            lstm.input_bias,
+            lstm.state_bias,
+            gru.input_weight,
+            gru.state_weight,
+            gru.input_bias,
+            gru.state_bias,
+            linear.weight,
+            *linear.bias,
+            norm.weight,
+            norm.bias,
+            norm.statistics.mean,
+            norm.statistics.variance,
+        });
 
         const auto line = std::source_location::current().line();
         const auto results = std::vector<ml::array>{

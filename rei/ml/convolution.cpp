@@ -18,7 +18,7 @@ namespace rei::ml {
                 return std::nullopt;
             }
 
-            return weight.error() ? weight : detail::drawn_within(random, {shape.outputs}, bound, location);
+            return detail::drawn_after(weight, random, {shape.outputs}, bound, location);
         }
 
         auto channels_of_a_group(std::uint64_t channels, std::uint32_t groups) -> std::uint64_t {

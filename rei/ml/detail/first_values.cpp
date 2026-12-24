@@ -29,4 +29,9 @@ namespace rei::ml::detail {
 
         return ml::array{std::move(*tensor), location};
     }
+
+    auto drawn_after(const ml::array& before, std::mt19937& random, ml::shape shape, double bound,
+                     std::source_location location) -> ml::array {
+        return before.error() ? before : detail::drawn_within(random, std::move(shape), bound, location);
+    }
 } // namespace rei::ml::detail

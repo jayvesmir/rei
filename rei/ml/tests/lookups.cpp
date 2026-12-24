@@ -26,6 +26,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/vk/detail/kernels.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -85,8 +86,8 @@ namespace {
 
         static auto slope_of(const ml::array& slope, const ml::array& indices, const ml::shape& table)
             -> ml::array {
-            return operation::make(nodes::take{nodes::role::first}, {slope, indices}, slope.dtype(), table,
-                                   std::source_location::current());
+            return operation::make(nodes::take{.target = nodes::role::first}, {slope, indices}, slope.dtype(),
+                                   table, std::source_location::current());
         }
 
         [[nodiscard]] auto adds_whole() const -> bool {
@@ -255,6 +256,28 @@ namespace {
         }
     }
 
+    TEST_F(ml_lookups, how_a_slope_is_added_up_follows_from_the_table_and_the_indices) {
+        const auto facts = ml::vk::detail::facts{
+            .features =
+                {
+                    feature::shader_buffer_int64_atomics,
+                    feature::shader_buffer_float32_atomic_add_ext,
+                    feature::shader_int64,
+                },
+            .largest_buffer = 800,
+        };
+        const auto chosen = [&](std::uint64_t rows, std::uint64_t count) -> ml::vk::detail::chosen {
+            const auto indices = ml::full({count}, 0, ml::dtype::int32);
+            const auto added = slope_of(ml::full({count}, 1), indices, {rows});
+            return ml::vk::detail::choose(facts, nodes::take{.target = nodes::role::first}, added);
+        };
+        EXPECT_EQ(chosen(100, 200)->path, ml::path::hardware);
+        EXPECT_EQ(chosen(101, 200)->path, ml::path::generic);
+        const auto refused = chosen(1, 201);
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), ml::error_code::too_large);
+    }
+
     TEST_F(ml_lookups, an_index_outside_the_table_gives_zeros_and_adds_nothing) {
         for (const auto withheld :
              {feature::shader_buffer_float32_atomic_add_ext, feature::shader_buffer_int64_atomics}) {
@@ -287,6 +310,32 @@ namespace {
             EXPECT_TRUE(ml::take(table, of_the_host).error());
             ASSERT_TRUE(engine().evaluate({of_the_host + 1}));
             EXPECT_EQ(read<double>(ml::take(table, of_the_host)), (std::vector<double>{0, 0, 3, 4}));
+
+            const auto of_three = numbers<double>(ml::dtype::float32, {3, 1}, {1, 2, 3});
+            const auto slope_through = [&](const ml::array& places, double far) -> ml::array {
+                const auto shares = numbers<double>(ml::dtype::float32, {4, 1}, {1, 2, far, 4});
+                return ml::gradients(ml::sum(ml::take(of_three, places) * shares), {of_three}).front();
+            };
+            for (const auto far : {1e15, std::numeric_limits<double>::infinity()}) {
+                if (!adds_up()) {
+                    continue;
+                }
+                for (const auto& places : {
+                         on_the_gpu(ml::dtype::int32, {0, 1, -1, 1}),
+                         on_the_gpu(ml::dtype::int32, {0, 1, 3, 1}),
+                         on_the_gpu(ml::dtype::uint32, {0, 1, 3, 1}),
+                     }) {
+                    EXPECT_EQ(read<double>(slope_through(places, far)), (std::vector<double>{1, 6, 0}));
+                }
+            }
+            const auto selects = [&](const ml::array& places) -> std::ptrdiff_t {
+                return std::ranges::count(*engine().explain({slope_through(places, 1)}), "select",
+                                          &ml::engine_step::operation);
+            };
+            if (adds_up()) {
+                EXPECT_EQ(selects(on_the_gpu(ml::dtype::int32, {0, 1, 2, 1})), 2);
+                EXPECT_EQ(selects(array_of<std::int32_t>(ml::dtype::int32, {4}, std::array{0, 1, 2, 1})), 0);
+            }
 
             if (adds_whole()) {
                 const auto endless =

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -56,12 +57,22 @@ namespace rei::ml {
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto scale = 1 / std::sqrt(static_cast<double>(keys.back()));
         const auto scores = ml::matmul(here(query) * scale, ml::transpose(key, order, location), location);
-        if (!mask) {
+        if (!mask || scores.error()) {
             return ml::matmul(ml::softmax(scores, -1, location), value, location);
         }
+        if (mask->error()) {
+            return *mask;
+        }
 
-        const auto seen = ml::select(*mask, here(scores), -std::numeric_limits<double>::infinity());
-        const auto shares = ml::select(*mask, here(ml::softmax(seen, -1, location)), 0);
+        const auto visible = ml::broadcast(*mask, scores.shape(), location);
+        if (visible.error()) {
+            return detail::refused(
+                "attention", {query, key, *mask}, ml::error_code::shape_mismatch,
+                std::format("the mask does not broadcast to the scores, {}", scores.shape()), location);
+        }
+
+        const auto seen = ml::select(visible, here(scores), -std::numeric_limits<double>::infinity());
+        const auto shares = ml::select(visible, here(ml::softmax(seen, -1, location)), 0);
         return ml::matmul(shares, value, location);
     }
 } // namespace rei::ml

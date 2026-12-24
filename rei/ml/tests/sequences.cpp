@@ -297,6 +297,8 @@ namespace {
                              ml::dtype dtype = ml::dtype::float32) -> ml::array {
             return ml::full({count, width}, 1, dtype);
         };
+        const auto queries = ml::full({2, 3, 4}, 1);
+        const auto keys = ml::full({2, 5, 4}, 1);
         const auto mismatch = std::string_view{"queries as wide as the keys, and a value for each key"};
         const auto line = std::source_location::current().line() + 1;
         const auto narrow = ml::attention(rows(3, 4), rows(5, 6), rows(5, 2));
@@ -305,13 +307,23 @@ namespace {
         const auto mixed = ml::attention(rows(3, 4), rows(5, 4, ml::dtype::float16), rows(5, 2));
         const auto whole = ml::attention(rows(3, 4, ml::dtype::int32), rows(5, 4), rows(5, 2));
         const auto unmasked = ml::attention(rows(3, 4), rows(5, 4), rows(5, 2), ml::causal_mask(3));
+        const auto stacked = ml::attention(rows(3, 4), rows(5, 4), rows(5, 2), ml::full({7, 3, 5}, 1) > 0);
+        const auto unsplit = ml::attention(queries, keys, keys, ml::full({2, 1, 3, 5}, 1) > 0);
+        const auto failed = ml::attention(rows(3, 4), rows(5, 4), rows(5, 2), narrow);
         expect_refusal(narrow, ml::error_code::shape_mismatch, mismatch, line);
         expect_refusal(short_of_values, ml::error_code::shape_mismatch, mismatch, line + 1);
         expect_refusal(flat, ml::error_code::shape_mismatch, mismatch, line + 2);
         expect_refusal(mixed, ml::error_code::shape_mismatch,
                        "attention of float32 [3, 4] and float16 [5, 4]", line + 3);
         expect_refusal(whole, ml::error_code::no_kernel, "attention of int32 [3, 4]", line + 4);
-        expect_refusal(unmasked, ml::error_code::shape_mismatch, "select of boolean [3, 3]", line + 5);
+        expect_refusal(unmasked, ml::error_code::shape_mismatch,
+                       "attention of float32 [3, 4] and float32 [5, 4] and boolean [3, 3]", line + 5);
+        expect_refusal(stacked, ml::error_code::shape_mismatch,
+                       "boolean [7, 3, 5]: the mask does not broadcast to the scores, [3, 5]", line + 6);
+        expect_refusal(unsplit, ml::error_code::shape_mismatch,
+                       "boolean [2, 1, 3, 5]: the mask does not broadcast to the scores, [2, 3, 5]",
+                       line + 7);
+        expect_refusal(failed, ml::error_code::shape_mismatch, mismatch, line);
     }
 
     TEST_F(ml_sequences, recurrent_cells_equal_pytorch_over_35_steps) {
@@ -354,6 +366,23 @@ namespace {
         expect_refusal(of_lstm.cell, ml::error_code::shape_mismatch, "5 columns do not fit 3 rows", line);
         expect_refusal(of_gru, ml::error_code::shape_mismatch, "5 columns do not fit 3 rows", line + 1);
         expect_refusal(of_wide_cell.output, ml::error_code::shape_mismatch, "do not broadcast", line + 2);
+    }
+
+    TEST_F(ml_sequences, sizes_that_no_layer_has_are_errors_at_the_callers_line) {
+        constexpr auto huge = std::uint64_t{1} << 40U;
+
+        auto random = std::mt19937{7};
+        const auto line = std::source_location::current().line() + 1;
+        auto linear = ml::linear::make(random, {.inputs = huge, .outputs = huge});
+        auto lstm = ml::lstm::make(random, {.inputs = huge, .outputs = huge});
+        auto gru = ml::gru::make(random, {.inputs = huge, .outputs = huge});
+        const auto made = std::array{linear.parameters(), lstm.parameters(), gru.parameters()};
+        for (auto index = std::uint32_t{}; index < made.size(); index++) {
+            for (const auto& entry : made[index].entries()) {
+                SCOPED_TRACE(entry.name);
+                expect_refusal(entry.array, ml::error_code::shape_mismatch, "", line + index);
+            }
+        }
     }
 
     TEST_F(ml_sequences, layers_take_the_names_of_public_files) {

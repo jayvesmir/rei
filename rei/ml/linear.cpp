@@ -19,8 +19,9 @@ namespace rei::ml {
 
         return {
             .weight = weight,
-            .bias = shape.bias ? std::optional{detail::drawn_within(random, {shape.outputs}, bound, location)}
-                               : std::nullopt,
+            .bias = shape.bias
+                        ? std::optional{detail::drawn_after(weight, random, {shape.outputs}, bound, location)}
+                        : std::nullopt,
         };
     }
 
