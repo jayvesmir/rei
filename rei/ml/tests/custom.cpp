@@ -500,6 +500,23 @@ namespace {
         expect_refusal(text(buffer, "numbers[0]", 32), std::vector(32, picture), 1, invalid, "has 33 arrays");
         expect_refusal(text(buffer, "numbers[0]", 1, limits.maxComputeWorkGroupInvocations + 1), {picture}, 1,
                        invalid, "x 1 x 1 threads in a work group");
+
+        const auto sharing = [&](std::uint32_t numbers) -> ml::kernel {
+            return text(std::format("groupshared float shared[{}];\n"
+                                    "float passed_on(float value) {{\n"
+                                    "    shared[uint(value)] = value;\n"
+                                    "    GroupMemoryBarrierWithGroupSync();\n"
+                                    "    return shared[uint(value)];\n"
+                                    "}}\n{}",
+                                    numbers, buffer),
+                        "passed_on(numbers[0])");
+        };
+        const auto shareable = limits.maxComputeSharedMemorySize;
+        EXPECT_TRUE(evaluate(sharing(shareable / 4), {picture}, 1));
+        expect_refusal(sharing((shareable / 4) + 1), {picture}, 1, invalid,
+                       std::format("its shader shares {} bytes in a work group, and the device has {}",
+                                   shareable + 4, shareable));
+
         expect_refusal(text("[[vk::binding(0, 1)]] StructuredBuffer<float>", "numbers[0]"), {picture}, 1,
                        invalid, "uses set 1 binding 0 ('numbers')");
         constexpr auto not_one = std::string_view{"binding 0 ('numbers') of its shader is not one storage"};
