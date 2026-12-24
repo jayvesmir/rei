@@ -6,9 +6,7 @@
 #include <expected>
 #include <format>
 #include <functional>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -21,20 +19,16 @@
 #include <vulkan/vulkan_core.h>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
-#include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
@@ -43,46 +37,8 @@
 
 namespace rei::ml::vk::detail {
     namespace {
-        constexpr auto idle_evaluations = std::uint64_t{4};
         constexpr auto groups_per_axis = std::uint64_t{65535};
     } // namespace
-
-    auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits {
-        auto maintenance = VkPhysicalDeviceMaintenance4Properties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
-        };
-        auto vulkan_11 = VkPhysicalDeviceVulkan11Properties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
-            .pNext = &maintenance,
-        };
-        auto properties = VkPhysicalDeviceProperties2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &vulkan_11,
-        };
-        device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
-
-        const auto largest = std::min(vulkan_11.maxMemoryAllocationSize, maintenance.maxBufferSize);
-        const auto bound =
-            std::min(largest, VkDeviceSize{properties.properties.limits.maxStorageBufferRange});
-
-        return {
-            .bound = bound / detail::memory_unit * detail::memory_unit,
-            .allocated = largest / detail::memory_unit * detail::memory_unit,
-        };
-    }
-
-    auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t {
-        auto vulkan_13 = VkPhysicalDeviceVulkan13Properties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
-        };
-        auto properties = VkPhysicalDeviceProperties2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &vulkan_13,
-        };
-        device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
-
-        return vulkan_13.maxComputeWorkgroupSubgroups;
-    }
 
     auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error> {
@@ -96,207 +52,6 @@ namespace rei::ml::vk::detail {
         }
 
         return bytes;
-    }
-
-    struct buffer_pool::lease {
-        std::weak_ptr<detail::buffer_pool> home;
-        gpu::vk::buffer buffer;
-        buffer_pool::shelf shelf;
-        std::uint64_t needed_in;
-
-        ~lease() {
-            if (const auto owner = home.lock()) {
-                owner->_take_back(*this);
-            }
-        }
-    };
-
-    buffer_pool::buffer_pool(gpu::vk::device device, std::string_view name,
-                             std::optional<std::uint64_t> limit)
-        : m_device(std::move(device)), m_name(name.empty() ? "array" : std::format("{} array", name)),
-          m_block(detail::limits_of(m_device).allocated), m_limit(limit) {}
-
-    auto buffer_pool::_lend(std::uint64_t size, buffer_pool::shelf shelf)
-        -> std::expected<std::shared_ptr<buffer_pool::lease>, rei::error> {
-        const auto is_workspace = shelf == buffer_pool::shelf::workspaces;
-        const auto holds_numbers = shelf == buffer_pool::shelf::numbers;
-        auto lock = std::unique_lock{m_mutex};
-
-        auto& spares = m_spare[shelf];
-        for (auto each = spares.lower_bound(size); each != spares.end(); each++) {
-            auto& [held, spare] = *each;
-            const auto is_half_empty = held > 2 * size;
-            if (is_half_empty && !is_workspace) {
-                break;
-            }
-            if ((holds_numbers && spare.submission > m_finished) ||
-                (spare.held_until && !m_device.done(*spare.held_until))) {
-                continue;
-            }
-
-            auto lease =
-                std::make_shared<buffer_pool::lease>(weak_from_this(), std::move(spare.buffer), shelf,
-                                                     is_half_empty ? spare.evaluation : m_evaluation);
-            m_memory.spare -= held;
-            m_memory.used += held;
-            spares.erase(each);
-
-            return lease;
-        }
-        if (is_workspace) {
-            lock.unlock();
-            trim();
-            lock.lock();
-        }
-
-        const auto held = m_memory.used + m_memory.spare;
-        if (m_limit && held + size > *m_limit) {
-            return std::unexpected(rei::error{
-                gpu::vk::error_code::out_of_memory,
-                std::format("{} bytes more are needed, the engine holds {}, {} of them spare, and "
-                            "engine_options::memory_limit is {}",
-                            size, held, m_memory.spare, *m_limit),
-            });
-        }
-        lock.unlock();
-
-        auto buffer = gpu::vk::buffer::make(
-            m_device, {
-                          .size = size,
-                          .usage = gpu::vk::buffer_usage::storage_buffer |
-                                   gpu::vk::buffer_usage::transfer_dst | gpu::vk::buffer_usage::transfer_src,
-                          .host = holds_numbers ? gpu::vk::host_access::write : gpu::vk::host_access::none,
-                          .name = m_name,
-                      });
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
-        }
-
-        lock.lock();
-        m_memory.used += size;
-        m_memory.peak = std::max(m_memory.peak, m_memory.used + m_memory.spare);
-
-        return std::make_shared<buffer_pool::lease>(weak_from_this(), std::move(*buffer), shelf,
-                                                    m_evaluation);
-    }
-
-    auto buffer_pool::_take_back(buffer_pool::lease& lease) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        const auto held = m_held.extract(lease.buffer.handle());
-        const auto size = lease.buffer.size();
-
-        m_memory.used -= size;
-        m_memory.spare += size;
-        m_returned.push_back({
-            .buffer = std::move(lease.buffer),
-            .shelf = lease.shelf,
-            .submission = m_submitted,
-            .evaluation = lease.shelf == buffer_pool::shelf::workspaces ? lease.needed_in : m_evaluation,
-            .held_until = held ? std::optional{held.mapped()} : std::nullopt,
-        });
-    }
-
-    auto buffer_pool::lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
-        return _lend(detail::rounded_up(size, detail::memory_unit), buffer_pool::shelf::arrays)
-            .transform([](const std::shared_ptr<buffer_pool::lease>& lease) -> detail::shared_buffer {
-                return {lease, &lease->buffer};
-            });
-    }
-
-    auto buffer_pool::lend(std::span<const std::byte> content)
-        -> std::expected<detail::shared_buffer, rei::error> {
-        const auto lease =
-            _lend(detail::rounded_up(content.size(), detail::memory_unit), buffer_pool::shelf::numbers);
-        if (!lease) {
-            return std::unexpected(lease.error());
-        }
-        if (const auto written = (*lease)->buffer.write(content); !written) {
-            return std::unexpected(written.error());
-        }
-
-        return detail::shared_buffer{*lease, &(*lease)->buffer};
-    }
-
-    auto buffer_pool::workspace(std::uint64_t size)
-        -> std::expected<std::vector<detail::shared_buffer>, rei::error> {
-        auto blocks = std::vector<detail::shared_buffer>{};
-        for (auto begin = std::uint64_t{}; begin < size; begin += m_block) {
-            const auto lease = _lend(std::min(size - begin, m_block), buffer_pool::shelf::workspaces);
-            if (!lease) {
-                return std::unexpected(lease.error());
-            }
-            blocks.emplace_back(*lease, &(*lease)->buffer);
-        }
-
-        return blocks;
-    }
-
-    auto buffer_pool::hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        m_held.insert_or_assign(buffer.handle(), until);
-    }
-
-    auto buffer_pool::next_evaluation() -> void {
-        next_pass();
-        const auto lock = std::scoped_lock{m_mutex};
-
-        m_evaluation++;
-        for (auto& spares : m_spare | std::views::values) {
-            std::erase_if(spares, [&](const auto& each) -> bool {
-                const auto& [size, spare] = each;
-                const auto idle = m_evaluation - spare.evaluation > idle_evaluations;
-                m_memory.spare -= idle ? size : 0;
-
-                return idle;
-            });
-        }
-    }
-
-    auto buffer_pool::next_pass() -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        for (auto& each : m_returned) {
-            const auto size = each.buffer.size();
-            auto& spares = m_spare[each.shelf];
-            spares.emplace_hint(spares.lower_bound(size), size, std::move(each));
-        }
-        m_returned.clear();
-    }
-
-    auto buffer_pool::submitted(gpu::vk::ticket ticket) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        m_submitted = ticket.value;
-    }
-
-    auto buffer_pool::finished(gpu::vk::ticket ticket) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        m_finished = std::max(m_finished, ticket.value);
-    }
-
-    auto buffer_pool::block() const noexcept -> std::uint64_t {
-        return m_block;
-    }
-
-    auto buffer_pool::is_held(const gpu::vk::buffer& buffer) const -> bool {
-        const auto lock = std::scoped_lock{m_mutex};
-        const auto held = m_held.find(buffer.handle());
-
-        return held != m_held.end() && !m_device.done(held->second);
-    }
-
-    auto buffer_pool::memory() const -> ml::engine_memory {
-        const auto lock = std::scoped_lock{m_mutex};
-        return m_memory;
-    }
-
-    auto buffer_pool::trim() -> void {
-        {
-            const auto lock = std::scoped_lock{m_mutex};
-            m_spare.clear();
-            m_returned.clear();
-            m_memory.spare = 0;
-        }
-
-        m_device.collect();
     }
 
     struct recorder::state {

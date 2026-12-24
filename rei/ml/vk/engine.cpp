@@ -25,6 +25,8 @@
 #include <variant>
 #include <vector>
 
+#include <vulkan/vulkan_core.h>
+
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/commands.hpp"
@@ -32,6 +34,7 @@
 #include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/format.hpp"
 #include "rei/gpu/vk/image.hpp"
+#include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
@@ -122,6 +125,19 @@ namespace rei::ml::vk {
                 .extents = std::ranges::to<detail::extents>(array.shape().extents()),
                 .storage = std::any_cast<const detail::storage&>(operation::output_of(array).value),
             };
+        }
+
+        auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t {
+            auto vulkan_13 = VkPhysicalDeviceVulkan13Properties{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
+            };
+            auto properties = VkPhysicalDeviceProperties2{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                .pNext = &vulkan_13,
+            };
+            device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
+
+            return vulkan_13.maxComputeWorkgroupSubgroups;
         }
 
         class evaluation {
@@ -765,7 +781,7 @@ namespace rei::ml::vk {
                 device.limits().maxComputeWorkGroupSize[0],
                 device.limits().maxComputeWorkGroupSize[1],
             }),
-            .subgroups_of_a_group = detail::most_subgroups(device),
+            .subgroups_of_a_group = most_subgroups(device),
             .most_groups = std::to_array(device.limits().maxComputeWorkGroupCount),
             .joins_steps = device.limits().maxPerStageDescriptorStorageBuffers >=
                            kernels::chain::set_0::bindings().size(),
