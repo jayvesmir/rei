@@ -174,6 +174,17 @@ namespace rei::ml::vk::detail {
         return {};
     }
 
+    auto clear(detail::recorder& recorder, const detail::tensor& result) -> detail::recorded {
+        auto cleared = result;
+        cleared.extents = {detail::elements(result.extents)};
+        cleared.storage.strides = {1};
+        auto nothing = cleared;
+        nothing.extents = {0};
+        nothing.storage.strides = {0};
+
+        return detail::copy(recorder, nothing, cleared);
+    }
+
     auto copy(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
         -> detail::recorded {
         namespace kernel = kernels::copy;

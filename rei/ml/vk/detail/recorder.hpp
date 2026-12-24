@@ -297,6 +297,7 @@ namespace rei::ml::vk::detail {
         });
     }
 
+    auto clear(detail::recorder& recorder, const detail::tensor& result) -> detail::recorded;
     auto copy(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
         -> detail::recorded;
     auto convert(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
