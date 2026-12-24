@@ -23,6 +23,7 @@ namespace rei::ml {
         std::optional<ml::path> path;
         std::source_location location;
         std::vector<std::string_view> fused{};
+        bool held{false};
     };
 
     struct engine_memory {

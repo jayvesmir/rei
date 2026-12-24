@@ -999,6 +999,7 @@ namespace rei::ml::vk {
                 .path = step.choice.path,
                 .location = source.location(),
                 .fused = names | std::views::drop(1) | std::ranges::to<std::vector>(),
+                .held = step.kept,
             });
         }
 
