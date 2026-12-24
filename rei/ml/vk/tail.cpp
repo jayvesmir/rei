@@ -1,14 +1,18 @@
 #include <cstddef>
+#include <expected>
 #include <optional>
 #include <ranges>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/tail.hpp"
 
 namespace rei::ml::vk::detail {
@@ -151,5 +155,18 @@ namespace rei::ml::vk::detail {
             step.reads = std::move(reads);
             step.tail = std::move(tail);
         }
+    }
+
+    auto function_of(const detail::tail& tail) noexcept -> detail::rectifier {
+        if (!tail.function) {
+            return detail::rectifier::none;
+        }
+
+        return tail.function->function == nodes::function::relu ? detail::rectifier::relu
+                                                                : detail::rectifier::leaky_relu;
+    }
+
+    auto leak_of(const detail::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
+        return tail.function ? detail::rounded_to(dtype, tail.function->parameter) : 0.0;
     }
 } // namespace rei::ml::vk::detail

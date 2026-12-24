@@ -29,6 +29,7 @@
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/detail/tail.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
@@ -1027,19 +1028,6 @@ namespace rei::ml::vk::detail {
             });
         }
     } // namespace
-
-    auto function_of(const detail::tail& tail) noexcept -> detail::rectifier {
-        if (!tail.function) {
-            return detail::rectifier::none;
-        }
-
-        return tail.function->function == nodes::function::relu ? detail::rectifier::relu
-                                                                : detail::rectifier::leaky_relu;
-    }
-
-    auto leak_of(const detail::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
-        return tail.function ? detail::rounded_to(dtype, tail.function->parameter) : 0.0;
-    }
 
     auto candidates(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> std::vector<detail::candidate> {
