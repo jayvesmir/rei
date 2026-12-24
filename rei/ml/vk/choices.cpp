@@ -160,8 +160,8 @@ namespace rei::ml::vk::detail {
             operation::of(array).node());
     }
 
-    // FNV-1a in 64 bits, by Glenn Fowler, Landon Curt Noll and Kiem-Phong Vo
-    // (RFC 9923, https://www.rfc-editor.org/rfc/rfc9923).
+    // FNV-1a in 64 bits, by G. Fowler, L. C. Noll and K.-P. Vo ("The FNV Non-Cryptographic Hash
+    // Algorithm", 2026, RFC 9923, https://www.rfc-editor.org/rfc/rfc9923).
     auto hash_of(std::span<const std::uint32_t> words, std::uint64_t before) noexcept -> std::uint64_t {
         auto hash = before;
         for (const auto byte : std::as_bytes(words)) {

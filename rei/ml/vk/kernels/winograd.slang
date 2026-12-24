@@ -12,9 +12,9 @@ public static const uint tiles_of_a_group = 4u;
 
 static const float root = 1.4142135623730951;
 
-// Winograd's minimal filtering after Lavin and Gray, "Fast Algorithms for Convolutional Neural Networks" (2015,
-// https://arxiv.org/abs/1509.09308); the points 0, +-1/sqrt(2), +-sqrt(2) and infinity are those of ncnn
-// (https://github.com/Tencent/ncnn, Copyright 2019 Tencent, BSD 3-Clause license).
+// Winograd's minimal filtering for convolutions, by A. Lavin and S. Gray ("Fast Algorithms for Convolutional
+// Neural Networks", 2015, https://arxiv.org/abs/1509.09308); its points 0, +-1/sqrt(2), +-sqrt(2) and infinity
+// are adapted from ncnn (https://github.com/Tencent/ncnn, Copyright 2019 Tencent, 3-clause BSD license).
 static const float factors_of_four[3][most_points][most_points] = {
     {
         { 1.0, 0.0, -2.5, 0.0, 1.0, 0.0 },

@@ -12,7 +12,7 @@ namespace rei::ml::detail {
         std::vector<std::uint64_t> m_ids{};
         std::vector<std::optional<std::uint32_t>> m_slots = std::vector<std::optional<std::uint32_t>>(64);
 
-        // Fibonacci hashing, by Donald E. Knuth (The Art of Computer Programming, volume 3, 1973,
+        // Fibonacci hashing, by D. E. Knuth ("The Art of Computer Programming", 1973, volume 3,
         // section 6.4).
         [[nodiscard]] auto _slot_of(std::uint64_t serial) const noexcept -> std::size_t {
             const auto spread = serial * 0x9E3779B97F4A7C15;

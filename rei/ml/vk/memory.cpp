@@ -432,8 +432,8 @@ namespace rei::ml::vk::detail {
         places.insert(std::ranges::upper_bound(places, place.begin, {}, &detail::taken::begin), place);
     }
 
-    // Greedy placement by size, by Yury Pisarchyk and Juhyun Lee (Efficient Memory Management for Deep
-    // Neural Net Inference, 2020, https://arxiv.org/abs/2001.03288, section 5.2).
+    // Greedy placement by size, by Y. Pisarchyk and J. Lee ("Efficient Memory Management for Deep Neural
+    // Net Inference", 2020, section 5.2, https://arxiv.org/abs/2001.03288).
     auto placed(std::span<const detail::claim> claims, std::uint64_t block) -> detail::placement {
         auto order = std::views::iota(0uz, claims.size()) | std::ranges::to<std::vector>();
         std::ranges::stable_sort(order, std::ranges::greater{},

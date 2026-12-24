@@ -64,9 +64,8 @@ float horner(float at, float factors[terms]) {
     return total;
 }
 
-// The inverse of the normal distribution by the method of M. Giles, "Approximating the erfinv function"
-// (GPU Computing Gems Jade Edition, 2011, https://people.maths.ox.ac.uk/gilesm/codes/erfinv), with
-// polynomials fitted for rei.
+// The inverse of the normal distribution, by M. Giles ("Approximating the erfinv function", 2011, GPU Computing
+// Gems Jade Edition, https://people.maths.ox.ac.uk/gilesm/codes/erfinv), with polynomials fitted for rei.
 float normal_number(uint word) {
     const uint twice = (word << 1u) | 1u;
     precise float share = float(twice) * 0x1p-32;
