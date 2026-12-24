@@ -11,6 +11,7 @@ import rei.ml.vk.kernels.element;
 [vk::constant_id(8)] const uint left_dense = 0u;
 [vk::constant_id(9)] const uint right_dense = 0u;
 [vk::constant_id(10)] const bool adds_in_parts = false;
+[vk::constant_id(11)] const uint line = 32u;
 
 struct operand {
     uint offset;
@@ -43,11 +44,7 @@ RWStructuredBuffer<kind.stored> result;
 
 static const uint in_columns = 1u;
 static const uint in_rows = 2u;
-static const uint most_rows = 8u;
-static const uint most_columns = 4u;
-static const uint most_reads = 32u;
 static const uint turns = 8u;
-static const uint line = 32u;
 static const uint quad = 4u;
 static const uint subgroups = width / lanes;
 static const uint tall = subgroups / split;
@@ -76,7 +73,7 @@ void pack(uint first, uint column, uint thread, uint part, uint base, uint count
     const bool is_down = right_dense == in_columns;
     const uint down = is_down ? 1u : 0u;
     const uint across = 1u - down;
-    kind.value taken[most_reads][quad];
+    kind.value taken[reads][quad];
     [unroll]
     for (uint n = 0u; n < reads; n++) {
         const uint number = n * threads_of_a_part + thread;
@@ -149,11 +146,11 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint count = split > 1u ? min(lines * line, pushed.inner - first) : pushed.inner;
     const uint rounds = packs ? lines : 1u;
 
-    kind.value sums[most_rows][most_columns];
+    kind.value sums[block_rows][lane_columns];
     [unroll]
-    for (uint i = 0u; i < most_rows; i++) {
+    for (uint i = 0u; i < block_rows; i++) {
         [unroll]
-        for (uint j = 0u; j < most_columns; j++) {
+        for (uint j = 0u; j < lane_columns; j++) {
             sums[i][j] = kind.value(0);
         }
     }
@@ -168,8 +165,8 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
 
         uint turn = 0u;
         for (; turn + turns <= length; turn += turns) {
-            kind.value lefts[turns][most_rows];
-            kind.value rights[turns][most_columns];
+            kind.value lefts[turns][block_rows];
+            kind.value rights[turns][lane_columns];
             [unroll]
             for (uint u = 0u; u < turns; u++) {
                 [unroll]

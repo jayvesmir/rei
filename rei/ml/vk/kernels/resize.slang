@@ -33,7 +33,6 @@ StructuredBuffer<kind.stored> source;
 RWStructuredBuffer<kind.stored> result;
 
 static const uint lanes = 64u;
-static const uint most = 8u;
 
 uint within(uint column) {
     return whole ? column : min(column, pushed.width - 1u);
@@ -59,13 +58,13 @@ void resize(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint upper = pushed.offset + batch * pushed.batch + channel * pushed.channel + high.corner * rows.stride;
     const uint lower = upper + rows.stride;
 
-    float positions[most];
+    float positions[pack];
     [unroll]
     for (uint i = 0u; i < pack; i++) {
         positions[i] = position_of(within(first + i), columns.size, columns.ratio);
     }
 
-    kind.value values[most];
+    kind.value values[pack];
     if (reach == 0u) {
         [unroll]
         for (uint i = 0u; i < pack; i++) {
@@ -77,7 +76,7 @@ void resize(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         }
     } else {
         const uint begin = min(uint(positions[0]), columns.size - reach);
-        kind.value shared[most];
+        kind.value shared[pack];
         [unroll]
         for (uint i = 0u; i < reach; i++) {
             const uint at = (begin + i) * right;

@@ -110,6 +110,8 @@ public struct widened<S : __BuiltinIntegerType, T : __BuiltinIntegerType> : elem
     public static S narrow(T source) { return __intCast<S>(source); }
 }
 
+public static const uint steps_of_a_part = 16u;
+
 public T sum_as_written<T : __BuiltinArithmeticType>(T left, T right) {
     if (T is int || T is uint) {
         return left + right;

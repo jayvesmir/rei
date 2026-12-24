@@ -39,7 +39,7 @@ namespace rei::ml::vk::detail {
         constexpr auto most_strips_of_a_group = std::uint64_t{8};
         constexpr auto rows_of_a_strip = std::uint64_t{8};
         constexpr auto widths_of_a_lane = std::array<std::uint64_t, 3>{4, 2, 1};
-        constexpr auto turns_of_a_line = std::uint64_t{32};
+        constexpr auto turns_of_a_line = std::uint64_t{matmul::specializations{}.line};
         constexpr auto few_strips = std::uint64_t{96};
         constexpr auto enough_results = std::uint64_t{1} << 20U;
         constexpr auto enough_results_for_wide_lanes = enough_results / 12;

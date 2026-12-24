@@ -55,10 +55,6 @@ StructuredBuffer<kind.stored> addend;
 RWStructuredBuffer<kind.stored> result;
 
 static const uint lanes = 64u;
-static const uint most_inputs = 4u;
-static const uint most_outputs = 8u;
-static const uint most_taps = 16u;
-static const uint steps_of_a_part = 16u;
 static const uint taps = rows * columns;
 static const uint taps_down = (rows - 1u) / apart_down + 1u;
 static const uint taps_across = (columns - 1u) / apart_across + 1u;
@@ -134,8 +130,8 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     }
 
     const uint channel = split * pushed.to.channels + block * outputs;
-    kind.value sums[most_outputs];
-    kind.value parts[most_outputs];
+    kind.value sums[outputs];
+    kind.value parts[outputs];
     [unroll]
     for (uint i = 0u; i < outputs; i++) {
         parts[i] = kind.value(0);
@@ -154,10 +150,10 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
 
     uint steps = 0u;
     for (uint first = 0u; first < taps_down * taps_across; first += burst) {
-        bool present[most_taps];
-        bool inside[most_taps];
-        uint places[most_taps];
-        uint cells[most_taps];
+        bool present[burst];
+        bool inside[burst];
+        uint places[burst];
+        uint cells[burst];
         [unroll]
         for (uint i = 0u; i < burst; i++) {
             const uint tap_down = top + (first + i) / taps_across * apart_down;
@@ -173,7 +169,7 @@ void convolve(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         }
 
         for (uint input = 0u; input < pushed.from.channels; input += inputs) {
-            kind.value values[most_taps * most_inputs];
+            kind.value values[burst * inputs];
             [unroll]
             for (uint i = 0u; i < burst; i++) {
                 [unroll]

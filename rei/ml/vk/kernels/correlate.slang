@@ -38,9 +38,7 @@ StructuredBuffer<kind.stored> large;
 RWStructuredBuffer<kind.value> result;
 
 static const uint lanes = 64u;
-static const uint most_channels = 8u;
 static const uint turns = 4u;
-static const uint steps_of_a_part = 16u;
 static const uint lanes_of_a_part = 8u;
 
 groupshared kind.value parts[lanes * outputs * inputs];
@@ -69,8 +67,8 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     const uint tap_column = tap % pushed.columns * pushed.dilation_across - pushed.padding_across;
     const uint start_small = pushed.small.offset + split * pushed.outputs * pushed.small.channel;
     const uint start_large = pushed.large.offset + split * pushed.inputs * pushed.large.channel;
-    uint planes_small[most_channels];
-    uint planes_large[most_channels];
+    uint planes_small[outputs];
+    uint planes_large[inputs];
     [unroll]
     for (uint i = 0u; i < outputs; i++) {
         planes_small[i] = start_small + min(output + i, pushed.outputs - 1u) * pushed.small.channel;
@@ -80,8 +78,8 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         planes_large[j] = start_large + min(input + j, pushed.inputs - 1u) * pushed.large.channel;
     }
 
-    kind.value sums[most_channels * most_channels];
-    kind.value wholes[most_channels * most_channels];
+    kind.value sums[outputs * inputs];
+    kind.value wholes[outputs * inputs];
     [unroll]
     for (uint i = 0u; i < outputs * inputs; i++) {
         sums[i] = kind.value(0);
@@ -98,8 +96,8 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     uint picture = (begin + lane) / width / height;
     uint steps = 0u;
     for (uint position = begin + lane; position < end; position += lanes * turns) {
-        kind.value lefts[turns * most_channels];
-        kind.value rights[turns * most_channels];
+        kind.value lefts[turns * outputs];
+        kind.value rights[turns * inputs];
         [ForceUnroll]
         for (uint turn = 0u; turn < turns; turn++) {
             const bool counts = position + turn * lanes < end;
@@ -132,7 +130,7 @@ void correlate(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
             picture += next_picture + (wraps ? 1u : 0u);
         }
 
-        kind.value before[most_channels * most_channels];
+        kind.value before[outputs * inputs];
         [unroll]
         for (uint i = 0u; i < outputs * inputs; i++) {
             before[i] = sums[i];

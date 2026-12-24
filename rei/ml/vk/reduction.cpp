@@ -34,7 +34,7 @@ namespace rei::ml::vk::detail {
 
         constexpr auto most_for_one_lane = std::uint64_t{kernel::specializations{}.most};
         static_assert(kernels::chain::specializations{}.most_joined == most_for_one_lane);
-        constexpr auto exponents_of_a_burst = std::uint64_t{8};
+        constexpr auto exponents_of_a_burst = std::uint64_t{exponent::specializations{}.burst};
         constexpr auto most_turns = std::uint64_t{16};
         constexpr auto most_elements = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 

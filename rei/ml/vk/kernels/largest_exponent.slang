@@ -2,6 +2,7 @@ import rei.ml.vk.kernels.element;
 
 [vk::constant_id(0)] const uint rank = 1u;
 [vk::constant_id(1)] const bool holds_exponents = false;
+[vk::constant_id(2)] const uint burst = 8u;
 
 struct sizes {
     uint count;
@@ -16,7 +17,6 @@ StructuredBuffer<uint> source;
 RWStructuredBuffer<uint> result;
 
 static const uint lanes = 64u;
-static const uint burst = 8u;
 
 groupshared uint parts[lanes];
 

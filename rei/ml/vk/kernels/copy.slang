@@ -21,11 +21,9 @@ struct sizes {
 StructuredBuffer<WORD> source;
 RWStructuredBuffer<WORD> result;
 
-static const uint max_side = 8u;
-
 void copy_tile(uint index) {
     const pair at = place(index, rank, pushed.extents, pushed.source, pushed.result);
-    WORD values[max_side * max_side];
+    WORD values[wide * tall];
 
     [unroll]
     for (uint i = 0u; i < tall; i++) {

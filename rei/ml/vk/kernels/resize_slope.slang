@@ -32,8 +32,6 @@ typealias kind = ELEMENT;
 StructuredBuffer<kind.stored> source;
 RWStructuredBuffer<kind.value> result;
 
-static const uint most = 8u;
-
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void resize_slope(uint3 thread : SV_DispatchThreadID) {
@@ -53,7 +51,7 @@ void resize_slope(uint3 thread : SV_DispatchThreadID) {
     const uint pixel = down ? row : first;
     const uint from = pushed.offset + batch * pushed.batch + channel * pushed.channel + row * pushed.rows;
 
-    kind.value totals[most];
+    kind.value totals[pack];
     [unroll]
     for (uint i = 0u; i < pack; i++) {
         totals[i] = kind.value(0.0);

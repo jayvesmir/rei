@@ -32,14 +32,13 @@ RWStructuredBuffer<kind.stored> result;
 
 static const uint lanes_across = 16u;
 static const uint lanes_down = 4u;
-static const uint most = 4u;
 
 #if defined(SCATTER)
 static const uint lanes = lanes_across * lanes_down;
 
 groupshared uint corners[lanes];
-groupshared float2 to_right[most][lanes];
-groupshared float2 to_lower[most][lanes];
+groupshared float2 to_right[depth][lanes];
+groupshared float2 to_lower[depth][lanes];
 #endif
 
 [shader("compute")]
@@ -73,7 +72,7 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
     const uint side = pushed.source_width;
     const uint plane = pushed.source_height * side;
     const uint corner = (batch * pushed.channels + channel) * plane + high.corner * side + wide.corner;
-    float4 shares[most];
+    float4 shares[depth];
     corners[self] = corner;
     [unroll]
     for (uint i = 0u; i < depth; i++) {
@@ -132,7 +131,7 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
     const uint right = has_right ? from.column : 0u;
     const uint lower = has_lower ? from.row : 0u;
     const uint last = pushed.channels - 1u - channel;
-    kind.value values[most];
+    kind.value values[depth];
     [unroll]
     for (uint i = 0u; i < depth; i++) {
         const uint first = corner + min(i, last) * from.channel;
