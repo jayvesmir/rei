@@ -35,9 +35,8 @@ namespace rei::ml {
             return ml::concatenate(parts, axis + 1, location);
         }
 
-        auto windows(std::string_view name, const ml::array& value, ml::dtype computed_in,
-                     const ml::pool_options& options, double beyond, std::source_location location)
-            -> ml::array {
+        auto windows(std::string_view name, const ml::array& value, const ml::pool_options& options,
+                     double beyond, std::source_location location) -> ml::array {
             if (const auto refused = detail::refused_unless_floating(name, {value}, location)) {
                 return *refused;
             }
@@ -55,7 +54,7 @@ namespace rei::ml {
                     std::format("windows {} and strides {} have to be 1 or more", options.window, strides));
             }
 
-            auto result = ml::convert(value, computed_in, location);
+            auto result = detail::widened(value, location);
             for (auto axis = 0uz; axis < strides.size(); axis++) {
                 const auto window = std::uint64_t{options.window[axis]};
                 const auto stride = std::uint64_t{strides[axis]};
@@ -93,16 +92,15 @@ namespace rei::ml {
         -> ml::array {
         const auto lowest = -std::numeric_limits<double>::infinity();
 
-        return without_windows(
-            ml::max(windows("max_pool", value, value.dtype(), options, lowest, location), {3, 5}, location),
-            location);
+        const auto largest = ml::max(windows("max_pool", value, options, lowest, location), {3, 5}, location);
+
+        return ml::convert(without_windows(largest, location), value.dtype(), location);
     }
 
     auto average_pool(const ml::array& value, const ml::pool_options& options, std::source_location location)
         -> ml::array {
-        const auto wide = ml::bits(value.dtype()) < 32 ? ml::dtype::float32 : value.dtype();
         const auto averages =
-            ml::mean(windows("average_pool", value, wide, options, 0, location), {3, 5}, location);
+            ml::mean(windows("average_pool", value, options, 0, location), {3, 5}, location);
 
         return ml::convert(without_windows(averages, location), value.dtype(), location);
     }
