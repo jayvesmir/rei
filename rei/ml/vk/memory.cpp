@@ -390,6 +390,10 @@ namespace rei::ml::vk::detail {
         m_ranges.erase(std::next(first), last);
     }
 
+    auto byte_ranges::clear() noexcept -> void {
+        m_ranges.clear();
+    }
+
     auto byte_ranges::meets(detail::byte_range range) const noexcept -> bool {
         const auto found = std::ranges::upper_bound(m_ranges, range.begin, {}, &byte_range::end);
 

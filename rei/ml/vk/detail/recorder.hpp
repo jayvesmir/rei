@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -60,8 +59,7 @@ namespace rei::ml::vk::detail {
     };
 
     using shader_source = std::function<auto()->std::expected<gpu::vk::shader, rei::error>>;
-    using pipeline_source =
-        std::function<auto()->std::expected<gpu::vk::compute_pipeline_options, rei::error>>;
+    using known_pipeline = std::reference_wrapper<const gpu::vk::compute_pipeline>;
 
     using shared_buffer = std::shared_ptr<const gpu::vk::buffer>;
 
@@ -148,6 +146,10 @@ namespace rei::ml::vk::detail {
 
         std::unique_ptr<recorder::state> m_state;
 
+        [[nodiscard]] auto _finished(const std::string& key) const -> std::optional<detail::known_pipeline>;
+        auto _finish(const std::string& key, const gpu::vk::compute_pipeline_options& options)
+            -> std::expected<detail::known_pipeline, rei::error>;
+
       public:
         recorder(detail::resources& resources, std::string_view name, detail::hole_source holes = {});
         recorder(const recorder&) = delete;
@@ -160,10 +162,22 @@ namespace rei::ml::vk::detail {
 
         auto shader(const std::string& name, const detail::shader_source& make)
             -> std::expected<gpu::vk::shader, rei::error>;
-        [[nodiscard]] auto finished_pipeline(const std::string& key) const
-            -> std::optional<gpu::vk::compute_pipeline>;
-        auto pipeline(const std::string& key, const detail::pipeline_source& make)
-            -> std::expected<gpu::vk::compute_pipeline, rei::error>;
+        [[nodiscard]] auto key_of(std::string_view kernel, std::uint32_t variant,
+                                  std::span<const gpu::vk::specialization> constants,
+                                  std::optional<std::uint32_t> subgroup_size) -> const std::string&;
+
+        template <typename MakeType>
+        auto pipeline(const std::string& key, const MakeType& make)
+            -> std::expected<detail::known_pipeline, rei::error> {
+            if (const auto finished = _finished(key)) {
+                return *finished;
+            }
+
+            return make().and_then(
+                [&](const gpu::vk::compute_pipeline_options& options)
+                    -> std::expected<detail::known_pipeline, rei::error> { return _finish(key, options); });
+        }
+
         auto scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
             -> std::expected<detail::tensor, rei::error>;
         auto ready(std::span<const detail::tensor> operands) -> void;
@@ -295,24 +309,8 @@ namespace rei::ml::vk::detail {
     auto pipeline_of(detail::recorder& recorder, std::string_view kernel, VariantType variant,
                      const std::vector<gpu::vk::specialization>& constants,
                      std::optional<std::uint32_t> subgroup_size = {})
-        -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-        auto key = std::string{kernel};
-        const auto add = [&](const auto& value) -> void {
-            const auto bytes = std::bit_cast<std::array<char, sizeof(value)>>(value);
-            key.append(bytes.data(), bytes.size());
-        };
-        key.push_back('\0');
-        add(variant);
-        for (const auto& constant : constants) {
-            add(constant.id);
-            add(constant.bits);
-        }
-        if (subgroup_size) {
-            add(*subgroup_size);
-        }
-        if (auto finished = recorder.finished_pipeline(key)) {
-            return *std::move(finished);
-        }
+        -> std::expected<detail::known_pipeline, rei::error> {
+        const auto& key = recorder.key_of(kernel, std::to_underlying(variant), constants, subgroup_size);
 
         return recorder.pipeline(key, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
             const auto module = std::format("{} {}", kernel, std::to_underlying(variant));

@@ -41,6 +41,7 @@ namespace rei::ml::vk::detail {
 
       public:
         auto add(detail::byte_range range) -> void;
+        auto clear() noexcept -> void;
 
         [[nodiscard]] auto meets(detail::byte_range range) const noexcept -> bool;
     };

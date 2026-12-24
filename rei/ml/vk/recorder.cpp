@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -46,21 +48,6 @@ namespace rei::ml::vk::detail {
 
         auto rounded_up(std::uint64_t value, std::uint64_t unit) noexcept -> std::uint64_t {
             return ((value + unit - 1) / unit) * unit;
-        }
-
-        template <typename KnownType, typename MakeType>
-        auto made_once(KnownType& known, const std::string& name, const MakeType& make)
-            -> std::expected<typename KnownType::mapped_type, rei::error> {
-            if (const auto found = known.find(name); found != known.end()) {
-                return found->second;
-            }
-
-            auto made = make();
-            if (made) {
-                known.emplace(name, *made);
-            }
-
-            return made;
         }
     } // namespace
 
@@ -317,22 +304,33 @@ namespace rei::ml::vk::detail {
 
     struct recorder::state {
         struct touched {
+            std::uint64_t pass{};
             detail::byte_ranges read{};
             detail::byte_ranges written{};
         };
 
-        struct open_pass {
-            gpu::vk::compute_pass pass;
-            std::unordered_map<VkBuffer, state::touched> buffers{};
+        struct operand {
+            std::reference_wrapper<state::touched> buffer;
+            detail::byte_range range;
+        };
 
-            explicit open_pass(gpu::vk::commands& commands)
-                : pass(commands.compute({.concurrent = true, .name = "kernels"})) {}
+        struct open_pass {
+            std::uint64_t number;
+            gpu::vk::compute_pass pass;
+
+            open_pass(std::uint64_t number, gpu::vk::commands& commands)
+                : number(number), pass(commands.compute({.concurrent = true, .name = "kernels"})) {}
         };
 
         detail::resources& resources;
         gpu::vk::commands commands;
         detail::hole_source holes;
         std::optional<state::open_pass> open{};
+        std::uint64_t passes{};
+        std::unordered_map<VkBuffer, state::touched> buffers{};
+        std::vector<state::operand> reads{};
+        std::vector<state::operand> writes{};
+        std::string key{};
 
         auto close() -> void {
             if (open) {
@@ -361,28 +359,34 @@ namespace rei::ml::vk::detail {
             };
         }
 
-        auto wait_for(std::span<const detail::tensor> operands, detail::byte_ranges state::touched::* ranges)
-            -> void {
-            if (open && std::ranges::any_of(operands, [&](const detail::tensor& operand) -> bool {
-                    const auto range = bind(operand).range;
-                    const auto found = open->buffers.find(range.buffer.handle());
-
-                    return found != open->buffers.end() && (found->second.*ranges)
-                                                               .meets({
-                                                                   .begin = range.offset,
-                                                                   .end = range.offset + *range.size,
-                                                               });
-                })) {
-                close();
+        auto find(std::span<const detail::tensor> tensors, std::vector<state::operand>& operands) -> void {
+            operands.clear();
+            for (const auto& tensor : tensors) {
+                const auto range = bind(tensor).range;
+                operands.push_back({
+                    .buffer = buffers[range.buffer.handle()],
+                    .range = {.begin = range.offset, .end = range.offset + *range.size},
+                });
             }
         }
 
-        auto remember(std::span<const detail::tensor> operands, detail::byte_ranges state::touched::* ranges)
+        [[nodiscard]] auto meet(std::span<const state::operand> operands,
+                                detail::byte_ranges state::touched::* ranges) const -> bool {
+            return std::ranges::any_of(operands, [&](const state::operand& operand) -> bool {
+                const auto& buffer = operand.buffer.get();
+                return buffer.pass == open->number && (buffer.*ranges).meets(operand.range);
+            });
+        }
+
+        auto remember(std::span<const state::operand> operands, detail::byte_ranges state::touched::* ranges)
             -> void {
             for (const auto& operand : operands) {
-                const auto range = bind(operand).range;
-                (open->buffers[range.buffer.handle()].*ranges)
-                    .add({.begin = range.offset, .end = range.offset + *range.size});
+                auto& buffer = operand.buffer.get();
+                if (std::exchange(buffer.pass, open->number) != open->number) {
+                    buffer.read.clear();
+                    buffer.written.clear();
+                }
+                (buffer.*ranges).add(operand.range);
             }
         }
     };
@@ -409,25 +413,54 @@ namespace rei::ml::vk::detail {
 
     auto recorder::shader(const std::string& name, const detail::shader_source& make)
         -> std::expected<gpu::vk::shader, rei::error> {
-        return made_once(m_state->resources.shaders, name, make);
+        auto& shaders = m_state->resources.shaders;
+        if (const auto found = shaders.find(name); found != shaders.end()) {
+            return found->second;
+        }
+
+        auto made = make();
+        if (made) {
+            shaders.emplace(name, *made);
+        }
+
+        return made;
     }
 
-    auto recorder::finished_pipeline(const std::string& key) const
-        -> std::optional<gpu::vk::compute_pipeline> {
+    auto recorder::key_of(std::string_view kernel, std::uint32_t variant,
+                          std::span<const gpu::vk::specialization> constants,
+                          std::optional<std::uint32_t> subgroup_size) -> const std::string& {
+        auto& key = m_state->key;
+        const auto add = [&](std::uint32_t word) -> void {
+            const auto bytes = std::bit_cast<std::array<char, sizeof(word)>>(word);
+            key.append(bytes.data(), bytes.size());
+        };
+
+        key.assign(kernel);
+        key.push_back('\0');
+        add(variant);
+        for (const auto& constant : constants) {
+            add(constant.id);
+            add(constant.bits);
+        }
+        if (subgroup_size) {
+            add(*subgroup_size);
+        }
+
+        return key;
+    }
+
+    auto recorder::_finished(const std::string& key) const -> std::optional<detail::known_pipeline> {
         const auto& pipelines = m_state->resources.pipelines;
         const auto found = pipelines.find(key);
 
-        return found == pipelines.end() ? std::nullopt : std::optional{found->second};
+        return found == pipelines.end() ? std::nullopt : std::optional<detail::known_pipeline>{found->second};
     }
 
-    auto recorder::pipeline(const std::string& key, const detail::pipeline_source& make)
-        -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-        return made_once(
-            m_state->resources.pipelines, key, [&] -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-                return make().and_then([&](const gpu::vk::compute_pipeline_options& options)
-                                           -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-                    return gpu::vk::compute_pipeline::make(device(), options);
-                });
+    auto recorder::_finish(const std::string& key, const gpu::vk::compute_pipeline_options& options)
+        -> std::expected<detail::known_pipeline, rei::error> {
+        return gpu::vk::compute_pipeline::make(device(), options)
+            .transform([&](gpu::vk::compute_pipeline made) -> detail::known_pipeline {
+                return m_state->resources.pipelines.emplace(key, std::move(made)).first->second;
             });
     }
 
@@ -462,7 +495,14 @@ namespace rei::ml::vk::detail {
     }
 
     auto recorder::ready(std::span<const detail::tensor> operands) -> void {
-        m_state->wait_for(operands, &state::touched::written);
+        if (!m_state->open) {
+            return;
+        }
+
+        m_state->find(operands, m_state->reads);
+        if (m_state->meet(m_state->reads, &state::touched::written)) {
+            m_state->close();
+        }
     }
 
     auto recorder::pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
@@ -472,18 +512,23 @@ namespace rei::ml::vk::detail {
 
     auto recorder::pass(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes)
         -> gpu::vk::compute_pass& {
-        auto& open = m_state->open;
+        auto& self = *m_state;
 
-        m_state->wait_for(reads, &state::touched::written);
-        m_state->wait_for(writes, &state::touched::written);
-        m_state->wait_for(writes, &state::touched::read);
-        if (!open) {
-            open.emplace(m_state->commands);
+        self.find(reads, self.reads);
+        self.find(writes, self.writes);
+        if (self.open && (self.meet(self.reads, &state::touched::written) ||
+                          self.meet(self.writes, &state::touched::written) ||
+                          self.meet(self.writes, &state::touched::read))) {
+            self.close();
         }
-        m_state->remember(reads, &state::touched::read);
-        m_state->remember(writes, &state::touched::written);
+        if (!self.open) {
+            self.passes++;
+            self.open.emplace(self.passes, self.commands);
+        }
+        self.remember(self.reads, &state::touched::read);
+        self.remember(self.writes, &state::touched::written);
 
-        return open->pass;
+        return self.open->pass;
     }
 
     auto recorder::commands() -> gpu::vk::commands& {
