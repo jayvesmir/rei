@@ -54,15 +54,14 @@ namespace rei::ml::vk {
         constexpr auto wanted_run = duration{std::chrono::milliseconds{5}};
         constexpr auto time_to_settle = duration{std::chrono::milliseconds{80}};
         constexpr auto time_to_warm_up = duration{std::chrono::seconds{1}};
-        constexpr auto longest_beside_the_plain_kernel = duration{std::chrono::microseconds{2500}};
         constexpr auto share_of_the_checks = 0.25;
         constexpr auto share_of_the_first_races = 0.6;
         constexpr auto share_of_the_warm_up = 0.125;
         constexpr auto most_times_slower = 2.0;
-        constexpr auto noise = 0.03;
 
         struct session {
             detail::resources resources;
+            detail::tuning_rules rules;
             clock::time_point begun;
             duration limit;
 
@@ -336,7 +335,7 @@ namespace rei::ml::vk {
             }
             const auto quickest =
                 std::ranges::min(*runs | std::views::join, {}, &timing::on_the_card).on_the_card;
-            if (quickest > longest_beside_the_plain_kernel) {
+            if (quickest > session.rules.longest_beside_plain) {
                 const auto plain = std::ranges::remove_if(candidates | std::views::drop(1), is_plain);
                 candidates.erase(plain.begin(), plain.end());
             }
@@ -463,7 +462,7 @@ namespace rei::ml::vk {
 
     auto detail::tune(const gpu::vk::device& device, std::span<const ml::array> arrays,
                       const vk::tune_options& options, const detail::candidate_source& candidates,
-                      double margin) -> std::expected<vk::tuning_report, rei::error> {
+                      const detail::tuning_rules& rules) -> std::expected<vk::tuning_report, rei::error> {
         const auto begun = clock::now();
         for (const auto& array : arrays) {
             if (const auto& error = array.error()) {
@@ -478,6 +477,7 @@ namespace rei::ml::vk {
 
         auto session = vk::session{
             .resources = std::move(*resources),
+            .rules = rules,
             .begun = begun,
             .limit = options.limit,
         };
@@ -539,7 +539,8 @@ namespace rei::ml::vk {
             }
         }
         for (auto& each : matches) {
-            const auto winner = each.rounds.empty() ? 0 : detail::verdict_on(each.rounds, margin).chosen;
+            const auto winner =
+                each.rounds.empty() ? 0 : detail::verdict_on(each.rounds, rules.margin).chosen;
             if (winner == 0) {
                 continue;
             }
@@ -557,7 +558,7 @@ namespace rei::ml::vk {
             if (each.rounds.empty()) {
                 continue;
             }
-            if (auto judged = judge(each, margin, report); !judged) {
+            if (auto judged = judge(each, rules.margin, report); !judged) {
                 return std::unexpected(std::move(judged).error());
             }
         }
@@ -577,6 +578,6 @@ namespace rei::ml::vk {
             [](const detail::facts& facts, const ml::array& array) -> std::vector<detail::candidate> {
                 return detail::candidates(facts, array);
             },
-            noise);
+            {});
     }
 } // namespace rei::ml::vk

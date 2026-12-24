@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -21,6 +22,11 @@ namespace rei::ml::vk::detail {
     struct table {
         std::unordered_map<std::string, vk::tuned_operation> choices{};
         std::vector<std::string> unused{};
+    };
+
+    struct tuning_rules {
+        double margin{0.03};
+        std::chrono::microseconds longest_beside_plain{2500};
     };
 
     struct verdict {
@@ -50,5 +56,6 @@ namespace rei::ml::vk::detail {
         -> detail::verdict;
     [[nodiscard]] auto tune(const gpu::vk::device& device, std::span<const ml::array> arrays,
                             const vk::tune_options& options, const detail::candidate_source& candidates,
-                            double margin) -> std::expected<vk::tuning_report, rei::error>;
+                            const detail::tuning_rules& rules)
+        -> std::expected<vk::tuning_report, rei::error>;
 } // namespace rei::ml::vk::detail
