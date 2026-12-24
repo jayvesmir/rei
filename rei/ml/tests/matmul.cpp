@@ -979,6 +979,39 @@ namespace {
         }
     }
 
+    TEST_F(ml_matmul, accuracy_keeps_what_one_long_sum_would_lose) {
+        constexpr auto large = 0x1p24F;
+        constexpr auto inner = std::uint64_t{1024};
+        constexpr auto of_a_part = 8;
+
+        make_engine({}, {.prefer = ml::vk::preference::accuracy});
+        if (!ready()) {
+            return;
+        }
+
+        auto values = std::vector<float>(inner, 1);
+        std::ranges::fill_n(values.begin(), of_a_part, 0.0F);
+        values[0] = large;
+        const auto factors = array_of<float>(ml::dtype::float32, {1, inner}, values);
+        for (const auto& [rows, columns] : {std::pair{3U, 5U}, std::pair{100U, 70U}}) {
+            const auto turned = ml::transpose(ml::broadcast(factors, {columns, inner}), {1, 0});
+            for (const auto& [name, product] : {
+                     std::pair{"dense", ml::matmul(ml::broadcast(factors, {rows, inner}),
+                                                   ml::full({inner, columns}, 1))},
+                     std::pair{"turned", ml::matmul(ml::full({rows, inner}, 1), turned)},
+                     std::pair{"in a stack", ml::matmul(ml::broadcast(factors, {2, rows, inner}),
+                                                        ml::full({2, inner, columns}, 1))},
+                 }) {
+                SCOPED_TRACE(std::format("{} rows, {} columns, {}", rows, columns, name));
+                const auto tensor = engine().read(product);
+                ASSERT_TRUE(tensor) << tensor.error();
+                for (const auto value : *tensor->values<float>()) {
+                    ASSERT_EQ(value, large + inner - of_a_part);
+                }
+            }
+        }
+    }
+
     TEST_F(ml_matmul, a_product_fits_every_device_it_may_meet) {
         using detail::dense;
         constexpr auto first_with_full_subgroups = 0x00010600U;
