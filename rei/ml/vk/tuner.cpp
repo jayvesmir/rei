@@ -119,10 +119,10 @@ namespace rei::ml::vk {
                    candidate.choice.scheme == detail::scheme::direct;
         }
 
-        auto can_be_compared(const ml::array& array, std::span<const detail::candidate> candidates) -> bool {
+        auto can_be_compared(const ml::array& array, const detail::candidate& candidate) -> bool {
             const auto* const node = std::get_if<nodes::convolve>(&operation::of(array).node());
 
-            return node == nullptr || std::ranges::all_of(candidates, &detail::candidate::is_exact) ||
+            return candidate.is_exact || node == nullptr ||
                    detail::winograd_keeps_whole_numbers(*node, array);
         }
 
@@ -538,8 +538,17 @@ namespace rei::ml::vk {
             if (!known.insert(name).second) {
                 continue;
             }
-            if (!can_be_compared(array, found)) {
-                report.not_reached.push_back(std::format("{}: its sums are too long to be compared", name));
+            const auto is_tunable = can_be_compared(array, found.front());
+            std::erase_if(found, [&](const detail::candidate& each) -> bool {
+                const auto is_left_out = !can_be_compared(array, each);
+                if (is_left_out) {
+                    report.not_reached.push_back(std::format("{} by {}: its sums are too long to be compared",
+                                                             name, vk::describe(array, each)));
+                }
+
+                return is_left_out;
+            });
+            if (!is_tunable || found.size() < 2) {
                 continue;
             }
             if (session.is_over(share_of_the_checks)) {
