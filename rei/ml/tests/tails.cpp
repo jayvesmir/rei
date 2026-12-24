@@ -5,6 +5,7 @@
 #include <format>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <random>
@@ -257,7 +258,12 @@ namespace {
             const auto last_step = [&](const names& steps, const outline& outline) -> std::string {
                 const auto path = engine().path(operands_of(outline, format).convolved());
                 const auto is_scaled_afterwards = format.multiply_in == int8 && path != ml::path::hardware;
-                return is_scaled_afterwards ? steps.back() : in_one_step(steps);
+                if (!is_scaled_afterwards) {
+                    return in_one_step(steps);
+                }
+
+                return steps.back() == "leaky_relu" ? steps.back()
+                                                    : in_one_step({std::next(steps.begin()), steps.end()});
             };
             for (const auto& [steps, made] : chains) {
                 SCOPED_TRACE(std::format("{}, {}", name, in_one_step(steps)));
@@ -304,6 +310,7 @@ namespace {
         check_all({.dtype = float16});
         check_all({.dtype = bfloat16});
         check_all({.dtype = float32, .multiply_in = float16});
+        check_all({.dtype = float32, .multiply_in = int8});
 
         make_engines({feature::shader_float16});
         check_all({.dtype = float16});
