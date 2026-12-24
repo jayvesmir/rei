@@ -686,6 +686,18 @@ namespace {
         EXPECT_EQ(step.shape, last.shape());
         EXPECT_EQ(step.path, path);
         EXPECT_EQ(step.location.line(), here.line());
+        EXPECT_TRUE(step.held);
+
+        const auto named = given.convolved() * given.factor;
+        const auto total = ml::sum(named + given.addend);
+        const auto built_before = engine().explain({total});
+        const auto built_inside = engine().explain({ml::sum(named + given.addend)});
+        ASSERT_TRUE(built_before) << built_before.error();
+        ASSERT_TRUE(built_inside) << built_inside.error();
+        EXPECT_EQ(built_before->front().fused, (std::vector<std::string_view>{"multiply"}));
+        const auto held = std::views::transform(&ml::engine_step::held) | std::ranges::to<std::vector>();
+        EXPECT_EQ(*built_before | held, (std::vector{true, false, true}));
+        EXPECT_EQ(*built_inside | held, (std::vector{true, true, true}));
 
         ASSERT_TRUE(engine().evaluate({last}));
         EXPECT_EQ(engine().path(last), path);
