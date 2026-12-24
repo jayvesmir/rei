@@ -5,6 +5,8 @@ import rei.ml.vk.kernels.winograd;
 [vk::constant_id(1)] const uint chosen = 0u;
 [vk::constant_id(2)] const bool turned = false;
 [vk::constant_id(3)] const bool marks = false;
+[vk::constant_id(4)] const uint stride_down = 1u;
+[vk::constant_id(5)] const uint stride_across = 1u;
 
 struct sizes {
     uint channels;
@@ -64,13 +66,14 @@ uint take_apart(uint channel, uint place) {
     [unroll]
     for (uint i = 0u; i < reach; i++) {
         const uint from_row = row + (turned ? reach - 1u - i : i);
-        const uint held_row = min(from_row, pushed.height - 1u);
+        const uint held_row = min(from_row / stride_down, pushed.height - 1u);
         [unroll]
         for (uint j = 0u; j < reach; j++) {
             const uint from_column = column + (turned ? reach - 1u - j : j);
-            const uint held_column = min(from_column, pushed.width - 1u);
+            const uint held_column = min(from_column / stride_across, pushed.width - 1u);
             const float read = source[corner + held_row * pushed.source.row + held_column * pushed.source.column];
-            values[i][j] = from_row == held_row && from_column == held_column ? read : 0.0;
+            const bool is_held = from_row == held_row * stride_down && from_column == held_column * stride_across;
+            values[i][j] = is_held ? read : 0.0;
         }
     }
 
