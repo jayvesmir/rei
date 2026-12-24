@@ -18,6 +18,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/composition.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/optimizer.hpp"
 #include "rei/ml/detail/places.hpp"
@@ -162,7 +163,7 @@ namespace rei::ml {
             }
 
             const auto dtype = step.slope.dtype();
-            const auto wide = ml::bits(dtype) < 32 ? ml::dtype::float32 : dtype;
+            const auto wide = detail::widened(dtype);
             const auto axes = node.axes | std::views::transform([](std::uint32_t axis) -> std::int32_t {
                                   return static_cast<std::int32_t>(axis);
                               }) |

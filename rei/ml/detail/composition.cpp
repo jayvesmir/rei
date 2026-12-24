@@ -56,6 +56,10 @@ namespace rei::ml::detail {
                    : std::format("no number can be written in {}", dtype);
     }
 
+    auto missing_axis(std::int32_t axis) -> std::string {
+        return std::format("it has no axis {}", axis);
+    }
+
     auto refused_unless_floating(std::string_view name, std::initializer_list<ml::array> values,
                                  std::source_location location) -> std::optional<ml::array> {
         if (auto failed = detail::first_failed({values.begin(), values.end()})) {
@@ -68,8 +72,7 @@ namespace rei::ml::detail {
         }
         for (const auto& value : values) {
             if (value.dtype() != first.dtype()) {
-                return refused(name, {first, value}, ml::error_code::shape_mismatch,
-                               "the element types differ, convert one of them", location);
+                return refused(name, {first, value}, ml::error_code::shape_mismatch, mixed_dtypes, location);
             }
         }
 
@@ -107,7 +110,11 @@ namespace rei::ml::detail {
                    : std::optional{static_cast<std::size_t>(counted)};
     }
 
+    auto widened(ml::dtype dtype) noexcept -> ml::dtype {
+        return ml::bits(dtype) < 32 ? ml::dtype::float32 : dtype;
+    }
+
     auto widened(const ml::array& value, std::source_location location) -> ml::array {
-        return ml::bits(value.dtype()) < 32 ? ml::convert(value, ml::dtype::float32, location) : value;
+        return ml::convert(value, detail::widened(value.dtype()), location);
     }
 } // namespace rei::ml::detail

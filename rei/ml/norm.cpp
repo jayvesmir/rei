@@ -46,10 +46,10 @@ namespace rei::ml {
                 return refuse("it keeps a mean and a variance for each channel");
             }
 
-            const auto computed_in = detail::widened(value, location).dtype();
-            if (detail::widened(mean, location).dtype() != computed_in ||
-                detail::widened(variance, location).dtype() != computed_in) {
-                return refuse("the element types differ, convert one of them");
+            const auto computed_in = detail::widened(value.dtype());
+            if (detail::widened(mean.dtype()) != computed_in ||
+                detail::widened(variance.dtype()) != computed_in) {
+                return refuse(detail::mixed_dtypes);
             }
 
             return std::nullopt;

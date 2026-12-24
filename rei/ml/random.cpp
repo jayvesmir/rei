@@ -1,7 +1,7 @@
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <source_location>
-#include <string_view>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/composition.hpp"
@@ -14,13 +14,13 @@
 
 namespace rei::ml {
     namespace {
-        auto drawn(std::string_view name, detail::nodes::distribution distribution, const ml::random_key& key,
+        auto drawn(detail::nodes::distribution distribution, const ml::random_key& key,
                    const ml::shape& shape, ml::dtype dtype, std::source_location location) -> ml::array {
-            auto made = detail::operation::make(
-                detail::nodes::random{.distribution = distribution, .key = key}, {}, dtype, shape, location);
+            const auto node = detail::nodes::random{.distribution = distribution, .key = key};
+            auto made = detail::operation::make(node, {}, dtype, shape, location);
 
-            if (!made.error() && detail::refused_unless_floating(name, {made}, location)) {
-                return detail::refused(name, {made}, ml::error_code::no_kernel,
+            if (!made.error() && !std::ranges::contains(detail::floating_dtypes, dtype)) {
+                return detail::refused(detail::name_of(node), {made}, ml::error_code::no_kernel,
                                        "its numbers are float16, bfloat16, float32 or float64", location);
             }
 
@@ -34,12 +34,12 @@ namespace rei::ml {
 
     auto uniform(const ml::random_key& key, const ml::shape& shape, ml::dtype dtype,
                  std::source_location location) -> ml::array {
-        return drawn("uniform", detail::nodes::distribution::uniform, key, shape, dtype, location);
+        return drawn(detail::nodes::distribution::uniform, key, shape, dtype, location);
     }
 
     auto normal(const ml::random_key& key, const ml::shape& shape, ml::dtype dtype,
                 std::source_location location) -> ml::array {
-        return drawn("normal", detail::nodes::distribution::normal, key, shape, dtype, location);
+        return drawn(detail::nodes::distribution::normal, key, shape, dtype, location);
     }
 
     auto dropout(const ml::array& value, const ml::random_key& key, double rate,

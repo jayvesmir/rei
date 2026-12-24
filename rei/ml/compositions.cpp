@@ -33,7 +33,7 @@ namespace rei::ml {
         }
         if (!detail::axis_of(axis, value.shape().extents().size())) {
             return detail::refused("softmax", {value}, ml::error_code::invalid_argument,
-                                   std::format("it has no axis {}", axis), location);
+                                   detail::missing_axis(axis), location);
         }
 
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
@@ -50,7 +50,7 @@ namespace rei::ml {
         }
         if (!detail::axis_of(axis, value.shape().extents().size())) {
             return detail::refused("log_softmax", {value}, ml::error_code::invalid_argument,
-                                   std::format("it has no axis {}", axis), location);
+                                   detail::missing_axis(axis), location);
         }
 
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
@@ -73,7 +73,7 @@ namespace rei::ml {
         const auto along = detail::axis_of(axis, extents.size());
         if (!along) {
             return detail::refused("pad", {value}, ml::error_code::invalid_argument,
-                                   std::format("it has no axis {}", axis), location);
+                                   detail::missing_axis(axis), location);
         }
 
         const auto is_wider = margins.before != 0 || margins.after != 0;
