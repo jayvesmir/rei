@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +29,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/engine.hpp"
 #include "rei/ml/model.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
@@ -253,6 +256,74 @@ namespace rei::ml::tests {
             }
 
             return listed;
+        }
+    };
+
+    class engines_apart : public tests::engines {
+      private:
+        std::optional<ml::vk::engine> m_apart;
+
+        static auto _numbers_in(const ml::vk::engine& engine, const ml::array& array) -> std::vector<double> {
+            const auto tensor = engine.read(array);
+            EXPECT_TRUE(tensor) << tensor.error();
+            if (!tensor) {
+                return {};
+            }
+
+            const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
+            return std::ranges::to<std::vector>(*wide->values<double>());
+        }
+
+      protected:
+        auto TearDown() -> void override {
+            m_apart.reset();
+            engines::TearDown();
+        }
+
+        auto make_engines(std::initializer_list<gpu::vk::feature> withheld = {},
+                          const ml::vk::engine_options& options = {}) -> void {
+            m_apart.reset();
+            make_engine(withheld, options);
+            if (!ready()) {
+                return;
+            }
+
+            auto unfused = options;
+            unfused.fuse = false;
+            auto apart = ml::vk::engine::make(device(), unfused);
+            ASSERT_TRUE(apart) << apart.error();
+            m_apart = std::move(*apart);
+        }
+
+        [[nodiscard]] auto apart() const -> const ml::vk::engine& { return *m_apart; }
+
+        static auto steps_of(const ml::vk::engine& engine, const ml::array& array)
+            -> std::vector<std::string> {
+            const auto steps = engine.explain({array});
+            EXPECT_TRUE(steps) << steps.error();
+
+            auto found = std::vector<std::string>{};
+            for (const auto& step : steps.value_or(std::vector<ml::engine_step>{})) {
+                auto& name = found.emplace_back(step.operation);
+                for (const auto fused : step.fused) {
+                    name += std::format(" {}", fused);
+                }
+            }
+
+            return found;
+        }
+
+        auto expect_as_apart(const ml::array& array, const ml::array& computed_apart) const -> void {
+            const auto found = _numbers_in(engine(), array);
+            const auto expected = _numbers_in(*m_apart, computed_apart);
+            ASSERT_EQ(found.size(), expected.size());
+
+            const auto wrong = std::ranges::mismatch(found, expected, [](double left, double right) -> bool {
+                return std::bit_cast<std::uint64_t>(left) == std::bit_cast<std::uint64_t>(right) ||
+                       (std::isnan(left) && std::isnan(right));
+            });
+            EXPECT_TRUE(wrong.in1 == found.end()) << std::format(
+                "element {} is {:a} and not {:a}", wrong.in1 - found.begin(), *wrong.in1, *wrong.in2);
         }
     };
 } // namespace rei::ml::tests

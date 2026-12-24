@@ -1,12 +1,9 @@
 #include <algorithm>
 #include <array>
-#include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <functional>
-#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -194,10 +191,14 @@ namespace {
         return steps | std::views::join_with(std::string_view{" "}) | std::ranges::to<std::string>();
     }
 
-    class ml_folding : public ml::tests::engines {
-      private:
-        std::optional<ml::vk::engine> m_apart;
+    auto behind_a_convolution(const names& steps, ml::dtype dtype) -> names {
+        return dtype == ml::dtype::float32
+                   ? names{steps[0], std::format("{} {}", steps[1], steps[2]), steps[3]}
+                   : steps;
+    }
 
+    class ml_folding : public ml::tests::engines_apart {
+      private:
         static auto _drawn(std::mt19937& random, ml::dtype dtype, const extents& shape, double scale,
                            std::size_t between_edges) -> ml::array {
             const auto [pictures, channels, rows, columns] = shape;
@@ -210,35 +211,7 @@ namespace {
             return numbers<double>(dtype, {pictures, channels, rows, columns}, values);
         }
 
-        static auto _numbers_in(const ml::vk::engine& engine, const ml::array& array) -> std::vector<double> {
-            const auto tensor = engine.read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-            if (!tensor) {
-                return {};
-            }
-
-            const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
-            return std::ranges::to<std::vector>(*wide->values<double>());
-        }
-
       protected:
-        auto TearDown() -> void override {
-            m_apart.reset();
-            engines::TearDown();
-        }
-
-        auto make_engines(std::initializer_list<feature> withheld = {}, bool narrow_float64 = false) -> void {
-            m_apart.reset();
-            make_engine(withheld, {.narrow_float64 = narrow_float64});
-            if (!ready()) {
-                return;
-            }
-
-            auto apart = ml::vk::engine::make(device(), {.narrow_float64 = narrow_float64, .fuse = false});
-            ASSERT_TRUE(apart) << apart.error();
-            m_apart = std::move(*apart);
-        }
-
         static auto operands_of(outline given, const number_format& format) -> operands {
             constexpr auto without_edges = std::numeric_limits<std::size_t>::max();
 
@@ -262,36 +235,6 @@ namespace {
                 .factor = _drawn(random, result.dtype(), one_a_channel, 2, 2),
                 .addend = _drawn(random, result.dtype(), shape, 1, 13),
             };
-        }
-
-        [[nodiscard]] auto apart() const -> const ml::vk::engine& { return *m_apart; }
-
-        static auto steps_of(const ml::vk::engine& engine, const ml::array& array) -> names {
-            const auto steps = engine.explain({array});
-            EXPECT_TRUE(steps) << steps.error();
-
-            auto found = names{};
-            for (const auto& step : steps.value_or(std::vector<ml::engine_step>{})) {
-                auto& name = found.emplace_back(step.operation);
-                for (const auto fused : step.fused) {
-                    name += std::format(" {}", fused);
-                }
-            }
-
-            return found;
-        }
-
-        auto expect_as_apart(const ml::array& array, const ml::array& computed_apart) const -> void {
-            const auto found = _numbers_in(engine(), array);
-            const auto expected = _numbers_in(*m_apart, computed_apart);
-            ASSERT_EQ(found.size(), expected.size());
-
-            const auto wrong = std::ranges::mismatch(found, expected, [](double left, double right) -> bool {
-                return std::bit_cast<std::uint64_t>(left) == std::bit_cast<std::uint64_t>(right) ||
-                       (std::isnan(left) && std::isnan(right));
-            });
-            EXPECT_TRUE(wrong.in1 == found.end()) << std::format(
-                "element {} is {:a} and not {:a}", wrong.in1 - found.begin(), *wrong.in1, *wrong.in2);
         }
 
         auto check(const outline& outline, const number_format& format, const graph& made,
@@ -366,7 +309,7 @@ namespace {
         make_engines({feature::shader_float16});
         check_all({.dtype = float16});
 
-        make_engines({feature::shader_float64}, true);
+        make_engines({feature::shader_float64}, {.narrow_float64 = true});
         check_all({.dtype = float64});
     }
 
@@ -615,7 +558,7 @@ namespace {
             spread.factor = ml::broadcast(given.factor, given.addend.shape());
             ASSERT_TRUE(engine().evaluate({spread.factor}));
             const auto last = made(spread);
-            EXPECT_EQ(steps_of(engine(), last), steps);
+            EXPECT_EQ(steps_of(engine(), last), behind_a_convolution(steps, dtype));
             expect_as_apart(last, made(operands_of(residual, {.dtype = dtype})));
         }
     }
@@ -714,7 +657,7 @@ namespace {
         const auto expect_apart = [&](const number_format& format) -> void {
             SCOPED_TRACE(std::format("{} in {}", format.dtype, *format.multiply_in));
             const auto scaled = made(operands_of(residual, format));
-            EXPECT_EQ(steps_of(engine(), scaled), names_apart);
+            EXPECT_EQ(steps_of(engine(), scaled), behind_a_convolution(names_apart, format.dtype));
             expect_as_apart(scaled, made(operands_of(residual, format)));
         };
         expect_apart({.dtype = ml::dtype::float16, .multiply_in = ml::dtype::int8});
