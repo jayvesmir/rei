@@ -346,10 +346,8 @@ namespace rei::gpu::tests {
         GTEST_SKIP() << "the address sanitizer reports every block ever allocated as in use";
 #endif
 
-        constexpr auto rounds = 1000;
         constexpr auto rounds_under_way = 20;
-        constexpr auto majority = 6;
-        const auto blocks_after_rounds = [&] -> std::int64_t {
+        const auto submit = [&](std::int32_t rounds) -> void {
             for (auto i = 1; i <= rounds; i++) {
                 const auto total = buffer(4, "total");
                 auto commands = device().record("count");
@@ -359,22 +357,22 @@ namespace rei::gpu::tests {
                 const auto ticket = device().submit(std::move(commands));
                 EXPECT_TRUE(ticket && (i % rounds_under_way != 0 || device().wait(*ticket)));
             }
-
+        };
+        const auto blocks_in_use = [] -> std::int64_t {
             auto statistics = malloc_statistics_t{};
             malloc_zone_statistics(nullptr, &statistics);
 
             return statistics.blocks_in_use;
         };
 
-        auto before = blocks_after_rounds();
-        auto grown_batches = 0;
-        auto calm_batches = 0;
-        while (grown_batches < majority && calm_batches < majority) {
-            const auto after = blocks_after_rounds();
-            (after - before < rounds / 2 ? calm_batches : grown_batches)++;
-            before = after;
+        submit(1000);
+        auto grows = true;
+        for (auto rounds = 4000; grows && rounds <= 16'000; rounds *= 2) {
+            const auto before = blocks_in_use();
+            submit(rounds);
+            grows = blocks_in_use() - before >= rounds / 2;
         }
-        EXPECT_EQ(calm_batches, majority);
+        EXPECT_FALSE(grows);
     }
 
     TEST_F(metal_device, maths_are_safe_and_functions_precise) {
