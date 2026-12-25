@@ -82,7 +82,7 @@ namespace rei::gpu::metal {
             auto state = std::make_shared<device::state>();
             const auto device = (__bridge id<MTLDevice>)handle;
             state->device = device;
-            state->queue = [device newCommandQueue];
+            state->queue = [device newCommandQueueWithMaxCommandBufferCount:detail::most_command_buffers];
             state->event = [device newSharedEvent];
             state->finished = [device
                 newBufferWithLength:finish_slots * sizeof(metal::ticket)
@@ -130,6 +130,12 @@ namespace rei::gpu::metal {
         auto state = std::make_unique<commands::state>();
         state->device = m_state;
         state->name = name;
+        if (m_state->recordings.fetch_add(1) >= detail::most_command_buffers) {
+            state->fail(std::format("record of {}: {} recordings are open, and Metal's queue takes no more "
+                                    "before one of them is submitted",
+                                    detail::quoted(name, "submission"), detail::most_command_buffers));
+            return metal::commands{std::move(state)};
+        }
 
         @autoreleasepool {
             state->buffer = [m_state->queue commandBuffer];

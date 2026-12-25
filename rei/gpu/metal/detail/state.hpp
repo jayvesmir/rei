@@ -24,6 +24,7 @@
 namespace rei::gpu::metal {
     namespace detail {
         inline constexpr auto most_bindings = std::uint32_t{31};
+        inline constexpr auto most_command_buffers = std::uint32_t{1024};
 
         inline auto quoted(std::string_view name, std::string_view kind) -> std::string {
             return name.empty() ? std::format("an unnamed {}", kind) : std::format("{} '{}'", kind, name);
@@ -57,6 +58,7 @@ namespace rei::gpu::metal {
         id<MTLBuffer> finished;
         std::string name;
         metal::limits limits{};
+        std::atomic<std::uint32_t> recordings;
 
         std::mutex submitting;
         std::atomic<metal::ticket> submitted;

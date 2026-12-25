@@ -91,8 +91,9 @@ using rei::gpu::tests::planned_failure;
 @end
 
 @implementation rei_failing_device
-- (id)newCommandQueue {
-    return [[rei_failing_queue alloc] initWithTarget:[m_target newCommandQueue] failure:m_failure];
+- (id)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
+    return [[rei_failing_queue alloc] initWithTarget:[m_target newCommandQueueWithMaxCommandBufferCount:count]
+                                             failure:m_failure];
 }
 @end
 

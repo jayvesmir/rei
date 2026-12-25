@@ -28,6 +28,7 @@ namespace rei::gpu::metal {
             encoder = nil;
             buffer = nil;
         }
+        device->recordings--;
     }
 
     auto commands::state::fail(std::string detail) -> void {
