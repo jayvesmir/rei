@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -107,6 +108,61 @@ namespace {
 
         EXPECT_GE(cpu::fast_cores(), 1U);
         EXPECT_LE(cpu::fast_cores(), std::thread::hardware_concurrency());
+    }
+
+    TEST(ml_cpu_threads, a_helper_that_costs_more_than_it_brings_is_left_out_for_a_while) {
+        using clock = std::chrono::steady_clock;
+        using std::chrono::microseconds;
+        using std::chrono::milliseconds;
+
+        const auto caller = std::this_thread::get_id();
+        auto pool = cpu::thread_pool{4};
+        const auto helped_with = [&](std::uint64_t parts, microseconds delay) -> bool {
+            auto is_helped = std::atomic<bool>{false};
+            pool.run(parts, [&](std::uint64_t /*part*/) -> void {
+                const auto begun = clock::now();
+                auto length = microseconds{20};
+                if (std::this_thread::get_id() != caller) {
+                    is_helped.store(true, std::memory_order_relaxed);
+                    length += delay;
+                }
+                while (clock::now() - begun < length) {
+                }
+            });
+            return is_helped.load(std::memory_order_relaxed);
+        };
+        const auto helps_within = [&](milliseconds span) -> bool {
+            const auto begun = clock::now();
+            while (clock::now() - begun < span) {
+                if (helped_with(64, microseconds{0})) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        std::this_thread::sleep_for(milliseconds{50});
+        EXPECT_TRUE(helps_within(milliseconds{10000}));
+        const auto guard = cpu::spinning{pool};
+        auto is_late = false;
+        for (auto turn = 0; turn < 100 && !is_late; turn++) {
+            ASSERT_TRUE(helps_within(milliseconds{10000}));
+            is_late = helped_with(64, milliseconds{10});
+        }
+        ASSERT_TRUE(is_late);
+        std::this_thread::sleep_for(milliseconds{500});
+        EXPECT_FALSE(helps_within(milliseconds{100}));
+        EXPECT_TRUE(helps_within(milliseconds{10000}));
+
+        for (auto turn = 0; turn < 50; turn++) {
+            helped_with(64, microseconds{0});
+        }
+        auto helped = 0;
+        for (auto turn = 0; turn < 200; turn++) {
+            helped += helped_with(2, microseconds{30}) ? 1 : 0;
+        }
+        EXPECT_LT(helped, 100);
+        EXPECT_TRUE(helps_within(milliseconds{10000}));
     }
 
     using cpu::tests::order;
