@@ -178,6 +178,13 @@ jobs:
       - name: Test
         run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} //rei/...
 
+      - name: Test the portable ml engine on the CPU
+        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} --//rei/ml:backend=cpu //rei/ml/tests:portable
+
+      - name: Test the portable ml engine on Vulkan
+        if: ${{ matrix.os == 'macos' }}
+        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} --//rei/ml:backend=vk //rei/ml/tests:portable
+
       - name: Install GTK 4
         if: ${{ matrix.os == 'linux' && !env.ACT }}
         run: |

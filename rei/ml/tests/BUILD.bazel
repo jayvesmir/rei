@@ -327,6 +327,43 @@ cc_test(
     target_compatible_with = ["@platforms//os:macos"],
 )
 
+config_setting(
+    name = "cpu_on_linux_arm64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+    flag_values = {"//rei/ml:backend": "cpu"},
+)
+
+cc_test(
+    name = "portable",
+    size = "small",
+
+    srcs = ["portable.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:engine",
+        "//rei/ml:error",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":cpu_on_linux_arm64": [],
+        "//rei:linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
 cc_test(
     name = "tuning",
     size = "medium",
