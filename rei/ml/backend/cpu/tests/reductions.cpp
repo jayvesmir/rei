@@ -96,8 +96,9 @@ namespace {
         auto check_floats(std::mt19937& random, ml::dtype dtype, const fold& fold) -> void {
             constexpr auto no_number = std::numeric_limits<double>::quiet_NaN();
             auto drawn = std::vector<double>(*fold.shape.elements());
-            std::ranges::generate(
-                drawn, [&] -> double { return (static_cast<double>(random() % 4001) - 1700) / 16; });
+            std::ranges::generate(drawn, [&] -> double {
+                return std::ldexp(static_cast<double>(random() >> 10U) - 0x1p20, -14);
+            });
             const auto values = numbers(dtype, fold.shape, drawn);
             const auto sums = folded<double>(*ml::convert(values.view(), float64), fold, 0,
                                              [](double sum, double value) -> double { return sum + value; });

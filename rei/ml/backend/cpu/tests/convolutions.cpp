@@ -323,8 +323,8 @@ namespace {
                 const auto accurate = cpu::product_options{.sums = cpu::sums::in_float64};
                 EXPECT_LE(error_of(convolved(problem, target, float64, {}, order::dense), exact), 1e-14);
                 EXPECT_LE(error_of(convolved(problem, target, float32, {}, order::dense), exact), 2.5e-6);
-                EXPECT_LE(error_of(convolved(problem, target, float32, {}, order::dense, accurate), exact),
-                          0x1p-23);
+                expect_equal(convolved(problem, target, float32, {}, order::dense, accurate),
+                             numbers(float32, shape_of(problem.made(target).shape), exact));
             }
         }
 

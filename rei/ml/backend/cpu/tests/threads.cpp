@@ -23,6 +23,7 @@
 #include "rei/ml/backend/cpu/rows.hpp"
 #include "rei/ml/backend/cpu/tests/support.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
+#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
@@ -119,12 +120,12 @@ namespace {
 
     template <typename NodeType>
     auto computed_by(cpu::thread_pool& pool, const NodeType& node, const std::vector<ml::tensor>& inputs,
-                     const ml::shape& shape) -> ml::tensor {
+                     const ml::shape& shape, ml::dtype dtype = ml::dtype::float32) -> ml::tensor {
         const auto given =
             inputs | std::views::transform([](const ml::tensor& input) -> placed { return placed{input}; }) |
             std::ranges::to<std::vector>();
         const auto views = given | std::views::transform(&placed::view) | std::ranges::to<std::vector>();
-        auto result = placed{ml::dtype::float32, shape, order::dense};
+        auto result = placed{dtype, shape, order::dense};
         cpu::compute(node, views, result.writable(), pool);
         return result.values();
     }
@@ -172,6 +173,16 @@ namespace {
             cpu::link{.node = nodes::unary{.function = nodes::function::tanh}, .reads = {2}},
             cpu::link{.node = nodes::binary::add, .reads = {3, 0}},
         };
+        const auto of_doubles = [=](cpu::thread_pool& pool) -> ml::tensor {
+            const auto wide = std::vector{
+                *ml::convert(one.view(), ml::dtype::float64),
+                *ml::convert(other.view(), ml::dtype::float64),
+            };
+            const auto products =
+                computed_by(pool, nodes::binary::multiply, wide, {300, 400}, ml::dtype::float64);
+            return computed_by(pool, nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, {products},
+                               {1, 400}, ml::dtype::float64);
+        };
         const auto window =
             nodes::max_pool{.target = role::first, .window = {3, 3}, .stride = {1, 1}, .padding = {0, 0}};
         return {
@@ -192,6 +203,7 @@ namespace {
                 .name = "sum of all",
                 .run = computing(nodes::reduce{.kind = nodes::reduction::sum, .axes = {0, 1}}, {one}, {1, 1}),
             },
+            {.name = "sum over rows in float64", .run = of_doubles},
             {
                 .name = "slope of a table",
                 .run = computing(nodes::take{.target = role::first}, {one, places}, {90, 400}),
