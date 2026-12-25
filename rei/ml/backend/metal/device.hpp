@@ -59,6 +59,7 @@ namespace rei::ml::backend::metal {
         struct held_array {
             std::shared_ptr<const gpu::metal::buffer> buffer;
             std::uint64_t offset;
+            std::uint64_t size;
         };
 
         struct held_dispatch {
@@ -73,15 +74,19 @@ namespace rei::ml::backend::metal {
         metal::device& m_device;
         std::string m_name;
         backend::lender m_lender;
-        std::vector<gpu::metal::commands> m_commands{};
+        gpu::metal::commands m_commands;
         std::size_t m_dispatches{};
         std::vector<target::held_dispatch> m_held{};
         bool m_holds_a_barrier{false};
+        bool m_awaits_a_pipeline{false};
         target::step m_step{};
 
+        [[nodiscard]] auto _has_room_for(const metal::awaited_pipeline& pipeline) const -> bool;
         template <typename ArraysType>
         auto _encode(const metal::pipeline& pipeline, const ArraysType& arrays,
                      std::span<const std::byte> pushed, std::array<std::uint32_t, 3> groups) -> void;
+        auto _hold(const metal::awaited_pipeline& pipeline, std::span<const backend::bound_memory> arrays,
+                   std::span<const std::byte> pushed, std::array<std::uint32_t, 3> groups) -> void;
 
       public:
         target(metal::device& device, std::string_view name, backend::lender lender);
@@ -90,7 +95,7 @@ namespace rei::ml::backend::metal {
 
         [[nodiscard]] auto device() const noexcept -> metal::device& { return m_device; }
         [[nodiscard]] auto dispatches() const noexcept -> std::size_t {
-            return m_held.empty() ? m_dispatches : 0;
+            return m_awaits_a_pipeline ? 0 : m_dispatches + m_held.size();
         }
 
         auto begin(target::step step) -> void { m_step = step; }
@@ -99,7 +104,8 @@ namespace rei::ml::backend::metal {
         auto run(const metal::awaited_pipeline& pipeline, std::span<const backend::bound_memory> arrays,
                  std::span<const std::byte> pushed, std::array<std::uint32_t, 3> groups) -> void;
         auto wait_for_writes() -> void;
-        [[nodiscard]] auto finish() -> std::expected<std::vector<gpu::metal::commands>, rei::error>;
+        [[nodiscard]] auto submit(std::span<const gpu::metal::ticket> after)
+            -> std::expected<gpu::metal::ticket, rei::error>;
     };
 
     static_assert(backend::runs_kernels<metal::target>);

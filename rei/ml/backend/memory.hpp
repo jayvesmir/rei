@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -23,6 +24,7 @@ namespace rei::ml::backend {
         std::uint64_t bound;
         std::uint64_t allocated;
         std::size_t under_way{1};
+        std::size_t dispatches_of_a_part{std::numeric_limits<std::size_t>::max()};
         bool computes_at_once{false};
     };
 

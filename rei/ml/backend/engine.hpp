@@ -337,7 +337,7 @@ namespace rei::ml::backend {
                         return std::unexpected(std::move(submitted).error());
                     }
                     m_recording = m_device.record("evaluate", _lender());
-                    most *= 2;
+                    most = std::min(most * 2, m_device.limits().dispatches_of_a_part);
                 }
 
                 const auto& step = m_plan.steps[index];
