@@ -260,6 +260,7 @@ objc_library(
     target_compatible_with = ["@platforms//os:macos"],
 
     cxxopts = CXXOPTS,
+    visibility = ["//rei/ml/tests:__pkg__"],
 )
 
 cc_test(

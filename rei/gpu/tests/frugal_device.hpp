@@ -9,7 +9,7 @@ namespace rei::gpu::tests {
         std::shared_ptr<void> m_handle;
 
       public:
-        explicit frugal_device(std::uint32_t threads_of_a_group_unless_asked);
+        frugal_device(std::uint32_t threads_of_a_group_unless_asked, std::uint64_t working_set);
 
         [[nodiscard]] auto handle() const noexcept -> void*;
     };

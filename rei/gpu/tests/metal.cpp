@@ -346,16 +346,17 @@ namespace rei::gpu::tests {
         GTEST_SKIP() << "the address sanitizer reports every block ever allocated as in use";
 #endif
 
-        constexpr auto rounds = 1000U;
+        constexpr auto rounds = 1000;
+        constexpr auto rounds_under_way = 20;
         const auto blocks_after_rounds = [&] -> std::int64_t {
-            for (auto i = 0U; i < rounds; i++) {
+            for (auto i = 1; i <= rounds; i++) {
                 const auto total = buffer(4, "total");
                 auto commands = device().record("count");
                 commands.bind(step("count"));
                 commands.bind(0, total);
                 commands.dispatch(1);
                 const auto ticket = device().submit(std::move(commands));
-                EXPECT_TRUE(ticket && device().wait(*ticket));
+                EXPECT_TRUE(ticket && (i % rounds_under_way != 0 || device().wait(*ticket)));
             }
 
             auto statistics = malloc_statistics_t{};
@@ -364,8 +365,14 @@ namespace rei::gpu::tests {
             return statistics.blocks_in_use;
         };
 
-        const auto before = blocks_after_rounds();
-        EXPECT_LT(blocks_after_rounds() - before, rounds * 5);
+        auto before = blocks_after_rounds();
+        auto least_growth = std::numeric_limits<std::int64_t>::max();
+        for (auto i = 0; i < 4; i++) {
+            const auto after = blocks_after_rounds();
+            least_growth = std::min(least_growth, after - before);
+            before = after;
+        }
+        EXPECT_LT(least_growth, rounds / 2);
     }
 
     TEST_F(metal_device, maths_are_safe_and_functions_precise) {
@@ -536,7 +543,7 @@ namespace rei::gpu::tests {
 
     TEST(metal_groups, a_pipeline_is_made_for_the_threads_its_groups_have) {
         constexpr auto fewer_than_the_group_has = std::uint32_t{512};
-        const auto frugal = tests::frugal_device{fewer_than_the_group_has};
+        const auto frugal = tests::frugal_device{fewer_than_the_group_has, 0};
         const auto device = metal::device::adopt(frugal.handle());
         ASSERT_TRUE(device) << device.error();
 
@@ -545,6 +552,19 @@ namespace rei::gpu::tests {
         const auto made = metal::compute_pipeline::make(
             *device, {.text = std::string{maths_text}, .threads = {most, 1, 1}});
         EXPECT_TRUE(made) << made.error();
+    }
+
+    TEST(metal_limits, a_working_set_is_the_one_that_the_device_names) {
+        constexpr auto threads = std::uint32_t{1024};
+        for (const auto& [named, expected] : {
+                 std::pair{std::uint64_t{1} << 30U, std::optional{std::uint64_t{1} << 30U}},
+                 std::pair{std::uint64_t{0}, std::optional<std::uint64_t>{}},
+             }) {
+            const auto frugal = tests::frugal_device{threads, named};
+            const auto device = metal::device::adopt(frugal.handle());
+            ASSERT_TRUE(device) << device.error();
+            EXPECT_EQ(device->limits().working_set, expected);
+        }
     }
 
     TEST(metal_failure, a_failed_submission_ends_every_wait_from_its_ticket_on) {
