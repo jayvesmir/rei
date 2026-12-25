@@ -16,7 +16,6 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/gpu/winograd.hpp"
@@ -27,11 +26,8 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
     namespace backend = ml::backend;
@@ -74,7 +70,7 @@ namespace {
 
     class ml_winograd : public ml::tests::engines_apart {
       private:
-        std::optional<ml::vk::engine> m_direct;
+        std::optional<engine_type> m_direct;
 
       protected:
         auto TearDown() -> void override {
@@ -89,12 +85,10 @@ namespace {
                 return;
             }
 
-            auto direct = ml::vk::engine::make(device(), {.prefer = preference::accuracy});
-            ASSERT_TRUE(direct) << direct.error();
-            m_direct = std::move(*direct);
+            m_direct = another_engine({.prefer = preference::accuracy});
         }
 
-        [[nodiscard]] auto direct() const -> const ml::vk::engine& { return *m_direct; }
+        [[nodiscard]] auto direct() const -> const engine_type& { return *m_direct; }
 
         static auto drawn(const ml::shape& shape, std::uint32_t seed) -> std::vector<float> {
             auto random = std::mt19937{seed};
@@ -128,7 +122,7 @@ namespace {
             };
         }
 
-        static auto kernel_of(const ml::vk::engine& engine, const ml::array& array) -> std::string_view {
+        static auto kernel_of(const engine_type& engine, const ml::array& array) -> std::string_view {
             return product_step_of(engine, array).kernel.value_or("no kernel");
         }
 

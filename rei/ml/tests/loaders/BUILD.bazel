@@ -60,7 +60,7 @@ cc_test(
         "//rei/gpu:vk",
         "//rei/ml",
         "//rei/ml:vk",
-        "//rei/ml/tests:support",
+        "//rei/ml/tests:bench_vk",
         "@googletest//:gtest_main",
     ] + [":" + shader for shader in SHADERS],
 

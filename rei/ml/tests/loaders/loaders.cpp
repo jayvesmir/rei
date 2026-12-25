@@ -34,7 +34,7 @@
 #include "rei/ml/tests/loaders/wide_bfloat16.hpp"
 #include "rei/ml/tests/loaders/wide_float8_e4m3.hpp"
 #include "rei/ml/tests/loaders/wide_float8_e5m2.hpp"
-#include "rei/ml/tests/support.hpp"
+#include "rei/ml/tests/bench.hpp"
 #include "rei/ml/vk/support.hpp"
 #include "rei/ml/vk/tensor.hpp"
 

@@ -9,7 +9,6 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -18,9 +17,9 @@
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
+    using ml::tests::without;
     using extents = std::array<std::uint64_t, 3>;
 
     template <typename HostType> struct reduced {
@@ -154,10 +153,10 @@ namespace {
                 ml::sum(numbers<HostType>(dtype, {columns}, std::vector<HostType>(columns, value))));
         };
 
-        for (const auto withheld : {gpu::vk::feature::shader_float64, gpu::vk::feature::shader_float16}) {
+        for (const auto withheld : {without::float64, without::float16}) {
             make_engine({withheld}, {.narrow_float64 = true});
             if (!ready()) {
-                return;
+                continue;
             }
 
             check_rounding(ml::dtype::float16, 2048.0);
@@ -168,8 +167,8 @@ namespace {
             EXPECT_EQ(sum_of_400(ml::dtype::uint16, std::uint16_t{60000}), std::vector<std::uint16_t>{13824});
             EXPECT_EQ(sum_of_400(ml::dtype::float64, 0.25), std::vector{100.0});
 
-            const auto has_double = device().has(gpu::vk::feature::shader_float64);
-            const auto has_half = device().has(gpu::vk::feature::shader_float16);
+            const auto has_double = computes(ml::dtype::float64);
+            const auto has_half = computes(ml::dtype::float16);
             const auto of_doubles = ml::sum(ml::full({2}, 1, ml::dtype::float64));
             const auto highest = ml::max(numbers<double>(ml::dtype::float16, {3}, {-2.5, -0.5, -7.0}));
             EXPECT_EQ(engine().path(of_doubles), has_double ? ml::path::hardware : ml::path::converted);
@@ -177,7 +176,11 @@ namespace {
             EXPECT_EQ(read<double>(highest), std::vector{-0.5});
         }
 
-        make_engine({gpu::vk::feature::shader_int16});
+        make_engine({without::int16});
+        if (!ready()) {
+            return;
+        }
+
         const auto in_half = ml::sum(numbers<double>(ml::dtype::float16, {2}, {2048.0, 1.0}));
         EXPECT_TRUE(has_error(engine().evaluate({in_half}), ml::error_code::no_kernel));
     }
@@ -199,7 +202,7 @@ namespace {
         EXPECT_EQ(large.dtype(), ml::dtype::float16);
         EXPECT_EQ(read<double>(large), std::vector{30720.0});
 
-        if (device().has(gpu::vk::feature::shader_float64)) {
+        if (computes(ml::dtype::float64)) {
             const auto fine = ml::mean(numbers<double>(ml::dtype::float64, {2}, {1.0, 0x1p-40}));
             EXPECT_EQ(read<double>(fine), std::vector{0.5 + 0x1p-41});
         }

@@ -17,7 +17,6 @@
 #include "magic_enum/magic_enum.hpp"
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/chains.hpp"
 #include "rei/ml/backend/gpu/chain.hpp"
@@ -30,10 +29,8 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
     namespace backend = ml::backend;
@@ -576,7 +573,7 @@ namespace {
                 },
             },
         };
-        if (device().has(gpu::vk::feature::shader_float64)) {
+        if (computes(ml::dtype::float64)) {
             const auto made = [] -> ml::array { return ml::sum(drawn({4, 5}, ml::dtype::float64) * 2, {0}); };
             const auto last = made();
             EXPECT_EQ(steps_of(engine(), last), (names{"multiply", "sum"}));

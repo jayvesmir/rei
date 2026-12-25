@@ -31,7 +31,7 @@ cc_test(
         "//rei/gpu:vk",
         "//rei/ml",
         "//rei/ml:vk",
-        "//rei/ml/tests:support",
+        "//rei/ml/tests:bench_vk",
         "//rei/ml/tests/loaders:typed_float16",
         "@googletest//:gtest_main",
     ],

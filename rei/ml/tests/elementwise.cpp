@@ -22,19 +22,18 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
+    using ml::tests::without;
+
     template <typename HostType> struct exact_operation {
         std::string_view name;
         std::function<auto(const ml::operand&, const ml::operand&)->ml::array> on_arrays;
@@ -337,12 +336,12 @@ namespace {
             if (path == ml::path::hardware) {
                 make_engine();
             } else {
-                make_engine({gpu::vk::feature::shader_float16});
+                make_engine({without::float16});
             }
             if (!ready()) {
                 return;
             }
-            if (path == ml::path::hardware && !device().has(gpu::vk::feature::shader_float16)) {
+            if (path == ml::path::hardware && !computes(ml::dtype::float16)) {
                 GTEST_SKIP() << "the device has no float16 arithmetic to compare with";
             }
 
@@ -373,14 +372,18 @@ namespace {
         EXPECT_EQ(engine().path(native), ml::path::generic);
         EXPECT_TRUE(values_of<std::uint16_t>(native) == values_of<std::uint16_t>(ml::tanh(left)));
 
-        make_engine({gpu::vk::feature::shader_int16});
+        make_engine({without::int16});
+        if (!ready()) {
+            return;
+        }
+
         const auto ones = ml::full({4}, 1, ml::dtype::float16);
         EXPECT_TRUE(has_error(engine().evaluate({ml::exp(ones)}), ml::error_code::no_kernel));
         EXPECT_EQ(engine().path(ml::exp(ones, ml::precision::native)), ml::path::hardware);
     }
 
     TEST_F(ml_elementwise, generic_float16_kernels_keep_signs_infinities_and_nan_and_round_to_the_ends) {
-        make_engine({gpu::vk::feature::shader_float16});
+        make_engine({without::float16});
         if (!ready()) {
             return;
         }
@@ -406,7 +409,7 @@ namespace {
         }
 
         constexpr auto count = 4096uz;
-        const auto has_half = device().has(gpu::vk::feature::shader_float16);
+        const auto has_half = computes(ml::dtype::float16);
 
         for (const auto& function : approximations()) {
             auto drawn = std::vector<double>(count);
@@ -489,7 +492,7 @@ namespace {
         constexpr auto fine = 1.0 + 0x1p-40;
         const auto start = std::vector{fine, -2.5, 1e300, 0x1p-140};
 
-        make_engine({gpu::vk::feature::shader_float64});
+        make_engine({without::float64});
         if (!ready()) {
             return;
         }
@@ -502,7 +505,7 @@ namespace {
         EXPECT_NE(refused.error().detail().find("add of float64 [4]"), std::string::npos) << refused.error();
         EXPECT_EQ(engine().path(refused_sum), std::nullopt);
 
-        make_engine({gpu::vk::feature::shader_float64}, {.narrow_float64 = true});
+        make_engine({without::float64}, {.narrow_float64 = true});
         const auto narrowed_sum = numbers<double>(ml::dtype::float64, {4}, start) + 1;
         EXPECT_EQ(engine().path(narrowed_sum), ml::path::converted);
         EXPECT_EQ(narrowed_sum.dtype(), ml::dtype::float64);
@@ -510,7 +513,7 @@ namespace {
                   (std::vector{2.0, -1.5, std::numeric_limits<double>::infinity(), 1.0}));
 
         make_engine();
-        if (!device().has(gpu::vk::feature::shader_float64)) {
+        if (!computes(ml::dtype::float64)) {
             return;
         }
 

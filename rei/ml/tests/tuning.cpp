@@ -512,13 +512,13 @@ namespace {
         const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
         EXPECT_EQ(path_of(product), ml::path::hardware);
         auto on_plain = entry(product, "matmul", kernels::matmul::variant::float16_generic);
-        make_engine({},
+        open_vulkan({},
                     {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
         EXPECT_EQ(path_of(product), ml::path::generic);
         EXPECT_TRUE(engine().unused_tuning().empty());
 
         on_plain.shader++;
-        make_engine({},
+        open_vulkan({},
                     {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
         EXPECT_EQ(path_of(product), ml::path::hardware);
         ASSERT_EQ(engine().unused_tuning().size(), 1U);
@@ -782,7 +782,7 @@ namespace {
             EXPECT_TRUE(measured == 0 || limit > 0);
             EXPECT_FALSE(products[0].evaluated());
 
-            make_engine({}, {.tuning = report.tuning});
+            open_vulkan({}, {.tuning = report.tuning});
             EXPECT_TRUE(engine().unused_tuning().empty()) << testing::PrintToString(engine().unused_tuning());
         }
         EXPECT_GT(measured, 0U);

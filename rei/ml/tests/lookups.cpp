@@ -14,9 +14,9 @@
 #include <utility>
 #include <vector>
 
+#include "magic_enum/magic_enum.hpp"
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
@@ -32,11 +32,10 @@
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    using gpu::vk::feature;
     using ml::detail::operation;
+    using ml::tests::without;
     namespace nodes = ml::detail::nodes;
 
     constexpr auto wide = std::uint64_t{2049};
@@ -128,7 +127,11 @@ namespace {
                 << i;
         }
 
-        make_engine({feature::shader_int8});
+        make_engine({without::int8});
+        if (!ready()) {
+            return;
+        }
+
         const auto places = array_of<std::int32_t>(ml::dtype::int32, {1}, std::array{1});
         EXPECT_TRUE(
             has_error(engine().evaluate({ml::take(ml::array{bytes}, places)}), ml::error_code::no_kernel));
@@ -162,12 +165,11 @@ namespace {
     }
 
     TEST_F(ml_lookups, slopes_equal_pytorch_on_every_path) {
-        for (const auto withheld :
-             {feature::shader_buffer_float32_atomic_add_ext, feature::shader_buffer_int64_atomics}) {
-            SCOPED_TRACE(std::format("without {}", gpu::vk::to_string(withheld)));
+        for (const auto withheld : {without::float32_sums, without::int64_sums}) {
+            SCOPED_TRACE(std::format("without {}", magic_enum::enum_name(withheld)));
             make_engine({withheld}, {.narrow_float64 = true});
             if (!ready()) {
-                return;
+                continue;
             }
             if (!path_of_sums()) {
                 continue;
@@ -256,12 +258,11 @@ namespace {
     }
 
     TEST_F(ml_lookups, an_index_outside_the_table_gives_zeros_and_adds_nothing) {
-        for (const auto withheld :
-             {feature::shader_buffer_float32_atomic_add_ext, feature::shader_buffer_int64_atomics}) {
-            SCOPED_TRACE(std::format("without {}", gpu::vk::to_string(withheld)));
+        for (const auto withheld : {without::float32_sums, without::int64_sums}) {
+            SCOPED_TRACE(std::format("without {}", magic_enum::enum_name(withheld)));
             make_engine({withheld});
             if (!ready()) {
-                return;
+                continue;
             }
 
             const auto table = numbers<double>(ml::dtype::float32, {3, 2}, {1, 2, 3, 4, 5, 6});
@@ -324,6 +325,10 @@ namespace {
             }
         }
 
+        if (!ready()) {
+            return;
+        }
+
         const auto last = on_the_gpu(ml::dtype::int32, {0x7FFFFFFF, -2, -1});
         const auto row = ml::full({1}, 7);
         constexpr auto most_rows = std::uint64_t{1} << 31U;
@@ -334,7 +339,7 @@ namespace {
     }
 
     TEST_F(ml_lookups, a_device_without_atomics_refuses_the_slope) {
-        make_engine({feature::shader_buffer_int64_atomics, feature::shader_buffer_float32_atomic_add_ext});
+        make_engine({without::int64_sums, without::float32_sums});
         if (!ready()) {
             return;
         }

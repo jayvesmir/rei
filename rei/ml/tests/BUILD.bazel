@@ -8,14 +8,32 @@ cc_library(
     testonly = True,
 
     hdrs = [
-        "devices.hpp",
-        "dispatches.hpp",
+        "checks.hpp",
         "support.hpp",
     ],
 
     deps = [
         "//rei/core:error",
         "//rei/formats:safetensors",
+        "//rei/ml",
+        "@googletest//:gtest",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml/tests:__subpackages__"],
+)
+
+cc_library(
+    name = "bench_vk",
+    testonly = True,
+    include_prefix = "rei/ml/tests",
+    strip_include_prefix = "backend/vk",
+
+    hdrs = ["backend/vk/bench.hpp"],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/ml",
         "//rei/ml:vk",
@@ -24,6 +42,27 @@ cc_library(
 
     cxxopts = CXXOPTS,
     visibility = ["//rei/ml/tests:__subpackages__"],
+)
+
+cc_library(
+    name = "devices",
+    testonly = True,
+
+    hdrs = [
+        "devices.hpp",
+        "dispatches.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:vk",
+        "@googletest//:gtest",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
 )
 
 cc_test(
@@ -57,7 +96,7 @@ cc_test(
     srcs = ["vk.cpp"],
 
     deps = [
-        ":support",
+        ":bench_vk",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/ml",
@@ -90,6 +129,7 @@ cc_test(
     },
 
     deps = [
+        ":bench_vk",
         ":support",
         "//rei/core:error",
         "//rei/gpu:vk",
@@ -100,6 +140,29 @@ cc_test(
         "//rei/ml/tests/shaders:same",
         "//rei/ml/tests/shaders:warp",
         "//rei/ml/tests/shaders:warp_slopes",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = SHADER_COMPILER,
+)
+
+cc_test(
+    name = "tuning",
+    size = "medium",
+
+    srcs = ["tuning.cpp"],
+
+    deps = [
+        ":bench_vk",
+        ":devices",
+        ":support",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:tuning",
+        "//rei/ml:vk",
         "@googletest//:gtest_main",
     ],
 
@@ -128,8 +191,20 @@ ENGINE_TESTS = {
     "sequences": ["sequences.cpp"],
     "tails": ["tails.cpp"],
     "training": ["training.cpp"],
-    "tuning": ["tuning.cpp"],
     "winograd": ["winograd.cpp"],
+}
+
+BACKENDS = {
+    "vk": {
+        "deps": [
+            ":bench_vk",
+            ":devices",
+            "//rei/gpu:vk",
+            "//rei/ml:vk",
+            "//rei/ml/tests/shaders:divide",
+        ],
+        "compatible_with": SHADER_COMPILER,
+    },
 }
 
 REFERENCES = {
@@ -139,12 +214,15 @@ REFERENCES = {
 
 [
     cc_test(
-        name = name,
+        name = "_".join([name, backend]),
         size = "medium",
         timeout = "long" if name == "convolution" else None,
         shard_count = 6 if name == "convolution" else None,
 
-        srcs = srcs,
+        srcs = srcs + glob(
+            ["/".join(["backend", backend, src]) for src in srcs],
+            allow_empty = True,
+        ),
         data = [REFERENCES.get(name, "data/reference.safetensors")],
         env = {"ML_REFERENCE": "$(rootpath " + REFERENCES.get(name, "data/reference.safetensors") + ")"},
 
@@ -152,20 +230,17 @@ REFERENCES = {
             ":support",
             "//rei/core:error",
             "//rei/formats:safetensors",
-            "//rei/gpu:vk",
             "//rei/ml",
             "//rei/ml:error",
-            "//rei/ml:vk",
             "@magic_enum//:magic_enum",
             "@googletest//:gtest_main",
-        ] + ([
-            "//rei/ml/tests/shaders:divide",
-        ] if name == "memory" else []) + (["//rei/ml:tuning"] if name == "tuning" else []),
+        ] + settings["deps"],
 
         linkstatic = True,
 
         cxxopts = CXXOPTS,
-        target_compatible_with = SHADER_COMPILER,
+        target_compatible_with = settings["compatible_with"],
     )
     for name, srcs in ENGINE_TESTS.items()
+    for backend, settings in BACKENDS.items()
 ]

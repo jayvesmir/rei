@@ -20,7 +20,6 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -38,7 +37,6 @@
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
     using ml::detail::operation;
@@ -803,7 +801,7 @@ namespace {
         }
 
         for (const auto dtype : {ml::dtype::float32, ml::dtype::float64}) {
-            if (dtype == ml::dtype::float64 && !device().has(gpu::vk::feature::shader_float64)) {
+            if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                 continue;
             }
 

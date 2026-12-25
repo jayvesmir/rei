@@ -54,6 +54,7 @@ namespace gpu = rei::gpu;
 namespace {
     using gpu::vk::feature;
     using ml::detail::nodes::role;
+    using ml::tests::without;
 
     constexpr auto infinity = std::numeric_limits<double>::infinity();
     constexpr auto no_number = std::numeric_limits<double>::quiet_NaN();
@@ -391,8 +392,7 @@ namespace {
 
         [[nodiscard]] auto path_of(ml::dtype dtype, const problem& given) const -> ml::path {
             const auto narrow = given.options.multiply_in;
-            if (device().has(feature::cooperative_matrix_khr) && given.options.groups == 1 &&
-                std::ranges::max(given.options.stride) < (1U << 28U) &&
+            if (given.options.groups == 1 && std::ranges::max(given.options.stride) < (1U << 28U) &&
                 std::ranges::contains(built_matrices(), narrow.value_or(dtype))) {
                 return ml::path::hardware;
             }
@@ -507,7 +507,7 @@ namespace {
         }));
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            with_matrices ? make_engine() : make_engine({without::matrices});
             if (!ready()) {
                 return;
             }
@@ -523,7 +523,7 @@ namespace {
                          ml::dtype::float8_e4m3,
                          ml::dtype::float8_e5m2,
                      }) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -544,7 +544,7 @@ namespace {
                    path_of(ml::dtype::int8, wrapped));
         }
 
-        make_engine({feature::shader_float64}, {.narrow_float64 = true});
+        make_engine({without::float64}, {.narrow_float64 = true});
         for (auto index = 0uz; index < problems.size(); index++) {
             SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
             check(ml::dtype::float64, problems[index], ml::path::converted);
@@ -562,14 +562,14 @@ namespace {
         }
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            with_matrices ? make_engine() : make_engine({without::matrices});
             if (!ready()) {
                 return;
             }
 
             for (auto index = 0uz; index < problems.size(); index++) {
                 for (const auto dtype : ml::detail::floating_dtypes) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -589,7 +589,7 @@ namespace {
             }
         }
 
-        make_engine({feature::shader_float64}, {.narrow_float64 = true});
+        make_engine({without::float64}, {.narrow_float64 = true});
         for (auto index = 0uz; index < problems.size(); index++) {
             SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
             check_slopes(ml::dtype::float64, problems[index], ml::path::converted);
@@ -611,7 +611,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            with_matrices ? make_engine() : make_engine({without::matrices});
             if (!ready()) {
                 return;
             }
@@ -736,7 +736,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            with_matrices ? make_engine() : make_engine({without::matrices});
             if (!ready()) {
                 return;
             }
@@ -750,7 +750,7 @@ namespace {
                          std::pair{ml::dtype::float32, ml::dtype::int8},
                          std::pair{ml::dtype::float64, ml::dtype::float16},
                      }) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -797,7 +797,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            with_matrices ? make_engine() : make_engine({without::matrices});
             if (!ready()) {
                 return;
             }
@@ -808,7 +808,7 @@ namespace {
                          std::tuple{ml::dtype::float32, no_number, no_number},
                          std::tuple{ml::dtype::float64, 1e300, infinity},
                      }) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -1386,7 +1386,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            with_matrices ? make_engine() : make_engine({without::matrices});
             if (!ready()) {
                 return;
             }

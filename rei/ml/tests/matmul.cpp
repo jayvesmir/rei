@@ -58,6 +58,7 @@ namespace {
     using gpu::vk::component_type;
     using gpu::vk::feature;
     using ml::tests::square_matrix;
+    using ml::tests::without;
     using numbers = std::vector<std::int64_t>;
 
     struct extents {
@@ -353,7 +354,7 @@ namespace {
             extents{.rows = 33, .inner = 17, .columns = 70},
         };
 
-        make_engine({feature::cooperative_matrix_khr}, {.narrow_float64 = true});
+        make_engine({without::matrices}, {.narrow_float64 = true});
         if (!ready()) {
             return;
         }
@@ -379,7 +380,7 @@ namespace {
              }) {
             check(dtype, sizes.back(), exact_range_of(dtype), ml::path::converted, layouts::dense);
         }
-        if (device().has(feature::shader_float64)) {
+        if (computes(ml::dtype::float64)) {
             check(ml::dtype::float64, sizes.back(), exact_range_of(ml::dtype::float64), ml::path::generic,
                   layouts::dense);
 
@@ -409,7 +410,7 @@ namespace {
             ml::path::generic,
             tensor_of(ml::dtype::int32, {more_layers_than_groups_on_an_axis, 2, 3}, stack.product));
 
-        make_engine({feature::cooperative_matrix_khr, feature::shader_float64}, {.narrow_float64 = true});
+        make_engine({without::matrices, without::float64}, {.narrow_float64 = true});
         check(ml::dtype::float64, sizes.back(), exact_range_of(ml::dtype::float32), ml::path::converted,
               layouts::dense);
     }
@@ -442,7 +443,7 @@ namespace {
         }
 
         if (auto table = wide_blocks(listed, sizes); !table.operations.empty()) {
-            make_engine({}, {.tuning = std::move(table)});
+            open_vulkan({}, {.tuning = std::move(table)});
             EXPECT_TRUE(engine().unused_tuning().empty());
             for (const auto dtype : listed) {
                 for (const auto& size : sizes) {
@@ -458,7 +459,7 @@ namespace {
             }
         }
 
-        make_engine({feature::cooperative_matrix_khr});
+        make_engine({without::matrices});
         for (const auto dtype : listed) {
             const auto path = ml::bits(dtype) == 16 ? ml::path::generic : ml::path::converted;
             for (const auto& size : sizes) {
@@ -528,7 +529,7 @@ namespace {
             },
             {shared_on_both_sides, large_enough_for_matrices});
 
-        make_engine({feature::cooperative_matrix_khr});
+        make_engine({without::matrices});
         check_each(listed, {large_enough_for_matrices});
     }
 
@@ -1111,7 +1112,7 @@ namespace {
             }
         }
         if (auto table = wide_blocks(listed, sizes); !table.operations.empty()) {
-            make_engine({}, {.tuning = std::move(table)});
+            open_vulkan({}, {.tuning = std::move(table)});
             EXPECT_TRUE(engine().unused_tuning().empty());
             for (const auto dtype : listed) {
                 for (const auto& size : sizes) {
@@ -1120,7 +1121,7 @@ namespace {
             }
         }
 
-        make_engine({feature::cooperative_matrix_khr});
+        make_engine({without::matrices});
         for (const auto& size : sizes) {
             for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
                 check(dtype, size, beyond_sixteen_bits, ml::path::generic, layouts::dense);

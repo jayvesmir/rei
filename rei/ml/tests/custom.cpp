@@ -196,7 +196,7 @@ namespace {
             .library = path_in("REI_GPU_VK_SDK") / sdk_libraries,
             .search_paths = {folder},
         };
-        make_engine({}, {.compiler = compiler});
+        open_vulkan({}, {.compiler = compiler});
         if (!ready()) {
             return;
         }
@@ -251,7 +251,7 @@ namespace {
         std::filesystem::remove(imported);
         EXPECT_EQ(scaled({5, 6, 7, 8, 9}), (words{15, 18, 21, 24, 27}));
 
-        make_engine({}, {.compiler = {.library = "/nowhere/libslang-compiler.so"}});
+        open_vulkan({}, {.compiler = {.library = "/nowhere/libslang-compiler.so"}});
         expect_divided(divide(divide_words, numbers, 10), numbers, 10);
         const auto refused = engine().evaluate(divide(text, numbers, 10));
         ASSERT_FALSE(refused);
@@ -419,7 +419,7 @@ namespace {
     }
 
     TEST_F(ml_custom, a_shader_that_does_not_fit_its_arrays_is_refused_by_name) {
-        make_engine({}, {.compiler = {.library = path_in("REI_GPU_VK_SDK") / sdk_libraries}});
+        open_vulkan({}, {.compiler = {.library = path_in("REI_GPU_VK_SDK") / sdk_libraries}});
         if (!ready()) {
             return;
         }
