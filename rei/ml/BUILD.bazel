@@ -1,9 +1,49 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
 load("//rei/gpu:metal/shaders.bzl", "metal_shaders")
 load("//rei/gpu:vk/shaders.bzl", "kernel_interface", "slang_spirv", "spirv_table")
 load("//rei/ml:backend/gpu/kernels.bzl", "KERNELS")
 load("//rei/ml:backend/metal/kernels.bzl", "METAL_MODULES")
+
+string_flag(
+    name = "backend",
+    build_setting_default = "auto",
+    values = [
+        "auto",
+        "vk",
+        "metal",
+        "cpu",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "auto",
+    flag_values = {":backend": "auto"},
+)
+
+config_setting(
+    name = "auto_macos",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "auto"},
+)
+
+config_setting(
+    name = "on_vk",
+    flag_values = {":backend": "vk"},
+)
+
+config_setting(
+    name = "on_metal",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "metal"},
+)
+
+config_setting(
+    name = "on_cpu",
+    flag_values = {":backend": "cpu"},
+)
 
 cc_library(
     name = "error",
@@ -339,6 +379,77 @@ cc_library(
         "//rei/ml/backend/cpu",
         "//rei/ml/backend/cpu:device",
     ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "open_vk",
+    include_prefix = "rei/ml/backend",
+    strip_include_prefix = "backend/vk",
+
+    srcs = ["backend/vk/open.cpp"],
+    hdrs = [
+        "backend/vk/native.hpp",
+        "backend/vk/open.hpp",
+    ],
+
+    deps = [
+        ":ml",
+        ":vk",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "open_metal",
+    include_prefix = "rei/ml/backend",
+    strip_include_prefix = "backend/metal",
+
+    srcs = ["backend/metal/open.cpp"],
+    hdrs = [
+        "backend/metal/native.hpp",
+        "backend/metal/open.hpp",
+    ],
+
+    deps = [
+        ":metal",
+        ":ml",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "engine",
+    include_prefix = "ml",
+
+    srcs = ["engine.cpp"],
+    hdrs = ["engine.hpp"],
+
+    deps = [
+        ":ml",
+        "//rei/core:error",
+    ] + select(
+        {
+            ":auto": [":open_vk"],
+            ":auto_macos": [":open_metal"],
+            ":on_vk": [":open_vk"],
+            ":on_metal": [":open_metal"],
+            ":on_cpu": ["//rei/ml/backend/cpu:open"],
+        },
+        no_match_error = "--@rei//rei/ml:backend: metal runs on macOS only, this system has vk and cpu",
+    ),
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

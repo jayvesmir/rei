@@ -17,6 +17,15 @@ namespace rei::ml {
 
     [[nodiscard]] auto to_string(ml::path path) noexcept -> std::string_view;
 
+    struct engine_options {
+        bool narrow_float64{false};
+        bool fuse{true};
+        ml::preference prefer{ml::preference::speed};
+        std::optional<std::uint64_t> memory_limit{};
+        bool overwrite_freed{false};
+        std::string name{};
+    };
+
     struct engine_step {
         std::string operation;
         ml::dtype dtype;
