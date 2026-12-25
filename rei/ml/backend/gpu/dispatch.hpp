@@ -9,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -50,6 +51,9 @@ namespace rei::ml::backend {
         std::span<const backend::constant> constants;
         std::optional<std::uint32_t> lanes{};
     };
+
+    auto write_key(const backend::program& program, std::string& key) -> void;
+    [[nodiscard]] auto name_of(const backend::program& program) -> std::string;
 
     struct dispatch {
         backend::program program;

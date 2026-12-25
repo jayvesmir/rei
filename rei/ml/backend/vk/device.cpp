@@ -2,12 +2,10 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -192,26 +190,6 @@ namespace rei::ml::backend::vk {
         return vk::device{native, options, std::move(facts), std::move(table.unused)};
     }
 
-    auto device::_key_of(const backend::program& program) -> const std::string& {
-        const auto add = [&](std::uint32_t word) -> void {
-            const auto bytes = std::bit_cast<std::array<char, sizeof(word)>>(word);
-            m_key.append(bytes.data(), bytes.size());
-        };
-
-        m_key.assign(program.kernel);
-        m_key.push_back('\0');
-        add(program.variant);
-        for (const auto& constant : program.constants) {
-            add(constant.id);
-            add(constant.bits);
-        }
-        if (program.lanes) {
-            add(*program.lanes);
-        }
-
-        return m_key;
-    }
-
     auto device::_shader_of(std::string_view kernel, std::uint32_t variant)
         -> std::expected<gpu::vk::shader, rei::error> {
         auto name = std::format("{} {}", kernel, variant);
@@ -235,37 +213,32 @@ namespace rei::ml::backend::vk {
     auto device::pipeline_of(const backend::dispatch& dispatch)
         -> std::expected<vk::known_pipeline, rei::error> {
         const auto& [kernel, variant, constants, lanes] = dispatch.program;
+        backend::write_key(dispatch.program, m_key);
 
-        return pipeline(_key_of(dispatch.program),
-                        [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
-                            auto shader = _shader_of(kernel, variant);
-                            if (!shader) {
-                                return std::unexpected(std::move(shader).error());
-                            }
-                            auto set = vk::layout_of(m_native, dispatch.arrays.size());
-                            if (!set) {
-                                return std::unexpected(std::move(set).error());
-                            }
+        return pipeline(m_key, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
+            auto shader = _shader_of(kernel, variant);
+            if (!shader) {
+                return std::unexpected(std::move(shader).error());
+            }
+            auto set = vk::layout_of(m_native, dispatch.arrays.size());
+            if (!set) {
+                return std::unexpected(std::move(set).error());
+            }
 
-                            auto name = std::format("{} {}", kernel, variant);
-                            auto specialize = std::vector<gpu::vk::specialization>{};
-                            for (const auto& [number, bits] : constants) {
-                                std::format_to(std::back_inserter(name), " {}={}", number, bits);
-                                specialize.emplace_back(number, bits);
-                            }
-                            if (lanes) {
-                                std::format_to(std::back_inserter(name), " lanes={}", *lanes);
-                            }
+            auto specialize = std::vector<gpu::vk::specialization>{};
+            for (const auto& [number, bits] : constants) {
+                specialize.emplace_back(number, bits);
+            }
 
-                            return gpu::vk::compute_pipeline_options{
-                                .shader = std::move(*shader),
-                                .specialize = std::move(specialize),
-                                .subgroup_size = lanes,
-                                .sets = {std::move(*set)},
-                                .push_constant_size = static_cast<std::uint32_t>(dispatch.pushed.size()),
-                                .name = std::move(name),
-                            };
-                        });
+            return gpu::vk::compute_pipeline_options{
+                .shader = std::move(*shader),
+                .specialize = std::move(specialize),
+                .subgroup_size = lanes,
+                .sets = {std::move(*set)},
+                .push_constant_size = static_cast<std::uint32_t>(dispatch.pushed.size()),
+                .name = backend::name_of(dispatch.program),
+            };
+        });
     }
 
     auto device::memory_of(const gpu::vk::buffer& buffer) noexcept -> backend::memory {

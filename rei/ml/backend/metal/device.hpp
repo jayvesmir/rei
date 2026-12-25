@@ -131,8 +131,6 @@ namespace rei::ml::backend::metal {
         std::unordered_map<std::string, metal::awaited_pipeline> m_pipelines{};
         std::string m_key{};
 
-        [[nodiscard]] auto _key_of(const backend::program& program) -> const std::string&;
-
       public:
         using allocation = std::shared_ptr<const gpu::metal::buffer>;
         using ticket = gpu::metal::ticket;

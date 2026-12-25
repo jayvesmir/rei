@@ -111,7 +111,6 @@ namespace rei::ml::backend::vk {
         device(const gpu::vk::device& native, const ml::vk::engine_options& options, backend::facts facts,
                std::vector<std::string> unused_tuning);
 
-        [[nodiscard]] auto _key_of(const backend::program& program) -> const std::string&;
         auto _shader_of(std::string_view kernel, std::uint32_t variant)
             -> std::expected<gpu::vk::shader, rei::error>;
 

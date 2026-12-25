@@ -194,6 +194,7 @@ cc_library(
         "backend/gpu/conversion.cpp",
         "backend/gpu/convolution.cpp",
         "backend/gpu/custom.cpp",
+        "backend/gpu/dispatch.cpp",
         "backend/gpu/elementwise.cpp",
         "backend/gpu/lookup.cpp",
         "backend/gpu/matmul.cpp",

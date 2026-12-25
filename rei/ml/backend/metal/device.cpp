@@ -2,14 +2,12 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <future>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -75,14 +73,12 @@ namespace rei::ml::backend::metal {
                 return std::unexpected(text.error());
             }
 
-            auto name = std::format("{} {}", kernel, variant);
             auto specialize = std::vector<gpu::metal::specialization>{};
             for (const auto& [number, bits] : constants) {
-                std::format_to(std::back_inserter(name), " {}={}", number, bits);
                 specialize.emplace_back(number, bits);
             }
             auto options = gpu::metal::specialized(*text, specialize);
-            options.name = std::move(name);
+            options.name = backend::name_of(program);
 
             auto native = gpu::metal::compute_pipeline::make(device, options);
             if (!native) {
@@ -225,23 +221,6 @@ namespace rei::ml::backend::metal {
         m_facts.prefer = options.prefer;
     }
 
-    auto device::_key_of(const backend::program& program) -> const std::string& {
-        const auto add = [&](std::uint32_t word) -> void {
-            const auto bytes = std::bit_cast<std::array<char, sizeof(word)>>(word);
-            m_key.append(bytes.data(), bytes.size());
-        };
-
-        m_key.assign(program.kernel);
-        m_key.push_back('\0');
-        add(program.variant);
-        for (const auto& constant : program.constants) {
-            add(constant.id);
-            add(constant.bits);
-        }
-
-        return m_key;
-    }
-
     auto device::pipeline(const std::string& key, metal::pipeline_maker make)
         -> const metal::awaited_pipeline& {
         const auto found = m_pipelines.find(key);
@@ -254,14 +233,14 @@ namespace rei::ml::backend::metal {
     }
 
     auto device::pipeline_of(const backend::dispatch& dispatch) -> const metal::awaited_pipeline& {
-        const auto& key = _key_of(dispatch.program);
-        if (const auto found = m_pipelines.find(key); found != m_pipelines.end()) {
+        backend::write_key(dispatch.program, m_key);
+        if (const auto found = m_pipelines.find(m_key); found != m_pipelines.end()) {
             return found->second;
         }
 
         const auto& [kernel, variant, constants, lanes] = dispatch.program;
         return pipeline(
-            key,
+            m_key,
             [native = m_native, kernel = std::string{kernel}, variant,
              constants = std::ranges::to<std::vector>(constants), lanes,
              arrays = dispatch.arrays.size()] -> metal::made_pipeline {
