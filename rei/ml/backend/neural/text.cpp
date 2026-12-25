@@ -102,6 +102,24 @@ namespace rei::ml::backend::neural {
             return std::format("{}0x{:a}", std::signbit(rounded) ? "-" : "", std::abs(rounded));
         }
 
+        auto has_an_added_constant(const backend::plan& plan, std::size_t index) -> bool {
+            const auto& node = operation::of(plan.order[index]).node();
+            const auto& reads = plan.steps[index].reads;
+            if (std::holds_alternative<nodes::convert>(node)) {
+                return has_an_added_constant(plan, reads[0]);
+            }
+
+            const auto* const binary = std::get_if<nodes::binary>(&node);
+            const auto constant = std::ranges::find_if(
+                reads, [&](std::size_t read) -> bool { return neural::is_constant(plan.order[read]); });
+            if (binary == nullptr || constant == reads.end()) {
+                return false;
+            }
+
+            return *binary != nodes::binary::multiply ||
+                   has_an_added_constant(plan, reads[constant == reads.begin() ? 1 : 0]);
+        }
+
         class writer {
           private:
             const backend::plan& m_plan;
@@ -147,11 +165,15 @@ namespace rei::ml::backend::neural {
                 return name;
             }
 
-            auto _define_step(std::size_t index, std::string_view value) -> void {
+            auto _define_value(std::size_t like, std::string_view value) -> std::string {
                 auto name = std::format("v{}", m_count++);
-                _say("{} {} = {}[name = string(\"{}\")];\n", _type_of(m_plan.order[index]), name, value,
-                     name);
-                m_names.emplace(index, std::move(name));
+                _say("{} {} = {}[name = string(\"{}\")];\n", _type_of(m_plan.order[like]), name, value, name);
+
+                return name;
+            }
+
+            auto _define_step(std::size_t index, std::string_view value) -> void {
+                m_names.emplace(index, _define_value(index, value));
             }
 
             auto _side(std::size_t index) -> std::string {
@@ -217,7 +239,17 @@ namespace rei::ml::backend::neural {
                 }
 
                 const auto slope = _define("fp16", as_half(node.parameter));
-                _define_step(index, std::format("leaky_relu(alpha = {}, x = {})", slope, value));
+                if (!has_an_added_constant(m_plan, m_plan.steps[index].reads[0])) {
+                    _define_step(index, std::format("leaky_relu(alpha = {}, x = {})", slope, value));
+                    return;
+                }
+
+                // macOS 27.3 computes a leaky_relu wrong that it joins with a number that was added before.
+                const auto rest = _define("fp16", as_half(1 - node.parameter));
+                const auto positive = _define_value(index, std::format("relu(x = {})", value));
+                const auto lifted = _define_value(index, std::format("mul(x = {}, y = {})", positive, rest));
+                const auto sloped = _define_value(index, std::format("mul(x = {}, y = {})", value, slope));
+                _define_step(index, std::format("add(x = {}, y = {})", sloped, lifted));
             }
 
             auto _write(std::size_t index, const nodes::max_pool& node) -> void {

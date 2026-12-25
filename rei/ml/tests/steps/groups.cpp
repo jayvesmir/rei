@@ -114,6 +114,7 @@ namespace {
                                          std::format("{0} {0}", one),
                                      }));
         expect_a_chain(single);
+        EXPECT_TRUE(single.groups.front().text.contains("= leaky_relu("));
 
         const auto paired = planned([&] -> ml::array {
             auto value = given;
@@ -174,6 +175,14 @@ namespace {
         const auto with_a_new_weight = planned(normalized(halves({channels})));
         EXPECT_EQ(with_a_new_weight.groups.front().text, group.text);
         EXPECT_NE(with_a_new_weight.groups.front().origins, group.origins);
+
+        const auto leaky = planned([&] -> ml::array {
+            const auto value = norm(ml::convolve(given, weight, bias, {.padding = {1, 1}}));
+            return ml::leaky_relu(value * 2.0F, 0.2);
+        }());
+        EXPECT_EQ(groups_of(leaky),
+                  names{"convolve convert subtract multiply add convert multiply leaky_relu"});
+        EXPECT_FALSE(leaky.groups.front().text.contains("= leaky_relu("));
 
         neural::join(plan, 0);
         const auto steps = backend::explained(plan);
