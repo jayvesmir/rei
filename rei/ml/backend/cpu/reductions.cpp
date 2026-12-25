@@ -206,7 +206,8 @@ namespace rei::ml::backend::cpu {
                 const auto size = totals.size();
                 const auto outer = first_result / m_shape.inner;
                 const auto column = first_result % m_shape.inner;
-                const auto follow_each_other = m_shape.inner * rows_at_once <= cpu::most_at_once;
+                const auto follow_each_other =
+                    size == m_shape.inner && size * rows_at_once <= cpu::most_at_once;
                 for (auto turn = first_turn; turn < end; turn += rows_at_once) {
                     const auto count = std::min<std::uint64_t>(end - turn, rows_at_once);
                     const auto begin = (((outer * m_shape.folded) + turn) * m_shape.inner) + column;
