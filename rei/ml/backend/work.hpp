@@ -17,6 +17,7 @@
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend {
     enum class use : std::uint8_t { arrays, numbers, workspaces, readbacks };
@@ -24,7 +25,11 @@ namespace rei::ml::backend {
     struct lender {
         std::function<auto(std::uint64_t bytes)->std::expected<backend::lent_memory, rei::error>> lend;
         std::function<auto()->void> pass_ended;
+        std::function<auto(std::uint64_t bytes)->std::expected<backend::memory, rei::error>> lend_alone;
     };
+
+    using constant_reader =
+        std::function<auto(const ml::array& array)->std::expected<ml::tensor, rei::error>>;
 
     struct work {
         std::reference_wrapper<const ml::array> array;
@@ -35,6 +40,7 @@ namespace rei::ml::backend {
         std::optional<backend::tail> tail{};
         std::span<const backend::link> chain{};
         std::span<const backend::product> sum{};
+        std::optional<std::reference_wrapper<const backend::group>> group{};
     };
 
     template <typename DeviceType>
@@ -69,6 +75,12 @@ namespace rei::ml::backend {
                                        std::span<const std::byte> content) {
         { recording.upload(memory, content) } -> std::same_as<void>;
     };
+
+    template <typename DeviceType>
+    concept makes_programs =
+        requires(DeviceType& device, const backend::plan& plan, const backend::constant_reader& read) {
+            { device.make_programs(plan, read) } -> std::same_as<bool>;
+        };
 
     template <typename DeviceType>
     concept runs_steps =

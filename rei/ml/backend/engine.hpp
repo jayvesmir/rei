@@ -132,6 +132,16 @@ namespace rei::ml::backend {
             if (step.tail) {
                 return _compute_with_tail(index, results);
             }
+            if (step.group) {
+                return m_recording.compute({
+                    .array = m_plan.order[index],
+                    .node = ml::detail::operation::of(m_plan.order[index]).node(),
+                    .choice = step.choice,
+                    .reads = reads,
+                    .results = results,
+                    .group = m_plan.groups[*step.group],
+                });
+            }
 
             const auto& source = ml::detail::operation::of(m_plan.order[index]).node();
             return std::visit(
@@ -463,6 +473,21 @@ namespace rei::ml::backend {
             return made;
         }
 
+        [[nodiscard]] auto _plan_to_run(std::span<const ml::array> arrays)
+            -> std::expected<backend::plan, rei::error> {
+            if constexpr (backend::makes_programs<DeviceType>) {
+                auto planned = _plan_of(arrays);
+                const auto read = [&](const ml::array& array) -> std::expected<ml::tensor, rei::error> {
+                    return _reading(array)();
+                };
+                if (!planned || !m_device.make_programs(*planned, read)) {
+                    return planned;
+                }
+            }
+
+            return _plan_of(arrays);
+        }
+
         [[nodiscard]] auto _newest_arrival_in(std::span<const ml::array> arrays) const
             -> std::optional<backend::arrival<engine_state::ticket>> {
             auto newest = std::optional<backend::arrival<engine_state::ticket>>{};
@@ -562,7 +587,6 @@ namespace rei::ml::backend {
 
         [[nodiscard]] auto _reading(const ml::array& array)
             -> std::function<auto()->std::expected<ml::tensor, rei::error>> {
-            const auto lock = std::scoped_lock{m_mutex};
             auto values = ml::detail::operation::hold_host_values();
             if (const auto* const host =
                     std::any_cast<ml::detail::given_tensor>(&ml::detail::operation::output_of(array).value)) {
@@ -592,6 +616,12 @@ namespace rei::ml::backend {
 
                 return made;
             };
+        }
+
+        [[nodiscard]] auto _reading_in_turn(const ml::array& array)
+            -> std::function<auto()->std::expected<ml::tensor, rei::error>> {
+            const auto lock = std::scoped_lock{m_mutex};
+            return _reading(array);
         }
 
       protected:
@@ -638,7 +668,7 @@ namespace rei::ml::backend {
                 return std::unexpected(*failed->error());
             }
 
-            auto planned = _plan_of(arrays);
+            auto planned = _plan_to_run(arrays);
             if (!planned) {
                 return std::unexpected(std::move(planned).error());
             }
@@ -735,11 +765,11 @@ namespace rei::ml::backend {
         }
 
         [[nodiscard]] auto read(const ml::array& array) -> std::expected<ml::tensor, rei::error> {
-            return _reading(array)();
+            return _reading_in_turn(array)();
         }
 
         auto read(const ml::array& array, ml::read_handler then) -> void {
-            m_waiting.add([value = _reading(array),
+            m_waiting.add([value = _reading_in_turn(array),
                            then = std::move(then)](const std::expected<void, rei::error>& started) -> void {
                 then(started.and_then(value));
             });

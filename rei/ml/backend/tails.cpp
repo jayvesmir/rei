@@ -119,7 +119,7 @@ namespace rei::ml::backend {
     auto join_tails(backend::plan& plan, const backend::tail_rule& takes_a_tail) -> void {
         const auto is_private = [&](const ml::array& array) -> bool {
             const auto& step = plan.steps[plan.index_of(array)];
-            return step.readers == 1 && !step.held && !step.is_replaced && !array.evaluated();
+            return step.readers == 1 && !step.held && !step.is_replaced && !step.group && !array.evaluated();
         };
 
         for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {

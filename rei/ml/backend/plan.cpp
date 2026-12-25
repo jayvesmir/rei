@@ -95,6 +95,12 @@ namespace rei::ml::backend {
             for (const auto& [index, is_turned] : step.sum.value_or(backend::sum_of_products{})) {
                 names.push_back(name_of(plan.order[index]));
             }
+            if (step.group) {
+                const auto& joined = plan.groups[*step.group].steps;
+                for (const auto index : joined | std::views::take(joined.size() - 1)) {
+                    names.push_back(name_of(plan.order[index]));
+                }
+            }
             names.push_back(name_of(array));
 
             steps.push_back({

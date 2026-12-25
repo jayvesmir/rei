@@ -62,6 +62,8 @@ namespace rei::ml::backend {
         std::vector<backend::extents> strides{};
     };
 
+    constexpr auto bytes_of_a_page = std::uint64_t{16384};
+
     [[nodiscard]] constexpr auto rounded_up(std::uint64_t value, std::uint64_t unit) noexcept
         -> std::uint64_t {
         return ((value + unit - 1) / unit) * unit;
@@ -75,6 +77,10 @@ namespace rei::ml::backend {
         -> std::expected<std::uint64_t, rei::error>;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> backend::extents;
+    [[nodiscard]] auto strides_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents)
+        -> backend::extents;
+    [[nodiscard]] auto bytes_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents)
+        -> std::uint64_t;
     [[nodiscard]] auto merged(std::span<const backend::tensor> operands) -> backend::layout;
     [[nodiscard]] auto contiguous(const backend::tensor& tensor) -> bool;
     [[nodiscard]] auto tensor_of(const ml::array& array) -> backend::tensor;

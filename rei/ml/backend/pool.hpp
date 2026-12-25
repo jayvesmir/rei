@@ -164,7 +164,7 @@ namespace rei::ml::backend {
         }
 
         lock.lock();
-        m_memory.used += size;
+        m_memory.used += DeviceType::memory_of(*allocation).size;
         m_memory.peak = std::max(m_memory.peak, m_memory.used + m_memory.spare);
 
         return std::make_shared<memory_pool::lease>(this->weak_from_this(), std::move(*allocation), use,
@@ -246,6 +246,9 @@ namespace rei::ml::backend {
                 });
             },
             .pass_ended = [this] -> void { next_pass(); },
+            .lend_alone = [this](std::uint64_t bytes) -> std::expected<backend::memory, rei::error> {
+                return lend(bytes);
+            },
         };
     }
 

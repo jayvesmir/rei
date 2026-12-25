@@ -50,6 +50,21 @@ namespace rei::ml::backend {
         return strides;
     }
 
+    auto strides_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents) -> backend::extents {
+        constexpr auto bits_of_a_line = std::uint64_t{64 * 8};
+        auto padded = std::ranges::to<backend::extents>(extents);
+        padded.back() = backend::rounded_up(padded.back(), bits_of_a_line / ml::bits(dtype));
+
+        return backend::dense_strides(padded);
+    }
+
+    auto bytes_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents) -> std::uint64_t {
+        const auto strides = backend::strides_in_rows(dtype, extents);
+
+        return backend::rounded_up(strides.front() * extents.front() * ml::bits(dtype) / 8,
+                                   backend::bytes_of_a_page);
+    }
+
     auto merged(std::span<const backend::tensor> operands) -> backend::layout {
         const auto& extents = operands.front().extents;
         auto result = backend::layout{.strides = std::vector<backend::extents>(operands.size())};

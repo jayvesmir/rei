@@ -38,6 +38,7 @@ namespace rei::ml::backend {
             std::uint32_t read{};
             bool lasts{false};
             bool is_result{false};
+            bool is_alone{false};
         };
 
         auto reshaped(const backend::tensor& source, std::span<const std::uint64_t> extents)
@@ -178,8 +179,15 @@ namespace rei::ml::backend {
                     return std::unexpected(ml::detail::error_of(array, bytes.error()));
                 }
 
-                const auto region = _add({.size = backend::rounded_up(*bytes, backend::memory_unit)}, usage);
-                _put(index, {.region = region, .strides = backend::dense_strides(array.shape().extents())});
+                const auto extents = array.shape().extents();
+                const auto is_in_rows = m_plan.steps[index].group.has_value();
+                const auto size = is_in_rows ? backend::bytes_in_rows(array.dtype(), extents)
+                                             : backend::rounded_up(*bytes, backend::memory_unit);
+                _put(index, {
+                                .region = _add({.size = size}, usage),
+                                .strides = is_in_rows ? backend::strides_in_rows(array.dtype(), extents)
+                                                      : backend::dense_strides(extents),
+                            });
 
                 return {};
             }
@@ -222,10 +230,12 @@ namespace rei::ml::backend {
                 }
 
                 const auto replaced = _replaced_by(index);
+                const auto is_group = m_plan.steps[index].group.has_value();
                 for (const auto read : reads) {
                     auto& usage = m_usage[_region_of(read)];
                     usage.pending--;
                     usage.read = m_pass;
+                    usage.is_alone = usage.is_alone || is_group;
                 }
 
                 const auto results = std::views::iota(index, index + m_plan.steps[index].results);
@@ -234,7 +244,12 @@ namespace rei::ml::backend {
                     _put(index,
                          {.region = *replaced, .strides = backend::dense_strides(array.shape().extents())});
                 } else {
-                    const auto fresh = usage{.first = m_pass, .written = m_pass, .is_result = true};
+                    const auto fresh = usage{
+                        .first = m_pass,
+                        .written = m_pass,
+                        .is_result = true,
+                        .is_alone = is_group,
+                    };
                     for (const auto result : results) {
                         if (auto put = _put_apart(result, fresh); !put) {
                             return put;
@@ -262,7 +277,8 @@ namespace rei::ml::backend {
                 };
                 auto large = std::views::iota(0uz, m_usage.size()) |
                              std::views::filter([&](std::size_t region) -> bool {
-                                 return m_usage[region].is_result && !m_usage[region].lasts &&
+                                 const auto& usage = m_usage[region];
+                                 return usage.is_result && !usage.lasts && !usage.is_alone &&
                                         size_of(region) >= backend::smallest_planned;
                              }) |
                              std::ranges::to<std::vector>();
@@ -296,7 +312,7 @@ namespace rei::ml::backend {
                 const auto& step = m_plan.steps[index];
                 const auto first =
                     step.chain ? std::optional{0uz} : first_replaceable(operation::of(array).node());
-                if (!first || step.tail || step.sum) {
+                if (!first || step.tail || step.sum || step.group) {
                     return std::nullopt;
                 }
 
