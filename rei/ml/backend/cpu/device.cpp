@@ -123,7 +123,7 @@ namespace rei::ml::backend::cpu {
         }
 
         auto bytes_from(const backend::tensor& tensor) -> std::span<std::byte> {
-            const auto& [engine, memory, wrapped, offset, strides, path] = tensor.storage;
+            const auto& [engine, memory, wrapped, offset, strides, path, submission] = tensor.storage;
             return memory.bytes.subspan(offset * ml::bits(tensor.dtype) / 8);
         }
 

@@ -356,7 +356,7 @@ namespace rei::ml::backend {
             return std::move(m_recording);
         }
 
-        auto settle() const -> void {
+        auto settle(std::uint64_t submission) const -> void {
             const auto leaves_tensors = m_device.limits().computes_at_once;
             for (auto index = 0uz; index < m_plan.order.size(); index++) {
                 const auto& array = m_plan.order[index];
@@ -373,6 +373,7 @@ namespace rei::ml::backend {
                         auto storage = _tensor(result).storage;
                         storage.memory = m_memory.regions[m_memory.places[result]->region].memory;
                         storage.path = m_plan.steps[result].choice.path;
+                        storage.submission = submission;
 
                         return storage;
                     }) |
@@ -496,10 +497,17 @@ namespace rei::ml::backend {
             const auto source = backend::tensor_of(array);
             const auto& stored = source.storage;
             if (!stored.memory.bytes.empty() && backend::contiguous(source)) {
+                auto awaited = m_last;
+                if (stored.submission) {
+                    const auto running =
+                        std::ranges::find(m_running, *stored.submission, &engine_state::submission::number);
+                    awaited = running == m_running.end() ? engine_state::submission{} : *running;
+                }
+
                 return engine_state::readback{
                     .memory = stored.memory,
                     .offset = stored.offset * ml::bits(source.dtype) / 8,
-                    .submission = m_last,
+                    .submission = awaited,
                 };
             }
 
@@ -638,7 +646,7 @@ namespace rei::ml::backend {
             }
 
             m_awaited_arrivals = newest ? newest->number : m_awaited_arrivals;
-            evaluating.settle();
+            evaluating.settle(submitted->number);
             while (!planned->order.empty()) {
                 planned->order.pop_back();
             }

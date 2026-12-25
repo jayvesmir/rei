@@ -47,6 +47,7 @@ namespace rei::ml::backend {
         std::uint64_t offset{};
         backend::extents strides{};
         std::optional<ml::path> path{};
+        std::optional<std::uint64_t> submission{};
     };
 
     struct tensor {
