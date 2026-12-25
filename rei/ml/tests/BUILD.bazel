@@ -9,6 +9,7 @@ cc_library(
 
     hdrs = [
         "devices.hpp",
+        "dispatches.hpp",
         "support.hpp",
     ],
 

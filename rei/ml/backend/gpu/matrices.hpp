@@ -15,6 +15,8 @@ namespace rei::ml::backend {
         std::uint64_t left;
         std::uint64_t right;
         std::uint64_t result;
+
+        auto operator==(const layers_in_memory& other) const noexcept -> bool = default;
     };
 
     struct product_size {
@@ -22,6 +24,8 @@ namespace rei::ml::backend {
         std::uint64_t rows;
         std::uint64_t columns;
         std::uint64_t inner;
+
+        auto operator==(const product_size& other) const noexcept -> bool = default;
     };
 
     enum class dense : std::uint32_t { in_neither, in_columns, in_rows };

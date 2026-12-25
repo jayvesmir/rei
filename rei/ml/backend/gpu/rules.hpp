@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "rei/ml/detail/graph.hpp"
@@ -23,6 +24,10 @@ namespace rei::ml::backend {
         std::uint32_t fewest_lanes{1};
         std::uint32_t subgroups{1};
         std::uint32_t band{1};
+        std::uint32_t most_splits{1};
+        std::uint64_t enough_subgroups{};
+        std::uint64_t fewest_blocks{};
+        std::optional<std::uint32_t> variant_in_parts{};
     };
 
     struct convolution_tiling {
@@ -55,6 +60,7 @@ namespace rei::ml::backend {
         std::span<const backend::convolution_tiling> convolutions{};
         std::span<const backend::slope_tiling> slopes{};
         std::uint64_t smallest_tiled_extent{32};
+        std::optional<std::uint64_t> cost_of_filling_up{};
         std::uint64_t fewest_channels_of_winograd{48};
         std::uint64_t fewest_channels_of_winograd_beside_matrices{256};
         std::span<const backend::convolution_kind> winograd_before_tiles{};

@@ -43,6 +43,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/devices.hpp"
+#include "rei/ml/tests/dispatches.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/support.hpp"
@@ -1124,6 +1125,116 @@ namespace {
             for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
                 check(dtype, size, beyond_sixteen_bits, ml::path::generic, layouts::dense);
             }
+        }
+    }
+
+    TEST_F(ml_matmul, float32_takes_the_tiles_that_pay) {
+        constexpr auto low = "2x4 tiles of 8, 32 lanes";
+        constexpr auto tall = "4x4 tiles of 8, 32 lanes";
+        constexpr auto plain = "plain";
+
+        const auto product_of = [](const extents& size, std::uint64_t layers) -> ml::array {
+            return ml::matmul(ml::full({layers, size.rows, size.inner}, 1),
+                              ml::full({layers, size.inner, size.columns}, 1));
+        };
+        const auto facts = ml::tests::m4_with_matrices();
+        for (const auto& [size, layers, tiles] : {
+                 std::tuple{extents{.rows = 16, .inner = 16, .columns = 32}, 1U, low},
+                 std::tuple{extents{.rows = 224, .inner = 64, .columns = 512}, 1U, low},
+                 std::tuple{extents{.rows = 256, .inner = 64, .columns = 512}, 1U, tall},
+                 std::tuple{extents{.rows = 32, .inner = 64, .columns = 32}, 128U, tall},
+                 std::tuple{extents{.rows = 112, .inner = 1024, .columns = 1024}, 4U, low},
+                 std::tuple{extents{.rows = 1000, .inner = 1000, .columns = 1000}, 1U, tall},
+                 std::tuple{extents{.rows = 200, .inner = 200, .columns = 200}, 1U, low},
+                 std::tuple{extents{.rows = 100, .inner = 100, .columns = 100}, 1U, plain},
+                 std::tuple{extents{.rows = 1, .inner = 4096, .columns = 4096}, 1U, plain},
+             }) {
+            SCOPED_TRACE(std::format("{} x {} x {} x {}", layers, size.rows, size.inner, size.columns));
+            EXPECT_EQ(ml::tests::chosen(facts, product_of(size, layers)), tiles);
+            EXPECT_EQ(ml::tests::chosen(ml::tests::m4(), product_of(size, layers)), plain);
+        }
+    }
+
+    TEST_F(ml_matmul, few_blocks_share_their_sums_among_subgroups) {
+        using tiled = kernels::matrices::variant;
+
+        const auto product_on = [](const backend::facts& facts, const extents& size) -> auto {
+            auto target = ml::tests::noting_target{};
+            auto recorder = backend::recorder{facts, target};
+            const auto left = *recorder.scratch(ml::dtype::float32, {size.rows, size.inner});
+            const auto right = *recorder.scratch(ml::dtype::float32, {size.inner, size.columns});
+            const auto result = *recorder.scratch(ml::dtype::float32, {size.rows, size.columns});
+            const auto product =
+                ml::matmul(ml::full({size.rows, size.inner}, 1), ml::full({size.inner, size.columns}, 1));
+            const auto choice = backend::choose(facts, ml::detail::nodes::matmul{}, product);
+            EXPECT_TRUE(choice) << choice.error();
+            const auto recorded = backend::record(recorder, ml::detail::nodes::matmul{}, *choice,
+                                                  std::array{left, right}, result);
+            EXPECT_TRUE(recorded) << recorded.error();
+            EXPECT_EQ(target.noted().size(), 1U);
+
+            return target.noted().front();
+        };
+        const auto splits_on = [&](const backend::facts& facts, const extents& size) -> std::uint32_t {
+            const auto constants = product_on(facts, size).constants;
+            return constants[1].bits / constants[0].bits;
+        };
+
+        const auto facts = ml::tests::m4_with_matrices();
+        for (const auto& [size, splits] : {
+                 std::pair{extents{.rows = 32, .inner = 1024, .columns = 128}, 8U},
+                 std::pair{extents{.rows = 48, .inner = 1024, .columns = 128}, 6U},
+                 std::pair{extents{.rows = 32, .inner = 1024, .columns = 256}, 4U},
+                 std::pair{extents{.rows = 128, .inner = 1024, .columns = 256}, 1U},
+                 std::pair{extents{.rows = 32, .inner = 48, .columns = 128}, 3U},
+                 std::pair{extents{.rows = 512, .inner = 1024, .columns = 512}, 1U},
+             }) {
+            SCOPED_TRACE(std::format("{} x {} x {}", size.rows, size.inner, size.columns));
+            EXPECT_EQ(splits_on(facts, size), splits);
+        }
+
+        constexpr auto few_blocks = extents{.rows = 32, .inner = 1024, .columns = 128};
+        constexpr auto many_blocks = extents{.rows = 512, .inner = 64, .columns = 512};
+        auto small = facts;
+        small.shared_memory = 3 * 2 * 4 * 8 * 8 * sizeof(float);
+        EXPECT_EQ(splits_on(small, few_blocks), 3U);
+        small = facts;
+        small.threads_of_a_group = 64;
+        EXPECT_EQ(splits_on(small, few_blocks), 2U);
+
+        auto accurate = facts;
+        accurate.prefer = ml::preference::accuracy;
+        for (const auto& [size, in_one_sum, in_parts] : {
+                 std::tuple{few_blocks, tiled::float32_8, tiled::float32_8_in_parts},
+                 std::tuple{many_blocks, tiled::float32_8_tall, tiled::float32_8_tall_in_parts},
+             }) {
+            EXPECT_EQ(product_on(facts, size).variant, std::to_underlying(in_one_sum));
+            EXPECT_EQ(product_on(accurate, size).variant, std::to_underlying(in_parts));
+        }
+    }
+
+    TEST_F(ml_matmul, products_of_many_blocks_and_of_long_sums_are_exact) {
+        constexpr auto many_blocks = extents{.rows = 256, .inner = 32, .columns = 512};
+        constexpr auto long_sums = extents{.rows = 32, .inner = 512, .columns = 64};
+        constexpr auto sums_in_uneven_parts = extents{.rows = 48, .inner = 80, .columns = 64};
+
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto listed = built_matrices();
+        for (const auto& [dtype, size, given] : {
+                 std::tuple{ml::dtype::float32, many_blocks, layouts::every},
+                 std::tuple{ml::dtype::float32, long_sums, layouts::every},
+                 std::tuple{ml::dtype::float32, sums_in_uneven_parts, layouts::dense},
+                 std::tuple{ml::dtype::float16, many_blocks, layouts::dense},
+                 std::tuple{ml::dtype::float16, long_sums, layouts::dense},
+                 std::tuple{ml::dtype::bfloat16, many_blocks, layouts::dense},
+                 std::tuple{ml::dtype::bfloat16, long_sums, layouts::dense},
+             }) {
+            const auto path = std::ranges::contains(listed, dtype) ? ml::path::hardware : ml::path::generic;
+            check(dtype, size, exact_range_of(dtype), path, given);
         }
     }
 } // namespace
