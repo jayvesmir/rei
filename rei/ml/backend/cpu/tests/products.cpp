@@ -49,6 +49,11 @@ namespace {
         std::uint64_t columns;
     };
 
+    struct lying {
+        std::span<const std::byte> bytes;
+        std::array<std::uint64_t, 2> steps;
+    };
+
     struct machine {
         std::string name;
         std::int64_t target;
@@ -205,6 +210,24 @@ namespace {
             return result.values();
         }
 
+        auto on_accelerate(ml::dtype dtype, const size& size, const lying& left, const lying& right)
+            -> ml::tensor {
+            constexpr auto gap = std::uint64_t{3};
+            const auto of_left = std::array{size.rows, size.inner};
+            const auto of_right = std::array{size.inner, size.columns};
+            const auto of_result = std::array{size.rows, size.columns};
+            const auto steps = std::array{size.columns + gap, std::uint64_t{1}};
+            const auto pair = cpu::factors{
+                .left = {.dtype = dtype, .extents = of_left, .strides = left.steps, .bytes = left.bytes},
+                .right = {.dtype = dtype, .extents = of_right, .strides = right.steps, .bytes = right.bytes},
+            };
+            auto result = *ml::tensor::make(dtype, {size.rows, size.columns + gap});
+            cpu::multiply({&pair, 1},
+                          {.dtype = dtype, .extents = of_result, .strides = steps, .bytes = result.bytes()},
+                          {.units = {.accelerate = true}}, pool());
+            return result;
+        }
+
         static auto expect_near(const ml::tensor& found, const ml::tensor& expected, std::uint64_t inner)
             -> void {
             const auto one = *ml::convert(found.view(), float64);
@@ -261,16 +284,12 @@ namespace {
     }
 
     TEST_F(ml_cpu_products, threads_that_share_a_product_by_rows_give_what_its_rows_give) {
-        const auto here = cpu::matrix_units_here();
-        if (!here.accelerate) {
+        if (!cpu::matrix_units_here().accelerate) {
             GTEST_SKIP() << "only Accelerate's products are shared by rows";
         }
 
-        constexpr auto rows = std::uint64_t{1001};
-        constexpr auto inner = std::uint64_t{299};
-        constexpr auto columns = std::uint64_t{900};
-        constexpr auto rows_of_a_part = std::uint64_t{507};
-        constexpr auto row_step = columns + 3;
+        constexpr auto whole = size{.rows = 1027, .inner = 299, .columns = 900};
+        constexpr auto rows_of_a_part = std::uint64_t{514};
         auto random = std::mt19937{13};
         for (const auto dtype : {float32, float64}) {
             const auto whole_numbers = [&](std::uint64_t count) -> ml::tensor {
@@ -280,50 +299,25 @@ namespace {
                 return numbers(dtype, {count}, values);
             };
             const auto width = ml::bits(dtype) / 8;
-            const auto left = whole_numbers(rows * inner);
-            const auto right = whole_numbers(inner * columns);
-            for (const auto& steps :
-                 {std::array{inner, std::uint64_t{1}}, std::array{std::uint64_t{1}, rows}}) {
+            const auto left = whole_numbers(whole.rows * whole.inner);
+            const auto right = whole_numbers(whole.inner * whole.columns);
+            for (const auto& steps : {
+                     std::array{whole.inner, std::uint64_t{1}},
+                     std::array{std::uint64_t{1}, whole.rows},
+                 }) {
                 const auto product_of = [&](std::uint64_t first, std::uint64_t count) -> ml::tensor {
-                    const auto of_left = std::array{count, inner};
-                    const auto of_right = std::array{inner, columns};
-                    const auto of_result = std::array{count, columns};
-                    const auto right_steps = std::array{columns, std::uint64_t{1}};
-                    const auto result_steps = std::array{row_step, std::uint64_t{1}};
-                    auto result = *ml::tensor::make(dtype, {count, row_step});
-                    const auto pair = cpu::factors{
-                        .left =
-                            {
-                                .dtype = dtype,
-                                .extents = of_left,
-                                .strides = steps,
-                                .bytes = left.bytes().subspan(first * steps.front() * width),
-                            },
-                        .right =
-                            {
-                                .dtype = dtype,
-                                .extents = of_right,
-                                .strides = right_steps,
-                                .bytes = right.bytes(),
-                            },
-                    };
-                    cpu::multiply({&pair, 1},
-                                  {
-                                      .dtype = dtype,
-                                      .extents = of_result,
-                                      .strides = result_steps,
-                                      .bytes = result.bytes(),
-                                  },
-                                  {.units = {.accelerate = true}}, pool());
-                    return result;
+                    return on_accelerate(
+                        dtype, {.rows = count, .inner = whole.inner, .columns = whole.columns},
+                        {.bytes = left.bytes().subspan(first * steps.front() * width), .steps = steps},
+                        {.bytes = right.bytes(), .steps = {whole.columns, 1}});
                 };
-
-                const auto shared = product_of(0, rows);
-                for (auto first = std::uint64_t{}; first < rows; first += rows_of_a_part) {
-                    const auto part = product_of(first, std::min(rows - first, rows_of_a_part));
-                    const auto same = std::as_const(shared).bytes().subspan(first * row_step * width);
-                    EXPECT_EQ(
-                        std::memcmp(same.data(), std::as_const(part).bytes().data(), part.bytes().size()), 0)
+                const auto shared = product_of(0, whole.rows);
+                for (auto first = std::uint64_t{}; first < whole.rows; first += rows_of_a_part) {
+                    const auto part = product_of(first, std::min(whole.rows - first, rows_of_a_part));
+                    const auto size = part.bytes().size();
+                    const auto same =
+                        shared.bytes().subspan(shared.bytes().size() / whole.rows * first, size);
+                    EXPECT_EQ(std::memcmp(same.data(), part.bytes().data(), size), 0)
                         << std::format("{}, rows from {}, steps {}", dtype, first, steps.front());
                 }
             }
@@ -331,6 +325,35 @@ namespace {
 #if defined(__APPLE__) && defined(__clang__)
         EXPECT_EQ(BLASGetThreading(), BLAS_THREADING_MULTI_THREADED);
 #endif
+    }
+
+    TEST_F(ml_cpu_products, a_large_product_has_the_same_bits_however_its_right_side_lies) {
+        if (!cpu::matrix_units_here().accelerate) {
+            GTEST_SKIP() << "large products are Accelerate's, and it is not here";
+        }
+
+        auto random = std::mt19937{17};
+        for (const auto& [rows, side] : {
+                 std::pair{std::uint64_t{15}, std::uint64_t{4231}},
+                 std::pair{std::uint64_t{57}, std::uint64_t{2171}},
+                 std::pair{std::uint64_t{1025}, std::uint64_t{513}},
+             }) {
+            SCOPED_TRACE(rows);
+            auto left = std::vector<float>(rows * side);
+            std::ranges::generate(left, [&] -> float { return static_cast<float>(random() % 1000003) / 7; });
+            auto symmetric = std::vector<float>(side * side);
+            for (auto row = std::uint64_t{}; row < side; row++) {
+                std::ranges::copy(std::span{left}.subspan(row, side),
+                                  std::span{symmetric}.subspan(row * side).begin());
+            }
+
+            const auto product_with = [&](const std::array<std::uint64_t, 2>& steps) -> ml::tensor {
+                return on_accelerate(float32, {.rows = rows, .inner = side, .columns = side},
+                                     {.bytes = std::as_bytes(std::span{left}), .steps = {side, 1}},
+                                     {.bytes = std::as_bytes(std::span{symmetric}), .steps = steps});
+            };
+            expect_equal(product_with({side, 1}), product_with({1, side}));
+        }
     }
 
     TEST_F(ml_cpu_products, pairs_add_up_as_one_longer_product_and_stacks_share_a_side) {

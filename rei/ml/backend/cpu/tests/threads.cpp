@@ -341,13 +341,13 @@ namespace {
                                        };
                                    };
         const auto large_ones = std::pair{
-            placed{normal_numbers({1000, 300}, 21)},
+            placed{normal_numbers({1030, 300}, 21)},
             placed{normal_numbers({300, 900}, 22)},
         };
         const auto shared_product = [=](cpu::thread_pool& pool) -> ml::tensor {
-            constexpr auto extents = std::array{std::uint64_t{1000}, std::uint64_t{900}};
+            constexpr auto extents = std::array{std::uint64_t{1030}, std::uint64_t{900}};
             constexpr auto steps = std::array{std::uint64_t{900}, std::uint64_t{1}};
-            auto result = *ml::tensor::make(ml::dtype::float32, {1000, 900});
+            auto result = *ml::tensor::make(ml::dtype::float32, {1030, 900});
             cpu::multiply(
                 std::array{cpu::factors{.left = large_ones.first.view(), .right = large_ones.second.view()}},
                 {

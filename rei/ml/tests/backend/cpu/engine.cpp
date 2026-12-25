@@ -230,8 +230,8 @@ namespace {
         auto random = std::mt19937{8};
         const auto weights = fractions(random, {48, 60});
         const auto lefts = std::pair{fractions(random, {70, 60}), fractions(random, {70, 24})};
-        const auto upper = ml::slice(weights, 0, {0, 24});
-        const auto lower = ml::slice(weights, 0, {24, 48});
+        const auto upper = ml::slice(weights, 0, {.begin = 0, .end = 24});
+        const auto lower = ml::slice(weights, 0, {.begin = 24, .end = 48});
         const auto shaped = ml::reshape(upper, {60, 24});
         ASSERT_TRUE(engine().evaluate({upper, lower, shaped}));
 
