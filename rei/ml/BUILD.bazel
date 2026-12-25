@@ -1,7 +1,9 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
+load("//rei/gpu:metal/shaders.bzl", "metal_shaders")
 load("//rei/gpu:vk/shaders.bzl", "kernel_interface", "slang_spirv", "spirv_table")
 load("//rei/ml:backend/gpu/kernels.bzl", "KERNELS")
+load("//rei/ml:backend/metal/kernels.bzl", "METAL_MODULES")
 
 cc_library(
     name = "error",
@@ -136,6 +138,17 @@ spirv_table(
     out = "backend/vk/modules.cpp",
 )
 
+metal_shaders(
+    name = "kernels_metal",
+
+    modules = METAL_MODULES,
+
+    namespace = "rei::ml::backend::metal::kernels",
+    out = "backend/metal/texts.hpp",
+
+    visibility = ["//rei/ml/tests:__pkg__"],
+)
+
 cc_library(
     name = "backend_core",
     include_prefix = "ml",
@@ -260,6 +273,40 @@ cc_library(
         "//rei/core:error",
         "//rei/gpu:vk",
     ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "metal",
+    include_prefix = "ml",
+
+    srcs = [
+        "backend/metal/device.cpp",
+        "backend/metal/rules.cpp",
+        "backend/metal/shaders.cpp",
+        "metal/engine.cpp",
+    ],
+
+    hdrs = [
+        "backend/metal/device.hpp",
+        "backend/metal/shaders.hpp",
+        "metal.hpp",
+        "metal/engine.hpp",
+    ],
+
+    deps = [
+        ":backend_core",
+        ":backend_gpu",
+        ":error",
+        ":kernels_metal",
+        ":ml",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
