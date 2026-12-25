@@ -26,10 +26,11 @@
 #include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/rules.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
-#include "rei/ml/vk/detail/tail.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
@@ -949,6 +950,19 @@ namespace rei::ml::vk::detail {
         const auto& tiling =
             *std::ranges::find(facts.rules.convolutions, choice.variant, &convolution_tiling::variant);
         return std::format("tiles of {} in {} lines, {} lanes", tiling.side, tiling.lines, *choice.lanes);
+    }
+
+    auto function_of(const detail::tail& tail) noexcept -> detail::rectifier {
+        if (!tail.function) {
+            return detail::rectifier::none;
+        }
+
+        return tail.function->function == nodes::function::relu ? detail::rectifier::relu
+                                                                : detail::rectifier::leaky_relu;
+    }
+
+    auto leak_of(const detail::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
+        return tail.function ? detail::rounded_to(dtype, tail.function->parameter) : 0.0;
     }
 
     auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice, const ml::array& array)

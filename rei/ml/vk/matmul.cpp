@@ -23,6 +23,8 @@
 #include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/rules.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"

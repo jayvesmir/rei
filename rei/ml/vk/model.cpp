@@ -25,7 +25,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/model.hpp"
 #include "rei/ml/vk/tensor.hpp"
 

@@ -9,6 +9,9 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk::detail {
     inline constexpr auto sides_of_winograd = std::array{2U, 4U};

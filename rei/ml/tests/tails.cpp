@@ -26,7 +26,7 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/tail.hpp"
+#include "rei/ml/vk/detail/tails.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;

@@ -16,6 +16,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
 #include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/engine.hpp"
 

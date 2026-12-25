@@ -30,6 +30,9 @@
 #include "rei/ml/tests/shaders/divide.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/places.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;

@@ -27,7 +27,9 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
-#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/chains.hpp"
+#include "rei/ml/vk/detail/places.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;

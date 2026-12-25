@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <cstdint>
 #include <optional>
 #include <span>
 #include <utility>
@@ -9,7 +8,6 @@
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/detail/rules.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"

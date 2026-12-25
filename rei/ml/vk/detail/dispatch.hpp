@@ -7,23 +7,15 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <type_traits>
 
 #include "rei/core/error.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
 
 namespace rei::ml::vk::detail {
-    using recorded = std::expected<void, rei::error>;
-
-    struct memory {
-        std::shared_ptr<const void> owner{};
-        std::uintptr_t handle{};
-        std::uint64_t size{};
-    };
-
     struct threads {
         std::uint32_t width;
         std::uint32_t height;
@@ -64,11 +56,6 @@ namespace rei::ml::vk::detail {
         std::span<const detail::bound_memory> arrays;
         std::span<const std::byte> pushed;
         std::array<std::uint32_t, 3> groups;
-    };
-
-    struct lent_memory {
-        detail::memory memory;
-        std::uint64_t begin{};
     };
 
     template <typename TargetType>

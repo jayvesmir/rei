@@ -1,3 +1,5 @@
+#include "rei/ml/vk/detail/recorder.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -5,6 +7,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <ranges>
 #include <span>
@@ -21,27 +24,36 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
         constexpr auto groups_per_axis = std::uint64_t{65535};
     } // namespace
 
-    auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
-        -> std::expected<std::uint64_t, rei::error> {
-        const auto bytes = detail::elements(extents) * ml::bits(dtype) / 8;
-        if (bytes > most) {
-            return std::unexpected(rei::error{
-                ml::error_code::too_large,
-                std::format("{} {} takes {} bytes, and the device binds {} at most", dtype, extents, bytes,
-                            most),
-            });
+    auto byte_ranges::add(detail::byte_range range) -> void {
+        const auto first = std::ranges::lower_bound(m_ranges, range.begin, {}, &detail::byte_range::end);
+        const auto last = std::ranges::upper_bound(m_ranges, range.end, {}, &detail::byte_range::begin);
+        if (first == last) {
+            m_ranges.insert(first, range);
+            return;
         }
 
-        return bytes;
+        *first = {
+            .begin = std::min(first->begin, range.begin),
+            .end = std::max(std::prev(last)->end, range.end),
+        };
+        m_ranges.erase(std::next(first), last);
+    }
+
+    auto byte_ranges::clear() noexcept -> void {
+        m_ranges.clear();
+    }
+
+    auto byte_ranges::meets(detail::byte_range range) const noexcept -> bool {
+        const auto found = std::ranges::upper_bound(m_ranges, range.begin, {}, &detail::byte_range::end);
+
+        return found != m_ranges.end() && found->begin < range.end;
     }
 
     struct recorder::state {
@@ -208,26 +220,6 @@ namespace rei::ml::vk::detail {
                source.storage.offset == result.storage.offset && source.dtype == result.dtype;
     }
 
-    auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t {
-        auto product = std::uint64_t{1};
-        for (const auto extent : extents) {
-            product *= extent;
-        }
-
-        return product;
-    }
-
-    auto dense_strides(std::span<const std::uint64_t> extents) -> detail::extents {
-        auto strides = detail::extents(extents.size());
-        auto stride = std::uint64_t{1};
-        for (auto axis = extents.size(); axis > 0; axis--) {
-            strides[axis - 1] = stride;
-            stride *= extents[axis - 1];
-        }
-
-        return strides;
-    }
-
     auto words(std::span<const std::uint64_t> values) -> std::array<std::uint32_t, ml::detail::max_rank> {
         auto result = std::array<std::uint32_t, ml::detail::max_rank>{};
         std::ranges::transform(values, result.begin(), [](std::uint64_t value) -> std::uint32_t {
@@ -259,51 +251,6 @@ namespace rei::ml::vk::detail {
                 return ml::convert(rounded.view(), ml::dtype::float64);
             })
             .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
-    }
-
-    auto merged(std::span<const detail::tensor> operands) -> detail::layout {
-        const auto& extents = operands.front().extents;
-        auto result = detail::layout{.strides = std::vector<detail::extents>(operands.size())};
-
-        for (auto axis = 0uz; axis < extents.size(); axis++) {
-            if (extents[axis] == 1) {
-                continue;
-            }
-
-            auto adjacent = !result.extents.empty();
-            for (auto i = 0uz; adjacent && i < operands.size(); i++) {
-                const auto stride = operands[i].storage.strides[axis];
-                adjacent = result.strides[i].back() == stride * extents[axis];
-            }
-
-            if (adjacent) {
-                result.extents.back() *= extents[axis];
-            } else {
-                result.extents.push_back(extents[axis]);
-            }
-            for (const auto [operand, strides] : std::views::zip(operands, result.strides)) {
-                if (adjacent) {
-                    strides.pop_back();
-                }
-                strides.push_back(operand.storage.strides[axis]);
-            }
-        }
-
-        if (result.extents.empty()) {
-            result.extents.push_back(1);
-            for (auto& strides : result.strides) {
-                strides.push_back(0);
-            }
-        }
-
-        return result;
-    }
-
-    auto contiguous(const detail::tensor& tensor) -> bool {
-        const auto layout = detail::merged({&tensor, 1});
-
-        return layout.extents.size() == 1 &&
-               (layout.strides.front().front() == 1 || layout.extents.front() == 1);
     }
 
     auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid {

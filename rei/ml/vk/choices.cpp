@@ -1,10 +1,8 @@
+#include "rei/ml/vk/detail/choices.hpp"
+
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <concepts>
-#include <cstddef>
-#include <cstdint>
-#include <expected>
 #include <format>
 #include <iterator>
 #include <ranges>
@@ -15,18 +13,14 @@
 #include <variant>
 #include <vector>
 
-#include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/engine.hpp"
-#include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
-#include "rei/ml/vk/detail/shaders.hpp"
-#include "rei/ml/vk/detail/winograd.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
@@ -38,54 +32,8 @@ namespace rei::ml::vk::detail {
             "convolve_transposed",
             "convolve_weight_slope",
         });
-        constexpr auto names_of_preferences = std::to_array<std::string_view>({
-            "speed",
-            "accuracy",
-            "matrices",
-            "plain compute",
-        });
-        constexpr auto kernels_of_winograd = std::to_array<std::string_view>({
-            "winograd_apart",
-            "winograd_together",
-            "matmul",
-        });
 
         static_assert(names_of_roles.size() == std::to_underlying(nodes::role::second) + 1uz);
-        static_assert(names_of_preferences.size() == std::to_underlying(vk::preference::plain) + 1uz);
-
-        auto hash_of_shaders(std::string_view kernel, std::uint32_t variant)
-            -> std::expected<std::uint64_t, rei::error> {
-            if (kernel != "winograd") {
-                return detail::module_of(kernel, variant)
-                    .transform([](std::span<const std::uint32_t> words) -> std::uint64_t {
-                        return detail::hash_of(words);
-                    });
-            }
-            if (!std::ranges::contains(detail::sides_of_winograd, variant)) {
-                return std::unexpected(rei::error{
-                    ml::error_code::no_kernel,
-                    std::format("there are no tiles of {} by Winograd", variant),
-                });
-            }
-
-            auto hash = detail::hash_of_nothing;
-            for (const auto each : kernels_of_winograd) {
-                hash = detail::hash_of(detail::modules_of(each).front(), hash);
-            }
-
-            return hash;
-        }
-
-        auto runs(const detail::facts& facts, const vk::tuned_operation& entry) -> bool {
-            static constexpr auto on_matrices =
-                std::to_array<std::string_view>({"matrices", "convolve_tiles", "correlate_tiles"});
-            if (!std::ranges::contains(on_matrices, entry.kernel)) {
-                return !entry.lanes;
-            }
-
-            return !facts.multiplied.empty() && entry.lanes && std::has_single_bit(*entry.lanes) &&
-                   *entry.lanes >= facts.lanes.min && *entry.lanes <= facts.lanes.max;
-        }
     } // namespace
 
     auto operands_of(const ml::array& array) -> std::vector<ml::shape> {
@@ -138,74 +86,6 @@ namespace rei::ml::vk::detail {
                 }
             },
             operation::of(array).node());
-    }
-
-    // FNV-1a in 64 bits, by G. Fowler, L. C. Noll and K.-P. Vo ("The FNV Non-Cryptographic Hash
-    // Algorithm", 2026, RFC 9923, https://www.rfc-editor.org/rfc/rfc9923).
-    auto hash_of(std::span<const std::uint32_t> words, std::uint64_t before) noexcept -> std::uint64_t {
-        auto hash = before;
-        for (const auto byte : std::as_bytes(words)) {
-            hash = (hash ^ std::to_integer<std::uint64_t>(byte)) * 0x100000001B3;
-        }
-
-        return hash;
-    }
-
-    auto entry_of(const ml::array& array, const detail::candidate& candidate)
-        -> std::expected<vk::tuned_operation, rei::error> {
-        return hash_of_shaders(*candidate.choice.kernel, candidate.choice.variant)
-            .transform([&](std::uint64_t hash) -> vk::tuned_operation {
-                return {
-                    .operation = detail::operation_of(array),
-                    .kernel = std::string{*candidate.choice.kernel},
-                    .variant = candidate.choice.variant,
-                    .lanes = candidate.choice.lanes,
-                    .shader = hash,
-                };
-            });
-    }
-
-    auto table_of(const detail::facts& facts, const vk::tuning& tuning, std::string_view device)
-        -> detail::table {
-        auto table = detail::table{};
-        const auto count = tuning.operations.size();
-        if (count > 0 && tuning.device != device) {
-            table.unused.push_back(std::format("all {} operations: they were measured on {}, this is {}",
-                                               count, tuning.device, device));
-            return table;
-        }
-        if (count > 0 && facts.prefer != vk::preference::speed) {
-            table.unused.push_back(std::format("all {} operations: the engine prefers {}, whatever is faster",
-                                               count,
-                                               names_of_preferences[std::to_underlying(facts.prefer)]));
-            return table;
-        }
-
-        for (const auto& entry : tuning.operations) {
-            const auto hash = hash_of_shaders(entry.kernel, entry.variant);
-            if (!hash) {
-                table.unused.push_back(std::format("{}: {}", entry.operation, hash.error().detail()));
-            } else if (*hash != entry.shader) {
-                table.unused.push_back(std::format("{}: the shader of {} has changed since it was measured",
-                                                   entry.operation, entry.kernel));
-            } else if (!runs(facts, entry)) {
-                table.unused.push_back(std::format("{}: this device does not run {} in {}", entry.operation,
-                                                   entry.kernel,
-                                                   entry.lanes ? std::format("{} lanes", *entry.lanes)
-                                                               : "a number of lanes that is not given"));
-            } else if (!table.choices
-                            .emplace(entry.operation,
-                                     detail::tuned_kernel{
-                                         .kernel = entry.kernel,
-                                         .variant = entry.variant,
-                                         .lanes = entry.lanes,
-                                     })
-                            .second) {
-                table.unused.push_back(std::format("{}: the table has it twice", entry.operation));
-            }
-        }
-
-        return table;
     }
 
     auto pick(const detail::facts& facts, const ml::array& array,

@@ -1,0 +1,214 @@
+#include "rei/ml/vk/detail/chains.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <ranges>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
+
+namespace rei::ml::vk::detail {
+    namespace {
+        using ml::detail::operation;
+
+        enum class step_kind : std::uint32_t { unary, binary, comparison, select };
+
+        auto word_of(const ml::detail::node& node) -> std::optional<std::uint32_t> {
+            const auto packed = [](step_kind kind, auto operation) -> std::uint32_t {
+                return std::to_underlying(kind) | (std::uint32_t{std::to_underlying(operation)} << 4U);
+            };
+
+            if (const auto* const unary = std::get_if<nodes::unary>(&node);
+                unary != nullptr && unary->function != nodes::function::leaky_relu) {
+                return packed(step_kind::unary, unary->function);
+            }
+            if (const auto* const binary = std::get_if<nodes::binary>(&node)) {
+                return packed(step_kind::binary, *binary);
+            }
+            if (const auto* const comparison = std::get_if<nodes::comparison>(&node)) {
+                return packed(step_kind::comparison, *comparison);
+            }
+            if (std::holds_alternative<nodes::select>(node)) {
+                return std::to_underlying(step_kind::select);
+            }
+
+            return std::nullopt;
+        }
+
+        class joiner {
+          private:
+            struct input {
+                std::size_t step;
+                std::size_t readers;
+            };
+
+            detail::plan& m_plan;
+            detail::chain_limits m_limits;
+            std::vector<std::size_t> m_steps{};
+            std::vector<joiner::input> m_inputs{};
+            std::vector<joiner::input> m_instead{};
+
+            [[nodiscard]] auto _is_private(const joiner::input& input) const -> bool {
+                const auto& step = m_plan.steps[input.step];
+                return step.readers == input.readers && !step.held;
+            }
+
+            [[nodiscard]] auto _condition_of(std::size_t index) const -> std::optional<std::size_t> {
+                const auto& node = operation::of(m_plan.order[index]).node();
+                return std::holds_alternative<nodes::select>(node)
+                           ? std::optional{m_plan.steps[index].reads.front()}
+                           : std::nullopt;
+            }
+
+            [[nodiscard]] auto _compares_floats(std::size_t index) const -> bool {
+                const auto& array = m_plan.order[index];
+                return !array.evaluated() &&
+                       std::holds_alternative<nodes::comparison>(operation::of(array).node()) &&
+                       m_plan.order[m_plan.steps[index].reads.front()].dtype() == ml::dtype::float32;
+            }
+
+            [[nodiscard]] auto _is_fold(std::size_t index) const -> bool {
+                const auto& array = m_plan.order[index];
+                return !array.evaluated() &&
+                       std::holds_alternative<nodes::reduce>(operation::of(array).node());
+            }
+
+            [[nodiscard]] auto _is_joinable(std::size_t index) const -> bool {
+                const auto& array = m_plan.order[index];
+                const auto& step = m_plan.steps[index];
+                if (array.dtype() != ml::dtype::float32 || array.evaluated() || step.is_replaced ||
+                    step.tail || !word_of(operation::of(array).node())) {
+                    return false;
+                }
+
+                const auto condition = _condition_of(index);
+                return !condition ||
+                       (_is_private({.step = *condition, .readers = 1}) && _compares_floats(*condition));
+            }
+
+            [[nodiscard]] auto _number_of(std::size_t read) const -> std::uint32_t {
+                const auto input = std::ranges::find(m_inputs, read, &joiner::input::step);
+                const auto number = input != m_inputs.end()
+                                        ? input - m_inputs.begin()
+                                        : std::ranges::lower_bound(m_steps, read) - m_steps.begin() +
+                                              static_cast<std::ptrdiff_t>(m_limits.inputs);
+
+                return static_cast<std::uint32_t>(number);
+            }
+
+            auto _read_instead(std::size_t index) -> void {
+                const auto place =
+                    std::ranges::lower_bound(m_instead, index, std::ranges::greater{}, &joiner::input::step);
+                if (place != m_instead.end() && place->step == index) {
+                    place->readers++;
+                } else {
+                    m_instead.insert(place, {.step = index, .readers = 1});
+                }
+            }
+
+            auto _take_up(std::size_t place) -> bool {
+                const auto index = m_inputs[place].step;
+                const auto condition = _condition_of(index);
+                if (m_steps.size() + (condition ? 2 : 1) > m_limits.steps) {
+                    return false;
+                }
+
+                m_instead = m_inputs;
+                m_instead.erase(m_instead.begin() + static_cast<std::ptrdiff_t>(place));
+                for (const auto read : m_plan.steps[index].reads) {
+                    if (read != condition) {
+                        _read_instead(read);
+                    }
+                }
+                if (condition) {
+                    std::ranges::for_each(m_plan.steps[*condition].reads,
+                                          [&](std::size_t read) -> void { _read_instead(read); });
+                }
+                if (m_instead.size() > m_limits.inputs) {
+                    return false;
+                }
+
+                std::swap(m_inputs, m_instead);
+                m_steps.push_back(index);
+                if (condition) {
+                    m_steps.push_back(*condition);
+                }
+
+                return true;
+            }
+
+            auto _link(std::size_t last) -> void {
+                std::ranges::sort(m_steps);
+                auto chain = detail::chain{};
+                chain.reserve(m_steps.size());
+                for (const auto index : m_steps) {
+                    auto& step = m_plan.steps[index];
+                    auto word = *word_of(operation::of(m_plan.order[index]).node());
+                    auto shift = 8U;
+                    for (const auto read : step.reads) {
+                        word |= _number_of(read) << shift;
+                        shift += 8;
+                    }
+                    chain.push_back({.step = index, .word = word});
+                    step.is_replaced = index != last;
+                }
+
+                for (const auto& [index, readers] : m_inputs) {
+                    m_plan.steps[index].readers -= readers - 1;
+                }
+                auto& joined = m_plan.steps[last];
+                joined.reads =
+                    m_inputs | std::views::transform(&joiner::input::step) | std::ranges::to<std::vector>();
+                joined.chain = std::move(chain);
+            }
+
+          public:
+            joiner(detail::plan& plan, const detail::chain_limits& limits) : m_plan(plan), m_limits(limits) {}
+
+            auto join(std::size_t last) -> void {
+                const auto folds = _is_fold(last);
+                if (!folds && !_is_joinable(last)) {
+                    return;
+                }
+
+                const auto end = folds ? m_plan.steps[last].reads.front() : last;
+                const auto wide =
+                    std::ranges::count_if(m_plan.order[end].shape().extents(),
+                                          [](std::uint64_t extent) -> bool { return extent != 1; });
+                if (std::cmp_greater(wide, m_limits.axes)) {
+                    return;
+                }
+
+                m_steps.clear();
+                m_inputs.assign(1, {.step = end, .readers = 1});
+                if (!folds) {
+                    _take_up(0);
+                }
+                for (auto i = 0uz; i < m_inputs.size();) {
+                    const auto& input = m_inputs[i];
+                    if (!_is_private(input) || !_is_joinable(input.step) || !_take_up(i)) {
+                        i++;
+                    }
+                }
+                if (m_steps.size() + (folds ? 1 : 0) > 1) {
+                    _link(last);
+                }
+            }
+        };
+    } // namespace
+
+    auto join_chains(detail::plan& plan, const detail::chain_limits& limits) -> void {
+        auto joiner = detail::joiner{plan, limits};
+        for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {
+            joiner.join(index);
+        }
+    }
+} // namespace rei::ml::vk::detail

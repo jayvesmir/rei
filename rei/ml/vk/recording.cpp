@@ -1,6 +1,8 @@
 #include "rei/ml/vk/detail/recording.hpp"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -22,14 +24,107 @@
 #include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
+#include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/places.hpp"
+#include "rei/ml/vk/detail/pool.hpp"
 #include "rei/ml/vk/detail/shaders.hpp"
+#include "rei/ml/vk/detail/tuned.hpp"
+#include "rei/ml/vk/engine.hpp"
+#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
+    namespace {
+        constinit auto next_engine = std::atomic<std::uint64_t>{1};
+
+        auto most_subgroups(const gpu::vk::device& device) -> std::uint32_t {
+            auto vulkan_13 = VkPhysicalDeviceVulkan13Properties{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
+            };
+            auto properties = VkPhysicalDeviceProperties2{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                .pNext = &vulkan_13,
+            };
+            device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
+
+            return vulkan_13.maxComputeWorkgroupSubgroups;
+        }
+    } // namespace
+
+    auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits {
+        auto maintenance = VkPhysicalDeviceMaintenance4Properties{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
+        };
+        auto vulkan_11 = VkPhysicalDeviceVulkan11Properties{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
+            .pNext = &maintenance,
+        };
+        auto properties = VkPhysicalDeviceProperties2{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &vulkan_11,
+        };
+        device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
+
+        const auto largest = std::min(vulkan_11.maxMemoryAllocationSize, maintenance.maxBufferSize);
+        const auto bound =
+            std::min(largest, VkDeviceSize{properties.properties.limits.maxStorageBufferRange});
+
+        return {
+            .bound = bound / detail::memory_unit * detail::memory_unit,
+            .allocated = largest / detail::memory_unit * detail::memory_unit,
+        };
+    }
+
+    auto resources_of(const gpu::vk::device& device, const vk::engine_options& options)
+        -> std::expected<detail::resources, rei::error> {
+        auto matrices = device.cooperative_matrices();
+        if (!matrices) {
+            return std::unexpected(std::move(matrices).error());
+        }
+
+        auto enabled = vk::engine::features();
+        std::erase_if(enabled, [&](gpu::vk::feature feature) -> bool { return !device.has(feature); });
+        const auto subgroups = device.subgroups();
+        const auto& limits = device.limits();
+        auto facts = detail::facts_of(enabled, *matrices);
+        facts.lanes = {.min = subgroups.min, .max = subgroups.max, .selectable = subgroups.selectable};
+        facts.largest_buffer = detail::limits_of(device).bound;
+        facts.offset_alignment = limits.minStorageBufferOffsetAlignment;
+        facts.shared_memory = limits.maxComputeSharedMemorySize;
+        facts.threads_of_a_group = std::min({
+            limits.maxComputeWorkGroupInvocations,
+            limits.maxComputeWorkGroupSize[0],
+            limits.maxComputeWorkGroupSize[1],
+        });
+        facts.subgroups_of_a_group = most_subgroups(device);
+        facts.most_groups = std::to_array(limits.maxComputeWorkGroupCount);
+        facts.narrow_float64 = options.narrow_float64;
+        facts.prefer = options.prefer;
+        auto table = options.tuning
+                         .transform([&](const vk::tuning& tuning) -> detail::table {
+                             return detail::table_of(facts, tuning, device.physical().name);
+                         })
+                         .value_or(detail::table{});
+        facts.tuned = std::move(table.choices);
+
+        return detail::resources{
+            .device = device,
+            .queue = device.compute_queue().value_or(device.queue()),
+            .facts = std::move(facts),
+            .engine = next_engine.fetch_add(1, std::memory_order_relaxed),
+            .pool = std::make_shared<detail::buffer_pool>(device, options.name, options.memory_limit),
+            .compiler = gpu::vk::shader_compiler{options.compiler},
+            .joins_steps = limits.maxPerStageDescriptorStorageBuffers > detail::limits_of_chains().inputs,
+            .fuse = options.fuse,
+            .overwrite_freed = options.overwrite_freed,
+            .unused_tuning = std::move(table.unused),
+        };
+    }
+
     auto layout_of(const gpu::vk::device& device, std::size_t arrays)
         -> std::expected<gpu::vk::set_layout, rei::error> {
         return gpu::vk::set_layout::make(

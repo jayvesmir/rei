@@ -7,7 +7,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk::detail {

@@ -3,35 +3,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <vector>
 
 #include "rei/ml/detail/graph.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/chains.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk::detail {
-    struct layout;
-    struct plan;
-
-    struct link {
-        std::size_t step;
-        std::uint32_t word;
-    };
-
-    using chain = std::vector<detail::link>;
-
-    struct chain_limits {
-        std::size_t axes;
-        std::size_t inputs;
-        std::size_t steps;
-    };
-
     struct folding {
         nodes::reduction kind;
         std::size_t axis;
         std::uint64_t pieces;
     };
-
-    auto join_chains(detail::plan& plan, const detail::chain_limits& limits) -> void;
 
     [[nodiscard]] auto limits_of_chains() noexcept -> detail::chain_limits;
     auto record(detail::recorder& recorder, const detail::chain& chain,

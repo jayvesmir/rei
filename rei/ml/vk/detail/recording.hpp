@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -23,8 +24,9 @@
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/places.hpp"
+#include "rei/ml/vk/detail/pool.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 
 namespace rei::ml::vk {
@@ -32,6 +34,7 @@ namespace rei::ml::vk {
 } // namespace rei::ml::vk
 
 namespace rei::ml::vk::detail {
+    using hole_source = std::function<auto(std::uint64_t size)->std::optional<detail::lent_memory>>;
     using known_pipeline = std::reference_wrapper<const gpu::vk::compute_pipeline>;
 
     struct resources {
@@ -49,6 +52,7 @@ namespace rei::ml::vk::detail {
         std::unordered_map<std::string, gpu::vk::compute_pipeline> pipelines{};
     };
 
+    [[nodiscard]] auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits;
     [[nodiscard]] auto facts_of(std::span<const gpu::vk::feature> features,
                                 std::span<const gpu::vk::cooperative_matrix_properties> matrices)
         -> detail::facts;

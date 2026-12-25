@@ -7,7 +7,8 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
 

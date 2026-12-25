@@ -5,52 +5,25 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
-#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/small_vector.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 
 namespace rei::ml::vk::detail {
-    namespace nodes = ml::detail::nodes;
-
     class recorder;
     class recording;
-
-    using extents = detail::small_vector<std::uint64_t, ml::detail::max_rank>;
-
-    struct choice {
-        std::optional<std::string_view> kernel{};
-        std::optional<ml::path> path{};
-        std::uint32_t variant{};
-        std::optional<std::uint32_t> lanes{};
-        bool adds_in_parts{false};
-    };
 
     struct candidate {
         detail::choice choice;
         bool is_exact{true};
-    };
-
-    struct storage {
-        std::uint64_t engine{};
-        detail::memory memory{};
-        bool wrapped{false};
-        std::uint64_t offset{};
-        detail::extents strides{};
-        std::optional<ml::path> path{};
-    };
-
-    struct tensor {
-        ml::dtype dtype;
-        detail::extents extents;
-        detail::storage storage;
     };
 
     enum class rectifier : std::uint32_t { none, relu, leaky_relu };
@@ -60,8 +33,6 @@ namespace rei::ml::vk::detail {
         std::optional<detail::tensor> addend{};
         std::optional<nodes::unary> function{};
     };
-
-    using chosen = std::expected<detail::choice, rei::error>;
 
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::random& node, const ml::array& array)
         -> detail::chosen;
@@ -105,6 +76,9 @@ namespace rei::ml::vk::detail {
                                 const detail::choice& choice) -> std::string;
     [[nodiscard]] auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice,
                                     const ml::array& array) -> bool;
+    [[nodiscard]] auto function_of(const detail::tail& tail) noexcept -> detail::rectifier;
+    [[nodiscard]] auto leak_of(const detail::tail& tail, ml::dtype dtype)
+        -> std::expected<double, rei::error>;
 
     auto record(detail::recorder& recorder, const nodes::random& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;

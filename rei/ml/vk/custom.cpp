@@ -24,7 +24,9 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/recording.hpp"
 

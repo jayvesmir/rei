@@ -17,12 +17,24 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
+#include "rei/ml/vk/detail/plan.hpp"
 
 namespace rei::ml::vk::detail {
-    struct layout {
-        detail::extents extents{};
-        std::vector<detail::extents> strides{};
+    struct byte_range {
+        std::uint64_t begin;
+        std::uint64_t end;
+    };
+
+    class byte_ranges {
+      private:
+        std::vector<detail::byte_range> m_ranges{};
+
+      public:
+        auto add(detail::byte_range range) -> void;
+        auto clear() noexcept -> void;
+
+        [[nodiscard]] auto meets(detail::byte_range range) const noexcept -> bool;
     };
 
     struct binding {
@@ -34,10 +46,6 @@ namespace rei::ml::vk::detail {
         std::uint32_t row;
         std::array<std::uint32_t, 3> groups;
     };
-
-    [[nodiscard]] constexpr auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
-        return (whole + part - 1) / part;
-    }
 
     class recorder {
       private:
@@ -106,17 +114,11 @@ namespace rei::ml::vk::detail {
         }
     };
 
-    [[nodiscard]] auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
-        -> std::expected<std::uint64_t, rei::error>;
-    [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
-    [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> detail::extents;
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, ml::detail::max_rank>;
     [[nodiscard]] auto strides_of(const detail::tensor& tensor)
         -> std::array<std::uint32_t, ml::detail::max_rank>;
     [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
-    [[nodiscard]] auto merged(std::span<const detail::tensor> operands) -> detail::layout;
-    [[nodiscard]] auto contiguous(const detail::tensor& tensor) -> bool;
     [[nodiscard]] auto is_in_place(const detail::tensor& source, const detail::tensor& result) -> bool;
     [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid;
     [[nodiscard]] auto grid_over(const detail::facts& facts, std::uint64_t down, std::uint64_t across)
