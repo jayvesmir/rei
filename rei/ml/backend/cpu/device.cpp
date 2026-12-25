@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -58,6 +60,8 @@ namespace rei::ml::backend::cpu {
         constexpr auto longest_side = std::uint64_t{1} << 23U;
         constexpr auto most_rows = std::uint64_t{1} << 31U;
         constexpr auto most_shares = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
+
+        enum class right_side : std::uint32_t { as_it_lies, copied_straight };
 
         auto memory_of_the_machine() -> std::uint64_t {
 #if defined(_WIN32)
@@ -174,6 +178,17 @@ namespace rei::ml::backend::cpu {
             return left[0] * left[1] * inputs[1].shape().extents().back();
         }
 
+        auto given_and_read_turned(const ml::array& factor) -> std::optional<std::uint64_t> {
+            const auto& source = operation::of(factor);
+            const auto* const node = std::get_if<nodes::transpose>(&source.node());
+            if (node == nullptr || factor.evaluated() || node->order != std::vector{1U, 0U} ||
+                !source.inputs().front().evaluated()) {
+                return std::nullopt;
+            }
+
+            return operation::id_of(source.inputs().front());
+        }
+
         auto name_of(cpu::unit unit) -> std::string_view {
             return unit == cpu::unit::vectors ? cpu::vector_unit() : cpu::to_string(unit);
         }
@@ -218,6 +233,34 @@ namespace rei::ml::backend::cpu {
         m_lender.pass_ended();
     }
 
+    auto recording::_straight(const backend::tensor& turned) -> cpu::view {
+        const auto known =
+            std::ranges::find_if(m_straight, [&](const recording::straight_copy& copy) -> bool {
+                const auto& storage = copy.turned.storage;
+                return storage.memory.handle == turned.storage.memory.handle &&
+                       storage.offset == turned.storage.offset && copy.turned.extents == turned.extents &&
+                       storage.strides == turned.storage.strides;
+            });
+        if (known != m_straight.end()) {
+            return view_of(known->straight);
+        }
+
+        const auto size = cpu::elements(turned.extents) * ml::bits(turned.dtype) / 8;
+        auto bytes = hwy::AllocateAligned<std::byte>(size);
+        auto straight = backend::tensor{
+            .dtype = turned.dtype,
+            .extents = turned.extents,
+            .storage =
+                {
+                    .memory = {.size = size, .bytes = {bytes.get(), size}},
+                    .strides = backend::dense_strides(turned.extents),
+                },
+        };
+        cpu::copy(view_of(turned), writable_view_of(straight), m_pool);
+
+        return view_of(m_straight.emplace_back(turned, std::move(straight), std::move(bytes)).straight);
+    }
+
     auto recording::compute(const backend::work& work) -> backend::recorded {
         auto& pool = m_pool.get();
         const auto reads = work.reads | std::views::transform(&view_of) | std::ranges::to<std::vector>();
@@ -243,7 +286,12 @@ namespace rei::ml::backend::cpu {
         std::visit(
             [&]<typename NodeType>(const NodeType& node) -> void {
                 if constexpr (std::same_as<NodeType, nodes::matmul>) {
-                    const auto pair = cpu::factors{.left = reads[0], .right = reads[1]};
+                    const auto is_copied =
+                        work.choice.get().variant == std::to_underlying(right_side::copied_straight);
+                    const auto pair = cpu::factors{
+                        .left = reads[0],
+                        .right = is_copied ? _straight(work.reads[1]) : reads[1],
+                    };
                     cpu::multiply({&pair, 1}, result, m_products, pool);
                 } else if constexpr (std::same_as<NodeType, nodes::convolve>) {
                     cpu::compute(node, reads, result, m_products, pool);
@@ -390,7 +438,33 @@ namespace rei::ml::backend::cpu {
                     name_of(cpu::unit_for(ml::dtype::float32, products, step.sum->size(), m_products));
             }
         }
+        _copy_what_products_read_turned(plan);
         backend::join_chains(plan, limits_of_chains);
+    }
+
+    auto device::_copy_what_products_read_turned(backend::plan& plan) const -> void {
+        auto products = std::unordered_map<std::uint64_t, std::vector<std::size_t>>{};
+        for (const auto& [index, step] : std::views::zip(std::views::iota(0uz), plan.steps)) {
+            const auto& array = plan.order[index];
+            const auto& source = operation::of(array);
+            if (step.is_replaced || array.evaluated() ||
+                !std::holds_alternative<nodes::matmul>(source.node()) ||
+                cpu::unit_for(source.inputs()[0].dtype(), products_in(array), 1, m_products) !=
+                    cpu::unit::sme2) {
+                continue;
+            }
+            if (const auto given = given_and_read_turned(source.inputs()[1])) {
+                products[*given].push_back(index);
+            }
+        }
+
+        for (const auto& readers : products | std::views::values) {
+            if (readers.size() > 1) {
+                for (const auto index : readers) {
+                    plan.steps[index].choice.variant = std::to_underlying(right_side::copied_straight);
+                }
+            }
+        }
     }
 
     auto device::record([[maybe_unused]] std::string_view name, backend::lender lender) const

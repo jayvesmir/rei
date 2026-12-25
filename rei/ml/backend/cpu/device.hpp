@@ -10,12 +10,14 @@
 #include <string_view>
 #include <system_error>
 #include <variant>
+#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/cpu/products.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
+#include "rei/ml/backend/cpu/views.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/work.hpp"
@@ -29,10 +31,19 @@ namespace rei::ml::backend::cpu {
 
     class recording {
       private:
+        struct straight_copy {
+            backend::tensor turned;
+            backend::tensor straight;
+            cpu::scratch<std::byte> bytes;
+        };
+
         std::reference_wrapper<cpu::thread_pool> m_pool;
         cpu::product_options m_products;
         backend::lender m_lender;
         std::unique_ptr<cpu::spinning> m_awake;
+        std::vector<recording::straight_copy> m_straight{};
+
+        auto _straight(const backend::tensor& turned) -> cpu::view;
 
       public:
         recording(cpu::thread_pool& pool, const cpu::product_options& products, backend::lender lender);
@@ -49,6 +60,8 @@ namespace rei::ml::backend::cpu {
         cpu::product_options m_products;
         backend::limits m_limits;
         std::string m_name;
+
+        auto _copy_what_products_read_turned(backend::plan& plan) const -> void;
 
       public:
         using allocation = cpu::block;
