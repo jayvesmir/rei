@@ -5,11 +5,15 @@
 #include <functional>
 #include <ranges>
 #include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/engine_types.hpp"
 
 namespace rei::ml::backend {
     namespace {
@@ -18,6 +22,14 @@ namespace rei::ml::backend {
 
     auto plan::index_of(const ml::array& array) const -> std::size_t {
         return *places.find(operation::id_of(array));
+    }
+
+    auto is_computed(const ml::detail::node& node) -> bool {
+        return std::visit(
+            []<typename NodeType>(const NodeType&) -> bool {
+                return !backend::value_node<NodeType> && !backend::view_node<NodeType>;
+            },
+            node);
     }
 
     auto plan_of(std::span<const ml::array> arrays) -> backend::plan {
@@ -50,5 +62,43 @@ namespace rei::ml::backend {
         }
 
         return made;
+    }
+
+    auto explained(const backend::plan& plan) -> std::vector<ml::engine_step> {
+        auto steps = std::vector<ml::engine_step>{};
+        for (const auto& [array, step] : std::views::zip(plan.order, plan.steps)) {
+            const auto& source = operation::of(array);
+            if (!backend::is_computed(source.node()) || step.is_replaced || step.results == 0 ||
+                array.evaluated()) {
+                continue;
+            }
+
+            const auto name_of = [](const ml::array& each) -> std::string_view {
+                return ml::detail::name_of(operation::of(each).node());
+            };
+            auto names = std::vector<std::string_view>{};
+            if (step.tail) {
+                names.append_range(step.tail->replaced | std::views::transform(name_of));
+            }
+            for (const auto& [index, word] : step.chain.value_or(backend::chain{})) {
+                if (plan.steps[index].is_replaced) {
+                    names.push_back(name_of(plan.order[index]));
+                }
+            }
+            names.push_back(name_of(array));
+
+            steps.push_back({
+                .operation = std::string{names.front()},
+                .dtype = array.dtype(),
+                .shape = array.shape(),
+                .path = step.choice.path,
+                .kernel = step.choice.kernel,
+                .location = source.location(),
+                .fused = names | std::views::drop(1) | std::ranges::to<std::vector>(),
+                .held = step.held,
+            });
+        }
+
+        return steps;
     }
 } // namespace rei::ml::backend

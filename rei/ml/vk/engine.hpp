@@ -8,6 +8,7 @@
 #include <source_location>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -44,6 +45,8 @@ namespace rei::ml::vk {
         explicit engine(std::shared_ptr<engine::state> state) noexcept;
 
       public:
+        using ticket = gpu::vk::ticket;
+
         [[nodiscard]] static auto features() -> std::vector<gpu::vk::feature>;
         static auto make(const gpu::vk::device& device, const vk::engine_options& options = {})
             -> std::expected<vk::engine, rei::error>;
@@ -54,6 +57,7 @@ namespace rei::ml::vk {
         [[nodiscard]] auto evaluate(std::span<const ml::array> arrays,
                                     std::initializer_list<gpu::vk::ticket> after = {}) const
             -> std::expected<gpu::vk::ticket, rei::error>;
+        [[nodiscard]] auto wait(engine::ticket ticket) const -> std::expected<void, rei::error>;
         [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ml::tensor, rei::error>;
 
         [[nodiscard]] auto wrap(std::shared_ptr<const gpu::vk::buffer> buffer, ml::dtype dtype,
@@ -74,6 +78,7 @@ namespace rei::ml::vk {
         [[nodiscard]] auto explain(std::span<const ml::array> arrays) const
             -> std::expected<std::vector<ml::engine_step>, rei::error>;
         [[nodiscard]] auto unused_tuning() const -> std::vector<std::string>;
+        [[nodiscard]] auto device_name() const -> std::string_view;
         [[nodiscard]] auto memory() const -> ml::engine_memory;
         auto trim() const -> void;
     };

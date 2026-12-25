@@ -13,6 +13,7 @@
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 
@@ -25,12 +26,6 @@ namespace rei::ml::backend {
     };
 
     enum class rectifier : std::uint32_t { none, relu, leaky_relu };
-
-    struct tail {
-        std::optional<backend::tensor> factor{};
-        std::optional<backend::tensor> addend{};
-        std::optional<nodes::unary> function{};
-    };
 
     [[nodiscard]] auto choose(const backend::facts& facts, const nodes::random& node, const ml::array& array)
         -> backend::chosen;

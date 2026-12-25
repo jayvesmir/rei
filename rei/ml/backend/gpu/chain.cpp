@@ -30,7 +30,7 @@ namespace rei::ml::backend {
 
         enum class fold_kind : std::uint32_t { none, sum, max };
 
-        auto run(backend::recorder& recorder, const backend::chain& chain,
+        auto run(backend::recorder& recorder, std::span<const backend::link> chain,
                  std::span<const backend::tensor> inputs, const backend::layout& layout,
                  const std::optional<backend::folding>& folding, const backend::tensor& result)
             -> backend::recorded {
@@ -107,12 +107,12 @@ namespace rei::ml::backend {
         return {.axes = most_axes, .inputs = most_inputs, .steps = most_steps};
     }
 
-    auto record(backend::recorder& recorder, const backend::chain& chain,
+    auto record(backend::recorder& recorder, std::span<const backend::link> chain,
                 std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded {
         return run(recorder, chain, inputs, backend::merged(inputs), std::nullopt, result);
     }
 
-    auto fold(backend::recorder& recorder, const backend::chain& chain,
+    auto fold(backend::recorder& recorder, std::span<const backend::link> chain,
               std::span<const backend::tensor> inputs, const backend::layout& layout,
               const backend::folding& folding, const backend::tensor& target) -> backend::recorded {
         return run(recorder, chain, inputs, layout, folding, target);

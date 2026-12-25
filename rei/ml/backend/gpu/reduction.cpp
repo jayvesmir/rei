@@ -221,7 +221,7 @@ namespace rei::ml::backend {
         return fold_all(recorder, node, choice, inputs.front(), {}, result);
     }
 
-    auto record(backend::recorder& recorder, const backend::chain& chain, const nodes::reduce& node,
+    auto record(backend::recorder& recorder, std::span<const backend::link> chain, const nodes::reduce& node,
                 const backend::choice& choice, std::span<const backend::tensor> inputs,
                 const backend::tensor& result) -> backend::recorded {
         const auto& extents = inputs.front().extents;

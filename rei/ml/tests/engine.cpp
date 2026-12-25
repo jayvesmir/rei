@@ -199,7 +199,10 @@ namespace {
 
         const auto sized = [](std::uint64_t count) -> ml::array { return ml::full({count}, 1.0F) + 1.0F; };
         chains = {sized(6000), sized(4000), sized(6000)};
-        ASSERT_TRUE(engine().evaluate(chains));
+        const auto last = engine().evaluate(chains);
+        ASSERT_TRUE(last) << last.error();
+        ASSERT_TRUE(engine().wait(*last));
+        EXPECT_TRUE(device().done(*last));
         const auto needed = engine().memory().used + engine().memory().spare;
 
         for (auto i = 0; i < 3; i++) {

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/ml/array.hpp"
 #include "rei/ml/backend/small_vector.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -22,6 +23,7 @@ namespace rei::ml::backend {
         std::uint64_t bound;
         std::uint64_t allocated;
         std::size_t under_way{1};
+        bool computes_at_once{false};
     };
 
     struct memory {
@@ -71,4 +73,5 @@ namespace rei::ml::backend {
     [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> backend::extents;
     [[nodiscard]] auto merged(std::span<const backend::tensor> operands) -> backend::layout;
     [[nodiscard]] auto contiguous(const backend::tensor& tensor) -> bool;
+    [[nodiscard]] auto tensor_of(const ml::array& array) -> backend::tensor;
 } // namespace rei::ml::backend

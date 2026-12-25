@@ -1,5 +1,6 @@
 #include "rei/ml/backend/memory.hpp"
 
+#include <any>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -9,6 +10,8 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 
@@ -90,5 +93,13 @@ namespace rei::ml::backend {
 
         return layout.extents.size() == 1 &&
                (layout.strides.front().front() == 1 || layout.extents.front() == 1);
+    }
+
+    auto tensor_of(const ml::array& array) -> backend::tensor {
+        return {
+            .dtype = array.dtype(),
+            .extents = std::ranges::to<backend::extents>(array.shape().extents()),
+            .storage = std::any_cast<const backend::storage&>(ml::detail::operation::output_of(array).value),
+        };
     }
 } // namespace rei::ml::backend

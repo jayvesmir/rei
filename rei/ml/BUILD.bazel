@@ -189,6 +189,7 @@ cc_library(
         "backend/gpu/reduction.cpp",
         "backend/gpu/scatter.cpp",
         "backend/gpu/selection.cpp",
+        "backend/gpu/steps.cpp",
         "backend/gpu/winograd.cpp",
     ],
 
@@ -203,6 +204,7 @@ cc_library(
         "backend/gpu/rules.hpp",
         "backend/gpu/scaling.hpp",
         "backend/gpu/scatter.hpp",
+        "backend/gpu/steps.hpp",
         "backend/gpu/winograd.hpp",
     ] + [":" + kernel + "_interface" for kernel in KERNELS],
 

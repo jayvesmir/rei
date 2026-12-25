@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -26,11 +27,14 @@
 #include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/array.hpp"
 #include "rei/ml/backend/chains.hpp"
 #include "rei/ml/backend/gpu/chain.hpp"
 #include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/gpu/steps.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/places.hpp"
 #include "rei/ml/backend/plan.hpp"
@@ -38,6 +42,8 @@
 #include "rei/ml/backend/vk/shaders.hpp"
 #include "rei/ml/backend/vk/tuned.hpp"
 #include "rei/ml/backend/work.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -108,6 +114,36 @@ namespace rei::ml::backend::vk {
     auto recording::commands() -> gpu::vk::commands& {
         m_recorder.wait_for_writes();
         return m_target->commands();
+    }
+
+    auto recording::upload(const backend::memory& memory, std::span<const std::byte> content) -> void {
+        commands().upload(vk::buffer_of(memory), content);
+    }
+
+    auto recording::ready(std::span<const backend::tensor> operands) -> void {
+        m_recorder.ready(operands);
+    }
+
+    auto recording::compute(const backend::work& work) -> backend::recorded {
+        const auto* const own = std::get_if<nodes::kernel>(&work.node.get());
+        return own == nullptr ? backend::record(m_recorder, work)
+                              : vk::record(*this, *own, work.reads, work.results);
+    }
+
+    auto recording::copy(const backend::tensor& source, const backend::tensor& result) -> backend::recorded {
+        if (source.storage.wrapped || !backend::contiguous(source) || !backend::contiguous(result)) {
+            return backend::copy(m_recorder, source, result);
+        }
+
+        const auto width = std::uint64_t{ml::bits(source.dtype)} / 8;
+        commands().copy(vk::buffer_of(source.storage.memory), vk::buffer_of(result.storage.memory),
+                        {
+                            .source_offset = source.storage.offset * width,
+                            .destination_offset = result.storage.offset * width,
+                            .size = backend::elements(source.extents) * width,
+                        });
+
+        return {};
     }
 
     device::device(const gpu::vk::device& native, const ml::vk::engine_options& options, backend::facts facts,
@@ -239,6 +275,11 @@ namespace rei::ml::backend::vk {
         return buffer.write(content);
     }
 
+    auto device::read(const backend::memory& memory, std::uint64_t offset, std::span<std::byte> into)
+        -> std::expected<void, rei::error> {
+        return vk::buffer_of(memory).read(into, offset);
+    }
+
     auto device::allocate(std::uint64_t size, backend::use use) const
         -> std::expected<gpu::vk::buffer, rei::error> {
         const auto usage = gpu::vk::buffer_usage::storage_buffer | gpu::vk::buffer_usage::transfer_dst;
@@ -259,6 +300,10 @@ namespace rei::ml::backend::vk {
                           .host = holds_numbers ? gpu::vk::host_access::write : gpu::vk::host_access::none,
                           .name = m_name,
                       });
+    }
+
+    auto device::choose(const ml::array& array) const -> backend::chosen {
+        return backend::choose(m_facts, array);
     }
 
     auto device::join(backend::plan& plan) const -> void {

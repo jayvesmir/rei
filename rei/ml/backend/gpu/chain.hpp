@@ -18,12 +18,12 @@ namespace rei::ml::backend {
     };
 
     [[nodiscard]] auto limits_of_chains() noexcept -> backend::chain_limits;
-    auto record(backend::recorder& recorder, const backend::chain& chain,
+    auto record(backend::recorder& recorder, std::span<const backend::link> chain,
                 std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded;
-    auto record(backend::recorder& recorder, const backend::chain& chain, const nodes::reduce& node,
+    auto record(backend::recorder& recorder, std::span<const backend::link> chain, const nodes::reduce& node,
                 const backend::choice& choice, std::span<const backend::tensor> inputs,
                 const backend::tensor& result) -> backend::recorded;
-    auto fold(backend::recorder& recorder, const backend::chain& chain,
+    auto fold(backend::recorder& recorder, std::span<const backend::link> chain,
               std::span<const backend::tensor> inputs, const backend::layout& layout,
               const backend::folding& folding, const backend::tensor& target) -> backend::recorded;
 } // namespace rei::ml::backend

@@ -23,6 +23,7 @@
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
@@ -85,6 +86,12 @@ namespace rei::ml::backend::vk {
         [[nodiscard]] auto target() noexcept -> vk::target& { return *m_target; }
         [[nodiscard]] auto recorder() noexcept -> backend::recorder& { return m_recorder; }
         auto commands() -> gpu::vk::commands&;
+
+        auto upload(const backend::memory& memory, std::span<const std::byte> content) -> void;
+        auto ready(std::span<const backend::tensor> operands) -> void;
+        auto compute(const backend::work& work) -> backend::recorded;
+        auto copy(const backend::tensor& source, const backend::tensor& result) -> backend::recorded;
+        [[nodiscard]] auto dispatches() const noexcept -> std::size_t { return m_target->dispatches(); }
     };
 
     class device {
@@ -147,10 +154,13 @@ namespace rei::ml::backend::vk {
         [[nodiscard]] static auto memory_of(const gpu::vk::buffer& buffer) noexcept -> backend::memory;
         [[nodiscard]] static auto write(gpu::vk::buffer& buffer, std::span<const std::byte> content)
             -> std::expected<void, rei::error>;
+        [[nodiscard]] static auto read(const backend::memory& memory, std::uint64_t offset,
+                                       std::span<std::byte> into) -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto limits() const noexcept -> backend::limits { return m_limits; }
         [[nodiscard]] auto allocate(std::uint64_t size, backend::use use) const
             -> std::expected<gpu::vk::buffer, rei::error>;
+        [[nodiscard]] auto choose(const ml::array& array) const -> backend::chosen;
         auto join(backend::plan& plan) const -> void;
 
         [[nodiscard]] auto record(std::string_view name, backend::lender lender) -> vk::recording;
@@ -160,6 +170,8 @@ namespace rei::ml::backend::vk {
         [[nodiscard]] auto done(gpu::vk::ticket ticket) const noexcept -> bool;
         auto collect() const -> void;
     };
+
+    static_assert(backend::runs_steps<vk::device> && backend::records_uploads<vk::recording>);
 
     [[nodiscard]] auto limits_of(const gpu::vk::device& device) -> backend::limits;
     [[nodiscard]] auto facts_of(std::span<const gpu::vk::feature> features,

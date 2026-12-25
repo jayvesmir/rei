@@ -69,5 +69,7 @@ namespace rei::ml::backend {
         [[nodiscard]] auto index_of(const ml::array& array) const -> std::size_t;
     };
 
+    [[nodiscard]] auto is_computed(const ml::detail::node& node) -> bool;
     [[nodiscard]] auto plan_of(std::span<const ml::array> arrays) -> backend::plan;
+    [[nodiscard]] auto explained(const backend::plan& plan) -> std::vector<ml::engine_step>;
 } // namespace rei::ml::backend

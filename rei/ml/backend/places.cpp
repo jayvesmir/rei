@@ -139,7 +139,7 @@ namespace rei::ml::backend {
                             .given = true,
                             .wrapped = stored.wrapped,
                         },
-                        {.lasts = stored.wrapped});
+                        {.lasts = stored.wrapped || m_limits.computes_at_once});
                 }
 
                 m_usage[known->second].owners++;
@@ -165,7 +165,7 @@ namespace rei::ml::backend {
                 } else if (number != nullptr) {
                     _put_number(index, *number);
                 } else if (value.has_value() && m_plan.steps[index].readers > 0) {
-                    return _put_apart(index, {});
+                    return _put_apart(index, {.lasts = m_limits.computes_at_once});
                 }
 
                 return {};

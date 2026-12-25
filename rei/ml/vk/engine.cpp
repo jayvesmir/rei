@@ -57,22 +57,10 @@ namespace rei::ml::vk {
         namespace nodes = ml::detail::nodes;
         using ml::detail::operation;
 
-        using memory_pool = backend::memory_pool<backend::vk::device>;
-
         constexpr auto dispatches_of_the_first_part = 8uz;
         constexpr auto no_number = std::uint64_t{0x7FFF7FFF7FFF7FFF};
 
         constinit auto next_engine = std::atomic<std::uint64_t>{1};
-
-        struct submission {
-            gpu::vk::ticket ticket{};
-            std::uint64_t number{};
-        };
-
-        struct readback {
-            std::shared_ptr<const gpu::vk::buffer> buffer;
-            submission submitted;
-        };
 
         struct texel {
             ml::dtype dtype;
@@ -123,18 +111,12 @@ namespace rei::ml::vk {
             });
         }
 
-        auto tensor_of(const ml::array& array) -> backend::tensor {
-            return {
-                .dtype = array.dtype(),
-                .extents = std::ranges::to<backend::extents>(array.shape().extents()),
-                .storage = std::any_cast<const backend::storage&>(operation::output_of(array).value),
-            };
-        }
-
-        class evaluation {
+        template <backend::runs_steps DeviceType> class evaluation {
           private:
-            backend::vk::device& m_device;
-            memory_pool& m_pool;
+            using recording = DeviceType::recording;
+
+            DeviceType& m_device;
+            backend::memory_pool<DeviceType>& m_pool;
             std::uint64_t m_engine;
             bool m_overwrites_freed;
             const backend::plan& m_plan;
@@ -142,7 +124,7 @@ namespace rei::ml::vk {
             std::vector<backend::memory> m_workspace;
             std::uint32_t m_pass{};
             bool m_writes_over_given{false};
-            backend::vk::recording m_recording;
+            evaluation::recording m_recording;
 
             auto _write_numbers() -> backend::recorded {
                 auto& numbers = m_memory.numbers;
@@ -164,29 +146,47 @@ namespace rei::ml::vk {
 
             auto _upload() -> backend::recorded {
                 for (const auto& [array, place] : std::views::zip(m_plan.order, m_memory.places)) {
-                    const auto* const tensor = std::any_cast<ml::tensor>(&operation::output_of(array).value);
+                    auto* const tensor = std::any_cast<ml::tensor>(&operation::output_of(array).value);
                     if (tensor == nullptr || !place) {
                         continue;
                     }
 
                     auto& region = m_memory.regions[place->region];
-                    auto memory = m_pool.lend(region.size);
+                    auto memory = _memory_with(*tensor, region.size);
                     if (!memory) {
                         return std::unexpected(ml::detail::error_of(array, memory.error()));
                     }
                     region.memory = std::move(*memory);
-                    m_recording.commands().upload(backend::vk::buffer_of(region.memory), tensor->bytes());
                 }
 
                 return {};
             }
 
+            auto _memory_with(ml::tensor& tensor, std::uint64_t size)
+                -> std::expected<backend::memory, rei::error> {
+                const auto bytes = tensor.bytes();
+                if (m_device.limits().computes_at_once) {
+                    return backend::memory{
+                        .handle = reinterpret_cast<std::uintptr_t>(bytes.data()),
+                        .size = bytes.size(),
+                        .bytes = bytes,
+                    };
+                }
+
+                if constexpr (backend::records_uploads<evaluation::recording>) {
+                    return m_pool.lend(size).transform([&](backend::memory memory) -> backend::memory {
+                        m_recording.upload(memory, bytes);
+                        return memory;
+                    });
+                } else {
+                    return m_pool.lend(std::span<const std::byte>{bytes});
+                }
+            }
+
             auto _compute(std::size_t index) -> backend::recorded {
                 const auto& step = m_plan.steps[index];
-                const auto& source = operation::of(m_plan.order[index]);
                 const auto reads = _tensors(step.reads);
-                auto& recorder = m_recording.recorder();
-                recorder.ready(reads);
+                m_recording.ready(reads);
 
                 const auto made = std::views::iota(index, index + step.results);
                 for (const auto result : made) {
@@ -198,36 +198,36 @@ namespace rei::ml::vk {
                 }
                 const auto results = _tensors(made);
                 if (step.tail) {
-                    return _compute_with_tail(step, results.front());
-                }
-                if (step.chain) {
-                    const auto* const reduce = std::get_if<nodes::reduce>(&source.node());
-                    return reduce == nullptr ? backend::record(recorder, *step.chain, reads, results.front())
-                                             : backend::record(recorder, *step.chain, *reduce, step.choice,
-                                                               reads, results.front());
+                    return _compute_with_tail(step, results);
                 }
 
+                const auto& source = operation::of(m_plan.order[index]).node();
                 return std::visit(
-                    [&]<typename NodeType>(const NodeType& node) -> backend::recorded {
-                        if constexpr (std::same_as<NodeType, nodes::kernel>) {
-                            return backend::vk::record(m_recording, node, reads, results);
-                        } else if constexpr (backend::view_node<NodeType>) {
+                    [&]<typename NodeType>(const NodeType&) -> backend::recorded {
+                        if constexpr (backend::view_node<NodeType>) {
                             auto copy = results.front();
                             copy.extents = reads.front().extents;
                             copy.storage.strides = backend::dense_strides(copy.extents);
 
-                            return backend::copy(recorder, reads.front(), copy);
+                            return m_recording.copy(reads.front(), copy);
                         } else if constexpr (backend::value_node<NodeType>) {
                             return std::unexpected(
                                 rei::error{ml::error_code::invalid_argument, "it has no value"});
                         } else {
-                            return backend::record(recorder, node, step.choice, reads, results.front());
+                            return m_recording.compute({
+                                .node = source,
+                                .choice = step.choice,
+                                .reads = reads,
+                                .results = results,
+                                .chain =
+                                    step.chain ? std::span{*step.chain} : std::span<const backend::link>{},
+                            });
                         }
                     },
-                    source.node());
+                    source);
             }
 
-            auto _compute_with_tail(const backend::step& step, const backend::tensor& result)
+            auto _compute_with_tail(const backend::step& step, std::span<const backend::tensor> results)
                 -> backend::recorded {
                 const auto& [replaced, factor, addend, function] = *step.tail;
                 const auto& source = operation::of(replaced.front());
@@ -237,14 +237,18 @@ namespace rei::ml::vk {
                 const auto inputs =
                     source.inputs() | std::views::transform(tensor_of) | std::ranges::to<std::vector>();
 
-                return backend::record(m_recording.recorder(), std::get<nodes::convolve>(source.node()),
-                                       step.choice, inputs,
-                                       backend::tail{
-                                           .factor = factor.transform(tensor_of),
-                                           .addend = addend.transform(tensor_of),
-                                           .function = function,
-                                       },
-                                       result);
+                return m_recording.compute({
+                    .node = source.node(),
+                    .choice = step.choice,
+                    .reads = inputs,
+                    .results = results,
+                    .tail =
+                        backend::tail{
+                            .factor = factor.transform(tensor_of),
+                            .addend = addend.transform(tensor_of),
+                            .function = function,
+                        },
+                });
             }
 
             auto _hole_of(std::uint64_t bytes) -> std::optional<backend::lent_memory> {
@@ -336,7 +340,7 @@ namespace rei::ml::vk {
                     .storage = {.memory = memory, .offset = begin / 4, .strides = {1}},
                 };
 
-                return backend::copy(m_recording.recorder(), pattern, freed);
+                return m_recording.copy(pattern, freed);
             }
 
             [[nodiscard]] auto _tensor(std::size_t index) const -> backend::tensor {
@@ -354,7 +358,13 @@ namespace rei::ml::vk {
                     .storage =
                         {
                             .engine = m_engine,
-                            .memory = {.owner = borrowed, .handle = memory.handle, .size = memory.size},
+                            .memory =
+                                {
+                                    .owner = borrowed,
+                                    .handle = memory.handle,
+                                    .size = memory.size,
+                                    .bytes = memory.bytes,
+                                },
                             .wrapped = wrapped,
                             .offset = begin + offset,
                             .strides = strides,
@@ -371,26 +381,25 @@ namespace rei::ml::vk {
             }
 
           public:
-            evaluation(backend::vk::device& device, memory_pool& pool, std::uint64_t engine,
+            evaluation(DeviceType& device, backend::memory_pool<DeviceType>& pool, std::uint64_t engine,
                        bool overwrites_freed, const backend::plan& plan, backend::memory_plan memory,
                        std::vector<backend::memory> workspace)
                 : m_device(device), m_pool(pool), m_engine(engine), m_overwrites_freed(overwrites_freed),
                   m_plan(plan), m_memory(std::move(memory)), m_workspace(std::move(workspace)),
                   m_recording(device.record("evaluate", _lender())) {}
 
-            [[nodiscard]] auto recording() -> backend::vk::recording& { return m_recording; }
-
-            template <typename SubmitType> auto record(const SubmitType& submit) -> backend::recorded {
+            template <typename SubmitType>
+            auto record(const SubmitType& submit) -> std::expected<evaluation::recording, rei::error> {
                 if (auto written = _write_numbers(); !written) {
-                    return written;
+                    return std::unexpected(std::move(written).error());
                 }
                 if (auto uploaded = _upload(); !uploaded) {
-                    return uploaded;
+                    return std::unexpected(std::move(uploaded).error());
                 }
 
                 auto most = dispatches_of_the_first_part;
                 for (const auto& [index, pass] : std::views::zip(m_memory.computed, m_memory.passes)) {
-                    if (!m_writes_over_given && m_recording.target().dispatches() >= most) {
+                    if (!m_writes_over_given && m_recording.dispatches() >= most) {
                         auto part = std::exchange(m_recording, m_device.record("evaluate", _lender()));
                         if (auto submitted = submit(std::move(part)); !submitted) {
                             return std::unexpected(std::move(submitted).error());
@@ -411,15 +420,17 @@ namespace rei::ml::vk {
                     }
                 }
 
-                return {};
+                return std::move(m_recording);
             }
 
             auto settle() const -> void {
+                const auto leaves_tensors = m_device.limits().computes_at_once;
                 for (auto index = 0uz; index < m_plan.order.size(); index++) {
                     const auto& array = m_plan.order[index];
                     const auto& value = operation::output_of(array).value;
                     if (!m_plan.steps[index].held || !m_memory.places[index] ||
-                        value.type() == typeid(backend::storage)) {
+                        value.type() == typeid(backend::storage) ||
+                        (leaves_tensors && value.type() == typeid(ml::tensor))) {
                         continue;
                     }
 
@@ -436,318 +447,470 @@ namespace rei::ml::vk {
                 }
             }
         };
-    } // namespace
 
-    struct engine::state {
-        backend::vk::device device;
-        std::shared_ptr<memory_pool> pool;
-        std::uint64_t number;
-        bool fuse;
-        bool overwrite_freed;
-        std::mutex mutex{};
-        std::vector<submission> running{};
-        submission last{};
-        std::uint64_t awaited_arrivals{};
+        template <backend::runs_steps DeviceType> class engine_state {
+          private:
+            using memory_pool = backend::memory_pool<DeviceType>;
+            using recording = DeviceType::recording;
+            using ticket = DeviceType::ticket;
 
-        state(backend::vk::device made, const vk::engine_options& options)
-            : device(std::move(made)), pool(std::make_shared<memory_pool>(device, options.memory_limit)),
-              number(next_engine.fetch_add(1, std::memory_order_relaxed)), fuse(options.fuse),
-              overwrite_freed(options.overwrite_freed) {}
+            struct submission {
+                engine_state::ticket ticket{};
+                std::uint64_t number{};
+            };
 
-        [[nodiscard]] auto choose(const ml::array& array) const -> backend::chosen {
-            const auto& value = operation::output_of(array).value;
-            if (value.has_value()) {
-                const auto* const stored = std::any_cast<backend::storage>(&value);
-                const auto ours = stored != nullptr && stored->engine == number;
-                if (!ours && value.type() != typeid(ml::tensor)) {
-                    return std::unexpected(ml::detail::error_of(array, ml::error_code::invalid_argument,
-                                                                "another engine holds its value"));
+            struct readback {
+                backend::memory memory;
+                std::uint64_t offset{};
+                engine_state::submission submission;
+            };
+
+            DeviceType m_device;
+            std::shared_ptr<memory_pool> m_pool;
+            std::uint64_t m_number;
+            bool m_fuses;
+            bool m_overwrites_freed;
+            std::mutex m_mutex{};
+            std::vector<engine_state::submission> m_running{};
+            engine_state::submission m_last{};
+            std::uint64_t m_awaited_arrivals{};
+
+            [[nodiscard]] auto _choose(const ml::array& array) const -> backend::chosen {
+                const auto& value = operation::output_of(array).value;
+                if (value.has_value()) {
+                    const auto* const stored = std::any_cast<backend::storage>(&value);
+                    const auto ours = stored != nullptr && stored->engine == m_number;
+                    if (!ours && value.type() != typeid(ml::tensor)) {
+                        return std::unexpected(ml::detail::error_of(array, ml::error_code::invalid_argument,
+                                                                    "another engine holds its value"));
+                    }
+
+                    return backend::choice{};
+                }
+                if (!backend::is_computed(operation::of(array).node())) {
+                    return backend::choice{};
                 }
 
-                return backend::choice{};
-            }
-
-            return std::visit(
-                       [&]<typename NodeType>(const NodeType& node) -> backend::chosen {
-                           if constexpr (backend::value_node<NodeType> || backend::view_node<NodeType>) {
-                               return backend::choice{};
-                           } else {
-                               return backend::choose(device.facts(), node, array);
-                           }
-                       },
-                       operation::of(array).node())
-                .transform_error([&](const rei::error& error) -> rei::error {
+                return m_device.choose(array).transform_error([&](const rei::error& error) -> rei::error {
                     return ml::detail::error_of(array, error);
                 });
-        }
+            }
 
-        [[nodiscard]] auto plan_of(std::span<const ml::array> arrays) const
-            -> std::expected<backend::plan, rei::error> {
-            auto made = backend::plan_of(arrays);
-            for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {
-                const auto chosen = choose(array);
-                if (!chosen) {
-                    return std::unexpected(chosen.error());
+            [[nodiscard]] auto _plan_of(std::span<const ml::array> arrays) const
+                -> std::expected<backend::plan, rei::error> {
+                auto made = backend::plan_of(arrays);
+                for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {
+                    const auto chosen = _choose(array);
+                    if (!chosen) {
+                        return std::unexpected(chosen.error());
+                    }
+                    step.choice = *chosen;
+
+                    const auto* const stored =
+                        std::any_cast<backend::storage>(&operation::output_of(array).value);
+                    step.held = step.held || (stored != nullptr && m_pool->is_held(stored->memory));
                 }
-                step.choice = *chosen;
-
-                const auto* const stored =
-                    std::any_cast<backend::storage>(&operation::output_of(array).value);
-                step.held = step.held || (stored != nullptr && pool->is_held(stored->memory));
-            }
-            if (fuse) {
-                device.join(made);
-            }
-
-            return made;
-        }
-
-        [[nodiscard]] auto newest_arrival_in(std::span<const ml::array> arrays) const
-            -> std::optional<backend::arrival<gpu::vk::ticket>> {
-            auto newest = std::optional<backend::arrival<gpu::vk::ticket>>{};
-            for (const auto& array : arrays) {
-                const auto* const stored =
-                    std::any_cast<backend::storage>(&operation::output_of(array).value);
-                const auto arrival = stored == nullptr ? std::nullopt : pool->arrival_of(stored->memory);
-                if (arrival && arrival->number > (newest ? newest->number : awaited_arrivals)) {
-                    newest = arrival;
-                }
-            }
-
-            return newest;
-        }
-
-        auto catch_up() -> std::expected<void, rei::error> {
-            while (running.size() >= device.limits().under_way) {
-                if (auto waited = device.wait(running.front().ticket); !waited) {
-                    return waited;
+                if (m_fuses) {
+                    m_device.join(made);
                 }
 
-                pool->finished(running.front().number);
-                running.erase(running.begin());
+                return made;
             }
 
-            return {};
-        }
+            [[nodiscard]] auto _newest_arrival_in(std::span<const ml::array> arrays) const
+                -> std::optional<backend::arrival<engine_state::ticket>> {
+                auto newest = std::optional<backend::arrival<engine_state::ticket>>{};
+                for (const auto& array : arrays) {
+                    const auto* const stored =
+                        std::any_cast<backend::storage>(&operation::output_of(array).value);
+                    const auto arrival =
+                        stored == nullptr ? std::nullopt : m_pool->arrival_of(stored->memory);
+                    if (arrival && arrival->number > (newest ? newest->number : m_awaited_arrivals)) {
+                        newest = arrival;
+                    }
+                }
 
-        auto submit_part(backend::vk::recording recording, std::span<const gpu::vk::ticket> after)
-            -> std::expected<submission, rei::error> {
-            return device.submit(std::move(recording), after)
-                .transform([&](gpu::vk::ticket ticket) -> submission {
-                    last = {.ticket = ticket, .number = pool->submitted()};
-                    return last;
-                });
-        }
-
-        auto submit(backend::vk::recording recording, std::span<const gpu::vk::ticket> after)
-            -> std::expected<submission, rei::error> {
-            auto submitted = submit_part(std::move(recording), after);
-            if (submitted) {
-                running.push_back(*submitted);
+                return newest;
             }
 
-            return submitted;
-        }
-
-        template <typename CallType> auto with_room(const CallType& call) -> std::invoke_result_t<CallType> {
-            auto result = call();
-            if (result || result.error().code() != gpu::vk::error_code::out_of_memory) {
-                return result;
+            auto _submit_part(engine_state::recording recording, std::span<const engine_state::ticket> after)
+                -> std::expected<engine_state::submission, rei::error> {
+                return m_device.submit(std::move(recording), after)
+                    .transform([&](const engine_state::ticket& ticket) -> engine_state::submission {
+                        m_last = {.ticket = ticket, .number = m_pool->submitted()};
+                        return m_last;
+                    });
             }
 
-            pool->trim();
-            if (auto waited = device.wait(last.ticket); !waited) {
-                return std::unexpected(std::move(waited).error());
+            template <typename CallType>
+            auto _with_room(const CallType& call) -> std::invoke_result_t<const CallType&> {
+                auto result = call();
+                if (result || result.error().code() != make_error_code(DeviceType::out_of_memory)) {
+                    return result;
+                }
+
+                m_pool->trim();
+                if (auto waited = m_device.wait(m_last.ticket); !waited) {
+                    return std::unexpected(std::move(waited).error());
+                }
+
+                return call();
             }
 
-            return call();
-        }
+            auto _copy_out(const ml::array& array) -> std::expected<engine_state::readback, rei::error> {
+                if (auto evaluated = _evaluate({&array, 1}, {}); !evaluated) {
+                    return std::unexpected(std::move(evaluated).error());
+                }
 
-        auto evaluate(std::span<const ml::array> arrays, std::initializer_list<gpu::vk::ticket> after)
-            -> std::expected<gpu::vk::ticket, rei::error> {
-            if (const auto failed = ml::detail::first_failed(arrays)) {
-                return std::unexpected(*failed->error());
+                const auto source = backend::tensor_of(array);
+                const auto& stored = source.storage;
+                if (!stored.memory.bytes.empty() && backend::contiguous(source)) {
+                    return engine_state::readback{
+                        .memory = stored.memory,
+                        .offset = stored.offset * ml::bits(source.dtype) / 8,
+                        .submission = m_last,
+                    };
+                }
+
+                if (auto caught = _catch_up(); !caught) {
+                    return std::unexpected(std::move(caught).error());
+                }
+                const auto size = backend::bytes_of(source.dtype, source.extents, m_device.limits().bound);
+                if (!size) {
+                    return std::unexpected(ml::detail::error_of(array, size.error()));
+                }
+                auto allocated = m_device.allocate(*size, backend::use::readbacks);
+                if (!allocated) {
+                    return std::unexpected(std::move(allocated).error());
+                }
+
+                const auto owner =
+                    std::make_shared<const typename DeviceType::allocation>(std::move(*allocated));
+                auto memory = DeviceType::memory_of(*owner);
+                memory.owner = owner;
+                auto recording = _record("read");
+                const auto copied =
+                    recording.copy(source, {
+                                               .dtype = source.dtype,
+                                               .extents = source.extents,
+                                               .storage =
+                                                   {
+                                                       .memory = memory,
+                                                       .strides = backend::dense_strides(source.extents),
+                                                   },
+                                           });
+                if (!copied) {
+                    return std::unexpected(ml::detail::error_of(array, copied.error()));
+                }
+
+                return _submit(std::move(recording), {})
+                    .transform([&](const engine_state::submission& submitted) -> engine_state::readback {
+                        return {.memory = std::move(memory), .submission = submitted};
+                    });
             }
 
-            auto planned = plan_of(arrays);
-            if (!planned) {
-                return std::unexpected(std::move(planned).error());
+          protected:
+            [[nodiscard]] auto _pool() const noexcept -> memory_pool& { return *m_pool; }
+            [[nodiscard]] auto _number() const noexcept -> std::uint64_t { return m_number; }
+            [[nodiscard]] auto _last() const noexcept -> const engine_state::ticket& { return m_last.ticket; }
+
+            template <typename CallType>
+            auto _exclusively(const CallType& call) -> std::invoke_result_t<const CallType&> {
+                const auto lock = std::scoped_lock{m_mutex};
+                return _with_room(call);
             }
 
-            auto waits = std::ranges::to<std::vector>(after);
-            const auto newest = newest_arrival_in(planned->order);
-            if (newest) {
-                waits.push_back(newest->ticket);
-            }
-            if (waits.empty() && std::ranges::all_of(planned->order, &ml::array::evaluated)) {
-                return last.ticket;
-            }
-            if (auto caught = catch_up(); !caught) {
-                return std::unexpected(std::move(caught).error());
+            [[nodiscard]] auto _record(std::string_view name) -> engine_state::recording {
+                return m_device.record(name, m_pool->lender());
             }
 
-            auto memory = backend::plan_memory(*planned, device.limits());
-            if (!memory) {
-                return std::unexpected(std::move(memory).error());
-            }
-            pool->next_evaluation();
-            auto workspace = pool->workspace(memory->workspace);
-            if (!workspace) {
-                return std::unexpected(std::move(workspace).error());
+            auto _catch_up() -> std::expected<void, rei::error> {
+                while (m_running.size() >= m_device.limits().under_way) {
+                    if (auto waited = m_device.wait(m_running.front().ticket); !waited) {
+                        return waited;
+                    }
+
+                    m_pool->finished(m_running.front().number);
+                    m_running.erase(m_running.begin());
+                }
+
+                return {};
             }
 
-            const auto before = last;
-            auto evaluating = evaluation{
-                device, *pool, number, overwrite_freed, *planned, std::move(*memory), std::move(*workspace),
-            };
-            auto recorded =
-                evaluating.record([&](backend::vk::recording part) -> std::expected<submission, rei::error> {
-                    return submit_part(std::move(part), std::exchange(waits, {}));
-                });
-            auto submitted = std::move(recorded).and_then([&] -> std::expected<submission, rei::error> {
-                return submit(std::move(evaluating.recording()), waits);
-            });
-            if (submitted) {
-                awaited_arrivals = newest ? newest->number : awaited_arrivals;
+            auto _submit(engine_state::recording recording, std::span<const engine_state::ticket> after)
+                -> std::expected<engine_state::submission, rei::error> {
+                auto submitted = _submit_part(std::move(recording), after);
+                if (submitted) {
+                    m_running.push_back(*submitted);
+                }
+
+                return submitted;
+            }
+
+            auto _evaluate(std::span<const ml::array> arrays, std::span<const engine_state::ticket> after)
+                -> std::expected<engine_state::ticket, rei::error> {
+                if (const auto failed = ml::detail::first_failed(arrays)) {
+                    return std::unexpected(*failed->error());
+                }
+
+                auto planned = _plan_of(arrays);
+                if (!planned) {
+                    return std::unexpected(std::move(planned).error());
+                }
+
+                auto waits = std::ranges::to<std::vector>(after);
+                const auto newest = _newest_arrival_in(planned->order);
+                if (newest) {
+                    waits.push_back(newest->ticket);
+                }
+                if (waits.empty() && std::ranges::all_of(planned->order, &ml::array::evaluated)) {
+                    return m_last.ticket;
+                }
+                if (auto caught = _catch_up(); !caught) {
+                    return std::unexpected(std::move(caught).error());
+                }
+
+                auto memory = backend::plan_memory(*planned, m_device.limits());
+                if (!memory) {
+                    return std::unexpected(std::move(memory).error());
+                }
+                m_pool->next_evaluation();
+                auto workspace = m_pool->workspace(memory->workspace);
+                if (!workspace) {
+                    return std::unexpected(std::move(workspace).error());
+                }
+
+                const auto before = m_last.number;
+                auto evaluating = evaluation<DeviceType>{
+                    m_device,
+                    *m_pool,
+                    m_number,
+                    m_overwrites_freed,
+                    *planned,
+                    std::move(*memory),
+                    std::move(*workspace),
+                };
+                const auto submitted =
+                    evaluating
+                        .record([&](engine_state::recording part)
+                                    -> std::expected<engine_state::submission, rei::error> {
+                            return _submit_part(std::move(part), std::exchange(waits, {}));
+                        })
+                        .and_then([&](engine_state::recording recording)
+                                      -> std::expected<engine_state::submission, rei::error> {
+                            return _submit(std::move(recording), waits);
+                        });
+                if (!submitted) {
+                    if (m_last.number != before) {
+                        m_running.push_back(m_last);
+                    }
+
+                    return std::unexpected(submitted.error());
+                }
+
+                m_awaited_arrivals = newest ? newest->number : m_awaited_arrivals;
                 evaluating.settle();
                 while (!planned->order.empty()) {
                     planned->order.pop_back();
                 }
-            } else if (last.number != before.number) {
-                running.push_back(last);
+
+                return submitted->ticket;
             }
 
-            return submitted.transform([](const submission& each) -> gpu::vk::ticket { return each.ticket; });
-        }
+          public:
+            template <typename OptionsType>
+            engine_state(DeviceType device, const OptionsType& options)
+                : m_device(std::move(device)),
+                  m_pool(std::make_shared<memory_pool>(m_device, options.memory_limit)),
+                  m_number(next_engine.fetch_add(1, std::memory_order_relaxed)), m_fuses(options.fuse),
+                  m_overwrites_freed(options.overwrite_freed) {}
 
-        auto copy_out(const ml::array& array) -> std::expected<readback, rei::error> {
-            if (auto evaluated = evaluate({&array, 1}, {}); !evaluated) {
-                return std::unexpected(std::move(evaluated).error());
-            }
-            if (auto caught = catch_up(); !caught) {
-                return std::unexpected(std::move(caught).error());
-            }
+            [[nodiscard]] auto device() const noexcept -> const DeviceType& { return m_device; }
 
-            const auto source = tensor_of(array);
-            const auto width = std::uint64_t{ml::bits(source.dtype)} / 8;
-            const auto size = backend::elements(source.extents) * width;
-            const auto transferred = backend::contiguous(source) && !source.storage.wrapped;
-            if (const auto bound = backend::bytes_of(source.dtype, source.extents, device.limits().bound);
-                !transferred && !bound) {
-                return std::unexpected(ml::detail::error_of(array, bound.error()));
+            auto evaluate(std::span<const ml::array> arrays, std::span<const engine_state::ticket> after)
+                -> std::expected<engine_state::ticket, rei::error> {
+                return _exclusively([&] -> std::expected<engine_state::ticket, rei::error> {
+                    return _evaluate(arrays, after);
+                });
             }
 
-            auto buffer = device.allocate(size, backend::use::readbacks);
-            if (!buffer) {
-                return std::unexpected(std::move(buffer).error());
+            [[nodiscard]] auto wait(const engine_state::ticket& ticket) const
+                -> std::expected<void, rei::error> {
+                return m_device.wait(ticket);
             }
-            const auto target = std::make_shared<const gpu::vk::buffer>(std::move(*buffer));
 
-            auto recording = device.record("read", pool->lender());
-            if (transferred) {
-                recording.commands().copy(backend::vk::buffer_of(source.storage.memory), *target,
-                                          {.source_offset = source.storage.offset * width, .size = size});
-            } else {
-                auto memory = backend::vk::device::memory_of(*target);
-                memory.owner = target;
-                auto copied = backend::copy(recording.recorder(), source,
-                                            {
-                                                .dtype = source.dtype,
-                                                .extents = source.extents,
-                                                .storage =
-                                                    {
-                                                        .memory = std::move(memory),
-                                                        .strides = backend::dense_strides(source.extents),
-                                                    },
-                                            });
-                if (!copied) {
-                    return std::unexpected(ml::detail::error_of(array, copied.error()));
+            [[nodiscard]] auto read(const ml::array& array) -> std::expected<ml::tensor, rei::error> {
+                auto lock = std::unique_lock{m_mutex};
+                if (const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(array).value)) {
+                    return *host;
                 }
+                const auto copied = _with_room(
+                    [&] -> std::expected<engine_state::readback, rei::error> { return _copy_out(array); });
+                lock.unlock();
+
+                if (!copied) {
+                    return std::unexpected(copied.error());
+                }
+                const auto& [memory, offset, submission] = *copied;
+                if (auto waited = m_device.wait(submission.ticket); !waited) {
+                    return std::unexpected(std::move(waited).error());
+                }
+                m_pool->finished(submission.number);
+
+                auto made = ml::tensor::make(array.dtype(), array.shape());
+                if (made) {
+                    if (auto read = DeviceType::read(memory, offset, made->bytes()); !read) {
+                        return std::unexpected(std::move(read).error());
+                    }
+                }
+
+                return made;
             }
 
-            return submit(std::move(recording), {}).transform([&](const submission& submitted) -> readback {
-                return {.buffer = target, .submitted = submitted};
-            });
-        }
+            [[nodiscard]] auto wrap(ml::array made, backend::memory memory, std::uint64_t offset) const
+                -> ml::array {
+                const auto refuse = [&](const std::string& reason) -> ml::array {
+                    return operation::failed(
+                        ml::detail::error_of(made, ml::error_code::invalid_argument, reason));
+                };
+                const auto width = std::uint64_t{ml::bits(made.dtype())} / 8;
+                const auto size =
+                    backend::bytes_of(made.dtype(), made.shape().extents(), m_device.limits().bound);
+
+                if (!size) {
+                    return operation::failed(ml::detail::error_of(made, size.error()));
+                }
+                if (offset % width != 0) {
+                    return refuse(std::format("the offset {} is no multiple of {} bytes", offset, width));
+                }
+                if (offset > memory.size || *size > memory.size - offset) {
+                    return refuse(std::format("{} bytes at offset {} go past the end of the buffer at {}",
+                                              *size, offset, memory.size));
+                }
+
+                operation::output_of(made).value = backend::storage{
+                    .engine = m_number,
+                    .memory = std::move(memory),
+                    .wrapped = true,
+                    .offset = offset / width,
+                    .strides = backend::dense_strides(made.shape().extents()),
+                };
+
+                return made;
+            }
+
+            [[nodiscard]] auto path(const ml::array& array) -> std::optional<ml::path> {
+                if (array.error()) {
+                    return std::nullopt;
+                }
+
+                const auto lock = std::scoped_lock{m_mutex};
+                const auto& value = operation::output_of(array).value;
+                if (const auto* const stored = std::any_cast<backend::storage>(&value)) {
+                    return stored->path;
+                }
+
+                return _choose(array).value_or(backend::choice{}).path;
+            }
+
+            [[nodiscard]] auto explain(std::span<const ml::array> arrays)
+                -> std::expected<std::vector<ml::engine_step>, rei::error> {
+                if (const auto failed = ml::detail::first_failed(arrays)) {
+                    return std::unexpected(*failed->error());
+                }
+
+                const auto lock = std::scoped_lock{m_mutex};
+                return _plan_of(arrays).transform(&backend::explained);
+            }
+
+            [[nodiscard]] auto memory() const -> ml::engine_memory { return m_pool->memory(); }
+            auto trim() -> void { m_pool->trim(); }
+        };
+    } // namespace
+
+    struct engine::state : engine_state<backend::vk::device> {
+        using engine_state::engine_state;
 
         auto fill(const ml::array& array, const gpu::vk::image& image,
                   std::initializer_list<gpu::vk::ticket> after)
             -> std::expected<backend::storage, rei::error> {
-            auto memory =
-                backend::bytes_of(array.dtype(), array.shape().extents(), device.limits().bound)
-                    .and_then([&](std::uint64_t bytes) -> std::expected<backend::memory, rei::error> {
-                        return pool->lend(bytes);
-                    });
-            if (!memory) {
-                return std::unexpected(std::move(memory).error());
-            }
+            return _exclusively([&] -> std::expected<backend::storage, rei::error> {
+                auto memory =
+                    backend::bytes_of(array.dtype(), array.shape().extents(), device().limits().bound)
+                        .and_then([&](std::uint64_t bytes) -> std::expected<backend::memory, rei::error> {
+                            return _pool().lend(bytes);
+                        });
+                if (!memory) {
+                    return std::unexpected(std::move(memory).error());
+                }
 
-            const auto graphics = device.native().queue();
-            auto commands = graphics.record("from an image");
-            commands.copy(image, backend::vk::buffer_of(*memory));
-            auto waits = std::ranges::to<std::vector>(after);
-            waits.push_back(last.ticket);
-            const auto ticket = graphics.submit(std::move(commands), waits);
-            if (!ticket) {
-                return std::unexpected(ticket.error());
-            }
-            pool->arrives(*memory, *ticket);
+                const auto graphics = device().native().queue();
+                auto commands = graphics.record("from an image");
+                commands.copy(image, backend::vk::buffer_of(*memory));
+                auto waits = std::ranges::to<std::vector>(after);
+                waits.push_back(_last());
+                const auto ticket = graphics.submit(std::move(commands), waits);
+                if (!ticket) {
+                    return std::unexpected(ticket.error());
+                }
+                _pool().arrives(*memory, *ticket);
 
-            return backend::storage{
-                .engine = number,
-                .memory = std::move(*memory),
-                .strides = backend::dense_strides(array.shape().extents()),
-            };
+                return backend::storage{
+                    .engine = _number(),
+                    .memory = std::move(*memory),
+                    .strides = backend::dense_strides(array.shape().extents()),
+                };
+            });
         }
 
         auto copy_into(const gpu::vk::image& image, const ml::array& texels)
             -> std::expected<gpu::vk::ticket, rei::error> {
-            const auto graphics = device.native().queue();
-            const auto refuse = [&](const rei::error& error) -> rei::error {
-                return ml::detail::error_of(texels, error);
-            };
-            if (const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(texels).value)) {
-                auto commands = graphics.record("to an image");
-                commands.upload(image, host->bytes());
-                return graphics.submit(std::move(commands)).transform_error(refuse);
-            }
-
-            auto computed = evaluate({&texels, 1}, {});
-            if (!computed) {
-                return computed;
-            }
-
-            auto source = tensor_of(texels);
-            if (source.storage.wrapped || !backend::contiguous(source) ||
-                source.storage.offset % source.extents.back() != 0) {
-                if (auto caught = catch_up(); !caught) {
-                    return std::unexpected(std::move(caught).error());
+            return _exclusively([&] -> std::expected<gpu::vk::ticket, rei::error> {
+                const auto graphics = device().native().queue();
+                const auto refuse = [&](const rei::error& error) -> rei::error {
+                    return ml::detail::error_of(texels, error);
+                };
+                if (const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(texels).value)) {
+                    auto commands = graphics.record("to an image");
+                    commands.upload(image, host->bytes());
+                    return graphics.submit(std::move(commands)).transform_error(refuse);
                 }
 
-                auto recording = device.record("to an image", pool->lender());
-                auto packed = backend::copied(recording.recorder(), source, source.extents);
-                if (!packed) {
-                    return std::unexpected(refuse(packed.error()));
-                }
-                computed =
-                    submit(std::move(recording), {}).transform([](const submission& each) -> gpu::vk::ticket {
-                        return each.ticket;
-                    });
+                auto computed = _evaluate({&texels, 1}, {});
                 if (!computed) {
                     return computed;
                 }
-                source = std::move(*packed);
-            }
 
-            auto commands = graphics.record("to an image");
-            commands.copy(backend::vk::buffer_of(source.storage.memory), image,
-                          {.buffer_offset = source.storage.offset * ml::bits(source.dtype) / 8});
-            auto ticket = graphics.submit(std::move(commands), {*computed}).transform_error(refuse);
-            if (ticket) {
-                pool->hold(source.storage.memory, *ticket);
-            }
+                auto source = backend::tensor_of(texels);
+                if (source.storage.wrapped || !backend::contiguous(source) ||
+                    source.storage.offset % source.extents.back() != 0) {
+                    if (auto caught = _catch_up(); !caught) {
+                        return std::unexpected(std::move(caught).error());
+                    }
 
-            return ticket;
+                    auto recording = _record("to an image");
+                    auto packed = backend::copied(recording.recorder(), source, source.extents);
+                    if (!packed) {
+                        return std::unexpected(refuse(packed.error()));
+                    }
+                    const auto submitted = _submit(std::move(recording), {});
+                    if (!submitted) {
+                        return std::unexpected(submitted.error());
+                    }
+                    computed = submitted->ticket;
+                    source = std::move(*packed);
+                }
+
+                auto commands = graphics.record("to an image");
+                commands.copy(backend::vk::buffer_of(source.storage.memory), image,
+                              {.buffer_offset = source.storage.offset * ml::bits(source.dtype) / 8});
+                auto ticket = graphics.submit(std::move(commands), {*computed}).transform_error(refuse);
+                if (ticket) {
+                    _pool().hold(source.storage.memory, *ticket);
+                }
+
+                return ticket;
+            });
         }
     };
 
@@ -794,44 +957,20 @@ namespace rei::ml::vk {
     auto engine::evaluate(std::span<const ml::array> arrays,
                           std::initializer_list<gpu::vk::ticket> after) const
         -> std::expected<gpu::vk::ticket, rei::error> {
-        const auto lock = std::scoped_lock{m_state->mutex};
+        return m_state->evaluate(arrays, {after.begin(), after.size()});
+    }
 
-        return m_state->with_room(
-            [&] -> std::expected<gpu::vk::ticket, rei::error> { return m_state->evaluate(arrays, after); });
+    auto engine::wait(engine::ticket ticket) const -> std::expected<void, rei::error> {
+        return m_state->wait(ticket);
     }
 
     auto engine::read(const ml::array& array) const -> std::expected<ml::tensor, rei::error> {
-        auto& self = *m_state;
-
-        auto lock = std::unique_lock{self.mutex};
-        if (const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(array).value)) {
-            return *host;
-        }
-        const auto copied =
-            self.with_room([&] -> std::expected<readback, rei::error> { return self.copy_out(array); });
-        lock.unlock();
-
-        if (!copied) {
-            return std::unexpected(copied.error());
-        }
-        if (auto waited = self.device.wait(copied->submitted.ticket); !waited) {
-            return std::unexpected(std::move(waited).error());
-        }
-        self.pool->finished(copied->submitted.number);
-
-        auto made = ml::tensor::make(array.dtype(), array.shape());
-        if (made) {
-            if (auto read = copied->buffer->read(made->bytes()); !read) {
-                return std::unexpected(std::move(read).error());
-            }
-        }
-
-        return made;
+        return m_state->read(array);
     }
 
     auto engine::wrap(std::shared_ptr<const gpu::vk::buffer> buffer, ml::dtype dtype, ml::shape shape,
                       std::uint64_t offset, std::source_location location) const -> ml::array {
-        auto made = operation::make(nodes::leaf{}, {}, dtype, std::move(shape), location);
+        const auto made = operation::make(nodes::leaf{}, {}, dtype, std::move(shape), location);
         if (made.error()) {
             return made;
         }
@@ -839,49 +978,32 @@ namespace rei::ml::vk {
         const auto refuse = [&](std::error_code code, std::string_view reason) -> ml::array {
             return operation::failed(ml::detail::error_of(made, code, reason));
         };
-        const auto width = std::uint64_t{ml::bits(dtype)} / 8;
-        const auto size = backend::bytes_of(dtype, made.shape().extents(), m_state->device.limits().bound);
-
+        const auto& device = m_state->device().native();
         if (!buffer) {
             return refuse(ml::error_code::invalid_argument, "there is no buffer to wrap");
         }
-        if (buffer->device().handle() != m_state->device.native().handle()) {
+        if (buffer->device().handle() != device.handle()) {
             return refuse(ml::error_code::invalid_argument, "the buffer belongs to another device");
         }
         if (!gpu::vk::has(buffer->usage(), gpu::vk::buffer_usage::storage_buffer)) {
             return refuse(ml::error_code::invalid_argument,
                           "the buffer was made without storage_buffer usage");
         }
-        if (!size) {
-            return operation::failed(ml::detail::error_of(made, size.error()));
-        }
-        if (offset % width != 0) {
-            return refuse(ml::error_code::invalid_argument,
-                          std::format("the offset {} is no multiple of {} bytes", offset, width));
-        }
-        if (offset > buffer->size() || *size > buffer->size() - offset) {
-            return refuse(ml::error_code::invalid_argument,
-                          std::format("{} bytes at offset {} go past the end of the buffer at {}", *size,
-                                      offset, buffer->size()));
-        }
-        if (const auto& limits = m_state->device.native().limits();
-            (offset % limits.minStorageBufferOffsetAlignment) + *size > limits.maxStorageBufferRange) {
-            return refuse(ml::error_code::too_large,
-                          std::format("it takes {} bytes at offset {}, and the device binds {} at most",
-                                      *size, offset, limits.maxStorageBufferRange));
-        }
 
         auto memory = backend::vk::device::memory_of(*buffer);
         memory.owner = std::move(buffer);
-        operation::output_of(made).value = backend::storage{
-            .engine = m_state->number,
-            .memory = std::move(memory),
-            .wrapped = true,
-            .offset = offset / width,
-            .strides = backend::dense_strides(made.shape().extents()),
-        };
+        auto wrapped = m_state->wrap(made, std::move(memory), offset);
 
-        return made;
+        const auto size = made.shape().elements().value_or(0) * ml::bits(dtype) / 8;
+        const auto& limits = device.limits();
+        if (!wrapped.error() &&
+            (offset % limits.minStorageBufferOffsetAlignment) + size > limits.maxStorageBufferRange) {
+            return refuse(ml::error_code::too_large,
+                          std::format("it takes {} bytes at offset {}, and the device binds {} at most", size,
+                                      offset, limits.maxStorageBufferRange));
+        }
+
+        return wrapped;
     }
 
     auto engine::from_image(const gpu::vk::image& image, std::initializer_list<gpu::vk::ticket> after,
@@ -896,9 +1018,7 @@ namespace rei::ml::vk {
             return made;
         }
 
-        const auto lock = std::scoped_lock{m_state->mutex};
-        auto filled = m_state->with_room(
-            [&] -> std::expected<backend::storage, rei::error> { return m_state->fill(made, image, after); });
+        auto filled = m_state->fill(made, image, after);
         if (!filled) {
             return operation::failed(ml::detail::error_of(made, filled.error()));
         }
@@ -923,24 +1043,11 @@ namespace rei::ml::vk {
                                      std::format("the image takes {} {}", picture->dtype, picture->shape)));
         }
 
-        const auto lock = std::scoped_lock{m_state->mutex};
-
-        return m_state->with_room(
-            [&] -> std::expected<gpu::vk::ticket, rei::error> { return m_state->copy_into(image, texels); });
+        return m_state->copy_into(image, texels);
     }
 
     auto engine::path(const ml::array& array) const -> std::optional<ml::path> {
-        if (array.error()) {
-            return std::nullopt;
-        }
-
-        const auto lock = std::scoped_lock{m_state->mutex};
-        const auto& value = operation::output_of(array).value;
-        if (const auto* const stored = std::any_cast<backend::storage>(&value)) {
-            return stored->path;
-        }
-
-        return m_state->choose(array).value_or(backend::choice{}).path;
+        return m_state->path(array);
     }
 
     auto engine::explain(std::initializer_list<ml::array> arrays) const
@@ -950,66 +1057,22 @@ namespace rei::ml::vk {
 
     auto engine::explain(std::span<const ml::array> arrays) const
         -> std::expected<std::vector<ml::engine_step>, rei::error> {
-        if (const auto failed = ml::detail::first_failed(arrays)) {
-            return std::unexpected(*failed->error());
-        }
-
-        const auto lock = std::scoped_lock{m_state->mutex};
-        const auto planned = m_state->plan_of(arrays);
-        if (!planned) {
-            return std::unexpected(planned.error());
-        }
-
-        auto steps = std::vector<ml::engine_step>{};
-        for (const auto& [array, step] : std::views::zip(planned->order, planned->steps)) {
-            const auto& source = operation::of(array);
-            const auto computed = std::visit(
-                []<typename NodeType>(const NodeType&) -> bool {
-                    return !backend::value_node<NodeType> && !backend::view_node<NodeType>;
-                },
-                source.node());
-            if (!computed || step.is_replaced || step.results == 0 || array.evaluated()) {
-                continue;
-            }
-
-            const auto name_of = [](const ml::array& each) -> std::string_view {
-                return ml::detail::name_of(operation::of(each).node());
-            };
-            auto names = std::vector<std::string_view>{};
-            if (step.tail) {
-                names.append_range(step.tail->replaced | std::views::transform(name_of));
-            }
-            for (const auto& [index, word] : step.chain.value_or(backend::chain{})) {
-                if (planned->steps[index].is_replaced) {
-                    names.push_back(name_of(planned->order[index]));
-                }
-            }
-            names.push_back(name_of(array));
-
-            steps.push_back({
-                .operation = std::string{names.front()},
-                .dtype = array.dtype(),
-                .shape = array.shape(),
-                .path = step.choice.path,
-                .kernel = step.choice.kernel,
-                .location = source.location(),
-                .fused = names | std::views::drop(1) | std::ranges::to<std::vector>(),
-                .held = step.held,
-            });
-        }
-
-        return steps;
+        return m_state->explain(arrays);
     }
 
     auto engine::unused_tuning() const -> std::vector<std::string> {
-        return m_state->device.unused_tuning();
+        return m_state->device().unused_tuning();
+    }
+
+    auto engine::device_name() const -> std::string_view {
+        return m_state->device().native().physical().name;
     }
 
     auto engine::memory() const -> ml::engine_memory {
-        return m_state->pool->memory();
+        return m_state->memory();
     }
 
     auto engine::trim() const -> void {
-        m_state->pool->trim();
+        m_state->trim();
     }
 } // namespace rei::ml::vk
