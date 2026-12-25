@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -10,7 +11,6 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/core/error.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"

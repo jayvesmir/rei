@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <format>
 #include <functional>
-#include <memory>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -25,8 +24,8 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"

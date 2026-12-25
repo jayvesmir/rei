@@ -21,8 +21,6 @@
 #include "gtest/gtest.h"
 
 #include "rei/ml/array.hpp"
-#include "rei/ml/backend/gpu/facts.hpp"
-#include "rei/ml/backend/gpu/scatter.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -604,21 +602,6 @@ namespace {
         }
         make_engine({without::float32_sums, without::int64_sums});
         expect_slopes(path_of_sums());
-
-        auto facts = ml::backend::facts{
-            .adds_int64 = true,
-            .adds_float32 = true,
-            .largest_buffer = 800,
-        };
-        const auto chosen = [&](std::uint64_t elements) -> ml::backend::summing {
-            return *ml::backend::choose_summing(facts, "", ml::dtype::float32, elements, 200);
-        };
-        EXPECT_EQ(chosen(100), ml::backend::summing::whole);
-        EXPECT_EQ(chosen(101), ml::backend::summing::floating);
-        const auto refused = ml::backend::choose_summing(facts, "a sum", ml::dtype::float32, 1, 201);
-        EXPECT_TRUE(has_error(refused, ml::error_code::too_large));
-        facts.adds_int64 = false;
-        EXPECT_EQ(chosen(100), ml::backend::summing::floating);
 
         make_engine({without::int16});
         if (!ready()) {

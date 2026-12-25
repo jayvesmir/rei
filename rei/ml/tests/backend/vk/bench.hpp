@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -22,12 +23,17 @@
 #include "rei/core/tests.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/choices.hpp"
+#include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/vk/device.hpp"
+#include "rei/ml/backend/vk/tuned.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/checks.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/support.hpp"
+#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::tests {
     class vulkan : public tests::checks {
@@ -169,6 +175,28 @@ namespace rei::ml::tests {
             m_engine = std::move(*engine);
         }
 
+        auto open_with_other_tilings(std::span<const ml::array> products) -> bool {
+            const auto facts = backend::vk::device::make(device(), {})->facts();
+            auto table = ml::vk::tuning{.device = device().physical().name};
+            for (const auto& product : products) {
+                const auto given = backend::candidates(facts, product);
+                const auto other = std::ranges::find_if(given, [&](const backend::candidate& each) -> bool {
+                    return each.choice.path == ml::path::hardware &&
+                           each.choice.variant != given.front().choice.variant;
+                });
+                if (other != given.end()) {
+                    table.operations.push_back(*backend::vk::entry_of(product, *other));
+                }
+            }
+            if (table.operations.empty()) {
+                return false;
+            }
+
+            open_vulkan({}, {.tuning = std::move(table)});
+            EXPECT_TRUE(ready() && engine().unused_tuning().empty());
+            return ready();
+        }
+
         [[nodiscard]] auto ready() const -> bool { return m_engine.has_value(); }
         [[nodiscard]] auto engine() const -> const ml::vk::engine& { return *m_engine; }
 
@@ -221,6 +249,14 @@ namespace rei::ml::tests {
             }
 
             return listed;
+        }
+
+        [[nodiscard]] auto side_of_matrices() const -> std::uint32_t {
+            const auto listed = device().cooperative_matrices().value_or(
+                std::vector<gpu::vk::cooperative_matrix_properties>{});
+            return std::ranges::fold_left(
+                listed | std::views::transform(&gpu::vk::cooperative_matrix_properties::rows), 0U,
+                std::ranges::max);
         }
 
         [[nodiscard]] auto wrapped(const ml::tensor& tensor, std::uint64_t offset = 0,

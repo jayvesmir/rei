@@ -9,6 +9,7 @@ cc_library(
 
     hdrs = [
         "checks.hpp",
+        "products.hpp",
         "support.hpp",
     ],
 
@@ -83,6 +84,32 @@ cc_test(
         "//rei/core:mapped_file",
         "//rei/ml",
         "//rei/ml:error",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "choices",
+    size = "small",
+
+    srcs = [
+        "choices/convolution.cpp",
+        "choices/matmul.cpp",
+        "choices/scatter.cpp",
+        "choices/winograd.cpp",
+    ],
+
+    deps = [
+        ":devices",
+        ":support",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:backend_core",
+        "//rei/ml:backend_gpu",
+        "//rei/ml:error",
+        "//rei/ml:vk",
         "@googletest//:gtest_main",
     ],
 
@@ -198,7 +225,6 @@ BACKENDS = {
     "vk": {
         "deps": [
             ":bench_vk",
-            ":devices",
             "//rei/gpu:vk",
             "//rei/ml:vk",
             "//rei/ml/tests/shaders:divide",

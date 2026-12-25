@@ -23,9 +23,9 @@
 #include "rei/ml/model.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/bench.hpp"
 #include "rei/ml/tests/loaders/typed_float16.hpp"
 #include "rei/ml/tests/pipeline/decode.hpp"
-#include "rei/ml/tests/bench.hpp"
 #include "rei/ml/vk.hpp"
 
 namespace rei::ml::tests {
