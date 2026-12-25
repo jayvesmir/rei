@@ -55,6 +55,7 @@ namespace rei::ml::tests {
         static constexpr auto computes_at_once = false;
         static constexpr auto has_every_kernel_in_float64 = false;
         static constexpr auto tiles_slopes_of_weights = true;
+        static constexpr auto winograd_stands_before_tiles = false;
 
         static auto kernel_of_small_products() -> std::string_view { return "matmul"; }
 

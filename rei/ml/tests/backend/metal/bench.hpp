@@ -73,6 +73,7 @@ namespace rei::ml::tests {
 
         static constexpr auto out_of_memory = gpu::metal::error_code::out_of_memory;
         static constexpr auto tiles_slopes_of_weights = false;
+        static constexpr auto winograd_stands_before_tiles = true;
 
         auto TearDown() -> void override {
             m_engine.reset();

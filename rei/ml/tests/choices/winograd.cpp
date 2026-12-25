@@ -321,9 +321,11 @@ namespace {
 
         const auto facts = ml::tests::m4_with_matrices();
         const auto low = std::to_underlying(tiled::float32_8);
+        const auto low_in_parts = std::to_underlying(tiled::float32_8_in_parts);
         const auto tall = std::to_underlying(tiled::float32_8_tall);
         const auto in_parts = std::to_underlying(tiled::float32_8_tall_in_parts);
         constexpr auto uneven = outline{.value = {1, 64, 20, 28}, .outputs = 96};
+        constexpr auto more_than_64_channels = outline{.value = {1, 80, 20, 28}, .outputs = 96};
         constexpr auto off_the_tiles = outline{.value = {1, 64, 20, 28}, .outputs = 100};
         constexpr auto whole = outline{.value = {4, 64, 16, 32}, .outputs = 64};
         EXPECT_EQ(
@@ -333,9 +335,16 @@ namespace {
                   (product{"matrices", in_parts, 96, 48, 1, apart::float32_in_sixteens, together::float32}));
         EXPECT_EQ(product_on(facts, convolution_of(whole)),
                   (product{"matrices", tall, 128, 64, 1, apart::float32, together::float32}));
+        EXPECT_EQ(product_on(facts, convolution_of(more_than_64_channels)),
+                  (product{"matrices", low_in_parts, 48, 80, 1, apart::float32_in_sixteens,
+                           together::float32_in_sixteens}));
+
+        auto plain = facts;
+        plain.prefer = ml::preference::plain;
         for (const auto& [without, given] : {
                  std::pair{facts, off_the_tiles},
                  std::pair{ml::tests::m4(), uneven},
+                 std::pair{plain, uneven},
              }) {
             EXPECT_EQ(product_on(without, convolution_of(given)),
                       (product{"matmul", 0, 35, 64, 1, apart::float32, together::float32}));

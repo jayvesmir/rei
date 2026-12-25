@@ -137,6 +137,9 @@ namespace {
         }
         const auto second_row = ml::slice(whole, 0, {.begin = 1, .end = 2});
         const auto of_second_row = words{numbers.begin() + 1000, numbers.begin() + 2000};
+        const auto from_the_second_number = ml::slice(whole, 1, {.begin = 1, .end = 1000});
+        const auto off_an_alignment = ml::slice(from_the_second_number, 0, {.begin = 0, .end = 1});
+        const auto of_the_rest = words{numbers.begin() + 1, numbers.begin() + 1000};
 
         for (const auto language : {ml::shader_language::slang, ml::shader_language::metal}) {
             SCOPED_TRACE(language == ml::shader_language::slang ? "in Slang" : "in Metal");
@@ -145,6 +148,7 @@ namespace {
                 divided(kernel, whole, 10),
                 divided(kernel, turned, 7),
                 divided(kernel, second_row, 100),
+                divided(kernel, off_an_alignment, 9),
             };
             {
                 auto threads = std::vector<std::jthread>{};
@@ -155,6 +159,7 @@ namespace {
             expect_divided(results[0], numbers, 10);
             expect_divided(results[1], of_turned, 7);
             expect_divided(results[2], of_second_row, 100);
+            expect_divided(results[3], of_the_rest, 9);
 
             const auto first = divided(kernel, whole, 1000);
             const auto after_the_first = divided(kernel, first[1] + 3U, 9);

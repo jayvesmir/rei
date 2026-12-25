@@ -78,6 +78,10 @@ namespace {
         const auto nothing = engine().wrap(nullptr, ml::dtype::float32, {4});
         EXPECT_TRUE(has_error(nothing, ml::error_code::invalid_argument));
         EXPECT_EQ(engine().device_name(), device().name());
+        const auto small_engine = another_engine({.memory_limit = std::uint64_t{1} << 30U});
+        const auto larger_than_a_kernel_counts = ml::full({(1U << 30U) + 64}, 1) + 1.0F;
+        EXPECT_TRUE(
+            has_error(small_engine.evaluate({larger_than_a_kernel_counts}), ml::error_code::too_large));
     }
 
     TEST_F(ml_metal_engine, no_command_buffer_holds_more_than_256_dispatches) {

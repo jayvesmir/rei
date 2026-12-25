@@ -436,15 +436,15 @@ namespace {
     TEST_F(ml_matmul, few_blocks_share_their_sums_among_subgroups) {
         using tiled = kernels::matrices::variant;
 
-        const auto product_on = [](const backend::facts& facts, const extents& size,
-                                   std::uint64_t layers = 1) -> ml::tests::noted_dispatch {
+        const auto product_on = [](const backend::facts& facts, const extents& size, std::uint64_t layers = 1,
+                                   ml::dtype dtype = ml::dtype::float32) -> ml::tests::noted_dispatch {
             auto target = ml::tests::noting_target{};
             auto recorder = backend::recorder{facts, target};
-            const auto left = *recorder.scratch(ml::dtype::float32, {layers, size.rows, size.inner});
-            const auto right = *recorder.scratch(ml::dtype::float32, {layers, size.inner, size.columns});
-            const auto result = *recorder.scratch(ml::dtype::float32, {layers, size.rows, size.columns});
-            const auto product = ml::matmul(ml::full({layers, size.rows, size.inner}, 1),
-                                            ml::full({layers, size.inner, size.columns}, 1));
+            const auto left = *recorder.scratch(dtype, {layers, size.rows, size.inner});
+            const auto right = *recorder.scratch(dtype, {layers, size.inner, size.columns});
+            const auto result = *recorder.scratch(dtype, {layers, size.rows, size.columns});
+            const auto product = ml::matmul(ml::full({layers, size.rows, size.inner}, 1, dtype),
+                                            ml::full({layers, size.inner, size.columns}, 1, dtype));
             const auto choice = backend::choose(facts, ml::detail::nodes::matmul{}, product);
             EXPECT_TRUE(choice) << choice.error();
             const auto recorded = backend::record(recorder, ml::detail::nodes::matmul{}, *choice,
@@ -454,9 +454,9 @@ namespace {
 
             return target.noted().front();
         };
-        const auto splits_on = [&](const backend::facts& facts, const extents& size,
-                                   std::uint64_t layers = 1) -> std::uint32_t {
-            const auto constants = product_on(facts, size, layers).constants;
+        const auto splits_on = [&](const backend::facts& facts, const extents& size, std::uint64_t layers = 1,
+                                   ml::dtype dtype = ml::dtype::float32) -> std::uint32_t {
+            const auto constants = product_on(facts, size, layers, dtype).constants;
             return constants[1].bits / constants[0].bits;
         };
 
@@ -476,6 +476,10 @@ namespace {
 
         constexpr auto few_blocks = extents{.rows = 32, .inner = 1024, .columns = 128};
         constexpr auto many_blocks = extents{.rows = 512, .inner = 64, .columns = 512};
+        for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
+            EXPECT_EQ(splits_on(facts, few_blocks, 1, dtype), 8U);
+            EXPECT_EQ(splits_on(facts, many_blocks, 1, dtype), 1U);
+        }
         auto small = facts;
         small.shared_memory = 3 * 2 * 4 * 8 * 8 * sizeof(float);
         EXPECT_EQ(splits_on(small, few_blocks), 3U);

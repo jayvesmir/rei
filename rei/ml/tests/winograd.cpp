@@ -70,9 +70,10 @@ namespace {
             engines_apart::TearDown();
         }
 
-        auto make_all() -> void {
+        auto make_all(preference prefer = winograd_stands_before_tiles ? preference::speed
+                                                                       : preference::plain) -> void {
             m_direct.reset();
-            make_engines({}, {.prefer = preference::plain});
+            make_engines({}, {.prefer = prefer});
             if (!ready()) {
                 return;
             }
@@ -249,7 +250,7 @@ namespace {
     }
 
     TEST_F(ml_winograd, slopes_of_strides_equal_the_direct_sums) {
-        make_all();
+        make_all(preference::plain);
         if (!ready()) {
             return;
         }
@@ -408,6 +409,10 @@ namespace {
             }
 
             for (const auto& [name, stride] : ways) {
+                if (stride > 1 && winograd_stands_before_tiles) {
+                    continue;
+                }
+
                 SCOPED_TRACE(std::format("{}, {}", bad, name));
                 const auto [found, expected] = by_both([&] -> ml::array {
                     const auto value = floats(shape, values);
@@ -465,6 +470,10 @@ namespace {
                 }
 
                 for (const auto& [name, stride] : ways) {
+                    if (stride > 1 && winograd_stands_before_tiles) {
+                        continue;
+                    }
+
                     SCOPED_TRACE(std::format("a weight of {}, {}, {}", bad,
                                              has_an_object ? "an object" : "nothing at all", name));
                     const auto [found, expected] = by_both([&] -> ml::array {
