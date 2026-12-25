@@ -1,13 +1,17 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <future>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -100,13 +104,51 @@ namespace {
         }
     }
 
+    TEST_F(ml_metal_engine, an_evaluation_of_any_length_comes_to_its_end) {
+        constexpr auto limit = std::chrono::seconds{60};
+        constexpr auto steps = 17'000;
+        constexpr auto written_in_place = std::uint64_t{128 * 1024};
+        make_engine({}, {.fuse = false});
+        if (!ready()) {
+            return;
+        }
+
+        const auto evaluate_in_time = [&](const std::vector<ml::array>& arrays) -> void {
+            auto evaluated = std::packaged_task<auto()->bool>{
+                [held = engine(), arrays] -> bool { return held.evaluate(arrays).has_value(); },
+            };
+            auto done = evaluated.get_future();
+            std::thread{std::move(evaluated)}.detach();
+            ASSERT_EQ(done.wait_for(limit), std::future_status::ready) << "evaluate hangs";
+            EXPECT_TRUE(done.get());
+        };
+        const auto many_steps = [] -> ml::array {
+            return counted_on(floats({8}, std::vector<float>(8, 1.0F)), steps);
+        };
+
+        const auto awaits_its_pipeline = many_steps();
+        ASSERT_NO_FATAL_FAILURE(evaluate_in_time({awaits_its_pipeline}));
+
+        auto stored = std::optional{ml::full({written_in_place}, 2) + 1.0F};
+        ASSERT_TRUE(engine().evaluate({*stored}));
+        const auto doubled = *stored * 2.0F;
+        stored.reset();
+        const auto follows_a_write = many_steps();
+        ASSERT_NO_FATAL_FAILURE(evaluate_in_time({doubled, follows_a_write}));
+
+        EXPECT_EQ(values_of<float>(doubled), std::vector<float>(written_in_place, 6.0F));
+        for (const auto& result : {awaits_its_pipeline, follows_a_write}) {
+            EXPECT_EQ(values_of<float>(result), std::vector<float>(8, 1.0F + steps));
+        }
+    }
+
     TEST_F(ml_metal_engine, every_part_of_an_evaluation_waits_for_a_programs_own_work) {
         constexpr auto count = std::uint64_t{8};
         constexpr auto steps = 300;
         constexpr auto text = R"(
-            kernel void fill(device float* values [[buffer(0)]]) {
+            kernel void fill(constant float& value [[buffer(0)]], device float* values [[buffer(1)]]) {
                 for (uint i = 0; i < 8; i++) {
-                    values[i] = 2.0f;
+                    values[i] = value;
                 }
             }
         )";
@@ -127,25 +169,32 @@ namespace {
         const auto written = adopted();
         const auto wrapped =
             engine().wrap(std::make_shared<const gpu::metal::buffer>(adopted()), ml::dtype::float32, {count});
-        const auto read_at_the_end = [&] -> ml::array {
-            return counted_on(floats({count}, std::vector<float>(count, 1.0F)), steps) + wrapped;
-        };
-        EXPECT_EQ(values_of<float>(read_at_the_end()), std::vector<float>(count, 1.0F + steps));
-
+        const auto read_first_and_last = [&] -> ml::array { return counted_on(wrapped, steps) + wrapped; };
         const auto fill = gpu::metal::compute_pipeline::make(device(), {.text = text});
         ASSERT_TRUE(fill) << fill.error();
-        auto filling = device().record("fill");
-        take_long(filling);
-        filling.bind(*fill);
-        filling.bind(0, written);
-        filling.dispatch(1);
-        const auto filled = device().submit(std::move(filling));
-        ASSERT_TRUE(filled) << filled.error();
+        const auto filled_slowly = [&](float value) -> gpu::metal::ticket {
+            auto filling = device().record("fill");
+            take_long(filling);
+            filling.bind(*fill);
+            filling.push(0, std::as_bytes(std::span{&value, 1}));
+            filling.bind(1, written);
+            filling.dispatch(1);
+            const auto filled = device().submit(std::move(filling));
+            EXPECT_TRUE(filled) << filled.error();
 
-        const auto result = read_at_the_end();
-        const auto done = engine().evaluate({result}, {*filled});
-        ASSERT_TRUE(done) << done.error();
-        EXPECT_FALSE(device().done(*filled));
-        EXPECT_EQ(values_of<float>(result), std::vector<float>(count, 1.0F + steps + 2.0F));
+            return filled.value_or(gpu::metal::ticket{});
+        };
+
+        const auto awaits_its_pipeline = read_first_and_last();
+        const auto first = engine().evaluate({awaits_its_pipeline}, {filled_slowly(2.0F)});
+        ASSERT_TRUE(first) << first.error();
+        EXPECT_EQ(values_of<float>(awaits_its_pipeline), std::vector<float>(count, 2.0F + steps + 2.0F));
+
+        const auto finds_its_pipeline = read_first_and_last();
+        const auto filled = filled_slowly(3.0F);
+        const auto second = engine().evaluate({finds_its_pipeline}, {filled});
+        ASSERT_TRUE(second) << second.error();
+        EXPECT_FALSE(device().done(filled));
+        EXPECT_EQ(values_of<float>(finds_its_pipeline), std::vector<float>(count, 3.0F + steps + 3.0F));
     }
 } // namespace

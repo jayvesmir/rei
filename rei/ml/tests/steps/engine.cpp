@@ -202,11 +202,16 @@ namespace {
         };
 
         make_engine(in_turn);
-        EXPECT_EQ(parts_of(floats({8}, counted(8, 1.0F)), 40), (std::vector<std::size_t>{8, 16, 16}));
+        EXPECT_EQ(parts_of(floats({8}, counted(8, 1.0F)), 60), (std::vector<std::size_t>{8, 16, 32, 4}));
 
         auto stored = std::optional{floats({large}, counted(large, 1.0F)) * 1.0F};
         ASSERT_TRUE(evaluate({&*stored, 1}));
         EXPECT_EQ(parts_of(*std::exchange(stored, std::nullopt), 12), std::vector<std::size_t>{12});
+
+        auto in_short_parts = in_turn;
+        in_short_parts.dispatches_of_a_part = 20;
+        make_engine(in_short_parts);
+        EXPECT_EQ(parts_of(floats({8}, counted(8, 1.0F)), 60), (std::vector<std::size_t>{8, 16, 20, 16}));
     }
 
     TEST_F(ml_steps, what_others_fill_is_awaited_once_and_what_they_read_is_left_alone) {

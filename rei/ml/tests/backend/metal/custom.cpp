@@ -294,7 +294,7 @@ namespace {
         }
 
         const auto scaled = [] -> ml::array {
-            const auto kernel = ml::kernel{.source = std::string{R"(
+            constexpr auto text = R"(
                 #include "factor.slang"
 
                 StructuredBuffer<float> numbers;
@@ -305,13 +305,68 @@ namespace {
                 void scale(uint at : SV_GroupIndex) {
                     results[at] = numbers[at] * factor;
                 }
-            )"}};
-            return ml::run(kernel, {ml::full({4}, 2)}, {{.dtype = ml::dtype::float32, .shape = {4}}}).front();
+            )";
+            return ml::run({.source = std::string{text}}, {ml::full({4}, 2)},
+                           {{.dtype = ml::dtype::float32, .shape = {4}}})
+                .front();
         };
         EXPECT_TRUE(
             has_error(engine().read(scaled()), make_error_code(gpu::metal::error_code::compile_failed)));
 
         std::ofstream{folder / "factor.slang"} << "static const float factor = 3.0;\n";
         EXPECT_EQ(values_of<float>(scaled()), std::vector<float>(4, 6.0F));
+    }
+
+    TEST_F(ml_metal_custom, a_refusal_behind_many_steps_leaves_every_array_as_it_was) {
+        constexpr auto written_in_place = std::uint64_t{128 * 1024};
+        open_metal({.fuse = false});
+        if (!ready()) {
+            return;
+        }
+
+        const auto here = std::source_location::current();
+        const auto behind = [&](std::int32_t steps, std::uint32_t numbers) -> ml::array {
+            auto value = floats({4}, {1, 2, 3, 4});
+            for (auto i = 0; i < steps; i++) {
+                value = value + 1.0F;
+            }
+            const auto kernel = ml::kernel{
+                .source = std::format("struct wide {{ float numbers[{}]; }};\n"
+                                      "kernel void first(device const wide* given [[buffer(0)]],\n"
+                                      "                  device float* result [[buffer(1)]]) {{\n"
+                                      "    result[0] = given->numbers[0];\n"
+                                      "}}\n",
+                                      numbers),
+                .language = ml::shader_language::metal,
+                .threads = std::array{1U, 1U, 1U},
+                .name = "first",
+            };
+            return ml::run(kernel, {value}, {{.dtype = ml::dtype::float32, .shape = {1}}}, here).front();
+        };
+        EXPECT_EQ(values_of<float>(behind(300, 4)), std::vector{301.0F});
+
+        for (const auto& [steps, numbers] : {
+                 std::pair{300, 4096U},
+                 std::pair{300, 4096U},
+                 std::pair{10, 4096U},
+                 std::pair{300, 5U},
+             }) {
+            SCOPED_TRACE(std::format("{} numbers of 4 behind {} steps", numbers, steps));
+            auto stored = std::optional{ml::full({written_in_place}, 2) + 1.0F};
+            ASSERT_TRUE(engine().evaluate({*stored}));
+            const auto doubled = *stored * 2.0F;
+            stored.reset();
+
+            const auto refused = engine().evaluate({doubled, behind(steps, numbers)});
+            ASSERT_TRUE(has_error(refused, make_error_code(ml::error_code::invalid_argument)));
+            EXPECT_TRUE(
+                refused.error().detail().starts_with("first of float32 [4]") &&
+                refused.error().detail().contains(std::format(
+                    "array 0 ('given') has 16 bytes at offset 0, and its shader reads {} ", 4 * numbers)))
+                << refused.error();
+            EXPECT_EQ(refused.error().location().line(), here.line());
+            EXPECT_FALSE(doubled.evaluated());
+            EXPECT_EQ(values_of<float>(doubled), std::vector<float>(written_in_place, 6.0F));
+        }
     }
 } // namespace
