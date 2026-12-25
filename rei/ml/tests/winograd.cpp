@@ -18,6 +18,8 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/rules.hpp"
+#include "rei/ml/backend/gpu/winograd.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -25,8 +27,6 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/rules.hpp"
-#include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -34,7 +34,7 @@ namespace ml = rei::ml;
 namespace gpu = rei::gpu;
 
 namespace {
-    namespace detail = ml::vk::detail;
+    namespace backend = ml::backend;
     namespace nodes = ml::detail::nodes;
     using ml::preference;
     using ml::tests::chosen;
@@ -661,7 +661,7 @@ namespace {
              }) {
             const auto array = shape_of(role, given);
             const auto& node = std::get<nodes::convolve>(ml::detail::operation::of(array).node());
-            EXPECT_EQ(detail::candidates(card, node, array).back().choice.kernel, "winograd");
+            EXPECT_EQ(backend::candidates(card, node, array).back().choice.kernel, "winograd");
         }
 
         auto small = card;
@@ -673,7 +673,7 @@ namespace {
         }
 
         constexpr auto tiled = std::array{
-            detail::convolution_tiling{
+            backend::convolution_tiling{
                 .variant = 0,
                 .dtype = ml::dtype::float32,
                 .sum = ml::dtype::float32,
@@ -684,8 +684,8 @@ namespace {
             },
         };
         constexpr auto kinds = std::array{
-            detail::convolution_kind{.target = result, .stride = 1},
-            detail::convolution_kind{.target = first, .stride = 1},
+            backend::convolution_kind{.target = result, .stride = 1},
+            backend::convolution_kind{.target = first, .stride = 1},
         };
         auto in_float32 = ml::tests::m4();
         in_float32.multiplied.add(ml::dtype::float32);
@@ -714,7 +714,7 @@ namespace {
         const auto stays_whole = [&](const outline& given) -> bool {
             const auto array = slope_of(second, given);
             const auto& node = std::get<nodes::convolve>(ml::detail::operation::of(array).node());
-            return detail::winograd_keeps_whole_numbers(node, array);
+            return backend::winograd_keeps_whole_numbers(node, array);
         };
         EXPECT_TRUE(stays_whole({.value = {64, 48, 224, 224}, .outputs = 48}));
         EXPECT_FALSE(stays_whole({.value = {64, 48, 224, 225}, .outputs = 48}));

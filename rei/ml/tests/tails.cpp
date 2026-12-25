@@ -21,12 +21,12 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/tails.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
@@ -399,7 +399,7 @@ namespace {
         for (const auto& [steps, made] : chains) {
             SCOPED_TRACE(in_one_step(steps));
             const auto last = made(given);
-            const auto found = ml::vk::detail::tail_ending_in(last, everything);
+            const auto found = ml::backend::tail_ending_in(last, everything);
             ASSERT_TRUE(found);
 
             auto taken_up = found->replaced;
@@ -427,7 +427,7 @@ namespace {
                 const auto all_but_one = [&](const ml::array& other) -> bool {
                     return operation::id_of(other) != operation::id_of(array);
                 };
-                EXPECT_FALSE(ml::vk::detail::tail_ending_in(last, all_but_one));
+                EXPECT_FALSE(ml::backend::tail_ending_in(last, all_but_one));
             }
         }
 
@@ -448,7 +448,7 @@ namespace {
                  std::pair{"a factor for each row", convolved * ml::full({7, 1}, 1)},
                  std::pair{"a factor for each column", convolved * ml::full({24}, 1)},
              }) {
-            EXPECT_FALSE(ml::vk::detail::tail_ending_in(last, everything)) << name;
+            EXPECT_FALSE(ml::backend::tail_ending_in(last, everything)) << name;
         }
     }
 

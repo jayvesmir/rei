@@ -22,6 +22,10 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/memory.hpp"
+#include "rei/ml/backend/places.hpp"
+#include "rei/ml/backend/plan.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/kernel.hpp"
@@ -29,21 +33,17 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/shaders/divide.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/memory.hpp"
-#include "rei/ml/vk/detail/places.hpp"
-#include "rei/ml/vk/detail/plan.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
 
 namespace {
-    namespace detail = ml::vk::detail;
+    namespace backend = ml::backend;
 
     constexpr auto mebibyte = std::uint64_t{1024 * 1024};
     constexpr auto never_issued = gpu::vk::ticket{.queue = 0, .value = 1'000'000};
-    constexpr auto limits = detail::buffer_limits{.bound = 64 * mebibyte, .allocated = 64 * mebibyte};
+    constexpr auto limits = backend::buffer_limits{.bound = 64 * mebibyte, .allocated = 64 * mebibyte};
 
     struct in_place_case {
         std::string_view name;
@@ -145,13 +145,13 @@ namespace {
             return ml::slice(results.front(), 0, {.begin = 100, .end = 110}) + 0;
         }
 
-        static auto check_every_read(const detail::plan& plan, const detail::memory_plan& memory) -> void {
+        static auto check_every_read(const backend::plan& plan, const backend::memory_plan& memory) -> void {
             auto held = std::vector<std::optional<std::size_t>>(memory.regions.size());
             auto written = std::vector<std::size_t>(plan.order.size());
             const auto expect_there = [&](std::size_t index) -> void {
                 EXPECT_EQ(held[memory.places[index]->region], written[index]) << "array " << index;
             };
-            const auto meet = [](const detail::region& left, const detail::region& right) -> bool {
+            const auto meet = [](const backend::region& left, const backend::region& right) -> bool {
                 return left.planned_at && right.planned_at &&
                        *left.planned_at < *right.planned_at + right.size &&
                        *right.planned_at < *left.planned_at + left.size;
@@ -193,7 +193,7 @@ namespace {
     TEST_F(ml_memory, places_never_meet_while_both_are_alive) {
         auto random = std::mt19937{1};
         for (auto round = 0; round < 50; round++) {
-            auto claims = std::vector<detail::claim>{};
+            auto claims = std::vector<backend::claim>{};
             for (auto i = 0; i < 60; i++) {
                 const auto first = static_cast<std::uint32_t>(random() % 40);
                 claims.push_back({
@@ -203,7 +203,7 @@ namespace {
                 });
             }
 
-            const auto [offsets, size] = detail::placed(claims, 2048);
+            const auto [offsets, size] = backend::placed(claims, 2048);
             for (auto i = 0uz; i < claims.size(); i++) {
                 EXPECT_LE(offsets[i] + claims[i].size, size);
                 for (auto j = 0uz; j < i; j++) {
@@ -228,14 +228,14 @@ namespace {
                 }
             }
 
-            const auto plan = detail::plan_of(arrays);
-            const auto memory = detail::plan_memory(plan, limits);
+            const auto plan = backend::plan_of(arrays);
+            const auto memory = backend::plan_memory(plan, limits);
             ASSERT_TRUE(memory) << memory.error();
             check_every_read(plan, *memory);
         }
 
         const auto chain = turned_often(leaf(large), 10);
-        const auto taking_turns = detail::plan_memory(detail::plan_of({&chain, 1}), limits);
+        const auto taking_turns = backend::plan_memory(backend::plan_of({&chain, 1}), limits);
         ASSERT_TRUE(taking_turns) << taking_turns.error();
         EXPECT_EQ(taking_turns->workspace, 2 * mebibyte);
 
@@ -287,25 +287,25 @@ namespace {
     }
 
     TEST_F(ml_memory, the_largest_lie_lowest_and_never_across_a_block) {
-        const auto [offsets, size] = detail::placed(std::to_array<detail::claim>({
-                                                        {.size = 80, .first = 2, .last = 9},
-                                                        {.size = 81, .first = 2, .last = 9},
-                                                        {.size = 120, .first = 2, .last = 9},
-                                                        {.size = 150, .first = 1, .last = 9},
-                                                        {.size = 200, .first = 1, .last = 1},
-                                                        {.size = 300, .first = 1, .last = 9},
-                                                    }),
-                                                    1000);
+        const auto [offsets, size] = backend::placed(std::to_array<backend::claim>({
+                                                         {.size = 80, .first = 2, .last = 9},
+                                                         {.size = 81, .first = 2, .last = 9},
+                                                         {.size = 120, .first = 2, .last = 9},
+                                                         {.size = 150, .first = 1, .last = 9},
+                                                         {.size = 200, .first = 1, .last = 1},
+                                                         {.size = 300, .first = 1, .last = 9},
+                                                     }),
+                                                     1000);
         EXPECT_EQ(offsets, (std::vector<std::uint64_t>{420, 650, 300, 500, 300, 0}));
         EXPECT_EQ(size, 731U);
 
-        const auto apart = detail::placed(std::to_array<detail::claim>({
-                                              {.size = 600, .first = 1, .last = 1},
-                                              {.size = 500, .first = 1, .last = 1},
-                                              {.size = 400, .first = 1, .last = 1},
-                                              {.size = 1000, .first = 2, .last = 2},
-                                          }),
-                                          1000);
+        const auto apart = backend::placed(std::to_array<backend::claim>({
+                                               {.size = 600, .first = 1, .last = 1},
+                                               {.size = 500, .first = 1, .last = 1},
+                                               {.size = 400, .first = 1, .last = 1},
+                                               {.size = 1000, .first = 2, .last = 2},
+                                           }),
+                                           1000);
         EXPECT_EQ(apart.offsets, (std::vector<std::uint64_t>{0, 1000, 600, 0}));
         EXPECT_EQ(apart.size, 1500U);
 
@@ -313,10 +313,10 @@ namespace {
             turned_often(leaf({256, 256}), 601),
             turned_often(leaf({257, 513}), 4001),
         };
-        const auto memory = detail::plan_memory(detail::plan_of(many), limits);
+        const auto memory = backend::plan_memory(backend::plan_of(many), limits);
         ASSERT_TRUE(memory) << memory.error();
         const auto planned = [&](std::uint64_t bytes) -> std::ptrdiff_t {
-            return std::ranges::count_if(memory->regions, [&](const detail::region& region) -> bool {
+            return std::ranges::count_if(memory->regions, [&](const backend::region& region) -> bool {
                 return region.planned_at && region.size == bytes;
             });
         };
@@ -324,32 +324,32 @@ namespace {
         EXPECT_EQ(planned(262144), 96);
 
         constexpr auto largest_alignment_of_a_binding = std::uint64_t{256};
-        static_assert(detail::memory_unit % largest_alignment_of_a_binding == 0);
-        EXPECT_TRUE(std::ranges::all_of(memory->regions, [](const detail::region& region) -> bool {
-            return region.planned_at.value_or(0) % detail::memory_unit == 0;
+        static_assert(backend::memory_unit % largest_alignment_of_a_binding == 0);
+        EXPECT_TRUE(std::ranges::all_of(memory->regions, [](const backend::region& region) -> bool {
+            return region.planned_at.value_or(0) % backend::memory_unit == 0;
         }));
     }
 
     TEST_F(ml_memory, extents_grow_past_their_own_room) {
-        auto extents = detail::extents{2, 3, 4, 5, 6};
+        auto extents = backend::extents{2, 3, 4, 5, 6};
         extents.insert(extents.begin(), 1);
         extents.append_range(std::array<std::uint64_t, 2>{7, 8});
         const auto full = extents;
-        EXPECT_EQ(full, (detail::extents{1, 2, 3, 4, 5, 6, 7, 8}));
+        EXPECT_EQ(full, (backend::extents{1, 2, 3, 4, 5, 6, 7, 8}));
 
         extents.insert(extents.begin() + 4, 2, 0);
         extents.push_back(9);
-        const auto grown = detail::extents{1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 9};
+        const auto grown = backend::extents{1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 9};
         EXPECT_EQ(extents, grown);
         EXPECT_NE(extents, full);
-        EXPECT_EQ(detail::extents(9), (detail::extents{0, 0, 0, 0, 0, 0, 0, 0, 0}));
+        EXPECT_EQ(backend::extents(9), (backend::extents{0, 0, 0, 0, 0, 0, 0, 0, 0}));
 
         auto moved = std::move(extents);
         EXPECT_EQ(moved, grown);
         extents = full;
         EXPECT_EQ(extents, full);
 
-        const auto assign = [](detail::extents& onto, const detail::extents& from) -> void { onto = from; };
+        const auto assign = [](backend::extents& onto, const backend::extents& from) -> void { onto = from; };
         assign(moved, moved);
         EXPECT_EQ(moved, grown);
         assign(extents, extents);
@@ -359,7 +359,7 @@ namespace {
         moved.pop_back();
         EXPECT_EQ(moved, full);
         moved.assign(2, 7);
-        EXPECT_EQ(moved, (detail::extents{7, 7}));
+        EXPECT_EQ(moved, (backend::extents{7, 7}));
         moved.resize(0);
         EXPECT_TRUE(moved.empty());
         moved = full;
@@ -369,7 +369,7 @@ namespace {
     TEST_F(ml_memory, ranges_join_and_meet) {
         auto random = std::mt19937{1};
         for (auto round = 0; round < 40; round++) {
-            auto ranges = detail::byte_ranges{};
+            auto ranges = backend::byte_ranges{};
             auto bytes = std::array<bool, 48>{};
             for (auto i = 0; i < 8; i++) {
                 const auto begin = random() % 40;
@@ -592,8 +592,8 @@ namespace {
             for (const auto& [name, make, expected, in_place] : cases) {
                 SCOPED_TRACE(std::format("{} in {}", name, dtype));
                 const auto result = make(numbers<double>(dtype, {64, 64}, given));
-                const auto plan = detail::plan_of({&result, 1});
-                const auto memory = detail::plan_memory(plan, limits);
+                const auto plan = backend::plan_of({&result, 1});
+                const auto memory = backend::plan_memory(plan, limits);
                 ASSERT_TRUE(memory) << memory.error();
                 EXPECT_EQ(memory->places.back()->region == memory->places.front()->region, in_place);
 
@@ -609,8 +609,8 @@ namespace {
             ASSERT_TRUE(engine().evaluate({*value}));
             const auto result = *value + 1.0F;
             value.reset();
-            const auto plan = detail::plan_of({&result, 1});
-            const auto memory = detail::plan_memory(plan, limits);
+            const auto plan = backend::plan_of({&result, 1});
+            const auto memory = backend::plan_memory(plan, limits);
             ASSERT_TRUE(memory) << memory.error();
             EXPECT_EQ(memory->places.back()->region == memory->places.front()->region, in_place)
                 << std::format("{}", shape);
@@ -630,8 +630,8 @@ namespace {
             const auto is_positive = leaf(large) > 0;
             return ml::select(is_positive, is_positive, is_positive);
         }();
-        const auto plan = detail::plan_of({&chosen, 1});
-        const auto memory = detail::plan_memory(plan, limits);
+        const auto plan = backend::plan_of({&chosen, 1});
+        const auto memory = backend::plan_memory(plan, limits);
         ASSERT_TRUE(memory) << memory.error();
         EXPECT_NE(memory->places.back()->region, memory->places[plan.steps.back().reads.front()]->region);
 

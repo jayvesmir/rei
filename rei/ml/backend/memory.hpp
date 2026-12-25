@@ -1,0 +1,67 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/ml/backend/small_vector.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/engine_types.hpp"
+
+namespace rei::ml::backend {
+    using extents = backend::small_vector<std::uint64_t, ml::detail::max_rank>;
+    using recorded = std::expected<void, rei::error>;
+
+    struct memory {
+        std::shared_ptr<const void> owner{};
+        std::uintptr_t handle{};
+        std::uint64_t size{};
+    };
+
+    struct lent_memory {
+        backend::memory memory;
+        std::uint64_t begin{};
+    };
+
+    struct storage {
+        std::uint64_t engine{};
+        backend::memory memory{};
+        bool wrapped{false};
+        std::uint64_t offset{};
+        backend::extents strides{};
+        std::optional<ml::path> path{};
+    };
+
+    struct tensor {
+        ml::dtype dtype;
+        backend::extents extents;
+        backend::storage storage;
+    };
+
+    struct layout {
+        backend::extents extents{};
+        std::vector<backend::extents> strides{};
+    };
+
+    [[nodiscard]] constexpr auto rounded_up(std::uint64_t value, std::uint64_t unit) noexcept
+        -> std::uint64_t {
+        return ((value + unit - 1) / unit) * unit;
+    }
+
+    [[nodiscard]] constexpr auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
+        return (whole + part - 1) / part;
+    }
+
+    [[nodiscard]] auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
+        -> std::expected<std::uint64_t, rei::error>;
+    [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
+    [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> backend::extents;
+    [[nodiscard]] auto merged(std::span<const backend::tensor> operands) -> backend::layout;
+    [[nodiscard]] auto contiguous(const backend::tensor& tensor) -> bool;
+} // namespace rei::ml::backend

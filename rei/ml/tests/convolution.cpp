@@ -24,6 +24,17 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/dispatch.hpp"
+#include "rei/ml/backend/gpu/facts.hpp"
+#include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/gpu/kernels/convolve.hpp"
+#include "rei/ml/backend/gpu/kernels/convolve_tiles.hpp"
+#include "rei/ml/backend/gpu/kernels/correlate.hpp"
+#include "rei/ml/backend/gpu/kernels/correlate_tiles.hpp"
+#include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/memory.hpp"
+#include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/vk/recording.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -31,18 +42,7 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/dispatch.hpp"
-#include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/memory.hpp"
-#include "rei/ml/vk/detail/plan.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/kernels/convolve.hpp"
-#include "rei/ml/vk/kernels/convolve_tiles.hpp"
-#include "rei/ml/vk/kernels/correlate.hpp"
-#include "rei/ml/vk/kernels/correlate_tiles.hpp"
 #include "rei/ml/vk/support.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -306,8 +306,8 @@ namespace {
             .options = {.padding = {1, 1}},
         };
 
-        static auto choose(const ml::vk::detail::facts& facts, ml::dtype dtype, const outline& given)
-            -> ml::vk::detail::chosen {
+        static auto choose(const ml::backend::facts& facts, ml::dtype dtype, const outline& given)
+            -> ml::backend::chosen {
             const auto zeros = [&](const std::array<std::uint64_t, 4>& extents) -> ml::array {
                 return ml::detail::operation::make(ml::detail::nodes::full{.bits = 0}, {}, dtype,
                                                    {extents[0], extents[1], extents[2], extents[3]},
@@ -317,27 +317,27 @@ namespace {
                 .target = given.is_transposed ? role::first : role::result,
                 .options = given.options,
             };
-            return ml::vk::detail::choose(facts, node,
-                                          convolved(
-                                              {
-                                                  .is_transposed = given.is_transposed,
-                                                  .options = given.options,
-                                              },
-                                              zeros(given.value), zeros(given.weight), {}));
+            return ml::backend::choose(facts, node,
+                                       convolved(
+                                           {
+                                               .is_transposed = given.is_transposed,
+                                               .options = given.options,
+                                           },
+                                           zeros(given.value), zeros(given.weight), {}));
         }
 
-        static auto choose_slope(const ml::vk::detail::facts& facts, ml::dtype dtype, const ml::shape& made,
+        static auto choose_slope(const ml::backend::facts& facts, ml::dtype dtype, const ml::shape& made,
                                  const ml::shape& given, const ml::convolution_options& options)
-            -> ml::vk::detail::chosen {
+            -> ml::backend::chosen {
             const auto node = ml::detail::nodes::convolve{.target = role::second, .options = options};
             const auto weight = ml::shape{made.extents()[1], given.extents()[1] / options.groups, 3, 3};
-            return ml::vk::detail::choose(
+            return ml::backend::choose(
                 facts, node,
                 ml::detail::operation::make(node, {ml::full(made, 0, dtype), ml::full(given, 0, dtype)},
                                             dtype, weight, std::source_location::current()));
         }
 
-        static auto expect_choice(const ml::vk::detail::chosen& chosen, ml::path path, auto variant,
+        static auto expect_choice(const ml::backend::chosen& chosen, ml::path path, auto variant,
                                   std::optional<std::uint32_t> lanes) -> void {
             ASSERT_TRUE(chosen) << chosen.error();
             EXPECT_EQ(chosen->path, path);
@@ -345,7 +345,7 @@ namespace {
             EXPECT_EQ(chosen->lanes, lanes);
         }
 
-        static auto lists_both_sizes() -> ml::vk::detail::facts {
+        static auto lists_both_sizes() -> ml::backend::facts {
             auto facts = ml::tests::lavapipe();
             facts.matrices.append_range(ml::tests::rdna4().matrices);
 
@@ -988,8 +988,8 @@ namespace {
     }
 
     TEST_F(ml_convolution, the_choice_follows_from_the_facts_alone) {
-        using tiled = ml::vk::kernels::convolve_tiles::variant;
-        using plain = ml::vk::kernels::convolve::variant;
+        using tiled = ml::backend::kernels::convolve_tiles::variant;
+        using plain = ml::backend::kernels::convolve::variant;
 
         const auto rdna4 = ml::tests::rdna4();
         constexpr auto small = outline{
@@ -1133,8 +1133,8 @@ namespace {
     }
 
     TEST_F(ml_convolution, the_choice_follows_from_the_type_that_is_multiplied_in) {
-        using tiled = ml::vk::kernels::convolve_tiles::variant;
-        using plain = ml::vk::kernels::convolve::variant;
+        using tiled = ml::backend::kernels::convolve_tiles::variant;
+        using plain = ml::backend::kernels::convolve::variant;
 
         const auto rdna4 = ml::tests::rdna4();
         const auto lavapipe = ml::tests::lavapipe();
@@ -1213,8 +1213,8 @@ namespace {
     }
 
     TEST_F(ml_convolution, the_choice_for_a_weights_slope_follows_from_the_facts) {
-        using summed_tiles = ml::vk::kernels::correlate_tiles::variant;
-        using summed = ml::vk::kernels::correlate::variant;
+        using summed_tiles = ml::backend::kernels::correlate_tiles::variant;
+        using summed = ml::backend::kernels::correlate::variant;
 
         const auto rdna4 = ml::tests::rdna4();
         const auto lavapipe = ml::tests::lavapipe();
@@ -1237,8 +1237,8 @@ namespace {
              }) {
             SCOPED_TRACE(std::format("the slope of a weight in {}", dtype));
             const auto off_matrices = narrow ? ml::path::converted : ml::path::generic;
-            const auto choose_in = [&](const ml::vk::detail::facts& facts,
-                                       std::uint32_t groups) -> ml::vk::detail::chosen {
+            const auto choose_in = [&](const ml::backend::facts& facts,
+                                       std::uint32_t groups) -> ml::backend::chosen {
                 return choose_slope(facts, dtype, {2, 18, 6, 7}, {2, 34, 8, 9},
                                     {.groups = groups, .multiply_in = narrow});
             };
@@ -1247,7 +1247,7 @@ namespace {
             const auto unscoped = ml::tests::rdna4({feature::vulkan_memory_model_device_scope});
             expect_choice(choose_in(unscoped, 1), off_matrices, plain_slope, {});
             auto unsummed = rdna4;
-            std::erase_if(unsummed.matrices, [](const ml::vk::detail::matrix_unit& unit) -> bool {
+            std::erase_if(unsummed.matrices, [](const ml::backend::matrix_unit& unit) -> bool {
                 return unit.addend == ml::dtype::float32;
             });
             expect_choice(choose_in(unsummed, 1), off_matrices, plain_slope, {});
@@ -1275,7 +1275,7 @@ namespace {
             SCOPED_TRACE(std::format("840,000 positions in {}", narrow));
             auto facts = rdna4;
             facts.largest_buffer = std::uint64_t{chunks} * 32 * 48 * 3 * 3 * 4;
-            const auto choose_in = [&] -> ml::vk::detail::chosen {
+            const auto choose_in = [&] -> ml::backend::chosen {
                 return choose_slope(facts, ml::dtype::float32, {2, 18, 600, 700}, {2, 34, 602, 702},
                                     {.multiply_in = narrow});
             };
@@ -1303,7 +1303,7 @@ namespace {
     }
 
     TEST_F(ml_convolution, a_group_has_no_more_subgroups_than_the_device_runs) {
-        namespace detail = ml::vk::detail;
+        namespace backend = ml::backend;
 
         make_engine();
         if (!ready()) {
@@ -1314,17 +1314,17 @@ namespace {
         }
 
         struct noting_target {
-            detail::target& target;
+            backend::vk::target& target;
             std::string_view kernel;
             std::vector<std::uint32_t> noted{};
 
-            auto lend(std::uint64_t bytes) -> std::expected<detail::lent_memory, rei::error> {
+            auto lend(std::uint64_t bytes) -> std::expected<backend::lent_memory, rei::error> {
                 return target.lend(bytes);
             }
-            auto run(const detail::dispatch& dispatch) -> detail::recorded {
+            auto run(const backend::dispatch& dispatch) -> backend::recorded {
                 if (dispatch.program.kernel == kernel) {
                     noted.append_range(dispatch.program.constants |
-                                       std::views::transform(&detail::constant::bits));
+                                       std::views::transform(&backend::constant::bits));
                 }
                 return target.run(dispatch);
             }
@@ -1333,23 +1333,23 @@ namespace {
 
         const auto expect_subgroups = [&](const ml::array& array, std::string_view kernel,
                                           std::uint32_t subgroups) -> void {
-            auto resources = *detail::resources_of(device(), {});
+            auto resources = *backend::vk::resources_of(device(), {});
             resources.facts.subgroups_of_a_group = subgroups;
-            auto recording = detail::recording{resources, "another device"};
+            auto recording = backend::vk::recording{resources, "another device"};
             auto noting = noting_target{.target = recording.target(), .kernel = kernel};
-            auto recorder = detail::recorder{resources.facts, noting};
-            const auto scratch = [&](const ml::array& each) -> detail::tensor {
+            auto recorder = backend::recorder{resources.facts, noting};
+            const auto scratch = [&](const ml::array& each) -> backend::tensor {
                 return *recorder.scratch(each.dtype(),
-                                         std::ranges::to<detail::extents>(each.shape().extents()));
+                                         std::ranges::to<backend::extents>(each.shape().extents()));
             };
 
             const auto& source = ml::detail::operation::of(array);
             const auto& node = std::get<ml::detail::nodes::convolve>(source.node());
-            const auto choice = detail::choose(resources.facts, node, array);
+            const auto choice = backend::choose(resources.facts, node, array);
             ASSERT_TRUE(choice) << choice.error();
             const auto operands =
                 source.inputs() | std::views::transform(scratch) | std::ranges::to<std::vector>();
-            const auto recorded = detail::record(recorder, node, *choice, operands, scratch(array));
+            const auto recorded = backend::record(recorder, node, *choice, operands, scratch(array));
             ASSERT_TRUE(recorded) << recorded.error();
 
             ASSERT_GE(noting.noted.size(), 2U) << kernel;

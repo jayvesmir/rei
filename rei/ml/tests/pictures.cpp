@@ -22,6 +22,9 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/facts.hpp"
+#include "rei/ml/backend/gpu/scatter.hpp"
+#include "rei/ml/backend/vk/recording.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -29,9 +32,6 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/recording.hpp"
-#include "rei/ml/vk/detail/scatter.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -613,20 +613,20 @@ namespace {
         make_engine({feature::vulkan_memory_model_device_scope});
         expect_slopes(std::nullopt);
 
-        auto facts = ml::vk::detail::facts{
+        auto facts = ml::backend::facts{
             .adds_int64 = true,
             .adds_float32 = true,
             .largest_buffer = 800,
         };
-        const auto chosen = [&](std::uint64_t elements) -> ml::vk::detail::summing {
-            return *ml::vk::detail::choose_summing(facts, "", ml::dtype::float32, elements, 200);
+        const auto chosen = [&](std::uint64_t elements) -> ml::backend::summing {
+            return *ml::backend::choose_summing(facts, "", ml::dtype::float32, elements, 200);
         };
-        EXPECT_EQ(chosen(100), ml::vk::detail::summing::whole);
-        EXPECT_EQ(chosen(101), ml::vk::detail::summing::floating);
-        const auto refused = ml::vk::detail::choose_summing(facts, "a sum", ml::dtype::float32, 1, 201);
+        EXPECT_EQ(chosen(100), ml::backend::summing::whole);
+        EXPECT_EQ(chosen(101), ml::backend::summing::floating);
+        const auto refused = ml::backend::choose_summing(facts, "a sum", ml::dtype::float32, 1, 201);
         EXPECT_TRUE(has_error(refused, ml::error_code::too_large));
         facts.adds_int64 = false;
-        EXPECT_EQ(chosen(100), ml::vk::detail::summing::floating);
+        EXPECT_EQ(chosen(100), ml::backend::summing::floating);
 
         constexpr auto model = feature::vulkan_memory_model;
         constexpr auto scope = feature::vulkan_memory_model_device_scope;
@@ -637,7 +637,7 @@ namespace {
                  std::tuple{std::vector{whole, floating, feature::shader_int64, model}, false, false},
                  std::tuple{std::vector{whole, feature::shader_int64, model, scope}, true, false},
              }) {
-            const auto offered = ml::vk::detail::facts_of(features, {});
+            const auto offered = ml::backend::vk::facts_of(features, {});
             EXPECT_EQ(offered.adds_int64, adds_int64);
             EXPECT_EQ(offered.adds_float32, adds_float32);
         }

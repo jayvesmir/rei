@@ -20,6 +20,18 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/choices.hpp"
+#include "rei/ml/backend/gpu/facts.hpp"
+#include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/gpu/kernels/matmul.hpp"
+#include "rei/ml/backend/gpu/kernels/matrices.hpp"
+#include "rei/ml/backend/gpu/matrices.hpp"
+#include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/memory.hpp"
+#include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/vk/recording.hpp"
+#include "rei/ml/backend/vk/shaders.hpp"
+#include "rei/ml/backend/vk/tuned.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -30,19 +42,7 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/choices.hpp"
-#include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/matrices.hpp"
-#include "rei/ml/vk/detail/memory.hpp"
-#include "rei/ml/vk/detail/plan.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/detail/recording.hpp"
-#include "rei/ml/vk/detail/shaders.hpp"
-#include "rei/ml/vk/detail/tuned.hpp"
 #include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/kernels/matmul.hpp"
-#include "rei/ml/vk/kernels/matrices.hpp"
 #include "rei/ml/vk/support.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -50,8 +50,8 @@ namespace ml = rei::ml;
 namespace gpu = rei::gpu;
 
 namespace {
-    namespace detail = ml::vk::detail;
-    namespace kernels = ml::vk::kernels;
+    namespace backend = ml::backend;
+    namespace kernels = ml::backend::kernels;
     using gpu::vk::component_type;
     using gpu::vk::feature;
     using ml::tests::square_matrix;
@@ -176,16 +176,16 @@ namespace {
       protected:
         [[nodiscard]] auto wide_blocks(std::span<const ml::dtype> dtypes,
                                        std::span<const extents> sizes) const -> ml::vk::tuning {
-            const auto facts = detail::resources_of(device(), {})->facts;
+            const auto facts = backend::vk::resources_of(device(), {})->facts;
             auto table = ml::vk::tuning{.device = device().physical().name};
             const auto ask_for = [&](const ml::array& product) -> void {
-                const auto given = detail::candidates(facts, product);
-                const auto wide = std::ranges::find_if(given, [&](const detail::candidate& each) -> bool {
+                const auto given = backend::candidates(facts, product);
+                const auto wide = std::ranges::find_if(given, [&](const backend::candidate& each) -> bool {
                     return each.choice.path == ml::path::hardware &&
                            each.choice.variant != given.front().choice.variant;
                 });
                 if (wide != given.end()) {
-                    table.operations.push_back(*detail::entry_of(product, *wide));
+                    table.operations.push_back(*backend::vk::entry_of(product, *wide));
                 }
             };
 
@@ -280,19 +280,19 @@ namespace {
             return ml::transpose(ml::reshape(in_a_row, moved.shape()), order);
         }
 
-        [[nodiscard]] auto product_with(const detail::facts& facts, const ml::tensor& left,
+        [[nodiscard]] auto product_with(const backend::facts& facts, const ml::tensor& left,
                                         const ml::tensor& right, bool turns_right) const
             -> std::vector<std::byte> {
-            auto resources = *detail::resources_of(device(), {});
+            auto resources = *backend::vk::resources_of(device(), {});
             resources.facts = facts;
-            auto recording = detail::recording{resources, "another device"};
+            auto recording = backend::vk::recording{resources, "another device"};
             auto& recorder = recording.recorder();
 
-            auto operands = std::vector<detail::tensor>{};
+            auto operands = std::vector<backend::tensor>{};
             for (const auto& tensor : {left, right}) {
                 operands.push_back(*recorder.scratch(
-                    tensor.dtype(), std::ranges::to<detail::extents>(tensor.shape().extents())));
-                recording.commands().upload(detail::buffer_of(operands.back().storage.memory),
+                    tensor.dtype(), std::ranges::to<backend::extents>(tensor.shape().extents())));
+                recording.commands().upload(backend::vk::buffer_of(operands.back().storage.memory),
                                             tensor.bytes());
             }
             if (turns_right) {
@@ -302,24 +302,24 @@ namespace {
 
             const auto product =
                 *recorder.scratch(left.dtype(), {operands[0].extents[0], operands[1].extents[1]});
-            const auto choice = detail::choice{
+            const auto choice = backend::choice{
                 .path = ml::path::generic,
                 .variant = std::to_underlying(
-                    detail::variant_of<kernels::matmul::variant>(left.dtype(), ml::path::generic)),
+                    backend::variant_of<kernels::matmul::variant>(left.dtype(), ml::path::generic)),
             };
             const auto recorded =
-                detail::record(recorder, ml::detail::nodes::matmul{}, choice, operands, product);
+                backend::record(recorder, ml::detail::nodes::matmul{}, choice, operands, product);
             EXPECT_TRUE(recorded) << recorded.error();
 
             auto bytes =
-                std::vector<std::byte>(detail::elements(product.extents) * ml::bits(left.dtype()) / 8);
+                std::vector<std::byte>(backend::elements(product.extents) * ml::bits(left.dtype()) / 8);
             const auto target =
                 *gpu::vk::buffer::make(device(), {
                                                      .size = bytes.size(),
                                                      .usage = gpu::vk::buffer_usage::transfer_dst,
                                                      .host = gpu::vk::host_access::read_write,
                                                  });
-            recording.commands().copy(detail::buffer_of(product.storage.memory), target,
+            recording.commands().copy(backend::vk::buffer_of(product.storage.memory), target,
                                       {.size = bytes.size()});
             const auto ticket = resources.queue.submit(std::move(recording.commands()));
             EXPECT_TRUE(ticket) << ticket.error();
@@ -609,7 +609,7 @@ namespace {
     }
 
     TEST_F(ml_matmul, the_path_of_a_stack_follows_from_its_matrices) {
-        const auto facts = [] -> detail::facts {
+        const auto facts = [] -> backend::facts {
             auto listing = ml::tests::facts_listing({
                 square_matrix(16, component_type::float16, component_type::float16),
                 square_matrix(16, component_type::float16, component_type::float32),
@@ -620,15 +620,15 @@ namespace {
             return listing;
         }();
         const auto choose = [&](std::vector<std::uint64_t> left, std::vector<std::uint64_t> right,
-                                const extents& size) -> detail::choice {
+                                const extents& size) -> backend::choice {
             left.append_range(std::array{size.rows, size.inner});
             right.append_range(std::array{size.inner, size.columns});
             const auto product = ml::matmul(ml::full(ml::shape{std::move(left)}, 1, ml::dtype::float16),
                                             ml::full(ml::shape{std::move(right)}, 1, ml::dtype::float16));
-            const auto chosen = detail::choose(facts, ml::detail::nodes::matmul{}, product);
+            const auto chosen = backend::choose(facts, ml::detail::nodes::matmul{}, product);
             EXPECT_TRUE(chosen) << chosen.error();
 
-            return chosen.value_or(detail::choice{});
+            return chosen.value_or(backend::choice{});
         };
 
         constexpr auto plain = std::to_underlying(kernels::matmul::variant::float16_generic);
@@ -677,7 +677,7 @@ namespace {
         const auto matrix = ml::full({128, 128}, 1, ml::dtype::float16);
         const auto stack = ml::full({1004, 128, 64}, 1, ml::dtype::float16);
         const auto slope = ml::gradients(ml::sum(ml::matmul(matrix, stack)), {stack})[0];
-        EXPECT_EQ(detail::choose(facts, ml::detail::nodes::matmul{}, slope)->path, ml::path::hardware);
+        EXPECT_EQ(backend::choose(facts, ml::detail::nodes::matmul{}, slope)->path, ml::path::hardware);
     }
 
     TEST_F(ml_matmul, the_choice_follows_from_the_facts_alone) {
@@ -685,11 +685,11 @@ namespace {
         using plain = kernels::matmul::variant;
 
         const auto choose =
-            [](const detail::facts& facts, ml::dtype dtype,
-               const extents& size = {.rows = 64, .inner = 64, .columns = 64}) -> detail::chosen {
+            [](const backend::facts& facts, ml::dtype dtype,
+               const extents& size = {.rows = 64, .inner = 64, .columns = 64}) -> backend::chosen {
             const auto product = ml::matmul(*ml::tensor::make(dtype, {size.rows, size.inner}),
                                             *ml::tensor::make(dtype, {size.inner, size.columns}));
-            return detail::choose(facts, ml::detail::nodes::matmul{}, product);
+            return backend::choose(facts, ml::detail::nodes::matmul{}, product);
         };
 
         const auto rdna4 = ml::tests::rdna4();
@@ -800,14 +800,14 @@ namespace {
                   ml::path::converted);
 
         for (const auto& [offered, columns, variant, lanes] : {
-                 std::tuple{detail::lane_range{.min = 8, .max = 128, .selectable = true}, 128U,
+                 std::tuple{backend::lane_range{.min = 8, .max = 128, .selectable = true}, 128U,
                             tiled::float16_16, 64U},
-                 std::tuple{detail::lane_range{.min = 8, .max = 128, .selectable = true}, 64U,
+                 std::tuple{backend::lane_range{.min = 8, .max = 128, .selectable = true}, 64U,
                             tiled::float16_16_narrow, 32U},
-                 std::tuple{detail::lane_range{.min = 128, .max = 128}, 128U, tiled::float16_16, 128U},
-                 std::tuple{detail::lane_range{.min = 64, .max = 64}, 64U, tiled::float16_16_narrow, 64U},
-                 std::tuple{detail::lane_range{.min = 32, .max = 32}, 128U, tiled::float16_16_narrow, 32U},
-                 std::tuple{detail::lane_range{.min = 16, .max = 16}, 128U, tiled::float16_16_narrow, 16U},
+                 std::tuple{backend::lane_range{.min = 128, .max = 128}, 128U, tiled::float16_16, 128U},
+                 std::tuple{backend::lane_range{.min = 64, .max = 64}, 64U, tiled::float16_16_narrow, 64U},
+                 std::tuple{backend::lane_range{.min = 32, .max = 32}, 128U, tiled::float16_16_narrow, 32U},
+                 std::tuple{backend::lane_range{.min = 16, .max = 16}, 128U, tiled::float16_16_narrow, 16U},
              }) {
             SCOPED_TRACE(std::format("{} columns in {} to {} lanes", columns, offered.min, offered.max));
             auto facts = rdna4;
@@ -837,7 +837,7 @@ namespace {
         EXPECT_EQ(choose(lavapipe, ml::dtype::bfloat16)->path, ml::path::generic);
         EXPECT_EQ(choose(lavapipe, ml::dtype::float8_e4m3)->variant, std::to_underlying(plain::float32));
 
-        const auto has_no_kernel = [&](const detail::facts& facts,
+        const auto has_no_kernel = [&](const backend::facts& facts,
                                        ml::dtype dtype) -> testing::AssertionResult {
             return has_error(choose(facts, dtype), ml::error_code::no_kernel);
         };
@@ -845,7 +845,7 @@ namespace {
         EXPECT_TRUE(has_no_kernel(without_int16, ml::dtype::float16));
         EXPECT_TRUE(has_no_kernel(without_int16, ml::dtype::bfloat16));
 
-        auto bare = detail::facts{};
+        auto bare = backend::facts{};
         EXPECT_TRUE(has_no_kernel(bare, ml::dtype::float64));
         bare.narrow_float64 = true;
         const auto narrowed = choose(bare, ml::dtype::float64);
@@ -856,7 +856,7 @@ namespace {
         const auto one = ml::array{*ml::tensor::make(ml::dtype::float32, {1, 1})};
         const auto endless = ml::matmul(ml::broadcast(one, {1, std::uint64_t{1} << 32U}),
                                         ml::broadcast(one, {std::uint64_t{1} << 32U, 1}));
-        const auto refused = detail::choose(rdna4, ml::detail::nodes::matmul{}, endless);
+        const auto refused = backend::choose(rdna4, ml::detail::nodes::matmul{}, endless);
         EXPECT_TRUE(has_error(refused, ml::error_code::too_large));
     }
 
@@ -942,7 +942,7 @@ namespace {
     }
 
     TEST_F(ml_matmul, a_product_fits_every_device_it_may_meet) {
-        using detail::dense;
+        using backend::dense;
         constexpr auto first_with_full_subgroups = 0x00010600U;
         constexpr auto turns_of_a_line = std::uint64_t{32};
         constexpr auto factors_read_at_once = 4U;
@@ -956,17 +956,18 @@ namespace {
             }
         }
 
-        const auto plain = detail::module_of("matmul", std::to_underlying(kernels::matmul::variant::float32));
+        const auto plain =
+            backend::vk::module_of("matmul", std::to_underlying(kernels::matmul::variant::float32));
         ASSERT_TRUE(plain) << plain.error();
         EXPECT_GE((*plain)[1], first_with_full_subgroups);
         for (const auto& lanes : {
-                 detail::lane_range{.min = 1, .max = 1},
-                 detail::lane_range{.min = 4, .max = 4, .selectable = true},
-                 detail::lane_range{.min = 8, .max = 8, .selectable = true},
-                 detail::lane_range{.min = 8, .max = 32},
-                 detail::lane_range{.min = 16, .max = 32, .selectable = true},
-                 detail::lane_range{.min = 32, .max = 64, .selectable = true},
-                 detail::lane_range{.min = 128, .max = 128},
+                 backend::lane_range{.min = 1, .max = 1},
+                 backend::lane_range{.min = 4, .max = 4, .selectable = true},
+                 backend::lane_range{.min = 8, .max = 8, .selectable = true},
+                 backend::lane_range{.min = 8, .max = 32},
+                 backend::lane_range{.min = 16, .max = 32, .selectable = true},
+                 backend::lane_range{.min = 32, .max = 64, .selectable = true},
+                 backend::lane_range{.min = 128, .max = 128},
              }) {
             for (const auto& [threads, most_subgroups, shared] : {
                      std::tuple{128U, 32U, 16384U},
@@ -975,7 +976,7 @@ namespace {
                      std::tuple{1024U, 64U, 49152U},
                      std::tuple{1024U, std::numeric_limits<std::uint32_t>::max(), 65536U},
                  }) {
-                const auto facts = detail::facts{
+                const auto facts = backend::facts{
                     .lanes = lanes,
                     .shared_memory = shared,
                     .threads_of_a_group = threads,
@@ -983,8 +984,8 @@ namespace {
                 };
                 for (const auto& [rows, inner, columns] : sizes) {
                     for (const auto bytes_of_a_sum : {4U, 8U}) {
-                        const auto strips_in = [&](dense right, std::uint64_t layers) -> detail::strips {
-                            return detail::strips_of(
+                        const auto strips_in = [&](dense right, std::uint64_t layers) -> backend::strips {
+                            return backend::strips_of(
                                 facts,
                                 {
                                     .layers = {.left = 1, .right = layers, .result = layers},
@@ -1036,13 +1037,13 @@ namespace {
         const auto parts_of_a_sum_on = [](std::uint32_t lanes) -> std::uint32_t {
             auto facts = ml::tests::m4();
             facts.lanes = {.min = lanes, .max = lanes};
-            const auto size = detail::product_size{
+            const auto size = backend::product_size{
                 .layers = {.left = 1, .right = 1, .result = 1},
                 .rows = 1024,
                 .columns = 1024,
                 .inner = 1024,
             };
-            return detail::strips_of(facts, size, dense::in_rows, sizeof(float)).split;
+            return backend::strips_of(facts, size, dense::in_rows, sizeof(float)).split;
         };
         EXPECT_EQ(parts_of_a_sum_on(32), 4U);
         EXPECT_EQ(parts_of_a_sum_on(64), 1U);
@@ -1052,7 +1053,7 @@ namespace {
             return;
         }
 
-        const auto whole = detail::resources_of(device(), {})->facts;
+        const auto whole = backend::vk::resources_of(device(), {})->facts;
         auto least = whole;
         least.shared_memory = 16384;
         least.threads_of_a_group = 128;

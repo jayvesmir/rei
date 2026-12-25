@@ -18,6 +18,9 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/facts.hpp"
+#include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/plan.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -27,9 +30,6 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/plan.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -240,15 +240,15 @@ namespace {
     }
 
     TEST_F(ml_lookups, how_a_slope_is_added_up_follows_from_the_table_and_the_indices) {
-        const auto facts = ml::vk::detail::facts{
+        const auto facts = ml::backend::facts{
             .adds_int64 = true,
             .adds_float32 = true,
             .largest_buffer = 800,
         };
-        const auto chosen = [&](std::uint64_t rows, std::uint64_t count) -> ml::vk::detail::chosen {
+        const auto chosen = [&](std::uint64_t rows, std::uint64_t count) -> ml::backend::chosen {
             const auto indices = ml::full({count}, 0, ml::dtype::int32);
             const auto added = slope_of(ml::full({count}, 1), indices, {rows});
-            return ml::vk::detail::choose(facts, nodes::take{.target = nodes::role::first}, added);
+            return ml::backend::choose(facts, nodes::take{.target = nodes::role::first}, added);
         };
         EXPECT_EQ(chosen(100, 200)->path, ml::path::hardware);
         EXPECT_EQ(chosen(101, 200)->path, ml::path::generic);

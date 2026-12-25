@@ -1,7 +1,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
 load("//rei/gpu:vk/shaders.bzl", "kernel_interface", "slang_spirv", "spirv_table")
-load("//rei/ml:vk/kernels.bzl", "KERNELS")
+load("//rei/ml:backend/gpu/kernels.bzl", "KERNELS")
 
 cc_library(
     name = "error",
@@ -91,13 +91,13 @@ cc_library(
     slang_spirv(
         name = "_".join([kernel, variant, "spirv"]),
 
-        src = "vk/kernels/" + kernel + ".slang",
-        out = "vk/kernels/" + kernel + "_" + variant + ".spv",
+        src = "backend/gpu/kernels/" + kernel + ".slang",
+        out = "backend/gpu/kernels/" + kernel + "_" + variant + ".spv",
 
         deps = [
-            "vk/kernels/element.slang",
-            "vk/kernels/pictures.slang",
-            "vk/kernels/winograd.slang",
+            "backend/gpu/kernels/element.slang",
+            "backend/gpu/kernels/pictures.slang",
+            "backend/gpu/kernels/winograd.slang",
         ],
         defines = defines,
     )
@@ -114,10 +114,10 @@ cc_library(
             for variant in variants
         },
 
-        namespace = "rei::ml::vk::kernels::" + kernel,
-        words = "rei::ml::vk::detail",
-        include = "rei/ml/vk/detail/dispatch.hpp",
-        out = "vk/kernels/" + kernel + ".hpp",
+        namespace = "rei::ml::backend::kernels::" + kernel,
+        words = "rei::ml::backend",
+        include = "rei/ml/backend/gpu/dispatch.hpp",
+        out = "backend/gpu/kernels/" + kernel + ".hpp",
     )
     for kernel, variants in KERNELS.items()
 ]
@@ -131,9 +131,88 @@ spirv_table(
         for variant in variants
     },
 
-    namespace = "rei::ml::vk::detail",
-    include = "rei/ml/vk/detail/shaders.hpp",
-    out = "vk/kernels/modules.cpp",
+    namespace = "rei::ml::backend::vk",
+    include = "rei/ml/backend/vk/shaders.hpp",
+    out = "backend/vk/modules.cpp",
+)
+
+cc_library(
+    name = "backend_core",
+    include_prefix = "ml",
+
+    srcs = [
+        "backend/chains.cpp",
+        "backend/memory.cpp",
+        "backend/places.cpp",
+        "backend/plan.cpp",
+        "backend/tails.cpp",
+    ],
+
+    hdrs = [
+        "backend/chains.hpp",
+        "backend/memory.hpp",
+        "backend/places.hpp",
+        "backend/plan.hpp",
+        "backend/small_vector.hpp",
+        "backend/tails.hpp",
+    ],
+
+    deps = [
+        ":error",
+        ":ml",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei:__subpackages__"],
+)
+
+cc_library(
+    name = "backend_gpu",
+    include_prefix = "ml",
+
+    srcs = [
+        "backend/gpu/chain.cpp",
+        "backend/gpu/choices.cpp",
+        "backend/gpu/conversion.cpp",
+        "backend/gpu/convolution.cpp",
+        "backend/gpu/elementwise.cpp",
+        "backend/gpu/lookup.cpp",
+        "backend/gpu/matmul.cpp",
+        "backend/gpu/matrices.cpp",
+        "backend/gpu/max_pool.cpp",
+        "backend/gpu/pictures.cpp",
+        "backend/gpu/random.cpp",
+        "backend/gpu/recorder.cpp",
+        "backend/gpu/reduction.cpp",
+        "backend/gpu/scatter.cpp",
+        "backend/gpu/selection.cpp",
+        "backend/gpu/winograd.cpp",
+    ],
+
+    hdrs = [
+        "backend/gpu/chain.hpp",
+        "backend/gpu/choices.hpp",
+        "backend/gpu/dispatch.hpp",
+        "backend/gpu/facts.hpp",
+        "backend/gpu/kernels.hpp",
+        "backend/gpu/matrices.hpp",
+        "backend/gpu/recorder.hpp",
+        "backend/gpu/rules.hpp",
+        "backend/gpu/scaling.hpp",
+        "backend/gpu/scatter.hpp",
+        "backend/gpu/winograd.hpp",
+    ] + [":" + kernel + "_interface" for kernel in KERNELS],
+
+    deps = [
+        ":backend_core",
+        ":error",
+        ":ml",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei:__subpackages__"],
 )
 
 cc_library(
@@ -141,73 +220,37 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
-        "vk/chain.cpp",
-        "vk/chains.cpp",
-        "vk/choices.cpp",
-        "vk/conversion.cpp",
-        "vk/convolution.cpp",
-        "vk/custom.cpp",
-        "vk/elementwise.cpp",
+        "backend/vk/custom.cpp",
+        "backend/vk/pool.cpp",
+        "backend/vk/recording.cpp",
+        "backend/vk/rules.cpp",
+        "backend/vk/shaders.cpp",
+        "backend/vk/tuned.cpp",
+        "backend/vk/tuner.cpp",
         "vk/engine.cpp",
-        "vk/lookup.cpp",
-        "vk/matmul.cpp",
-        "vk/matrices.cpp",
-        "vk/max_pool.cpp",
-        "vk/memory.cpp",
         "vk/model.cpp",
-        "vk/pictures.cpp",
-        "vk/places.cpp",
-        "vk/plan.cpp",
-        "vk/pool.cpp",
-        "vk/random.cpp",
-        "vk/recorder.cpp",
-        "vk/recording.cpp",
-        "vk/reduction.cpp",
-        "vk/rules.cpp",
-        "vk/scatter.cpp",
-        "vk/selection.cpp",
-        "vk/shaders.cpp",
         "vk/support.cpp",
-        "vk/tails.cpp",
         "vk/tensor.cpp",
-        "vk/tuned.cpp",
-        "vk/tuner.cpp",
-        "vk/winograd.cpp",
 
         ":kernels_spirv",
     ],
 
     hdrs = [
+        "backend/vk/pool.hpp",
+        "backend/vk/recording.hpp",
+        "backend/vk/shaders.hpp",
+        "backend/vk/tuned.hpp",
         "vk.hpp",
-        "vk/detail/chain.hpp",
-        "vk/detail/chains.hpp",
-        "vk/detail/choices.hpp",
-        "vk/detail/dispatch.hpp",
-        "vk/detail/facts.hpp",
-        "vk/detail/kernels.hpp",
-        "vk/detail/matrices.hpp",
-        "vk/detail/memory.hpp",
-        "vk/detail/places.hpp",
-        "vk/detail/plan.hpp",
-        "vk/detail/pool.hpp",
-        "vk/detail/recorder.hpp",
-        "vk/detail/recording.hpp",
-        "vk/detail/rules.hpp",
-        "vk/detail/scaling.hpp",
-        "vk/detail/scatter.hpp",
-        "vk/detail/shaders.hpp",
-        "vk/detail/small_vector.hpp",
-        "vk/detail/tails.hpp",
-        "vk/detail/tuned.hpp",
-        "vk/detail/winograd.hpp",
         "vk/engine.hpp",
         "vk/model.hpp",
         "vk/support.hpp",
         "vk/tensor.hpp",
         "vk/tuning.hpp",
-    ] + [":" + kernel + "_interface" for kernel in KERNELS],
+    ],
 
     deps = [
+        ":backend_core",
+        ":backend_gpu",
         ":error",
         ":ml",
         "//rei/core:error",

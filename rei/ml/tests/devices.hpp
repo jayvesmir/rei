@@ -12,12 +12,12 @@
 #include "rei/core/tests.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/facts.hpp"
+#include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/vk/recording.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/vk/detail/facts.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/plan.hpp"
-#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace rei::ml::tests {
@@ -42,16 +42,16 @@ namespace rei::ml::tests {
     }
 
     inline auto facts_listing(const std::vector<gpu::vk::cooperative_matrix_properties>& matrices,
-                              std::initializer_list<gpu::vk::feature> withheld = {}) -> vk::detail::facts {
+                              std::initializer_list<gpu::vk::feature> withheld = {}) -> backend::facts {
         auto features = vk::engine::features();
         std::erase_if(features, [&](gpu::vk::feature feature) -> bool {
             return std::ranges::contains(withheld, feature);
         });
 
-        return vk::detail::facts_of(features, matrices);
+        return backend::vk::facts_of(features, matrices);
     }
 
-    inline auto rdna4(std::initializer_list<gpu::vk::feature> withheld = {}) -> vk::detail::facts {
+    inline auto rdna4(std::initializer_list<gpu::vk::feature> withheld = {}) -> backend::facts {
         using gpu::vk::component_type;
 
         auto listed = std::vector<gpu::vk::cooperative_matrix_properties>{};
@@ -80,7 +80,7 @@ namespace rei::ml::tests {
         return facts;
     }
 
-    inline auto lavapipe() -> vk::detail::facts {
+    inline auto lavapipe() -> backend::facts {
         using gpu::vk::component_type;
 
         auto facts = facts_listing({
@@ -95,8 +95,8 @@ namespace rei::ml::tests {
         return facts;
     }
 
-    inline auto m4() -> vk::detail::facts {
-        constexpr auto dtypes = vk::detail::dtype_set{
+    inline auto m4() -> backend::facts {
+        constexpr auto dtypes = backend::dtype_set{
             ml::dtype::boolean, ml::dtype::int8,      ml::dtype::uint8, ml::dtype::int16,
             ml::dtype::uint16,  ml::dtype::float16,   ml::dtype::int32, ml::dtype::uint32,
             ml::dtype::float32, ml::dtype::complex64, ml::dtype::int64, ml::dtype::uint64,
@@ -116,13 +116,13 @@ namespace rei::ml::tests {
         };
     }
 
-    inline auto chosen(const vk::detail::facts& facts, const ml::array& array) -> std::string {
+    inline auto chosen(const backend::facts& facts, const ml::array& array) -> std::string {
         return std::visit(
             [&]<typename NodeType>(const NodeType& node) -> std::string {
-                if constexpr (requires { vk::detail::describe(facts, node, vk::detail::choice{}); }) {
-                    const auto choice = vk::detail::choose(facts, node, array);
+                if constexpr (requires { backend::describe(facts, node, backend::choice{}); }) {
+                    const auto choice = backend::choose(facts, node, array);
                     EXPECT_TRUE(choice) << choice.error();
-                    return choice ? vk::detail::describe(facts, node, *choice) : "";
+                    return choice ? backend::describe(facts, node, *choice) : "";
                 } else {
                     return "it is no product";
                 }
