@@ -168,41 +168,64 @@ namespace {
       private:
         static constexpr auto largest_turned = std::uint64_t{80 * 80};
 
+        [[nodiscard]] auto _stride_of(std::uint64_t side) -> std::uint32_t {
+            if (side > 64 && _one_in(8)) {
+                return 3;
+            }
+
+            return side > 64 && _one_in(3) ? 2 : 1;
+        }
+
+        auto _add_one_layer(std::size_t from, std::uint64_t outputs, std::uint64_t size, bool is_turned,
+                            const ml::convolution_options& options, bool has_computed_weights)
+            -> std::size_t {
+            const auto inputs = m_shapes[from].extents()[1];
+            const auto weight =
+                _keep(is_turned ? ml::shape{inputs, outputs / options.groups, size, size}
+                                : ml::shape{outputs, inputs / options.groups, size, size},
+                      std::sqrt(3.0 / static_cast<double>(inputs / options.groups * size * size)));
+            const auto bias = _one_in(2) ? std::optional{_keep({outputs}, 0.3)} : std::nullopt;
+            const auto computed = [=](const ml::array& value, const arrays& given) -> ml::array {
+                const auto weights = has_computed_weights ? given[weight] * 0.75 : given[weight];
+                const auto offset =
+                    bias.transform([&](std::size_t place) -> ml::array { return given[place]; });
+
+                return is_turned ? ml::convolve_transposed(value, weights, offset, options)
+                                 : ml::convolve(value, weights, offset, options);
+            };
+
+            const auto shape =
+                computed(ml::full(m_shapes[from], 0, ml::dtype::float16), arrays_of(m_made.given)).shape();
+            _add([=](const arrays& before,
+                     const arrays& given) -> ml::array { return computed(before[from], given); },
+                 shape,
+                 std::format("{} {} by {} stride {} groups {}{}{}", is_turned ? "turned" : "conv", from,
+                             m_made.given[weight].shape(), options.stride[0], options.groups,
+                             bias ? " bias" : "", has_computed_weights ? " computed" : ""));
+
+            return m_shapes.size() - 1;
+        }
+
         auto _add_a_layer(std::size_t from) -> void {
             const auto extents = m_shapes[from].extents();
             const auto is_turned = extents[2] * extents[3] <= largest_turned && _one_in(3);
-            const auto groups = _one_in(4) ? std::uint32_t{4} : std::uint32_t{1};
-            const auto inputs = extents[1];
             const auto outputs = 16 * _from(4, 8);
-            const auto size = _from(2, 5);
-            const auto stride = is_turned || (extents[2] > 64 && _one_in(3)) ? 2U : 1U;
+            const auto size = is_turned ? _from(2, 5) : _from(1, 5);
+            const auto stride = is_turned ? 2U : _stride_of(std::min(extents[2], extents[3]));
             const auto options = ml::convolution_options{
                 .stride = {stride, stride},
-                .padding = {static_cast<std::uint32_t>(size / 2), static_cast<std::uint32_t>(_from(0, 1))},
+                .padding = {static_cast<std::uint32_t>(size / 2), size > 1 && _one_in(2) ? 1U : 0U},
                 .dilation = {!is_turned && _one_in(5) ? 2U : 1U, 1},
-                .groups = groups,
+                .groups = _one_in(4) ? 4U : 1U,
             };
 
-            const auto bound = std::sqrt(3.0 / static_cast<double>(inputs / groups * size * size));
-            const auto weight = _keep(is_turned ? ml::shape{inputs, outputs / groups, size, size}
-                                                : ml::shape{outputs, inputs / groups, size, size},
-                                      bound);
-            const auto bias = _one_in(2) ? std::optional{_keep({outputs}, 0.3)} : std::nullopt;
-            const auto step = [=](const arrays& before, const arrays& given) -> ml::array {
-                const auto offset =
-                    bias.transform([&](std::size_t place) -> ml::array { return given[place]; });
-                return is_turned ? ml::convolve_transposed(before[from], given[weight], offset, options)
-                                 : ml::convolve(before[from], given[weight], offset, options);
-            };
-            const auto made =
-                is_turned ? ml::convolve_transposed(ml::full(m_shapes[from], 0),
-                                                    ml::full(m_made.given[weight].shape(), 0), std::nullopt,
-                                                    options)
-                          : ml::convolve(ml::full(m_shapes[from], 0),
-                                         ml::full(m_made.given[weight].shape(), 0), std::nullopt, options);
-            _add(step, made.shape(),
-                 std::format("{} {} by {} stride {} groups {}{}", is_turned ? "turned" : "conv", from,
-                             m_made.given[weight].shape(), stride, groups, bias ? " bias" : ""));
+            const auto first = _add_one_layer(from, outputs, size, is_turned, options, _one_in(6));
+            if (_one_in(3)) {
+                const auto second = _add_one_layer(from, outputs, size, is_turned, options, _one_in(2));
+                _add([=](const arrays& before,
+                         const arrays&) -> ml::array { return before[first] + before[second]; },
+                     m_shapes[first], std::format("{} + {}", first, second));
+            }
         }
 
         auto _add_a_norm(std::size_t from) -> void {
@@ -385,7 +408,12 @@ namespace {
             -> double {
             EXPECT_EQ(found.size(), expected.size());
 
-            return largest_of(std::views::zip_transform(std::minus{}, found, expected) |
+            const auto distance = [](const auto& pair) -> double {
+                const auto& [left, right] = pair;
+                return left - right;
+            };
+
+            return largest_of(std::views::zip(found, expected) | std::views::transform(distance) |
                               std::ranges::to<std::vector>());
         }
 
@@ -461,6 +489,15 @@ namespace {
                      .made = [](const arrays& given) -> ml::array {
                          return ml::convolve_transposed(given[0], given[1], given[2],
                                                         {.stride = {2, 2}, .padding = {1, 1}});
+                     },
+                 },
+                 {
+                     .name = "a leaky relu behind a number that was added",
+                     .shapes = {{1, 64, 96, 96}, {64, 64, 3, 3}, {1, 1, 96, 96}},
+                     .made = [](const arrays& given) -> ml::array {
+                         const auto value =
+                             ml::convolve(given[0], given[1], std::nullopt, {.padding = {1, 1}});
+                         return ml::leaky_relu((value * given[2]) + 0.25, 0.2);
                      },
                  },
                  {

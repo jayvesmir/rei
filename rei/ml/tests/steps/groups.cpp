@@ -254,6 +254,22 @@ namespace {
                      },
                  },
                  {
+                     .name = "a dilation of 2",
+                     .expected = {"convolve"},
+                     .made = [&] -> ml::array {
+                         return ml::convolve(picture(), weight(), std::nullopt,
+                                             {.padding = {2, 2}, .dilation = {2, 2}});
+                     },
+                 },
+                 {
+                     .name = "a transposed convolution with a dilation",
+                     .expected = {},
+                     .made = [&] -> ml::array {
+                         return ml::convolve_transposed(picture(), weight(), std::nullopt,
+                                                        {.padding = {1, 1}, .dilation = {1, 2}});
+                     },
+                 },
+                 {
                      .name = "a step behind a transposed convolution",
                      .expected = {"convolve"},
                      .made = [] -> ml::array { return ml::relu(turned_layer(picture())); },
@@ -328,19 +344,21 @@ namespace {
                      .made = [] -> ml::array { return ml::max_pool(layer(picture()), {.window = {3, 3}}); },
                  },
                  {
-                     .name = "a turned matrix",
-                     .expected = {"matmul matmul"},
+                     .name = "a step behind a product",
+                     .expected = {"matmul"},
+                     .made = [&] -> ml::array { return ml::relu(ml::matmul(matrix(), matrix())); },
+                 },
+                 {
+                     .name = "products behind each other",
+                     .expected = {"matmul", "matmul"},
                      .made = [&] -> ml::array {
-                         return ml::matmul(ml::transpose(ml::matmul(matrix(), matrix()), {1, 0}), matrix());
+                         return ml::matmul(ml::matmul(matrix(), matrix()), matrix());
                      },
                  },
                  {
-                     .name = "a turned matrix that another step reads as well",
-                     .expected = {"matmul add", "matmul"},
-                     .made = [&] -> ml::array {
-                         const auto turned = ml::transpose(ml::matmul(matrix(), matrix()), {1, 0});
-                         return ml::matmul(turned, matrix()) + turned;
-                     },
+                     .name = "a product between convolutions",
+                     .expected = {"convolve", "matmul", "convolve"},
+                     .made = [] -> ml::array { return layer(ml::matmul(layer(picture()), picture())); },
                  },
              }) {
             SCOPED_TRACE(name);
@@ -349,13 +367,27 @@ namespace {
             EXPECT_EQ(groups_of(planned(result)), expected);
         }
 
-        const auto result = ml::relu(turned_layer(picture()));
-        auto plan = planned(result);
-        ASSERT_EQ(plan.groups.size(), 1U);
-        neural::join(plan, 0);
-        backend::join_tails(
-            plan,
-            [](const nodes::convolve&, const backend::choice&, const ml::array&) -> bool { return true; });
-        EXPECT_FALSE(plan.steps.back().tail);
+        const auto turned = ml::transpose(matrix(), {1, 0});
+        const auto product = ml::matmul(matrix(), turned);
+        const auto with_a_turned_side = planned(product);
+        ASSERT_EQ(with_a_turned_side.groups.size(), 1U);
+        EXPECT_TRUE(std::ranges::contains(with_a_turned_side.groups.front().inputs,
+                                          with_a_turned_side.index_of(turned)));
+
+        const auto with_every_tail = [](const ml::array& result) -> backend::plan {
+            auto plan = planned(result);
+            EXPECT_EQ(plan.groups.size(), 1U);
+            neural::join(plan, 0);
+            backend::join_tails(plan,
+                                [](const nodes::convolve&, const backend::choice&, const ml::array&) -> bool {
+                                    return true;
+                                });
+            return plan;
+        };
+        const auto behind_a_group = ml::relu(turned_layer(picture()));
+        EXPECT_FALSE(with_every_tail(behind_a_group).steps.back().tail);
+        const auto beside_a_group =
+            layer(picture()) + ml::convolve(picture(), ml::tanh(weight()), std::nullopt, padded);
+        EXPECT_FALSE(with_every_tail(beside_a_group).steps.back().tail);
     }
 } // namespace
