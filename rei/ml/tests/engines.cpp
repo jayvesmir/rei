@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -7,9 +8,11 @@
 #include <format>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <random>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,17 +23,16 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
-#include "rei/gpu/metal.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/cpu.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
-#include "rei/ml/metal.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
-#include "rei/ml/tests/checks.hpp"
+#include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk.hpp"
 
 namespace gpu = rei::gpu;
@@ -168,10 +170,24 @@ namespace {
         },
     };
 
+    const auto wide_products = std::array<step, 2>{
+        [](random_graph& graph, const ml::array& value) -> ml::array {
+            const auto channels = value.shape().extents()[1];
+            const auto stride = graph.rounds() && graph.below(3) != 0 ? 1U : 2U;
+            const auto outputs = stride == 1 ? 64U : 256U;
+            const auto rows = graph.rounds() ? 3U : 2U;
+            return ml::convolve(value, graph.drawn({outputs, channels, rows, 3}), graph.drawn({outputs}),
+                                {.stride = {stride, stride}, .padding = {1, 1}});
+        },
+        [](random_graph& graph, const ml::array& value) -> ml::array {
+            return ml::matmul(value, graph.drawn({value.shape().extents()[3], 64}));
+        },
+    };
+
     const auto products = std::vector<step>{
         [](random_graph& graph, const ml::array& value) -> ml::array {
             const auto shape = value.shape().extents();
-            const auto outputs = graph.below(2) == 0 ? 64 : 1 + graph.below(24);
+            const auto outputs = 1 + graph.below(24);
             const auto rows = ml::reshape(value, {shape[0] * shape[1] * shape[2], shape[3]});
             return ml::reshape(ml::matmul(rows, graph.drawn({shape[3], outputs})),
                                {shape[0], shape[1], shape[2], outputs});
@@ -183,9 +199,8 @@ namespace {
         },
         [](random_graph& graph, const ml::array& value) -> ml::array {
             const auto channels = value.shape().extents()[1];
-            const auto is_wide = channels >= 48;
-            const auto outputs = is_wide && graph.rounds() ? 64 : 1 + graph.below(8);
-            const auto rows = is_wide ? 3 : 1 + graph.below(3);
+            const auto outputs = 1 + graph.below(8);
+            const auto rows = 1 + graph.below(3);
             const auto stride = static_cast<std::uint32_t>(1 + graph.below(2));
             return ml::convolve(value, graph.drawn({outputs, channels, rows, 3}), graph.drawn({outputs}),
                                 {.stride = {stride, stride}, .padding = {1, 1}});
@@ -265,19 +280,26 @@ namespace {
     };
 
     auto graph_of(std::uint32_t seed, ml::dtype dtype, graph_kind kind) -> std::vector<ml::array> {
-        constexpr auto rounds = 2;
-        constexpr auto between_large_ones = 4U;
+        constexpr auto between_large_ones = 3U;
         const auto& functions = kind == graph_kind::whole_numbers ? on_whole_numbers : smooth;
         const auto is_large = seed / 2 % between_large_ones == 0;
+        const auto rounds = is_large ? 1 : 2;
 
         auto graph = random_graph{seed, dtype, kind};
-        auto value = is_large ? graph.drawn({2, 64, 20, 32})
+        auto value = is_large ? graph.drawn({1 + graph.below(2), 64, 4 * (1 + graph.below(4)), 32})
                               : graph.drawn({
                                     1 + graph.below(3),
                                     4 * (1 + graph.below(3)),
                                     3 + graph.below(8),
                                     3 + graph.below(12),
                                 });
+        if (is_large) {
+            for (const auto& product : wide_products) {
+                value = functions[graph.below(functions.size())](graph, value);
+                graph.keep(value);
+                value = graph.settled(product(graph, value));
+            }
+        }
         for (auto round = 0; round < rounds; round++) {
             for (const auto& steps : {std::cref(functions), std::cref(moves), std::cref(functions)}) {
                 value = steps.get()[graph.below(steps.get().size())](graph, value);
@@ -292,7 +314,7 @@ namespace {
         return roots;
     }
 
-    class ml_engines : public ml::tests::checks {
+    class ml_engines : public ml::tests::engines {
       private:
         struct entry {
             std::string_view name;
@@ -300,13 +322,13 @@ namespace {
         };
 
         std::optional<gpu::vk::instance> m_instance;
-        std::vector<entry> m_engines{};
+        std::vector<entry> m_entries{};
 
         template <typename EngineType>
         auto _add(std::string_view name, std::expected<EngineType, rei::error> engine) -> void {
             ASSERT_TRUE(engine) << name << ": " << engine.error();
 
-            m_engines.push_back({
+            m_entries.push_back({
                 .name = name,
                 .read = [engine = std::move(*engine)](std::span<const ml::array> arrays) -> results {
                     const auto done = engine.evaluate(arrays);
@@ -341,19 +363,38 @@ namespace {
 
       protected:
         auto SetUp() -> void override {
+            make_engine();
+            if (!ready()) {
+                return;
+            }
+
             _add("CPU", ml::cpu::engine::make());
-            _add("Metal", gpu::metal::device::make().and_then([](const gpu::metal::device& device) -> auto {
-                return ml::metal::engine::make(device);
-            }));
+            _add<engine_type>("Metal", engine());
             _add_vulkan();
         }
 
         auto TearDown() -> void override {
-            m_engines.clear();
+            m_entries.clear();
             m_instance.reset();
+            ml::tests::engines::TearDown();
         }
 
-        [[nodiscard]] auto engines() const -> std::span<const entry> { return m_engines; }
+        [[nodiscard]] auto entries() const -> std::span<const entry> { return m_entries; }
+
+        [[nodiscard]] auto kernels_on_metal(std::span<const ml::array> arrays) const
+            -> std::set<std::string_view> {
+            const auto steps = engine().explain(arrays);
+            EXPECT_TRUE(steps) << steps.error();
+
+            auto kernels = std::set<std::string_view>{};
+            for (const auto& step : steps.value_or(std::vector<ml::engine_step>{})) {
+                if (step.kernel) {
+                    kernels.insert(*step.kernel);
+                }
+            }
+
+            return kernels;
+        }
 
         static auto expect_close(const results& found, const results& exact, double part_of_the_largest)
             -> void {
@@ -378,13 +419,27 @@ namespace {
 
     TEST_F(ml_engines, random_graphs_agree) {
         constexpr auto graphs = 100U;
+        constexpr auto fewest_graphs_of_a_kernel = 10;
+        auto graphs_with = std::map<std::string_view, std::int32_t>{};
         for (auto seed = 0U; seed < graphs; seed++) {
             const auto kind = seed % 2 == 0 ? graph_kind::whole_numbers : graph_kind::smooth_functions;
-            const auto exact = engines().front().read(graph_of(seed, ml::dtype::float64, kind));
-            for (const auto& [name, read] : engines()) {
+            for (const auto kernel : kernels_on_metal(graph_of(seed, ml::dtype::float32, kind))) {
+                graphs_with[kernel]++;
+            }
+
+            const auto exact = entries().front().read(graph_of(seed, ml::dtype::float64, kind));
+            for (const auto& [name, read] : entries()) {
                 SCOPED_TRACE(std::format("graph {} on {}", seed, name));
                 expect_close(read(graph_of(seed, ml::dtype::float32, kind)), exact,
-                             kind == graph_kind::whole_numbers ? 0 : 3e-5);
+                             kind == graph_kind::whole_numbers ? 0 : 1e-5);
+            }
+        }
+
+        EXPECT_GE(graphs_with["winograd"], fewest_graphs_of_a_kernel);
+        if (std::ranges::contains(built_matrices(), ml::dtype::float32)) {
+            for (const auto kernel :
+                 std::to_array<std::string_view>({"matrices", "convolve_tiles", "unfold"})) {
+                EXPECT_GE(graphs_with[kernel], fewest_graphs_of_a_kernel) << kernel;
             }
         }
     }

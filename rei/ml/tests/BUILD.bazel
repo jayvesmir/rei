@@ -311,13 +311,12 @@ cc_test(
     env = {"MTL_DEBUG_LAYER": "1"},
 
     deps = [
+        ":bench_metal",
         ":support",
         "//rei/core:error",
-        "//rei/gpu:metal",
         "//rei/gpu:vk",
         "//rei/ml",
         "//rei/ml:cpu",
-        "//rei/ml:metal",
         "//rei/ml:vk",
         "@googletest//:gtest_main",
     ],
