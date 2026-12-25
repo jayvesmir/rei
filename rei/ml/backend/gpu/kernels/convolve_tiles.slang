@@ -319,6 +319,17 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
                 fill_box(thread, picture, from_row, from_column, first_step, count, down, across);
                 GroupMemoryBarrierWithGroupSync();
 
+#if defined(IN_PARTS)
+                sum_tile parts[most_tiles][LINES];
+                [ForceUnroll]
+                for (uint k = 0u; k < most_tiles; k++) {
+                    [ForceUnroll]
+                    for (uint l = 0u; l < LINES; l++) {
+                        parts[k][l] = sum_tile(SUM(0));
+                    }
+                }
+#endif
+
                 for (uint step = 0u; step < count && unit < end; step++) {
                     for (uint first = 0u; first < band_across; first += burst) {
                         [unroll]
@@ -353,13 +364,27 @@ void convolve_tiles(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
                                     const weight_tile factors = weight_tile.Load<CoopMatMatrixLayout.ColumnMajor>(weight, at, SIDE);
                                     [ForceUnroll]
                                     for (uint l = 0u; l < LINES; l++) {
+#if defined(IN_PARTS)
+                                        parts[k][l] = coopMatMulAdd<SUM, false>(values[l], factors, parts[k][l]);
+#else
                                         sums[k][l] = coopMatMulAdd<SUM, false>(values[l], factors, sums[k][l]);
+#endif
                                     }
                                 }
                             }
                         }
                     }
                 }
+
+#if defined(IN_PARTS)
+                [ForceUnroll]
+                for (uint k = 0u; k < most_tiles; k++) {
+                    [ForceUnroll]
+                    for (uint l = 0u; l < LINES; l++) {
+                        sums[k][l] = sums[k][l] + parts[k][l];
+                    }
+                }
+#endif
 
                 const bool last = round + 1u == rounds && band_left + band_across >= across.taps && band_top + band_down >= down.taps;
                 if (!last) {

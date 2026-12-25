@@ -245,6 +245,7 @@ namespace rei::ml::backend {
             }
 
             const auto box = box_of(rows, columns, gathered);
+            const auto most_boxed = std::max(tiling.largest_box.value_or(shared), box);
             const auto subgroups = evenly(gathered ? work.units * work.phases : work.units,
                                           std::min({
                                               most_subgroups,
@@ -267,7 +268,7 @@ namespace rei::ml::backend {
                 .gathered = gathered,
                 .subgroups = static_cast<std::uint32_t>(subgroups),
                 .steps = static_cast<std::uint32_t>(
-                    evenly(work.steps, (shared - (subgroups * of_a_subgroup)) / box)),
+                    evenly(work.steps, std::min(shared - (subgroups * of_a_subgroup), most_boxed) / box)),
             };
         }
 
@@ -474,6 +475,25 @@ namespace rei::ml::backend {
             }
 
             return found;
+        }
+
+        auto tiling_of(const backend::facts& facts, const backend::choice& choice)
+            -> const backend::convolution_tiling& {
+            return *std::ranges::find(facts.rules.convolutions, choice.variant, &convolution_tiling::variant);
+        }
+
+        auto pays_on_tiles(const backend::convolution_tiling& tiling, const nodes::convolve& node,
+                           const ml::array& array) -> bool {
+            const auto weight = ml::detail::operation::of(array).inputs()[1].shape().extents();
+            const auto extents = array.shape().extents();
+            const auto down = axis_of(node, 0, weight[2], extents[2]);
+            const auto across = axis_of(node, 1, weight[3], extents[3]);
+            const auto tiles = tiles_of(node, weight, tiling.side)[0] * down.phases * across.phases;
+            const auto places = backend::rounded_up(down.pixels, tiling.lines) *
+                                backend::rounded_up(across.pixels, tiling.side);
+            const auto& most = tiling.most_places_of_a_pixel;
+
+            return tiles >= tiling.fewest_tiles && (!most || places <= *most * down.pixels * across.pixels);
         }
 
         auto convolve(backend::recorder& recorder, const nodes::convolve& node, const backend::choice& choice,
@@ -917,6 +937,15 @@ namespace rei::ml::backend {
                         .adds_in_parts = facts.prefer == ml::preference::accuracy,
                     },
             });
+
+            const auto keeps_digits =
+                facts.prefer == ml::preference::accuracy && !is_converted && dtype == ml::dtype::float32;
+            const auto& front = found.front().choice;
+            const auto wastes_tiles = !is_slope && front.path == ml::path::hardware &&
+                                      !pays_on_tiles(tiling_of(facts, front), node, array);
+            if (keeps_digits || wastes_tiles) {
+                std::ranges::rotate(found, std::prev(found.end()));
+            }
         }
         if (const auto transformed = backend::winograd_candidate(facts, node, array)) {
             const auto standing = backend::standing_of_winograd(facts, node, array);
@@ -924,7 +953,9 @@ namespace rei::ml::backend {
             if (standing == backend::standing::first) {
                 place = found.begin();
             } else if (standing == backend::standing::before_plain) {
-                place = std::prev(found.end());
+                place = std::ranges::find_if(found, [](const backend::candidate& each) -> bool {
+                    return each.choice.path != ml::path::hardware;
+                });
             }
             found.insert(place, *transformed);
         }
@@ -947,8 +978,7 @@ namespace rei::ml::backend {
             return std::format("tiles of {}, {} lanes", tiling.side, *choice.lanes);
         }
 
-        const auto& tiling =
-            *std::ranges::find(facts.rules.convolutions, choice.variant, &convolution_tiling::variant);
+        const auto& tiling = tiling_of(facts, choice);
         return std::format("tiles of {} in {} lines, {} lanes", tiling.side, tiling.lines, *choice.lanes);
     }
 
@@ -1080,14 +1110,13 @@ namespace rei::ml::backend {
                 [&] -> backend::recorded { return backend::convert(recorder, *held, result, scaling); });
         }
 
-        const auto& rules = recorder.facts().rules;
         if (is_slope) {
-            const auto& tiling = *std::ranges::find(rules.slopes, choice.variant, &slope_tiling::variant);
+            const auto& tiling =
+                *std::ranges::find(recorder.facts().rules.slopes, choice.variant, &slope_tiling::variant);
             return correlate_tiles(recorder, node, tiling, *choice.lanes, operands, scaling, result);
         }
 
-        const auto& tiling =
-            *std::ranges::find(rules.convolutions, choice.variant, &convolution_tiling::variant);
+        const auto& tiling = tiling_of(recorder.facts(), choice);
         auto weight = cut(recorder, node, operands[1], tiling.side);
         if (!weight) {
             return std::unexpected(std::move(weight).error());

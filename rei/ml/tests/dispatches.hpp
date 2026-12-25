@@ -13,6 +13,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
+#include "rei/ml/backend/gpu/kernels/convolve_tiles.hpp"
 #include "rei/ml/backend/gpu/kernels/matrices.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/memory.hpp"
@@ -63,6 +64,7 @@ namespace rei::ml::tests {
 
     inline auto m4_with_matrices() -> backend::facts {
         using tiled = backend::kernels::matrices::variant;
+        using boxed = backend::kernels::convolve_tiles::variant;
         static constexpr auto products = std::array{
             backend::product_tiling{
                 .variant = std::to_underlying(tiled::float32_8_tall),
@@ -89,6 +91,20 @@ namespace rei::ml::tests {
                 .variant_in_parts = std::to_underlying(tiled::float32_8_in_parts),
             },
         };
+        static constexpr auto convolutions = std::array{
+            backend::convolution_tiling{
+                .variant = std::to_underlying(boxed::float32_8_tall),
+                .dtype = ml::dtype::float32,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 8,
+                .lines = 4,
+                .lanes = 32,
+                .fewest_tiles = 2,
+                .most_places_of_a_pixel = 3,
+                .largest_box = 8192,
+            },
+        };
 
         auto facts = tests::m4();
         facts.multiplied.add(ml::dtype::float32);
@@ -102,6 +118,7 @@ namespace rei::ml::tests {
             .result = ml::dtype::float32,
         });
         facts.rules.products = products;
+        facts.rules.convolutions = convolutions;
         facts.rules.smallest_tiled_extent = 1;
         facts.rules.cost_of_filling_up = 3'000'000;
 

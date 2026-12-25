@@ -16,6 +16,7 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
 #include "rei/ml/backend/gpu/kernels/convolve.hpp"
@@ -23,6 +24,7 @@
 #include "rei/ml/backend/gpu/kernels/correlate.hpp"
 #include "rei/ml/backend/gpu/kernels/correlate_tiles.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -457,5 +459,104 @@ namespace {
         const auto made = ml::convolve(ml::full({1, 16, 32, 32}, 1, ml::dtype::float16), weight, {}, {});
         expect_subgroups(made, "convolve_tiles", 16);
         expect_subgroups(ml::gradients(ml::sum(made), {weight})[0], "correlate_tiles", 1);
+    }
+
+    TEST_F(ml_convolution, float32_takes_tiles_of_eight_where_it_fills_them) {
+        using tiled = ml::backend::kernels::convolve_tiles::variant;
+        using plain = ml::backend::kernels::convolve::variant;
+
+        const auto facts = ml::tests::m4_with_matrices();
+        auto accurate = facts;
+        accurate.prefer = ml::preference::accuracy;
+        auto on_tiles = facts;
+        on_tiles.prefer = ml::preference::matrices;
+        for (const auto& [given, fills] : {
+                 std::pair{outline{
+                               .name = "9 outputs",
+                               .value = {1, 3, 32, 64},
+                               .weight = {9, 3, 3, 3},
+                           },
+                           true},
+                 std::pair{outline{
+                               .name = "8 outputs",
+                               .value = {1, 3, 32, 64},
+                               .weight = {8, 3, 3, 3},
+                           },
+                           false},
+                 std::pair{outline{
+                               .name = "8 outputs in four phases",
+                               .is_transposed = true,
+                               .value = {1, 3, 32, 64},
+                               .weight = {3, 8, 4, 4},
+                               .options = {.stride = {2, 2}},
+                           },
+                           true},
+                 std::pair{outline{
+                               .name = "4 by 3 pixels",
+                               .value = {9, 16, 4, 3},
+                               .weight = {32, 16, 1, 1},
+                           },
+                           true},
+                 std::pair{outline{
+                               .name = "3 by 3 pixels",
+                               .value = {9, 16, 3, 3},
+                               .weight = {32, 16, 1, 1},
+                           },
+                           false},
+             }) {
+            SCOPED_TRACE(given.name);
+            const auto chosen = choose(facts, ml::dtype::float32, given);
+            fills ? expect_choice(chosen, ml::path::hardware, tiled::float32_8_tall, {32})
+                  : expect_choice(chosen, ml::path::generic, plain::float32, {});
+            expect_choice(choose(on_tiles, ml::dtype::float32, given), ml::path::hardware,
+                          tiled::float32_8_tall, {32});
+            for (const auto& without : {accurate, ml::tests::m4()}) {
+                expect_choice(choose(without, ml::dtype::float32, given), ml::path::generic, plain::float32,
+                              {});
+            }
+        }
+    }
+
+    TEST_F(ml_convolution, a_box_of_pictures_takes_what_its_tiling_allows) {
+        constexpr auto steps = 7U;
+        constexpr auto rounds = 8U;
+
+        const auto filled_with = [](const ml::backend::facts& facts,
+                                    std::uint64_t side) -> std::pair<std::uint32_t, std::uint32_t> {
+            auto target = ml::tests::noting_target{};
+            auto recorder = ml::backend::recorder{facts, target};
+            const auto scratch = [&](ml::backend::extents extents) -> ml::backend::tensor {
+                return *recorder.scratch(ml::dtype::float32, std::move(extents));
+            };
+            const auto padding = static_cast<std::uint32_t>(side / 2);
+            const auto node = ml::detail::nodes::convolve{
+                .target = role::result,
+                .options = {.stride = {2, 2}, .padding = {padding, padding}},
+            };
+            const auto choice = ml::backend::choice{
+                .kernel = "convolve_tiles",
+                .path = ml::path::hardware,
+                .variant = facts.rules.convolutions.front().variant,
+                .lanes = 32,
+            };
+            const auto recorded = ml::backend::record(
+                recorder, node, choice, std::array{scratch({1, 28, 64, 64}), scratch({16, 28, side, side})},
+                scratch({1, 16, 32, 32}));
+            EXPECT_TRUE(recorded) << recorded.error();
+
+            const auto constants = target.noted().back().constants;
+            const auto value_of = [&](std::uint32_t number) -> std::uint32_t {
+                return std::ranges::find(constants, number, &ml::backend::constant::id)->bits;
+            };
+            return {value_of(steps), value_of(rounds)};
+        };
+
+        auto facts = ml::tests::m4_with_matrices();
+        EXPECT_EQ(filled_with(facts, 3), (std::pair{1U, 4U}));
+        EXPECT_EQ(filled_with(facts, 7), (std::pair{1U, 4U}));
+        auto without_a_limit = facts.rules.convolutions.front();
+        without_a_limit.largest_box = std::nullopt;
+        facts.rules.convolutions = {&without_a_limit, 1};
+        EXPECT_EQ(filled_with(facts, 3), (std::pair{4U, 1U}));
     }
 } // namespace

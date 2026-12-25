@@ -39,6 +39,9 @@ namespace rei::ml::backend {
         std::uint32_t side;
         std::uint32_t lines;
         std::uint32_t lanes;
+        std::uint64_t fewest_tiles{1};
+        std::optional<std::uint64_t> most_places_of_a_pixel{};
+        std::optional<std::uint64_t> largest_box{};
     };
 
     struct slope_tiling {
