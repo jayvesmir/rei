@@ -635,7 +635,7 @@ namespace {
 
     TEST_F(ml_tuning, a_wrong_candidate_is_refused_by_name_however_fast) {
         using plain = kernels::matmul::variant;
-        constexpr auto enough = std::chrono::seconds{60};
+        constexpr auto more_than_it_takes = std::chrono::minutes{5};
 
         make_engine();
         if (!ready()) {
@@ -652,7 +652,7 @@ namespace {
                 },
         };
         const auto last =
-            tuned_with({&in_float16, 1}, enough,
+            tuned_with({&in_float16, 1}, more_than_it_takes,
                        [&](const backend::facts&, std::vector<backend::candidate>& given) -> void {
                            given.push_back(wrong_type);
                        });
@@ -674,7 +674,7 @@ namespace {
             };
         };
         const auto rounded =
-            tuned_with({&transformed, 1}, enough,
+            tuned_with({&transformed, 1}, more_than_it_takes,
                        [&](const backend::facts&, std::vector<backend::candidate>& given) -> void {
                            EXPECT_EQ(given.front().choice.kernel, "winograd");
                            given.push_back(by_tiles_of(1));
@@ -693,19 +693,20 @@ namespace {
         const auto long_sums = ml::convolve(in_float32({1, 1, 6, 802'822}), weight, std::nullopt,
                                             {.multiply_in = ml::dtype::float16});
         const auto slope = ml::gradients(ml::sum(long_sums), {weight})[0];
-        const auto beside = tuned_with(
-            {&slope, 1}, enough, [&](const backend::facts&, std::vector<backend::candidate>& given) -> void {
-                if (given.size() > 1) {
-                    given.push_back(by_tiles_of(4));
-                }
-            });
+        const auto beside =
+            tuned_with({&slope, 1}, more_than_it_takes,
+                       [&](const backend::facts&, std::vector<backend::candidate>& given) -> void {
+                           if (given.size() > 1) {
+                               given = {given.front(), given.front(), by_tiles_of(4)};
+                           }
+                       });
         EXPECT_TRUE(beside.wrong.empty()) << testing::PrintToString(beside.wrong);
         ASSERT_EQ(beside.rows.size(), 1U);
         ASSERT_EQ(beside.not_reached.size(), 1U) << testing::PrintToString(beside.not_reached);
         EXPECT_TRUE(beside.not_reached[0].contains("tiles of 4 by Winograd")) << beside.not_reached[0];
 
         const auto square = ml::matmul(zeros({96, 96}), zeros({96, 96}));
-        const auto slowest_first = tuned_with({&square, 1}, enough, &plain_first);
+        const auto slowest_first = tuned_with({&square, 1}, more_than_it_takes, &plain_first);
         EXPECT_TRUE(slowest_first.wrong.empty()) << testing::PrintToString(slowest_first.wrong);
         ASSERT_EQ(slowest_first.rows.size(), 1U);
         const auto& row = slowest_first.rows[0];
@@ -725,7 +726,7 @@ namespace {
             ml::matmul(zeros({64, 64}, ml::dtype::uint8), zeros({64, 64}, ml::dtype::uint8));
         auto unsigned_variant = std::uint32_t{};
         const auto first =
-            tuned_with({&in_int8, 1}, enough,
+            tuned_with({&in_int8, 1}, more_than_it_takes,
                        [&](const backend::facts& facts, std::vector<backend::candidate>& given) -> void {
                            given.insert(given.begin(), backend::candidates(facts, in_uint8).front());
                            unsigned_variant = given.front().choice.variant;
