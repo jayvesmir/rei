@@ -137,12 +137,17 @@ namespace rei::ml::vk {
                 const auto refuse = [&](const rei::error& error) -> rei::error {
                     return ml::detail::error_of(texels, error);
                 };
+                auto values = operation::hold_host_values();
                 if (const auto* const host =
                         std::any_cast<ml::detail::given_tensor>(&operation::output_of(texels).value)) {
+                    const auto given = *host;
+                    values.unlock();
+
                     auto commands = graphics.record("to an image");
-                    commands.upload(image, (*host)->bytes());
+                    commands.upload(image, given->bytes());
                     return graphics.submit(std::move(commands)).transform_error(refuse);
                 }
+                values.unlock();
 
                 auto computed = _evaluate({&texels, 1}, {});
                 if (!computed) {
