@@ -30,7 +30,10 @@ def _slang_headers_impl(rctx):
             fail("slang_headers needs a sha256 for " + header)
 
         rctx.download(
-            url = "https://raw.githubusercontent.com/shader-slang/slang/v%s/include/%s" % (rctx.attr.version, header),
+            url = [
+                "https://raw.githubusercontent.com/shader-slang/slang/v%s/include/%s" % (rctx.attr.version, header),
+                "https://cdn.jsdelivr.net/gh/shader-slang/slang@v%s/include/%s" % (rctx.attr.version, header),
+            ],
             output = header,
             sha256 = rctx.attr.sha256[header],
         )
