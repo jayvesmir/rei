@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -109,6 +110,33 @@ namespace {
         EXPECT_GE(cpu::fast_cores(), 1U);
         EXPECT_LE(cpu::fast_cores(), std::thread::hardware_concurrency());
     }
+
+#if !defined(_WIN32)
+    TEST(ml_cpu_threads, helpers_that_nobody_needs_sleep) {
+        using std::chrono::milliseconds;
+
+        auto pool = cpu::thread_pool{4};
+        const auto evaluate = [&](milliseconds alone) -> void {
+            const auto guard = cpu::spinning{pool};
+            pool.run(64, [](std::uint64_t /*part*/) -> void {});
+            std::this_thread::sleep_for(alone);
+        };
+        const auto milliseconds_in = [](const auto& work) -> double {
+            const auto before = std::clock();
+            work();
+            return static_cast<double>(std::clock() - before) * 1000 / CLOCKS_PER_SEC;
+        };
+
+        EXPECT_LT(milliseconds_in([&] -> void { evaluate(milliseconds{200}); }), 50);
+        EXPECT_LT(milliseconds_in([&] -> void {
+                      for (auto turn = 0; turn < 100; turn++) {
+                          evaluate(milliseconds{0});
+                          std::this_thread::sleep_for(milliseconds{2});
+                      }
+                  }),
+                  100);
+    }
+#endif
 
     TEST(ml_cpu_threads, a_helper_that_costs_more_than_it_brings_is_left_out_for_a_while) {
         using clock = std::chrono::steady_clock;
