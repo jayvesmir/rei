@@ -34,6 +34,8 @@ cc_library(
         "@highway//:hwy",
     ],
 
+    # Highway's Bazel target declares its functions dllimport under MSVC, although it is linked statically.
+    defines = ["HWY_DLLEXPORT="],
     copts = EXACT,
     cxxopts = CXXOPTS,
     visibility = ["//rei/ml:__subpackages__"],
