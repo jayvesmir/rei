@@ -428,6 +428,7 @@ BACKENDS = {
         "deps": [
             ":bench_metal",
             "//rei/gpu:metal",
+            "//rei/gpu/tests:stand_ins",
             "//rei/ml:metal",
         ],
         "env": {"MTL_DEBUG_LAYER": "1"},

@@ -263,6 +263,29 @@ namespace {
         EXPECT_TRUE(refused.error().detail().starts_with("add of float32")) << refused.error();
     }
 
+    TEST_F(ml_steps, a_working_set_is_the_limit_unless_a_program_sets_its_own) {
+        auto limits = in_turn;
+        limits.working_set = 1025 * kibibyte;
+        const auto ones = [](std::uint64_t count) -> ml::array { return ml::full({count}, 1.0F); };
+        make_engine(limits);
+        const auto kept = ones(large) + 1.0F;
+        ASSERT_TRUE(evaluate({&kept, 1}));
+        ASSERT_TRUE(evaluate(std::array{ones(2 * large) + 1.0F}));
+
+        const auto larger = ones(3 * large) + 1.0F;
+        EXPECT_EQ(values_of(larger), std::vector<float>(3 * large, 2.0F));
+        const auto refused = engine().evaluate(std::array{ones(large) + 2.0F}, {});
+        ASSERT_TRUE(has_error(refused, std::make_error_code(std::errc::not_enough_memory)));
+        EXPECT_TRUE(refused.error().detail().ends_with(
+            "0 of them spare, and without an engine_options::memory_limit the most is the device's working "
+            "set of 1049600"))
+            << refused.error();
+        EXPECT_EQ(values_of(kept), std::vector<float>(large, 2.0F));
+
+        make_engine(limits, {.memory_limit = 4096 * kibibyte});
+        EXPECT_TRUE(evaluate(std::array{ones(3 * large) + 1.0F, ones(2 * large) + 1.0F}));
+    }
+
     TEST_F(ml_steps, a_value_is_read_once_its_own_submission_has_run) {
         make_engine(in_turn);
         const auto given = floats({1000}, counted(1000, 0.0F));

@@ -21,6 +21,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/gpu/metal.hpp"
+#include "rei/gpu/tests/frugal_device.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
@@ -100,6 +101,21 @@ namespace {
         const auto larger_than_a_kernel_counts = ml::full({(1U << 30U) + 64}, 1) + 1.0F;
         EXPECT_TRUE(
             has_error(small_engine.evaluate({larger_than_a_kernel_counts}), ml::error_code::too_large));
+    }
+
+    TEST_F(ml_metal_engine, the_devices_working_set_is_its_limit) {
+        constexpr auto threads = std::uint32_t{1024};
+        constexpr auto working_set = std::uint64_t{1} << 20U;
+        const auto frugal = gpu::tests::frugal_device{threads, working_set};
+        const auto small = gpu::metal::device::adopt(frugal.handle());
+        ASSERT_TRUE(small) << small.error();
+        const auto engine = ml::metal::engine::make(*small);
+        ASSERT_TRUE(engine) << engine.error();
+
+        const auto refused = engine->evaluate({ml::full({working_set}, 1) + 1.0F});
+        ASSERT_TRUE(has_error(refused, out_of_memory));
+        EXPECT_TRUE(refused.error().detail().ends_with("the device's working set of 1048576"))
+            << refused.error();
     }
 
     TEST_F(ml_metal_engine, no_command_buffer_holds_more_than_256_dispatches) {
