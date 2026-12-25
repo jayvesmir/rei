@@ -142,6 +142,7 @@ METAL_HEADERS = [
     "metal.hpp",
     "metal/buffer.hpp",
     "metal/commands.hpp",
+    "metal/detail/outside_work.hpp",
     "metal/device.hpp",
     "metal/error_code.hpp",
     "metal/pipeline.hpp",

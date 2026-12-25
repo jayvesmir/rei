@@ -7,6 +7,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -62,6 +63,7 @@ namespace rei::gpu::metal {
 
         std::mutex submitting;
         std::atomic<metal::ticket> submitted;
+        metal::ticket outside{};
 
         std::mutex completing;
         std::condition_variable completed;
@@ -71,6 +73,8 @@ namespace rei::gpu::metal {
         ~state();
 
         [[nodiscard]] auto ran_to_its_end(metal::ticket ticket) const -> bool;
+        [[nodiscard]] auto begin() -> std::expected<metal::ticket, rei::error>;
+        auto end(metal::ticket ticket, std::optional<rei::error> error) -> void;
     };
 
     struct buffer::state {

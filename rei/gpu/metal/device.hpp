@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -15,8 +16,17 @@ namespace rei::gpu::metal {
     class buffer;
     class commands;
     class compute_pipeline;
+    class device;
 
     using ticket = std::uint64_t;
+
+    namespace detail {
+        struct outside_work;
+
+        auto submit(const metal::device& device,
+                    const std::function<auto(const detail::outside_work& work)->void>& start)
+            -> std::expected<metal::ticket, rei::error>;
+    } // namespace detail
 
     struct limits {
         std::uint64_t largest_buffer;
@@ -31,6 +41,9 @@ namespace rei::gpu::metal {
         friend class buffer;
         friend class commands;
         friend class compute_pipeline;
+        friend auto detail::submit(const metal::device& device,
+                                   const std::function<auto(const detail::outside_work& work)->void>& start)
+            -> std::expected<metal::ticket, rei::error>;
 
         struct state;
 
