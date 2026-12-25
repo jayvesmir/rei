@@ -123,6 +123,7 @@ METAL_HEADERS = [
     "metal/device.hpp",
     "metal/error_code.hpp",
     "metal/pipeline.hpp",
+    "metal/shader.hpp",
 ]
 
 objc_library(
@@ -154,6 +155,7 @@ cc_library(
     name = "metal",
     include_prefix = "gpu",
 
+    srcs = ["metal/shader.cpp"],
     hdrs = METAL_HEADERS,
 
     deps = [
@@ -216,4 +218,17 @@ cc_binary(
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]
+)
+
+cc_binary(
+    name = "metal_text",
+
+    srcs = ["metal/tools/text.cpp"],
+
+    deps = ["@spirv_cross"],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
 )

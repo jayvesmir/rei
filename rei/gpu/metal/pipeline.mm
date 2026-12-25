@@ -78,9 +78,9 @@ namespace rei::gpu::metal {
                 });
             }
 
-            NSString* const function =
+            NSString* const name =
                 options.function.empty() ? functions.firstObject : detail::utf8(options.function);
-            if (![functions containsObject:function]) {
+            if (![functions containsObject:name]) {
                 return std::unexpected(rei::error{
                     metal::error_code::invalid_argument,
                     std::format("{}: the text has no function '{}', it has {}", what, options.function,
@@ -88,8 +88,19 @@ namespace rei::gpu::metal {
                 });
             }
 
+            id<MTLFunction> function = [library newFunctionWithName:name];
+            if (function.functionType != MTLFunctionTypeKernel ||
+                function.functionConstantsDictionary.count > 0) {
+                return std::unexpected(rei::error{
+                    metal::error_code::invalid_argument,
+                    std::format(
+                        "{}: '{}' has to be a kernel, without function constants: macros take their place",
+                        what, detail::string_of(name)),
+                });
+            }
+
             auto* const description = [MTLComputePipelineDescriptor new];
-            description.computeFunction = [library newFunctionWithName:function];
+            description.computeFunction = function;
             description.label = detail::utf8(options.name);
 
             MTLComputePipelineReflection* reflection = nil;
