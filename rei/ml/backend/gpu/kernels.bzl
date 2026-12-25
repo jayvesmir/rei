@@ -106,6 +106,7 @@ KERNELS = {
         "float8_e5m2_16": {"ELEMENT": "FloatE5M2", "SUM": "float", "SIDE": "16"},
         "int8_16": {"ELEMENT": "int8_t", "SUM": "int", "SIDE": "16"},
     },
+    "fold": {"float32": {}},
     "largest_exponent": {"float32": {}},
     "matmul": _SUMMED_FLOATS | {"int32": _INTEGERS["int32"]},
     "matrices": {

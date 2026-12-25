@@ -561,19 +561,21 @@ namespace {
         struct expectation {
             outline given;
             std::string_view for_values;
-            std::string_view for_slopes;
+            std::string_view for_pictures;
+            std::string_view for_weights;
         };
 
         const auto expect_kernels = [](const ml::backend::facts& facts, const expectation& expected) -> void {
-            const auto& [given, for_values, for_slopes] = expected;
+            const auto& [given, for_values, for_pictures, for_weights] = expected;
             const auto [pictures, inputs, rows, columns] = given.value;
+            const auto value = ml::full({pictures, inputs, rows, columns}, 1);
             const auto weight =
                 ml::full({given.weight[0], given.weight[1], given.weight[2], given.weight[3]}, 1);
-            const auto made =
-                ml::convolve(ml::full({pictures, inputs, rows, columns}, 1), weight, {}, given.options);
-            const auto slope = ml::gradients(ml::sum(made), {weight})[0];
+            const auto made = ml::convolve(value, weight, {}, given.options);
+            const auto slopes = ml::gradients(ml::sum(made), {value, weight});
             EXPECT_EQ(ml::backend::choose(facts, made)->kernel, for_values) << given.name;
-            EXPECT_EQ(ml::backend::choose(facts, slope)->kernel, for_slopes) << given.name;
+            EXPECT_EQ(ml::backend::choose(facts, slopes[0])->kernel, for_pictures) << given.name;
+            EXPECT_EQ(ml::backend::choose(facts, slopes[1])->kernel, for_weights) << given.name;
         };
 
         const auto strided = outline{
@@ -584,7 +586,7 @@ namespace {
         };
         const auto facts = ml::tests::m4_with_matrices();
         for (const auto& expected : {
-                 expectation{strided, "unfold", "unfold"},
+                 expectation{strided, "unfold", "unfold", "unfold"},
                  expectation{
                      {
                          .name = "a stride to 64 outputs",
@@ -592,6 +594,7 @@ namespace {
                          .weight = {64, 3, 7, 7},
                          .options = {.stride = {2, 2}, .padding = {3, 3}},
                      },
+                     "convolve_tiles",
                      "convolve_tiles",
                      "unfold",
                  },
@@ -602,6 +605,7 @@ namespace {
                          .weight = {256, 64, 1, 1},
                          .options = {.stride = {2, 1}},
                      },
+                     "convolve_tiles",
                      "convolve_tiles",
                      "unfold",
                  },
@@ -614,6 +618,7 @@ namespace {
                      },
                      "winograd",
                      "winograd",
+                     "winograd",
                  },
                  expectation{
                      {
@@ -622,6 +627,7 @@ namespace {
                          .weight = {264, 64, 1, 1},
                          .options = {.stride = {2, 2}},
                      },
+                     "convolve_tiles",
                      "convolve_tiles",
                      "correlate",
                  },
@@ -632,6 +638,7 @@ namespace {
                          .weight = {256, 512, 1, 1},
                      },
                      "convolve_tiles",
+                     "convolve_tiles",
                      "correlate",
                  },
              }) {
@@ -640,8 +647,8 @@ namespace {
 
         auto accurate = facts;
         accurate.prefer = ml::preference::accuracy;
-        expect_kernels(accurate, {strided, "convolve", "correlate"});
-        expect_kernels(ml::tests::m4(), {strided, "convolve", "winograd"});
+        expect_kernels(accurate, {strided, "convolve", "convolve", "correlate"});
+        expect_kernels(ml::tests::m4(), {strided, "convolve", "winograd", "winograd"});
     }
 
     TEST_F(ml_convolution, taps_take_no_more_memory_than_their_rule_allows) {

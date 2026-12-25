@@ -115,6 +115,12 @@ namespace rei::ml::tests {
                 .most_bytes = 32U << 20U,
             },
             backend::unfolding{
+                .target = first,
+                .fewest_stride = 2,
+                .fewest_outputs = 256,
+                .most_bytes = 32U << 20U,
+            },
+            backend::unfolding{
                 .target = second,
                 .fewest_stride = 1,
                 .fewest_outputs = 64,
@@ -125,7 +131,6 @@ namespace rei::ml::tests {
             backend::convolution_kind{.target = result, .stride = 1},
             backend::convolution_kind{.target = first, .stride = 1},
             backend::convolution_kind{.target = second, .stride = 1},
-            backend::convolution_kind{.target = first, .stride = 2},
         };
 
         auto facts = tests::m4();

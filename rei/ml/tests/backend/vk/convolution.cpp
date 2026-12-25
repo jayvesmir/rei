@@ -114,7 +114,11 @@ namespace {
                     .most_bytes = most_bytes,
                 };
             };
-            const auto unfoldings = std::array{rule_of(nodes::role::result), rule_of(nodes::role::second)};
+            const auto unfoldings = std::array{
+                rule_of(nodes::role::result),
+                rule_of(nodes::role::first),
+                rule_of(nodes::role::second),
+            };
             facts.rules.unfoldings = unfoldings;
 
             for (const auto& given : outlines) {
@@ -123,14 +127,18 @@ namespace {
                 auto value = drawn(random, given.value);
                 value.values<float>()->back() = std::numeric_limits<float>::infinity();
                 const auto weight = drawn(random, given.weight);
+                const auto pictures = ml::array{value};
                 const auto factor = ml::array{weight};
-                const auto made = ml::convolve(value, factor, std::nullopt, given.options);
-                const auto slope = drawn(random, made.shape());
-                const auto weights_slope = ml::gradients(ml::sum(made * ml::array{slope}), {factor})[0];
+                const auto made = ml::convolve(pictures, factor, std::nullopt, given.options);
+                auto slope = drawn(random, made.shape());
+                const auto positions = made.shape().extents()[2] * made.shape().extents()[3];
+                slope.values<float>()->last(positions)[positions / 2] =
+                    std::numeric_limits<float>::infinity();
+                const auto slopes = ml::gradients(ml::sum(made * ml::array{slope}), {pictures, factor});
 
                 EXPECT_EQ(laid_out(facts, std::array{value, weight}, made), values_of<float>(made));
-                EXPECT_EQ(laid_out(facts, std::array{slope, value}, weights_slope),
-                          values_of<float>(weights_slope));
+                EXPECT_EQ(laid_out(facts, std::array{slope, weight}, slopes[0]), values_of<float>(slopes[0]));
+                EXPECT_EQ(laid_out(facts, std::array{slope, value}, slopes[1]), values_of<float>(slopes[1]));
             }
         }
     }
