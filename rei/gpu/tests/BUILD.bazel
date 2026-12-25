@@ -240,11 +240,17 @@ cc_test(
 )
 
 objc_library(
-    name = "failing_device",
+    name = "stand_ins",
     testonly = True,
 
-    srcs = ["failing_device.mm"],
-    hdrs = ["failing_device.hpp"],
+    srcs = [
+        "failing_device.mm",
+        "frugal_device.mm",
+    ],
+    hdrs = [
+        "failing_device.hpp",
+        "frugal_device.hpp",
+    ],
 
     linkopts = [
         "-Wl,-framework,Foundation",
@@ -265,7 +271,7 @@ cc_test(
     env = {"MTL_DEBUG_LAYER": "1"},
 
     deps = [
-        ":failing_device",
+        ":stand_ins",
         "//rei/core:error",
         "//rei/gpu:metal",
         "@googletest//:gtest_main",

@@ -29,6 +29,7 @@
 #include "rei/core/tests.hpp"
 #include "rei/gpu/metal.hpp"
 #include "rei/gpu/tests/failing_device.hpp"
+#include "rei/gpu/tests/frugal_device.hpp"
 
 namespace rei::gpu::tests {
     namespace {
@@ -490,6 +491,19 @@ namespace rei::gpu::tests {
         const auto ticket = device().submit(std::move(empty));
         ASSERT_TRUE(ticket) << ticket.error();
         EXPECT_TRUE(device().wait(*ticket));
+    }
+
+    TEST(metal_groups, a_pipeline_is_made_for_the_threads_its_groups_have) {
+        constexpr auto fewer_than_the_group_has = std::uint32_t{512};
+        const auto frugal = tests::frugal_device{fewer_than_the_group_has};
+        const auto device = metal::device::adopt(frugal.handle());
+        ASSERT_TRUE(device) << device.error();
+
+        const auto most = device->limits().threads_of_a_group;
+        ASSERT_GT(most, fewer_than_the_group_has);
+        const auto made = metal::compute_pipeline::make(
+            *device, {.text = std::string{maths_text}, .threads = {most, 1, 1}});
+        EXPECT_TRUE(made) << made.error();
     }
 
     TEST(metal_failure, a_failed_submission_ends_every_wait_from_its_ticket_on) {
