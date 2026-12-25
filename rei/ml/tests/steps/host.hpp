@@ -1,10 +1,12 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -35,8 +37,14 @@ namespace rei::ml::tests {
         std::uint64_t room{std::uint64_t{1} << 40U};
         std::vector<std::weak_ptr<std::vector<std::byte>>> allocated{};
         std::vector<tests::host_submission> submissions{};
-        std::uint64_t finished{};
+        std::atomic<std::uint64_t> finished{};
+        std::atomic<std::uint64_t> held_back_after{std::numeric_limits<std::uint64_t>::max()};
         std::optional<std::uint64_t> fails{};
+
+        auto finish_until(std::uint64_t submission) -> void {
+            held_back_after = submission;
+            held_back_after.notify_all();
+        }
     };
 
     class host_recording {
@@ -184,15 +192,21 @@ namespace rei::ml::tests {
             return m_host->submissions.size();
         }
         [[nodiscard]] auto wait(std::uint64_t ticket) const -> std::expected<void, rei::error> {
+            auto last = m_host->held_back_after.load();
+            while (last < ticket) {
+                m_host->held_back_after.wait(last);
+                last = m_host->held_back_after;
+            }
+
             while (m_host->finished < ticket) {
-                if (m_host->fails == m_host->finished + 1) {
-                    return std::unexpected(
-                        rei::error{std::make_error_code(std::errc::io_error), "the submission failed"});
-                }
                 for (const auto& step : std::exchange(m_host->submissions[m_host->finished].steps, {})) {
                     step();
                 }
                 m_host->finished++;
+            }
+            if (m_host->fails && *m_host->fails <= ticket) {
+                return std::unexpected(
+                    rei::error{std::make_error_code(std::errc::io_error), "the submission failed"});
             }
 
             return {};

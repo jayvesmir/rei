@@ -8,6 +8,7 @@ cc_library(
     testonly = True,
 
     hdrs = [
+        "background.hpp",
         "checks.hpp",
         "products.hpp",
         "support.hpp",
@@ -173,6 +174,7 @@ cc_test(
         "steps/plans.cpp",
         "steps/recorder.cpp",
         "steps/sums.cpp",
+        "steps/waiting.cpp",
     ],
 
     deps = [

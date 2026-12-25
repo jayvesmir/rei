@@ -79,7 +79,7 @@ namespace {
         auto make_engine(const backend::limits& limits, const ml::tests::engine_options& options = {})
             -> void {
             m_engine.reset();
-            *m_host = {};
+            m_host = std::make_shared<ml::tests::host>();
             m_engine.emplace(host_device{m_host, limits}, options);
         }
 
