@@ -11,7 +11,6 @@
 namespace rei::ml::backend::neural {
     [[nodiscard]] auto is_weight(const ml::array& array) -> bool;
     [[nodiscard]] auto is_constant(const ml::array& operand) -> bool;
-    [[nodiscard]] auto unturned(const backend::plan& plan, std::size_t side) -> std::size_t;
 
     auto write(const backend::plan& plan, backend::group& group) -> void;
     [[nodiscard]] auto rebuilt(const ml::array& constant) -> ml::array;

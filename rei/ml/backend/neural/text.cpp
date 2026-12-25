@@ -21,7 +21,6 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/backend/sums.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -215,11 +214,9 @@ namespace rei::ml::backend::neural {
 
             auto _write(std::size_t index, [[maybe_unused]] const nodes::matmul& node) -> void {
                 const auto& reads = m_plan.steps[index].reads;
-                const auto left = neural::unturned(m_plan, reads[0]);
-                const auto right = neural::unturned(m_plan, reads[1]);
-                _define_step(index, std::format("matmul(transpose_x = {}, transpose_y = {}, x = {}, y = {})",
-                                                left == reads[0] ? "off" : "on",
-                                                right == reads[1] ? "off" : "on", _side(left), _side(right)));
+                _define_step(index,
+                             std::format("matmul(transpose_x = off, transpose_y = off, x = {}, y = {})",
+                                         _side(reads[0]), _side(reads[1])));
             }
 
             auto _write(std::size_t index, const nodes::binary& node) -> void {
@@ -277,7 +274,6 @@ namespace rei::ml::backend::neural {
                 }
                 _say(") {{\n"
                      "string custom = const()[name = string(\"custom\"), val = string(\"custom\")];\n"
-                     "bool on = const()[name = string(\"on\"), val = bool(true)];\n"
                      "bool off = const()[name = string(\"off\"), val = bool(false)];\n");
                 for (const auto index : m_group.steps) {
                     std::visit(
@@ -311,16 +307,6 @@ namespace rei::ml::backend::neural {
         auto steps_left = most_steps_of_a_constant;
 
         return is_number(operand) || (&source != &operand && is_made_of_weights(source, steps_left));
-    }
-
-    auto unturned(const backend::plan& plan, std::size_t side) -> std::size_t {
-        const auto& array = plan.order[side];
-        const auto& step = plan.steps[side];
-        const auto* const node = std::get_if<nodes::transpose>(&operation::of(array).node());
-        const auto is_read_here_alone = !array.evaluated() && !step.held && step.readers == 1;
-
-        return node != nullptr && is_read_here_alone && backend::turns_matrices(*node) ? step.reads.front()
-                                                                                       : side;
     }
 
     auto write(const backend::plan& plan, backend::group& group) -> void {

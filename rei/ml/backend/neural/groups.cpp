@@ -36,9 +36,13 @@ namespace rei::ml::backend::neural {
             return node != nullptr && node->target == nodes::role::first;
         }
 
+        auto is_product(const ml::array& array) -> bool {
+            return std::holds_alternative<nodes::matmul>(operation::of(array).node());
+        }
+
         auto multiplications_of(const ml::array& layer) -> std::uint64_t {
             const auto inputs = operation::of(layer).inputs();
-            if (std::holds_alternative<nodes::matmul>(operation::of(layer).node())) {
+            if (is_product(layer)) {
                 return *layer.shape().elements() * inputs[0].shape().extents().back();
             }
 
@@ -127,9 +131,13 @@ namespace rei::ml::backend::neural {
                     [&]<typename NodeType>(const NodeType& node) -> std::optional<finder::part> {
                         if constexpr (std::same_as<NodeType, nodes::convolve>) {
                             const auto weights = operation::of(array).inputs() | std::views::drop(1);
-                            const auto is_taken = is_half && node.target != nodes::role::second &&
-                                                  !node.options.multiply_in &&
-                                                  std::ranges::max(node.options.stride) <= largest_stride &&
+                            const auto& options = node.options;
+                            // macOS 27.3 compiles transposed convolutions with a dilation wrong.
+                            const auto is_right =
+                                node.target == nodes::role::result || std::ranges::max(options.dilation) == 1;
+                            const auto is_taken = is_half && is_right && node.target != nodes::role::second &&
+                                                  !options.multiply_in &&
+                                                  std::ranges::max(options.stride) <= largest_stride &&
                                                   std::ranges::all_of(weights, &neural::is_weight);
 
                             return is_taken ? std::optional{finder::part{
@@ -139,13 +147,10 @@ namespace rei::ml::backend::neural {
                                               }}
                                             : std::nullopt;
                         } else if constexpr (std::same_as<NodeType, nodes::matmul>) {
-                            const auto left = neural::unturned(m_plan, reads[0]);
-                            const auto right = neural::unturned(m_plan, reads[1]);
-
                             return is_half ? std::optional{finder::part{
                                                  .place = place::layer,
                                                  .after = std::nullopt,
-                                                 .operands = {left, right},
+                                                 .operands = reads,
                                              }}
                                            : std::nullopt;
                         } else if constexpr (std::same_as<NodeType, nodes::binary>) {
@@ -180,10 +185,11 @@ namespace rei::ml::backend::neural {
 
             [[nodiscard]] auto _is_open(const finder::input& input) const -> bool {
                 const auto& [index, readers] = input;
+                const auto& array = m_plan.order[index];
                 const auto& step = m_plan.steps[index];
 
                 return m_parts[index] && !m_is_taken[index] && !step.held && step.readers == readers &&
-                       !is_transposed_convolution(m_plan.order[index]);
+                       !is_transposed_convolution(array) && !is_product(array);
             }
 
             [[nodiscard]] auto _is_whole() const -> bool {
@@ -237,6 +243,11 @@ namespace rei::ml::backend::neural {
                     const auto is_better = !best || m_inputs.size() == 1 || best->inputs.size() > 1;
                     if (is_layer && is_better && _is_whole()) {
                         best = finder::cut{.steps = m_steps.size(), .inputs = m_inputs};
+                    }
+                    // macOS 27.3's compiler crashes on some products that share a program with other
+                    // steps, and then it serves no process for up to 20 minutes.
+                    if (is_product(m_plan.order[index])) {
+                        break;
                     }
                 }
 

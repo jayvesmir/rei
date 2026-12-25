@@ -16,6 +16,16 @@ namespace rei::ml::backend {
     namespace {
         using ml::detail::operation;
 
+        auto turns_matrices(const nodes::transpose& node) -> bool {
+            const auto rank = node.order.size();
+            if (rank < 2 || node.order[rank - 2] != rank - 1 || node.order[rank - 1] != rank - 2) {
+                return false;
+            }
+
+            return std::ranges::equal(node.order | std::views::take(rank - 2),
+                                      std::views::iota(0uz, rank - 2));
+        }
+
         class sum_joiner {
           private:
             backend::plan& m_plan;
@@ -101,15 +111,6 @@ namespace rei::ml::backend {
             }
         };
     } // namespace
-
-    auto turns_matrices(const nodes::transpose& node) -> bool {
-        const auto rank = node.order.size();
-        if (rank < 2 || node.order[rank - 2] != rank - 1 || node.order[rank - 1] != rank - 2) {
-            return false;
-        }
-
-        return std::ranges::equal(node.order | std::views::take(rank - 2), std::views::iota(0uz, rank - 2));
-    }
 
     auto join_sums(backend::plan& plan, const backend::sum_rule& takes) -> void {
         backend::sum_joiner{plan, takes}.join();
