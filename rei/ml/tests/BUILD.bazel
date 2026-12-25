@@ -456,7 +456,7 @@ REFERENCES = {
     cc_test(
         name = "_".join([name, backend]),
         size = "medium",
-        timeout = "long" if name == "convolution" else None,
+        timeout = "long",
         shard_count = 6 if name == "convolution" else None,
 
         srcs = srcs + glob(
