@@ -208,6 +208,8 @@ namespace {
         };
         const auto units = ml::backend::cpu::matrix_units_here();
         const auto vectors = ml::backend::cpu::vector_unit();
+        make_engine();
+        EXPECT_TRUE(engine().device_name().contains(vectors)) << engine().device_name();
         EXPECT_EQ(unit_with(ml::preference::plain), vectors);
         EXPECT_EQ(unit_with(ml::preference::speed) != vectors, units.sme2 || units.accelerate);
     }
