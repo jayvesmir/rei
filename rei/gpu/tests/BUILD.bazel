@@ -353,3 +353,26 @@ cc_test(
 
     cxxopts = CXXOPTS,
 )
+
+cc_test(
+    name = "metal_compiler",
+    size = "small",
+
+    srcs = ["metal_compiler.cpp"],
+
+    env = {
+        "MTL_DEBUG_LAYER": "1",
+        "REI_GPU_VK_SDK": VULKAN_SDK,
+    },
+
+    deps = [
+        ":metal_text_check",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "@googletest//:gtest_main",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+)
