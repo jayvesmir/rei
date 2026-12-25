@@ -31,7 +31,6 @@ namespace rei::ml::backend {
         }
 
         constexpr auto add(ml::dtype dtype) noexcept -> void { m_bits |= _bit_of(dtype); }
-        constexpr auto remove(ml::dtype dtype) noexcept -> void { m_bits &= ~_bit_of(dtype); }
 
         [[nodiscard]] constexpr auto empty() const noexcept -> bool { return m_bits == 0; }
         [[nodiscard]] constexpr auto contains(ml::dtype dtype) const noexcept -> bool {
