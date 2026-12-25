@@ -259,8 +259,14 @@ namespace rei::gpu::metal {
                   const auto no_memory = problem.code == MTLCommandBufferErrorOutOfMemory;
                   const auto code =
                       no_memory ? metal::error_code::out_of_memory : metal::error_code::device_lost;
-                  state->end(ticket, rei::error{code, std::format("{}, ticket {}, failed: {}", what, ticket,
-                                                                  detail::reason(problem))});
+                  const auto gave_up =
+                      gate.error != nil
+                          ? std::format("the GPU gave up after some 5 s of waiting for ticket {}, work "
+                                        "outside Metal such as the neural engine's: ",
+                                        before)
+                          : std::string{};
+                  state->end(ticket, rei::error{code, std::format("{}, ticket {}, failed: {}{}", what, ticket,
+                                                                  gave_up, detail::reason(problem))});
               }
             }];
             [recorded.buffer commit];

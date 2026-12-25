@@ -718,7 +718,8 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(slow && behind);
         held.front().ended({});
         EXPECT_TRUE(has_error(device->wait(*behind, 10s), metal::error_code::out_of_memory,
-                              "submission 'behind it', ticket 2, failed: Insufficient Memory"));
+                              "submission 'behind it', ticket 2, failed: the GPU gave up after some 5 s of "
+                              "waiting for ticket 1, work outside Metal such as the neural engine's: "));
         EXPECT_TRUE(device->wait(*slow, 10s));
     }
 } // namespace rei::gpu::tests
