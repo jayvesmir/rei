@@ -39,7 +39,7 @@ namespace rei::ml::backend {
         constexpr auto most_bytes_of_the_weights = std::uint64_t{512} << 20U;
         constexpr auto bytes_of_the_cache = std::uint64_t{64} << 20U;
         constexpr auto rows_of_a_step = std::uint64_t{64};
-        constexpr auto most_channels_of_a_plain_sum = std::uint64_t{256};
+        constexpr auto tiles_held_together = std::uint64_t{16};
         constexpr auto most_tiles_of_a_whole_number = std::uint64_t{200'704};
         constexpr auto enough_channels = std::uint64_t{64};
         constexpr auto enough_channels_beside_few = std::uint64_t{128};
@@ -183,13 +183,15 @@ namespace rei::ml::backend {
             };
 
             const auto channels = source.extents[1];
+            const auto held = target.extents[1];
             const auto from = recorder.bind(source);
             const auto written = std::array{target, seen.value_or(target)};
 
             return recorder.run(
                 {
                     .kernel = "winograd_apart",
-                    .variant = std::to_underlying(apart::variant::float32),
+                    .variant = std::to_underlying(held == slice.count ? apart::variant::float32
+                                                                      : apart::variant::float32_in_sixteens),
                     .constants = constants.values(),
                 },
                 apart::arrays{
@@ -211,7 +213,7 @@ namespace rei::ml::backend {
                 },
                 {
                     static_cast<std::uint32_t>(backend::parts(channels, apart::local_size.width)),
-                    static_cast<std::uint32_t>(backend::parts(slice.count, apart::local_size.height)),
+                    static_cast<std::uint32_t>(backend::parts(held, apart::local_size.height)),
                     1,
                 },
                 {&source, 1}, written);
@@ -252,7 +254,9 @@ namespace rei::ml::backend {
             return recorder.run(
                 {
                     .kernel = "winograd_together",
-                    .variant = std::to_underlying(together::variant::float32),
+                    .variant = std::to_underlying(source.extents[1] == slice.count
+                                                      ? together::variant::float32
+                                                      : together::variant::float32_in_sixteens),
                     .constants = constants.values(),
                 },
                 together::arrays{
@@ -289,15 +293,31 @@ namespace rei::ml::backend {
                 read, result);
         }
 
+        auto size_of(std::uint64_t points, std::uint64_t rows, std::uint64_t inner,
+                     std::uint64_t columns) noexcept -> backend::product_size {
+            return {
+                .layers = {.left = points, .right = points, .result = points},
+                .rows = rows,
+                .columns = columns,
+                .inner = inner,
+            };
+        }
+
         auto multiply(backend::recorder& recorder, const backend::tensor& left, const backend::tensor& right,
                       bool adds_in_parts, const backend::tensor& result) -> backend::recorded {
+            const auto size = size_of(left.extents[0], left.extents[1], left.extents[2], right.extents[2]);
             return backend::record(recorder, nodes::matmul{},
-                                   {
-                                       .path = ml::path::generic,
-                                       .variant = std::to_underlying(kernels::matmul::variant::float32),
-                                       .adds_in_parts = adds_in_parts,
-                                   },
+                                   backend::choose_for_stacks(recorder.facts(), size, adds_in_parts),
                                    std::array{left, right}, result);
+        }
+
+        template <typename SizeType>
+        auto held_tiles(const backend::facts& facts, std::uint64_t count, const SizeType& size_with)
+            -> std::uint64_t {
+            const auto together = backend::rounded_up(count, tiles_held_together);
+            const auto choice = backend::choose_for_stacks(facts, size_with(together), false);
+
+            return choice.path == ml::path::hardware ? together : count;
         }
 
         auto convolve(backend::recorder& recorder, const nodes::convolve& node, std::uint32_t side,
@@ -314,17 +334,22 @@ namespace rei::ml::backend {
                 bytes <= std::min(most_bytes_of_the_weights, recorder.facts().largest_buffer)) {
                 share = share_of(tiles, read, made);
             }
+            const auto held_of = [&](std::uint64_t count) -> std::uint64_t {
+                return held_tiles(recorder.facts(), count, [&](std::uint64_t rows) -> backend::product_size {
+                    return size_of(tiles.points, rows, read, share.channels);
+                });
+            };
+            const auto held = held_of(share.tiles);
 
             const auto weights = recorder.scratch(ml::dtype::float32, {tiles.points, read, share.channels});
             if (!weights) {
                 return std::unexpected(weights.error());
             }
-            const auto pictures = recorder.scratch(ml::dtype::float32, {tiles.points, share.tiles, read});
+            const auto pictures = recorder.scratch(ml::dtype::float32, {tiles.points, held, read});
             if (!pictures) {
                 return std::unexpected(pictures.error());
             }
-            const auto sums =
-                recorder.scratch(ml::dtype::float32, {tiles.points, share.tiles, share.channels});
+            const auto sums = recorder.scratch(ml::dtype::float32, {tiles.points, held, share.channels});
             if (!sums) {
                 return std::unexpected(sums.error());
             }
@@ -349,11 +374,12 @@ namespace rei::ml::backend {
                 std::swap(weight.storage.strides[0], weight.storage.strides[1]);
             }
 
-            const auto adds_in_parts = read > most_channels_of_a_plain_sum;
+            const auto adds_in_parts = read > recorder.facts().rules.most_channels_of_a_plain_sum;
             for (auto first = std::uint64_t{0}; first < tiles.count; first += share.tiles) {
                 auto slice = slice_over(tiles, first, share.tiles, padding);
                 slice.stride = node.options.stride;
-                const auto picture = cut_to(*pictures, slice.count, read);
+                const auto rows = held_of(slice.count);
+                const auto picture = cut_to(*pictures, rows, read);
                 if (auto taken = take_apart(recorder, value, slice, seen, picture); !taken) {
                     return taken;
                 }
@@ -364,7 +390,7 @@ namespace rei::ml::backend {
                         return part_of(whole, 1, begin, channels);
                     };
                     const auto taps = cut_to(*weights, read, channels);
-                    const auto sum = cut_to(*sums, slice.count, channels);
+                    const auto sum = cut_to(*sums, rows, channels);
                     if (first == 0 || share.channels < made) {
                         const auto taken = take_apart(recorder, block_of(weight),
                                                       {
@@ -413,16 +439,22 @@ namespace rei::ml::backend {
             const auto read = result.extents[1];
             const auto tiles = tiles_over(spread(slope.extents, node.options.stride), side);
             const auto share = share_in_blocks(tiles, read, made);
+            const auto held_of = [&](std::uint64_t count) -> std::uint64_t {
+                return held_tiles(recorder.facts(), count, [&](std::uint64_t inner) -> backend::product_size {
+                    return size_of(tiles.points, share.channels, inner, read);
+                });
+            };
+            const auto held = held_of(share.tiles);
+
             const auto sums = recorder.scratch(ml::dtype::float32, {tiles.points, share.channels, read});
             if (!sums) {
                 return std::unexpected(sums.error());
             }
-            const auto pictures = recorder.scratch(ml::dtype::float32, {tiles.points, share.tiles, read});
+            const auto pictures = recorder.scratch(ml::dtype::float32, {tiles.points, held, read});
             if (!pictures) {
                 return std::unexpected(pictures.error());
             }
-            const auto slopes =
-                recorder.scratch(ml::dtype::float32, {tiles.points, share.tiles, share.channels});
+            const auto slopes = recorder.scratch(ml::dtype::float32, {tiles.points, held, share.channels});
             if (!slopes) {
                 return std::unexpected(slopes.error());
             }
@@ -432,14 +464,15 @@ namespace rei::ml::backend {
                 const auto slice = slice_over(tiles, first, share.tiles, node.options.padding);
                 auto over_slopes = over_results(slice);
                 over_slopes.stride = node.options.stride;
-                const auto picture = cut_to(*pictures, slice.count, read);
+                const auto inner = held_of(slice.count);
+                const auto picture = cut_to(*pictures, inner, read);
                 if (auto taken = take_apart(recorder, value, slice, std::nullopt, picture); !taken) {
                     return taken;
                 }
 
                 for (auto begin = std::uint64_t{0}; begin < made; begin += share.channels) {
                     const auto channels = std::min(share.channels, made - begin);
-                    const auto other = cut_to(*slopes, slice.count, channels);
+                    const auto other = cut_to(*slopes, inner, channels);
                     const auto sum = cut_to(*sums, channels, read);
                     const auto done =
                         take_apart(recorder, part_of(slope, 1, begin, channels), over_slopes, std::nullopt,

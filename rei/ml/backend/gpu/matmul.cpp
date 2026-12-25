@@ -111,18 +111,24 @@ namespace rei::ml::backend {
         }
 
         auto splits_of(const backend::facts& facts, const backend::product_tiling& tiling,
-                       std::uint32_t lanes, std::uint64_t blocks, std::uint64_t turns) -> std::uint32_t {
+                       const backend::choice& choice, const backend::product_size& whole) -> std::uint32_t {
+            const auto block = block_of_a_group(tiling);
+            const auto blocks =
+                whole.layers.result * (whole.rows / block.rows) * (whole.columns / block.columns);
             const auto cells =
                 std::uint64_t{tiling.side} * tiling.side * tiling.tiles.rows * tiling.tiles.columns;
             const auto most = std::min({
                 std::uint64_t{tiling.most_splits},
-                turns,
-                backend::subgroups_within(facts, lanes),
+                whole.inner / block.inner,
+                backend::subgroups_within(facts, *choice.lanes),
                 facts.shared_memory / (cells * ml::bits(tiling.total) / 8),
             });
+            const auto for_short_sums = choice.adds_in_parts && tiling.longest_sum_in_parts
+                                            ? backend::parts(whole.inner, *tiling.longest_sum_in_parts)
+                                            : std::uint64_t{1};
+            const auto wanted = std::max(backend::parts(tiling.enough_subgroups, blocks), for_short_sums);
 
-            return static_cast<std::uint32_t>(
-                std::max(std::min(backend::parts(tiling.enough_subgroups, blocks), most), std::uint64_t{1}));
+            return static_cast<std::uint32_t>(std::max(std::min(wanted, most), std::uint64_t{1}));
         }
 
         auto fits(const backend::facts& facts, const backend::product_tiling& tiling,
@@ -315,8 +321,8 @@ namespace rei::ml::backend {
             const auto& facts = recorder.facts();
             const auto& tiling = tiling_of(facts, choice);
             const auto block = block_of_a_group(tiling);
-            const auto [layers, rows, columns, inner] =
-                in_whole_blocks(size_of(operands[0].extents, result.extents), block);
+            const auto size = in_whole_blocks(size_of(operands[0].extents, result.extents), block);
+            const auto& [layers, rows, columns, inner] = size;
             const auto down = rows / block.rows;
             const auto across = columns / block.columns;
 
@@ -330,11 +336,9 @@ namespace rei::ml::backend {
             }
 
             const auto tiled = std::array{std::move(*left), std::move(*right)};
-            const auto splits =
-                splits_of(facts, tiling, *choice.lanes, layers.result * down * across, inner / block.inner);
             const auto constants = matrices::specializations{
                 .lanes = *choice.lanes,
-                .width = *choice.lanes * tiling.subgroups * splits,
+                .width = *choice.lanes * tiling.subgroups * splits_of(facts, tiling, choice, size),
                 .band = tiling.band,
                 .left_by_columns = tiled[0].storage.strides.back() != 1,
                 .right_by_columns = tiled[1].storage.strides.back() != 1,
@@ -434,6 +438,25 @@ namespace rei::ml::backend {
         const auto& tiling = tiling_of(facts, choice);
         return std::format("{}x{} tiles of {}, {} lanes", tiling.tiles.rows, tiling.tiles.columns,
                            tiling.side, *choice.lanes);
+    }
+
+    auto choose_for_stacks(const backend::facts& facts, const backend::product_size& size, bool adds_in_parts)
+        -> backend::choice {
+        const auto tiled = tiled_candidates(facts, size, ml::dtype::float32, ml::dtype::float32);
+        const auto whole = std::ranges::find_if(tiled, [&](const backend::candidate& each) -> bool {
+            return in_whole_blocks(size, block_of_a_group(tiling_of(facts, each.choice))) == size;
+        });
+
+        auto choice = backend::choice{
+            .path = ml::path::generic,
+            .variant = std::to_underlying(matmul::variant::float32),
+        };
+        if (whole != tiled.end()) {
+            choice = whole->choice;
+        }
+        choice.adds_in_parts = adds_in_parts;
+
+        return choice;
     }
 
     auto choose(const backend::facts& facts, const nodes::matmul& node, const ml::array& array)

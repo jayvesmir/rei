@@ -104,7 +104,7 @@ uint take_apart(uint channel, uint place) {
                     sum += scale * halves[i][k];
                 }
             }
-            result[held_at(i * points + j, place, channel, pushed.tiles, pushed.channels)] = sum;
+            result[held_at(i * points + j, place, channel, held_together(pushed.tiles), pushed.channels)] = sum;
         }
     }
     return keeps_zeros ? windows_in(values) : 0u;
@@ -119,6 +119,14 @@ void winograd_apart(uint3 thread : SV_DispatchThreadID, uint self : SV_GroupInde
     if (channel < pushed.channels && place < pushed.tiles) {
         found = take_apart(channel, place);
     }
+#if defined(HELD_TOGETHER)
+    if (channel < pushed.channels && place >= pushed.tiles && place < held_together(pushed.tiles)) {
+        [unroll]
+        for (uint point = 0u; point < points * points; point++) {
+            result[held_at(point, place, channel, held_together(pushed.tiles), pushed.channels)] = 0.0;
+        }
+    }
+#endif
     if (keeps_zeros) {
         windows[self] = found;
         GroupMemoryBarrierWithGroupSync();

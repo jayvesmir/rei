@@ -487,5 +487,9 @@ namespace {
             EXPECT_EQ(product_on(facts, size).variant, std::to_underlying(in_one_sum));
             EXPECT_EQ(product_on(accurate, size).variant, std::to_underlying(in_parts));
         }
+
+        constexpr auto long_sums = extents{.rows = 512, .inner = 2560, .columns = 512};
+        EXPECT_EQ(splits_on(facts, long_sums), 1U);
+        EXPECT_EQ(splits_on(accurate, long_sums), 3U);
     }
 } // namespace

@@ -101,7 +101,7 @@ void winograd_together(uint3 thread : SV_DispatchThreadID, uint self : SV_GroupI
     for (uint i = 0u; i < points; i++) {
         [unroll]
         for (uint j = 0u; j < points; j++) {
-            values[i][j] = source[held_at(i * points + j, place, channel, pushed.tiles, pushed.channels)];
+            values[i][j] = source[held_at(i * points + j, place, channel, held_together(pushed.tiles), pushed.channels)];
         }
     }
 

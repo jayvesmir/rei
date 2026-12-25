@@ -2,17 +2,26 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <ranges>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include "gtest/gtest.h"
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/gpu/kernels/matrices.hpp"
+#include "rei/ml/backend/gpu/kernels/winograd_apart.hpp"
+#include "rei/ml/backend/gpu/kernels/winograd_together.hpp"
+#include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/gpu/winograd.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -20,6 +29,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/checks.hpp"
 #include "rei/ml/tests/devices.hpp"
+#include "rei/ml/tests/dispatches.hpp"
 
 namespace ml = rei::ml;
 
@@ -261,5 +271,72 @@ namespace {
         };
         EXPECT_TRUE(stays_whole({.value = {64, 48, 224, 224}, .outputs = 48}));
         EXPECT_FALSE(stays_whole({.value = {64, 48, 224, 225}, .outputs = 48}));
+    }
+
+    TEST_F(ml_winograd, its_products_fill_whole_tiles_of_matrices) {
+        using apart = backend::kernels::winograd_apart::variant;
+        using together = backend::kernels::winograd_together::variant;
+        using tiled = backend::kernels::matrices::variant;
+        using enum nodes::role;
+
+        struct product {
+            std::string kernel;
+            std::uint32_t variant;
+            std::uint32_t rows;
+            std::uint32_t inner;
+            apart before;
+            together after;
+
+            auto operator==(const product& other) const -> bool = default;
+        };
+        const auto product_on = [](const backend::facts& facts, const ml::array& array) -> product {
+            auto target = ml::tests::noting_target{};
+            auto recorder = backend::recorder{facts, target};
+            const auto tensor_of = [&](const ml::array& each) -> backend::tensor {
+                return *recorder.scratch(ml::dtype::float32,
+                                         std::ranges::to<backend::extents>(each.shape().extents()));
+            };
+            const auto& source = ml::detail::operation::of(array);
+            const auto operands =
+                source.inputs() | std::views::transform(tensor_of) | std::ranges::to<std::vector>();
+            const auto recorded = backend::record_winograd(recorder, std::get<nodes::convolve>(source.node()),
+                                                           {.variant = 4}, operands, {}, tensor_of(array));
+            EXPECT_TRUE(recorded) << recorded.error();
+
+            const auto noted = target.noted();
+            EXPECT_EQ(noted.size(), 4U);
+            const auto& multiplied = noted[2];
+            const auto is_tiled = multiplied.kernel == "matrices";
+            return {
+                .kernel = multiplied.kernel,
+                .variant = multiplied.variant,
+                .rows = is_tiled ? multiplied.pushed[8] / multiplied.pushed[1] : multiplied.pushed[0],
+                .inner = is_tiled ? multiplied.pushed[0] : multiplied.pushed[1],
+                .before = static_cast<apart>(noted[0].variant),
+                .after = static_cast<together>(noted[3].variant),
+            };
+        };
+
+        const auto facts = ml::tests::m4_with_matrices();
+        const auto low = std::to_underlying(tiled::float32_8);
+        const auto tall = std::to_underlying(tiled::float32_8_tall);
+        const auto in_parts = std::to_underlying(tiled::float32_8_tall_in_parts);
+        constexpr auto uneven = outline{.value = {1, 64, 20, 28}, .outputs = 96};
+        constexpr auto off_the_tiles = outline{.value = {1, 64, 20, 28}, .outputs = 100};
+        constexpr auto whole = outline{.value = {4, 64, 16, 32}, .outputs = 64};
+        EXPECT_EQ(
+            product_on(facts, convolution_of(uneven)),
+            (product{"matrices", low, 48, 64, apart::float32_in_sixteens, together::float32_in_sixteens}));
+        EXPECT_EQ(product_on(facts, slope_of(second, uneven)),
+                  (product{"matrices", in_parts, 96, 48, apart::float32_in_sixteens, together::float32}));
+        EXPECT_EQ(product_on(facts, convolution_of(whole)),
+                  (product{"matrices", tall, 128, 64, apart::float32, together::float32}));
+        for (const auto& [without, given] : {
+                 std::pair{facts, off_the_tiles},
+                 std::pair{ml::tests::m4(), uneven},
+             }) {
+            EXPECT_EQ(product_on(without, convolution_of(given)),
+                      (product{"matmul", 0, 35, 64, apart::float32, together::float32}));
+        }
     }
 } // namespace

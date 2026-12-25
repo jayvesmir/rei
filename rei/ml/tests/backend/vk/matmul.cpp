@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <format>
 #include <memory>
@@ -11,10 +12,14 @@
 #include "gtest/gtest.h"
 
 #include "rei/gpu/vk.hpp"
+#include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
 #include "rei/ml/backend/gpu/kernels/matmul.hpp"
+#include "rei/ml/backend/gpu/kernels/matrices.hpp"
+#include "rei/ml/backend/gpu/matrices.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/pool.hpp"
@@ -64,13 +69,11 @@ namespace {
 
             const auto product =
                 *recorder.scratch(left.dtype(), {operands[0].extents[0], operands[1].extents[1]});
-            const auto choice = backend::choice{
-                .path = ml::path::generic,
-                .variant = std::to_underlying(
-                    backend::variant_of<kernels::matmul::variant>(left.dtype(), ml::path::generic)),
-            };
+            const auto factor = turns_right ? ml::transpose(right, {1, 0}) : ml::array{right};
+            const auto choice = backend::choose(facts, ml::detail::nodes::matmul{}, ml::matmul(left, factor));
+            EXPECT_TRUE(choice) << choice.error();
             const auto recorded =
-                backend::record(recorder, ml::detail::nodes::matmul{}, choice, operands, product);
+                backend::record(recorder, ml::detail::nodes::matmul{}, *choice, operands, product);
             EXPECT_TRUE(recorded) << recorded.error();
             recorder.wait_for_writes();
 
@@ -137,5 +140,41 @@ namespace {
                     std::ranges::equal(product_with(facts, left, right_turned, true), expected.bytes()));
             }
         }
+    }
+
+    TEST_F(ml_vk_matmul, a_sum_that_subgroups_share_is_right) {
+        constexpr auto five_parts = extents{.rows = 48, .inner = 80, .columns = 70};
+        static constexpr auto tilings = std::array{
+            backend::product_tiling{
+                .variant = std::to_underlying(kernels::matrices::variant::float16_8_split),
+                .dtype = ml::dtype::float16,
+                .total = ml::dtype::float32,
+                .side = 8,
+                .tiles = {.rows = 2, .columns = 4, .inner = 2},
+                .lanes = 8,
+                .most_splits = 8,
+                .enough_subgroups = 64,
+            },
+        };
+
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+        auto facts = backend::vk::device::make(device(), {})->facts();
+        if (!backend::multiplies(facts, 8, ml::dtype::float16, ml::dtype::float32, ml::dtype::float16)) {
+            GTEST_SKIP() << "the device lists no 8 by 8 matrices of float16";
+        }
+
+        facts.rules.products = tilings;
+        const auto [rows, inner, columns] = five_parts;
+        const auto exact = problem_of(five_parts, exact_range_of(ml::dtype::float16));
+        const auto left = tensor_of(ml::dtype::float16, {rows, inner}, exact.left);
+        const auto right_turned =
+            tensor_of(ml::dtype::float16, {columns, inner}, turned(exact.right, inner, columns));
+        const auto expected = tensor_of(ml::dtype::float16, {rows, columns}, exact.product);
+        const auto product = ml::matmul(left, ml::transpose(right_turned, {1, 0}));
+        EXPECT_EQ(backend::choose(facts, ml::detail::nodes::matmul{}, product)->path, ml::path::hardware);
+        EXPECT_TRUE(std::ranges::equal(product_with(facts, left, right_turned, true), expected.bytes()));
     }
 } // namespace

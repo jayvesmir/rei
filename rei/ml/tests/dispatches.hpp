@@ -71,6 +71,8 @@ namespace rei::ml::tests {
                 .side = 8,
                 .tiles = {.rows = 4, .columns = 4, .inner = 2},
                 .lanes = 32,
+                .most_splits = 4,
+                .longest_sum_in_parts = 1024,
                 .fewest_blocks = 128,
                 .variant_in_parts = std::to_underlying(tiled::float32_8_tall_in_parts),
             },
@@ -83,6 +85,7 @@ namespace rei::ml::tests {
                 .lanes = 32,
                 .most_splits = 8,
                 .enough_subgroups = 64,
+                .longest_sum_in_parts = 1024,
                 .variant_in_parts = std::to_underlying(tiled::float32_8_in_parts),
             },
         };

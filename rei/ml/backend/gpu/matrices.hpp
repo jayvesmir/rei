@@ -8,6 +8,7 @@
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
 #include "rei/ml/backend/memory.hpp"
+#include "rei/ml/backend/plan.hpp"
 #include "rei/ml/dtype.hpp"
 
 namespace rei::ml::backend {
@@ -50,6 +51,8 @@ namespace rei::ml::backend {
     [[nodiscard]] auto subgroups_within(const backend::facts& facts, std::uint32_t lanes) noexcept
         -> std::uint64_t;
     [[nodiscard]] auto is_one_matrix(const ml::array& stack) -> bool;
+    [[nodiscard]] auto choose_for_stacks(const backend::facts& facts, const backend::product_size& size,
+                                         bool adds_in_parts) -> backend::choice;
     [[nodiscard]] auto strips_of(const backend::facts& facts, const backend::product_size& size,
                                  backend::dense right, std::uint64_t bytes_of_a_sum) -> backend::strips;
 } // namespace rei::ml::backend

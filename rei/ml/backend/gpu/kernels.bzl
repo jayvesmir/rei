@@ -126,7 +126,7 @@ KERNELS = {
         "float32_8_tall": _tiled("8", "float", "float", "float", "4", "4", "2"),
         "bfloat16_8_tall": _tiled("8", "BFloat16", "float", "BFloat16", "4", "4", "2", NEAREST_BFLOAT16 = "1"),
         "float16_8_tall": _tiled("8", "half", "float", "half", "4", "4", "2"),
-        "float32_8_tall_in_parts": _tiled("8", "float", "float", "float", "4", "4", "2", IN_PARTS = "1"),
+        "float32_8_tall_in_parts": _tiled("8", "float", "float", "float", "4", "4", "2", SPLITS = "1", IN_PARTS = "1"),
     },
     "max_pool": _NEAREST_FLOATS,
     "random": {"float32": {}},
@@ -152,6 +152,12 @@ KERNELS = {
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
     },
-    "winograd_apart": {"float32": {}},
-    "winograd_together": {"float32": {}},
+    "winograd_apart": {
+        "float32": {},
+        "float32_in_sixteens": {"HELD_TOGETHER": "16u"},
+    },
+    "winograd_together": {
+        "float32": {},
+        "float32_in_sixteens": {"HELD_TOGETHER": "16u"},
+    },
 }

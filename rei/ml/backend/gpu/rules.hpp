@@ -26,6 +26,7 @@ namespace rei::ml::backend {
         std::uint32_t band{1};
         std::uint32_t most_splits{1};
         std::uint64_t enough_subgroups{};
+        std::optional<std::uint64_t> longest_sum_in_parts{};
         std::uint64_t fewest_blocks{};
         std::optional<std::uint32_t> variant_in_parts{};
     };
@@ -63,6 +64,7 @@ namespace rei::ml::backend {
         std::optional<std::uint64_t> cost_of_filling_up{};
         std::uint64_t fewest_channels_of_winograd{48};
         std::uint64_t fewest_channels_of_winograd_beside_matrices{256};
+        std::uint64_t most_channels_of_a_plain_sum{256};
         std::span<const backend::convolution_kind> winograd_before_tiles{};
     };
 } // namespace rei::ml::backend

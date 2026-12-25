@@ -75,6 +75,15 @@ public origin origin_of(uint number, uint tile, uint down, uint across) {
     return { picture, (line - picture * down) * tile, (number - line * across) * tile };
 }
 
+[ForceInline]
+public uint held_together(uint tiles) {
+#if defined(HELD_TOGETHER)
+    return (tiles - 1u) / HELD_TOGETHER * HELD_TOGETHER + HELD_TOGETHER;
+#else
+    return tiles;
+#endif
+}
+
 public uint held_at(uint point, uint place, uint channel, uint tiles, uint channels) {
     return (point * tiles + place) * channels + channel;
 }
