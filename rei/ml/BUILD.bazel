@@ -194,6 +194,7 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
+        "backend/awaiter.cpp",
         "backend/chains.cpp",
         "backend/engine.cpp",
         "backend/memory.cpp",
@@ -201,9 +202,11 @@ cc_library(
         "backend/plan.cpp",
         "backend/sums.cpp",
         "backend/tails.cpp",
+        "backend/waiting.cpp",
     ],
 
     hdrs = [
+        "backend/awaiter.hpp",
         "backend/chains.hpp",
         "backend/engine.hpp",
         "backend/memory.hpp",
@@ -213,6 +216,7 @@ cc_library(
         "backend/small_vector.hpp",
         "backend/sums.hpp",
         "backend/tails.hpp",
+        "backend/waiting.hpp",
         "backend/work.hpp",
     ],
 
