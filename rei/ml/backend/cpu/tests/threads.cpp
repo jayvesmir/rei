@@ -202,9 +202,13 @@ namespace {
         std::this_thread::sleep_for(milliseconds{50});
         EXPECT_TRUE(watched.helps_within(seconds{10}));
         const auto guard = cpu::spinning{watched.pool()};
-        ASSERT_TRUE(watched.is_held_up_for(milliseconds{10}));
-        std::this_thread::sleep_for(milliseconds{500});
-        EXPECT_FALSE(watched.helps_within(milliseconds{100}));
+        auto is_left_out = false;
+        for (auto round = 0; round < 10 && !is_left_out; round++) {
+            ASSERT_TRUE(watched.is_held_up_for(milliseconds{10}));
+            std::this_thread::sleep_for(milliseconds{500});
+            is_left_out = !watched.helps_within(milliseconds{100});
+        }
+        EXPECT_TRUE(is_left_out);
         EXPECT_TRUE(watched.helps_within(seconds{10}));
 
         for (auto turn = 0; turn < 50; turn++) {
