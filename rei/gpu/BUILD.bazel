@@ -40,6 +40,27 @@ vk_vocabulary_headers(
 )
 
 cc_library(
+    name = "slang",
+    include_prefix = "gpu",
+
+    srcs = ["slang/compiler.cpp"],
+    hdrs = ["slang/compiler.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        "@slang_headers",
+    ],
+
+    linkopts = select({
+        "@platforms//os:linux": ["-ldl"],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
     name = "vk",
     include_prefix = "gpu",
 
@@ -95,11 +116,11 @@ cc_library(
     ],
 
     deps = [
+        ":slang",
         ":vk_allocator",
         ":vk_error",
         "//rei/core:error",
         "//rei/log",
-        "@slang_headers",
         "@spirv_reflect",
         "@spirv_tools",
         "@volk",
@@ -155,11 +176,15 @@ cc_library(
     name = "metal",
     include_prefix = "gpu",
 
-    srcs = ["metal/shader.cpp"],
+    srcs = [
+        "metal/shader.cpp",
+        "metal/shader_compiler.cpp",
+    ],
     hdrs = METAL_HEADERS,
 
     deps = [
         ":metal_objc",
+        ":slang",
         "//rei/core:error",
     ],
 
