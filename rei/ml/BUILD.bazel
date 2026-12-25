@@ -326,6 +326,21 @@ cc_library(
 )
 
 cc_library(
+    name = "metal_rules",
+    include_prefix = "ml",
+
+    hdrs = ["backend/metal/rules.hpp"],
+
+    deps = [
+        ":backend_gpu",
+        ":ml",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml:__subpackages__"],
+)
+
+cc_library(
     name = "metal",
     include_prefix = "ml",
 
@@ -349,6 +364,7 @@ cc_library(
         ":backend_gpu",
         ":error",
         ":kernels_metal",
+        ":metal_rules",
         ":ml",
         "//rei/core:error",
         "//rei/gpu:metal",
