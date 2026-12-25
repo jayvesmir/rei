@@ -1,4 +1,5 @@
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -171,6 +172,31 @@ namespace {
         for (auto i = 0uz; i < found.size(); i++) {
             EXPECT_EQ(found[i], first[i] + second[i]) << i;
         }
+    }
+
+    TEST_F(ml_cpu_engine, threads_that_evaluate_on_one_engine_take_turns) {
+        constexpr auto at_once = 4;
+        constexpr auto rounds = 400;
+        constexpr auto steps = 20;
+        const auto shared = another_engine({.fuse = false});
+        auto right = std::atomic<std::int32_t>{};
+        {
+            auto threads = std::vector<std::jthread>{};
+            for (auto thread = 0; thread < at_once; thread++) {
+                threads.emplace_back([&, first = static_cast<float>(thread)] -> void {
+                    for (auto round = 0; round < rounds; round++) {
+                        auto value = ml::full({64}, first);
+                        for (auto step = 0; step < steps; step++) {
+                            value = value + 1.0F;
+                        }
+                        const auto done = shared.evaluate({value});
+                        const auto read = shared.read(value);
+                        right += done && read && read->values<float>()->back() == first + steps ? 1 : 0;
+                    }
+                });
+            }
+        }
+        EXPECT_EQ(right, at_once * rounds);
     }
 
     TEST_F(ml_cpu_engine, plain_multiplies_in_vectors_only) {
