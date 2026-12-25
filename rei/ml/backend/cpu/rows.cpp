@@ -66,7 +66,7 @@ namespace rei::ml::backend::cpu {
         }
 
         auto look_up(const cpu::view& table, const cpu::view& indices, const cpu::writable_view& result,
-                     hwy::ThreadPool& pool) -> void {
+                     cpu::thread_pool& pool) -> void {
             const auto rank = indices.extents.size();
             const auto extents = table.extents.subspan(1);
             const auto places = cpu::merged(indices.extents, std::array{result.strides.first(rank)});
@@ -104,7 +104,7 @@ namespace rei::ml::backend::cpu {
         }
 
         auto add_rows(const cpu::view& slopes, const cpu::view& indices, const cpu::writable_view& result,
-                      hwy::ThreadPool& pool) -> void {
+                      cpu::thread_pool& pool) -> void {
             const auto rows = result.extents[0];
             const auto width = cpu::elements(result.extents.subspan(1));
             const auto wanted = rows_of(indices);
@@ -198,7 +198,7 @@ namespace rei::ml::backend::cpu {
         }
     } // namespace
 
-    auto copy(const cpu::view& source, const cpu::writable_view& result, hwy::ThreadPool& pool) -> void {
+    auto copy(const cpu::view& source, const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
         const auto layout = cpu::merged(result.extents, std::array{result.strides, source.strides});
         cpu::in_words_of(result.dtype, [&]<typename WordType> -> void {
             const auto from = cpu::elements_in<WordType>(source.bytes);
@@ -211,7 +211,7 @@ namespace rei::ml::backend::cpu {
     }
 
     auto compute([[maybe_unused]] const nodes::convert& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, hwy::ThreadPool& pool) -> void {
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
         const auto& source = inputs.front();
         const auto layout = cpu::merged(result.extents, std::array{result.strides, source.strides});
         const auto convert_words = [&]<typename SourceType, typename TargetType> -> void {
@@ -239,7 +239,7 @@ namespace rei::ml::backend::cpu {
     }
 
     auto compute(const nodes::concatenate& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, hwy::ThreadPool& pool) -> void {
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
         const auto step = result.strides[node.axis] * ml::bits(result.dtype) / 8;
         auto begin = std::uint64_t{};
         for (const auto& input : inputs) {
@@ -256,7 +256,7 @@ namespace rei::ml::backend::cpu {
     }
 
     auto compute(const nodes::take& node, std::span<const cpu::view> inputs, const cpu::writable_view& result,
-                 hwy::ThreadPool& pool) -> void {
+                 cpu::thread_pool& pool) -> void {
         if (node.target == nodes::role::result) {
             look_up(inputs[0], inputs[1], result, pool);
         } else {
@@ -265,7 +265,7 @@ namespace rei::ml::backend::cpu {
     }
 
     auto compute(const nodes::random& node, [[maybe_unused]] std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, hwy::ThreadPool& pool) -> void {
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
         const auto layout = cpu::merged(result.extents, std::array{result.strides});
         const auto digits = digits_of(result.dtype);
         const auto draw_part = [&](std::uint64_t first, std::uint64_t count) -> void {

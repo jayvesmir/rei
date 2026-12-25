@@ -32,8 +32,6 @@ cc_library(
     deps = [
         "//rei/ml",
         "@highway//:hwy",
-        "@highway//:thread_pool",
-        "@highway//:topology",
     ],
 
     copts = EXACT,

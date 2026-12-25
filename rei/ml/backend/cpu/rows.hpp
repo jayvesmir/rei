@@ -9,14 +9,14 @@
 namespace rei::ml::backend::cpu {
     namespace nodes = ml::detail::nodes;
 
-    auto copy(const cpu::view& source, const cpu::writable_view& result, hwy::ThreadPool& pool) -> void;
+    auto copy(const cpu::view& source, const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
 
     auto compute(const nodes::convert& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, hwy::ThreadPool& pool) -> void;
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
     auto compute(const nodes::concatenate& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, hwy::ThreadPool& pool) -> void;
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
     auto compute(const nodes::take& node, std::span<const cpu::view> inputs, const cpu::writable_view& result,
-                 hwy::ThreadPool& pool) -> void;
+                 cpu::thread_pool& pool) -> void;
     auto compute(const nodes::random& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, hwy::ThreadPool& pool) -> void;
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
 } // namespace rei::ml::backend::cpu
