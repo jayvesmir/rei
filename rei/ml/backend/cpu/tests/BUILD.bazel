@@ -37,7 +37,9 @@ cc_library(
     )
     for family in [
         "blocks",
+        "loops",
         "products",
+        "reductions",
         "rows",
         "threads",
     ]
