@@ -1,6 +1,7 @@
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("@rules_vulkan//vulkan:defs.bzl", "glsl_shader", "slang_shader")
 load("//rei:copts.bzl", "CXXOPTS", "SHADER_COMPILER")
 load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
@@ -228,6 +229,43 @@ cc_test(
     ] + [":" + pipeline for pipeline in PIPELINES],
 
     linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+objc_library(
+    name = "failing_device",
+    testonly = True,
+
+    srcs = ["failing_device.mm"],
+    hdrs = ["failing_device.hpp"],
+
+    linkopts = [
+        "-Wl,-framework,Foundation",
+        "-Wl,-framework,Metal",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "metal",
+    size = "small",
+
+    srcs = ["metal.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        ":failing_device",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "@googletest//:gtest_main",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
 
     cxxopts = CXXOPTS,
 )
