@@ -82,7 +82,7 @@ namespace rei::ml::backend {
 
         [[nodiscard]] auto facts() const noexcept -> const backend::facts&;
         [[nodiscard]] auto bind(const backend::tensor& tensor) const -> backend::binding;
-        auto bind(const backend::tensor&& tensor) const -> backend::binding = delete;
+        [[nodiscard]] auto bind(const backend::tensor&& tensor) const -> backend::binding = delete;
 
         auto scratch(ml::dtype dtype, backend::extents extents) -> std::expected<backend::tensor, rei::error>;
         auto ready(std::span<const backend::tensor> operands) -> void;

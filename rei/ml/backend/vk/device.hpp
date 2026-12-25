@@ -66,7 +66,7 @@ namespace rei::ml::backend::vk {
         [[nodiscard]] auto commands() noexcept -> gpu::vk::commands& { return m_commands; }
         [[nodiscard]] auto dispatches() const noexcept -> std::size_t { return m_dispatches; }
 
-        auto lend(std::uint64_t bytes) -> std::expected<backend::lent_memory, rei::error>;
+        [[nodiscard]] auto lend(std::uint64_t bytes) const -> std::expected<backend::lent_memory, rei::error>;
         auto run(const backend::dispatch& dispatch) -> backend::recorded;
         auto run(const gpu::vk::compute_pipeline& pipeline, std::span<const backend::bound_memory> arrays,
                  std::span<const std::byte> pushed, std::array<std::uint32_t, 3> groups) -> void;
@@ -164,9 +164,9 @@ namespace rei::ml::backend::vk {
         auto join(backend::plan& plan) const -> void;
 
         [[nodiscard]] auto record(std::string_view name, backend::lender lender) -> vk::recording;
-        auto submit(vk::recording recording, std::span<const gpu::vk::ticket> after) const
+        [[nodiscard]] auto submit(vk::recording recording, std::span<const gpu::vk::ticket> after) const
             -> std::expected<gpu::vk::ticket, rei::error>;
-        auto wait(gpu::vk::ticket ticket) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto wait(gpu::vk::ticket ticket) const -> std::expected<void, rei::error>;
         [[nodiscard]] auto done(gpu::vk::ticket ticket) const noexcept -> bool;
         auto collect() const -> void;
     };

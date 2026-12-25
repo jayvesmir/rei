@@ -237,7 +237,7 @@ namespace rei::ml::vk {
 
     auto engine::wrap(std::shared_ptr<const gpu::vk::buffer> buffer, ml::dtype dtype, ml::shape shape,
                       std::uint64_t offset, std::source_location location) const -> ml::array {
-        const auto made = operation::make(nodes::leaf{}, {}, dtype, std::move(shape), location);
+        auto made = operation::make(nodes::leaf{}, {}, dtype, std::move(shape), location);
         if (made.error()) {
             return made;
         }

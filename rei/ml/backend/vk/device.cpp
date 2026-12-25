@@ -70,7 +70,7 @@ namespace rei::ml::backend::vk {
         m_lender.pass_ended();
     }
 
-    auto target::lend(std::uint64_t bytes) -> std::expected<backend::lent_memory, rei::error> {
+    auto target::lend(std::uint64_t bytes) const -> std::expected<backend::lent_memory, rei::error> {
         return m_lender.lend(bytes);
     }
 

@@ -76,7 +76,8 @@ namespace rei::ml::backend::vk {
             clock::time_point begun;
             duration limit;
             std::shared_ptr<backend::memory_pool<vk::device>> pool{
-                std::make_shared<backend::memory_pool<vk::device>>(device, std::nullopt)};
+                std::make_shared<backend::memory_pool<vk::device>>(device, std::nullopt),
+            };
 
             [[nodiscard]] auto is_over(double share = 1) const -> bool {
                 return clock::now() - begun >= limit * share;
