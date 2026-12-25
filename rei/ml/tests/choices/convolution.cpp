@@ -586,60 +586,70 @@ namespace {
         };
         const auto facts = ml::tests::m4_with_matrices();
         for (const auto& expected : {
-                 expectation{strided, "unfold", "unfold", "unfold"},
                  expectation{
-                     {
-                         .name = "a stride to 64 outputs",
-                         .value = {64, 3, 64, 64},
-                         .weight = {64, 3, 7, 7},
-                         .options = {.stride = {2, 2}, .padding = {3, 3}},
-                     },
-                     "convolve_tiles",
-                     "convolve_tiles",
-                     "unfold",
+                     .given = strided,
+                     .for_values = "unfold",
+                     .for_pictures = "unfold",
+                     .for_weights = "unfold",
                  },
                  expectation{
-                     {
-                         .name = "a stride down alone",
-                         .value = {2, 64, 16, 16},
-                         .weight = {256, 64, 1, 1},
-                         .options = {.stride = {2, 1}},
-                     },
-                     "convolve_tiles",
-                     "convolve_tiles",
-                     "unfold",
+                     .given =
+                         {
+                             .name = "a stride to 64 outputs",
+                             .value = {64, 3, 64, 64},
+                             .weight = {64, 3, 7, 7},
+                             .options = {.stride = {2, 2}, .padding = {3, 3}},
+                         },
+                     .for_values = "convolve_tiles",
+                     .for_pictures = "convolve_tiles",
+                     .for_weights = "unfold",
                  },
                  expectation{
-                     {
-                         .name = "every pixel, by Winograd",
-                         .value = {64, 256, 4, 4},
-                         .weight = {256, 256, 3, 3},
-                         .options = {.padding = {1, 1}},
-                     },
-                     "winograd",
-                     "winograd",
-                     "winograd",
+                     .given =
+                         {
+                             .name = "a stride down alone",
+                             .value = {2, 64, 16, 16},
+                             .weight = {256, 64, 1, 1},
+                             .options = {.stride = {2, 1}},
+                         },
+                     .for_values = "convolve_tiles",
+                     .for_pictures = "convolve_tiles",
+                     .for_weights = "unfold",
                  },
                  expectation{
-                     {
-                         .name = "outputs that end inside a block",
-                         .value = {2, 64, 16, 16},
-                         .weight = {264, 64, 1, 1},
-                         .options = {.stride = {2, 2}},
-                     },
-                     "convolve_tiles",
-                     "convolve_tiles",
-                     "correlate",
+                     .given =
+                         {
+                             .name = "every pixel, by Winograd",
+                             .value = {64, 256, 4, 4},
+                             .weight = {256, 256, 3, 3},
+                             .options = {.padding = {1, 1}},
+                         },
+                     .for_values = "winograd",
+                     .for_pictures = "winograd",
+                     .for_weights = "winograd",
                  },
                  expectation{
-                     {
-                         .name = "a picture whose taps take 64 MiB",
-                         .value = {1, 512, 128, 256},
-                         .weight = {256, 512, 1, 1},
-                     },
-                     "convolve_tiles",
-                     "convolve_tiles",
-                     "correlate",
+                     .given =
+                         {
+                             .name = "outputs that end inside a block",
+                             .value = {2, 64, 16, 16},
+                             .weight = {264, 64, 1, 1},
+                             .options = {.stride = {2, 2}},
+                         },
+                     .for_values = "convolve_tiles",
+                     .for_pictures = "convolve_tiles",
+                     .for_weights = "correlate",
+                 },
+                 expectation{
+                     .given =
+                         {
+                             .name = "a picture whose taps take 64 MiB",
+                             .value = {1, 512, 128, 256},
+                             .weight = {256, 512, 1, 1},
+                         },
+                     .for_values = "convolve_tiles",
+                     .for_pictures = "convolve_tiles",
+                     .for_weights = "correlate",
                  },
              }) {
             expect_kernels(facts, expected);
@@ -647,8 +657,18 @@ namespace {
 
         auto accurate = facts;
         accurate.prefer = ml::preference::accuracy;
-        expect_kernels(accurate, {strided, "convolve", "convolve", "correlate"});
-        expect_kernels(ml::tests::m4(), {strided, "convolve", "winograd", "winograd"});
+        expect_kernels(accurate, {
+                                     .given = strided,
+                                     .for_values = "convolve",
+                                     .for_pictures = "convolve",
+                                     .for_weights = "correlate",
+                                 });
+        expect_kernels(ml::tests::m4(), {
+                                            .given = strided,
+                                            .for_values = "convolve",
+                                            .for_pictures = "winograd",
+                                            .for_weights = "winograd",
+                                        });
     }
 
     TEST_F(ml_convolution, taps_take_no_more_memory_than_their_rule_allows) {
