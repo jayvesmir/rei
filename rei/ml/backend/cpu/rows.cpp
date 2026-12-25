@@ -41,16 +41,19 @@ namespace rei::ml::backend::cpu {
                         std::uint64_t first, std::uint64_t count) -> void {
             const auto onto = layout.strides[0][layout.rank - 1];
             const auto along = layout.strides[1][layout.rank - 1];
-            cpu::for_each_run(layout, 0, first, count,
-                              [&](std::uint64_t place, std::uint64_t done, std::uint64_t length) -> void {
-                                  if (onto == 1) {
-                                      cpu::gather(from, layout, 1, first + done, into.subspan(place, length));
-                                      return;
-                                  }
-                                  const auto source =
-                                      cpu::place_of(layout, 1, cpu::index_of(layout, first + done));
-                                  for (auto i = std::uint64_t{}; i < length; i++) {
-                                      into[place + (i * onto)] = from[source + (i * along)];
+            cpu::for_each_run(layout, std::array{0uz, 1uz}, first, count,
+                              [&](const std::array<std::uint64_t, 2>& places,
+                                  [[maybe_unused]] std::uint64_t done, std::uint64_t length) -> void {
+                                  const auto [place, source] = places;
+                                  if (onto == 1 && along == 1) {
+                                      std::ranges::copy(from.subspan(source, length),
+                                                        into.subspan(place).begin());
+                                  } else if (onto == 1 && along == 0) {
+                                      std::ranges::fill(into.subspan(place, length), from[source]);
+                                  } else {
+                                      for (auto i = std::uint64_t{}; i < length; i++) {
+                                          into[place + (i * onto)] = from[source + (i * along)];
+                                      }
                                   }
                               });
         }

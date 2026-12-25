@@ -33,29 +33,45 @@ namespace rei::ml::backend::cpu {
         -> std::optional<std::uint64_t>;
     [[nodiscard]] auto is_constant(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
 
-    template <typename RunType>
-    auto for_each_run(const cpu::layout& layout, std::size_t operand, std::uint64_t first,
-                      std::uint64_t count, const RunType& run) -> void {
+    template <std::size_t walked, typename RunType>
+    auto for_each_run(const cpu::layout& layout, const std::array<std::size_t, walked>& operands,
+                      std::uint64_t first, std::uint64_t count, const RunType& run) -> void {
         const auto& extents = layout.extents;
-        const auto& strides = layout.strides[operand];
         const auto last = layout.rank - 1;
 
         auto index = cpu::index_of(layout, first);
-        auto place = cpu::place_of(layout, operand, index);
+        auto strides = std::array<cpu::per_axis, walked>{};
+        auto places = std::array<std::uint64_t, walked>{};
+        for (auto i = 0uz; i < walked; i++) {
+            strides[i] = layout.strides[operands[i]];
+            places[i] = cpu::place_of(layout, operands[i], index);
+        }
 
         for (auto done = std::uint64_t{}; done < count;) {
             const auto length = std::min(extents[last] - index[last], count - done);
-            run(place, done, length);
+            run(places, done, length);
             done += length;
 
             index[last] += length;
-            place += length * strides[last];
+            for (auto i = 0uz; i < walked; i++) {
+                places[i] += length * strides[i][last];
+            }
             for (auto axis = last; axis > 0 && index[axis] == extents[axis]; axis--) {
-                place += strides[axis - 1] - (index[axis] * strides[axis]);
+                for (auto i = 0uz; i < walked; i++) {
+                    places[i] += strides[i][axis - 1] - (index[axis] * strides[i][axis]);
+                }
                 index[axis] = 0;
                 index[axis - 1]++;
             }
         }
+    }
+
+    template <typename RunType>
+    auto for_each_run(const cpu::layout& layout, std::size_t operand, std::uint64_t first,
+                      std::uint64_t count, const RunType& run) -> void {
+        cpu::for_each_run(layout, std::array{operand}, first, count,
+                          [&](const std::array<std::uint64_t, 1>& places, std::uint64_t done,
+                              std::uint64_t length) -> void { run(places.front(), done, length); });
     }
 
     template <typename ElementType>
