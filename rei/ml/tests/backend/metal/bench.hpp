@@ -66,8 +66,7 @@ namespace rei::ml::tests {
             m_device.reset();
         }
 
-        auto open(std::initializer_list<tests::without> withheld, const tests::engine_options& options)
-            -> void {
+        auto open_metal(const ml::metal::engine_options& options) -> void {
             m_engine.reset();
             if (!m_device) {
                 auto device = gpu::metal::device::make();
@@ -77,18 +76,23 @@ namespace rei::ml::tests {
                 ASSERT_TRUE(device) << device.error();
                 m_device = std::move(*device);
             }
-            if (!std::ranges::all_of(withheld,
-                                     [&](tests::without part) -> bool { return _does_without(part); })) {
-                return;
-            }
 
+            auto engine = ml::metal::engine::make(*m_device, options);
+            ASSERT_TRUE(engine) << engine.error();
+            m_engine = std::move(*engine);
+        }
+
+        auto open(std::initializer_list<tests::without> withheld, const tests::engine_options& options)
+            -> void {
             auto chosen = _options_of(options);
             if (std::ranges::contains(withheld, tests::without::matrices)) {
                 chosen.prefer = ml::preference::plain;
             }
-            auto engine = ml::metal::engine::make(*m_device, chosen);
-            ASSERT_TRUE(engine) << engine.error();
-            m_engine = std::move(*engine);
+            open_metal(chosen);
+            if (ready() && !std::ranges::all_of(
+                               withheld, [&](tests::without part) -> bool { return _does_without(part); })) {
+                m_engine.reset();
+            }
         }
 
         static auto open_with_other_tilings([[maybe_unused]] std::span<const ml::array> products) -> bool {

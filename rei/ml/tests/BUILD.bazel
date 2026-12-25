@@ -225,6 +225,37 @@ cc_test(
 )
 
 cc_test(
+    name = "custom_metal",
+    size = "small",
+
+    srcs = ["backend/metal/custom.cpp"],
+
+    data = ["//rei/ml/tests/shaders:divide.slang"],
+
+    env = {
+        "MTL_DEBUG_LAYER": "1",
+        "REI_GPU_VK_SDK": VULKAN_SDK,
+        "REI_ML_TESTS_DIVIDE_SLANG": "$(rootpath //rei/ml/tests/shaders:divide.slang)",
+    },
+
+    deps = [
+        ":bench_metal",
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/ml",
+        "//rei/ml:error",
+        "//rei/ml:metal",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
     name = "tuning",
     size = "medium",
     timeout = "long",

@@ -479,6 +479,14 @@ namespace {
         expect_refusal(with_another_entry, {picture, positions}, 1, gpu::vk::error_code::invalid_argument,
                        "no entry point 'wrap'");
         expect_refusal(with_too_many_groups, {picture, positions}, 1, invalid, "work groups");
+        const auto in_metal = ml::kernel{
+            .source = std::string{"kernel void twist() {}"},
+            .language = ml::shader_language::metal,
+            .threads = std::array{1U, 1U, 1U},
+            .name = "twist",
+        };
+        expect_refusal(in_metal, {picture, positions}, 1, ml::error_code::no_kernel,
+                       "text in Metal's language");
 
         const auto text = [](std::string_view declared, std::string_view first, std::uint32_t result = 1,
                              std::uint32_t threads = 1) -> ml::kernel {
