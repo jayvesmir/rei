@@ -27,6 +27,7 @@ namespace rei::ml::backend {
     };
 
     struct work {
+        std::reference_wrapper<const ml::array> array;
         std::reference_wrapper<const ml::detail::node> node;
         std::reference_wrapper<const backend::choice> choice;
         std::span<const backend::tensor> reads;

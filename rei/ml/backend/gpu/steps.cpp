@@ -27,7 +27,7 @@ namespace rei::ml::backend {
     }
 
     auto record(backend::recorder& recorder, const backend::work& work) -> backend::recorded {
-        const auto& [source, choice, reads, results, tail, chain] = work;
+        const auto& [array, source, choice, reads, results, tail, chain] = work;
         const auto& result = results.front();
         if (tail) {
             return backend::record(recorder, std::get<nodes::convolve>(source.get()), choice, reads, *tail,

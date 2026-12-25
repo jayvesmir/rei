@@ -128,7 +128,7 @@ namespace rei::ml::backend {
             }
             const auto results = _tensors(made);
             if (step.tail) {
-                return _compute_with_tail(step, results);
+                return _compute_with_tail(index, results);
             }
 
             const auto& source = ml::detail::operation::of(m_plan.order[index]).node();
@@ -145,6 +145,7 @@ namespace rei::ml::backend {
                             rei::error{ml::error_code::invalid_argument, "it has no value"});
                     } else {
                         return m_recording.compute({
+                            .array = m_plan.order[index],
                             .node = source,
                             .choice = step.choice,
                             .reads = reads,
@@ -156,8 +157,9 @@ namespace rei::ml::backend {
                 source);
         }
 
-        auto _compute_with_tail(const backend::step& step, std::span<const backend::tensor> results)
+        auto _compute_with_tail(std::size_t index, std::span<const backend::tensor> results)
             -> backend::recorded {
+            const auto& step = m_plan.steps[index];
             const auto& [replaced, factor, addend, function] = *step.tail;
             const auto& source = ml::detail::operation::of(replaced.front());
             const auto tensor_of = [&](const ml::array& array) -> backend::tensor {
@@ -167,6 +169,7 @@ namespace rei::ml::backend {
                 source.inputs() | std::views::transform(tensor_of) | std::ranges::to<std::vector>();
 
             return m_recording.compute({
+                .array = m_plan.order[index],
                 .node = source.node(),
                 .choice = step.choice,
                 .reads = inputs,
