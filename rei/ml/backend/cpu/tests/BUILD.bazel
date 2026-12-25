@@ -1,18 +1,44 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//rei:copts.bzl", "CXXOPTS")
 
-cc_test(
-    name = "blocks",
-    size = "small",
+cc_library(
+    name = "support",
+    testonly = True,
 
-    srcs = ["blocks.cpp"],
+    hdrs = ["support.hpp"],
 
     deps = [
         "//rei/ml",
         "//rei/ml/backend/cpu",
-        "@googletest//:gtest_main",
+        "@googletest//:gtest",
         "@highway//:hwy",
+        "@highway//:thread_pool",
     ],
 
     cxxopts = CXXOPTS,
 )
+
+[
+    cc_test(
+        name = family,
+        size = "small",
+
+        srcs = [family + ".cpp"],
+
+        deps = [
+            ":support",
+            "//rei/ml",
+            "//rei/ml/backend/cpu",
+            "@googletest//:gtest_main",
+            "@highway//:hwy",
+            "@highway//:thread_pool",
+        ],
+
+        cxxopts = CXXOPTS,
+    )
+    for family in [
+        "blocks",
+        "rows",
+    ]
+]

@@ -13,7 +13,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/ml/backend/cpu/blocks.hpp"
-#include "rei/ml/backend/cpu/targets.hpp"
+#include "rei/ml/backend/cpu/tests/support.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/tensor.hpp"
@@ -41,7 +41,9 @@ namespace {
         return values;
     }
 
-    TEST(ml_cpu_blocks, sixteen_bit_floats_round_once_to_nearest_even_on_every_unit) {
+    class ml_cpu_blocks : public cpu::tests::every_unit {};
+
+    TEST_F(ml_cpu_blocks, sixteen_bit_floats_round_once_to_nearest_even_on_every_unit) {
         constexpr auto infinity = std::numeric_limits<float>::infinity();
         constexpr auto one_less_than_vectors = 65535uz;
 
@@ -91,6 +93,5 @@ namespace {
                 }
             }
         }
-        hwy::SetSupportedTargetsForTest(0);
     }
 } // namespace
