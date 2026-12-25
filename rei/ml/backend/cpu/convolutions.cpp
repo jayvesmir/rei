@@ -182,7 +182,7 @@ namespace rei::ml::backend::cpu {
 
         auto positions_of_a_block(std::uint64_t terms, std::uint64_t positions, std::uint64_t row,
                                   std::uint64_t most) -> std::uint64_t {
-            const auto wanted = std::clamp(elements_of_a_block / terms, fewest_positions, most);
+            const auto wanted = std::min(std::max(elements_of_a_block / terms, fewest_positions), most);
             return std::min(wanted < row ? wanted : wanted / row * row, positions);
         }
 
