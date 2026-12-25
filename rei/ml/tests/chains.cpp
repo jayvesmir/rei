@@ -19,7 +19,7 @@
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/chains.hpp"
-#include "rei/ml/backend/gpu/chain.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/places.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/convert.hpp"
@@ -405,11 +405,12 @@ namespace {
             },
         };
         constexpr auto limits = backend::limits{.bound = 1U << 24U, .allocated = 1U << 24U};
+        constexpr auto of_a_chain = backend::chain_limits{.axes = 4, .inputs = 8, .steps = 16};
         for (const auto& [name, made, in_place] : cases) {
             SCOPED_TRACE(name);
             const auto result = made(drawn({64, 64}));
             auto plan = backend::plan_of({&result, 1});
-            backend::join_chains(plan, backend::limits_of_chains());
+            backend::join_chains(plan, of_a_chain);
             const auto chain = std::ranges::find_if(
                 plan.steps, [](const backend::step& step) -> bool { return step.chain.has_value(); });
             ASSERT_NE(chain, plan.steps.end());

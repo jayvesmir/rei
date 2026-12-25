@@ -484,6 +484,10 @@ namespace {
         check_comparisons<double>(ml::dtype::float64, ml::path::converted);
 
         make_engine({without::int8});
+        if (!ready()) {
+            return;
+        }
+
         const auto numbers = ml::full({3, 1}, 1.0F);
         for (const auto& needs_bytes :
              {ml::equal(numbers, numbers), ml::select(ml::array{asked}, numbers, numbers)}) {

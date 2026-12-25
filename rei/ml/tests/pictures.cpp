@@ -601,6 +601,10 @@ namespace {
             expect_slopes(path_of_sums());
         }
         make_engine({without::float32_sums, without::int64_sums});
+        if (!ready()) {
+            return;
+        }
+
         expect_slopes(path_of_sums());
 
         make_engine({without::int16});

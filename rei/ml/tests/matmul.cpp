@@ -211,6 +211,10 @@ namespace {
             tensor_of(ml::dtype::int32, {more_layers_than_groups_on_an_axis, 2, 3}, stack.product));
 
         make_engine({without::matrices, without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         check(ml::dtype::float64, sizes.back(), exact_range_of(ml::dtype::float32), ml::path::converted,
               layouts::dense);
     }
@@ -258,6 +262,10 @@ namespace {
         }
 
         make_engine({without::matrices});
+        if (!ready()) {
+            return;
+        }
+
         for (const auto dtype : listed) {
             const auto path = ml::bits(dtype) == 16 ? ml::path::generic : ml::path::converted;
             for (const auto& size : sizes) {
@@ -328,6 +336,10 @@ namespace {
             {shared_on_both_sides, large_enough_for_matrices});
 
         make_engine({without::matrices});
+        if (!ready()) {
+            return;
+        }
+
         check_each(listed, {large_enough_for_matrices});
     }
 
@@ -520,6 +532,10 @@ namespace {
         }
 
         make_engine({without::matrices});
+        if (!ready()) {
+            return;
+        }
+
         for (const auto& size : sizes) {
             for (const auto dtype : {ml::dtype::float16, ml::dtype::bfloat16}) {
                 check(dtype, size, beyond_sixteen_bits, ml::path::generic, layouts::dense);

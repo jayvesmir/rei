@@ -88,7 +88,7 @@ namespace {
         }
 
         const auto chained = [](std::size_t length) -> ml::array {
-            auto chain = floats({4 * mebibyte}, std::vector<float>(4 * mebibyte, 1.0F));
+            auto chain = floats({8}, counted(8));
             for (auto i = 0uz; i < length; i++) {
                 chain = chain + 1.0F;
             }
@@ -98,7 +98,7 @@ namespace {
         const auto small = engine().evaluate({floats({1}, {0.0F}) + 1.0F});
         ASSERT_TRUE(small) << small.error();
         const auto large = chained(64);
-        const auto first = engine().evaluate({large});
+        const auto first = engine().evaluate({large}, {keep_graphics_busy(128)});
         ASSERT_TRUE(first) << first.error();
         EXPECT_GT(first->value, small->value + 1);
 

@@ -469,6 +469,10 @@ namespace {
         }
 
         make_engine({without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         for (auto index = 0uz; index < problems.size(); index++) {
             SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
             check(ml::dtype::float64, problems[index], ml::path::converted);
@@ -514,6 +518,10 @@ namespace {
         }
 
         make_engine({without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         for (auto index = 0uz; index < problems.size(); index++) {
             SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
             check_slopes(ml::dtype::float64, problems[index], ml::path::converted);

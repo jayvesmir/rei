@@ -117,6 +117,29 @@ cc_test(
 )
 
 cc_test(
+    name = "steps",
+    size = "small",
+
+    srcs = [
+        "steps/engine.cpp",
+        "steps/host.hpp",
+        "steps/plans.cpp",
+        "steps/recorder.cpp",
+    ],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:backend_core",
+        "//rei/ml:backend_gpu",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
     name = "vk",
     size = "small",
 

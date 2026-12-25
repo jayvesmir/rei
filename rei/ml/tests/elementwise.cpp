@@ -489,8 +489,7 @@ namespace {
     }
 
     TEST_F(ml_elementwise, float64_needs_the_hardware_or_the_option) {
-        constexpr auto fine = 1.0 + 0x1p-40;
-        const auto start = std::vector{fine, -2.5, 1e300, 0x1p-140};
+        const auto start = std::vector{1.0 + 0x1p-40, -2.5, 1e300, 0x1p-140};
 
         make_engine({without::float64});
         if (!ready()) {
@@ -506,14 +505,23 @@ namespace {
         EXPECT_EQ(engine().path(refused_sum), std::nullopt);
 
         make_engine({without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         const auto narrowed_sum = numbers<double>(ml::dtype::float64, {4}, start) + 1;
         EXPECT_EQ(engine().path(narrowed_sum), ml::path::converted);
         EXPECT_EQ(narrowed_sum.dtype(), ml::dtype::float64);
         EXPECT_EQ(read<double>(narrowed_sum),
                   (std::vector{2.0, -1.5, std::numeric_limits<double>::infinity(), 1.0}));
+    }
+
+    TEST_F(ml_elementwise, float64_on_the_hardware_keeps_its_digits) {
+        constexpr auto fine = 1.0 + 0x1p-40;
+        const auto start = std::vector{fine, -2.5, 1e300, 0x1p-140};
 
         make_engine();
-        if (!computes(ml::dtype::float64)) {
+        if (!ready() || !computes(ml::dtype::float64)) {
             return;
         }
 
