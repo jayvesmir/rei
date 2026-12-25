@@ -21,10 +21,11 @@ namespace rei::ml::backend::cpu {
     struct matrix_units {
         bool sme2{false};
         bool accelerate{false};
+        bool amx{false};
     };
 
     enum class sums : std::uint8_t { in_float32, in_float64 };
-    enum class unit : std::uint8_t { vectors, accelerate, sme2 };
+    enum class unit : std::uint8_t { vectors, accelerate, sme2, amx };
 
     [[nodiscard]] auto matrix_units_here() noexcept -> cpu::matrix_units;
 

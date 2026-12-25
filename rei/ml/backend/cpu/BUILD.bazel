@@ -15,6 +15,15 @@ config_setting(
     ],
 )
 
+config_setting(
+    name = "linux_x64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
 cc_library(
     name = "cpu",
 
@@ -36,6 +45,7 @@ cc_library(
             "products_accelerate.cpp",
             "products_sme.cpp",
         ],
+        ":linux_x64": ["products_amx.cpp"],
         "//conditions:default": [],
     }),
 
@@ -48,6 +58,7 @@ cc_library(
         "loops.hpp",
         "pictures.hpp",
         "products.hpp",
+        "products_amx.hpp",
         "products_apple.hpp",
         "products_vectors.hpp",
         "reductions.hpp",

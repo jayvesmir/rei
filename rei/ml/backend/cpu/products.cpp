@@ -27,6 +27,8 @@
 
 #if defined(__APPLE__) && defined(__aarch64__)
 #include "rei/ml/backend/cpu/products_apple.hpp"
+#elif defined(__linux__) && defined(__x86_64__)
+#include "rei/ml/backend/cpu/products_amx.hpp"
 #endif
 
 namespace rei::ml::backend::cpu {
@@ -38,6 +40,98 @@ namespace rei::ml::backend::cpu {
         auto is_floating(ml::dtype dtype) noexcept -> bool {
             return std::ranges::contains(ml::detail::floating_dtypes, dtype) ||
                    dtype == ml::dtype::float8_e4m3 || dtype == ml::dtype::float8_e5m2;
+        }
+
+        constexpr auto bytes_of_a_word = std::uint64_t{4};
+
+        template <typename ByteType>
+        auto weave_rows(const cpu::side<ByteType>& side, std::uint64_t inner, std::uint64_t word,
+                        std::span<std::uint32_t> into) -> void {
+            const auto nothing = std::vector<ByteType>(into.size());
+            const auto row = [&](std::uint64_t place) -> std::span<const ByteType> {
+                const auto turn = (word * bytes_of_a_word) + place;
+                return turn < inner ? side.from(0, turn).values.first(into.size()) : nothing;
+            };
+            const auto rows = std::array{row(0), row(1), row(2), row(3)};
+            const auto part = [](ByteType value, std::uint32_t shift) -> std::uint32_t {
+                return std::uint32_t{static_cast<std::uint8_t>(value)} << shift;
+            };
+            for (auto line = 0uz; line < into.size(); line++) {
+                into[line] = part(rows[0][line], 0) | part(rows[1][line], 8) | part(rows[2][line], 16) |
+                             part(rows[3][line], 24);
+            }
+        }
+
+        template <typename ByteType>
+        auto lay_out_line(const cpu::side<ByteType>& side, std::uint64_t inner, std::uint64_t line,
+                          std::span<std::uint32_t> into) -> void {
+            const auto bytes = std::as_writable_bytes(into);
+            const auto from = side.from(line, 0).values;
+            if (side.inner_step == 1) {
+                std::ranges::copy(std::as_bytes(from.first(inner)), bytes.begin());
+                return;
+            }
+            for (auto turn = std::uint64_t{}; turn < inner; turn++) {
+                bytes[turn] = static_cast<std::byte>(from[turn * side.inner_step]);
+            }
+        }
+
+        template <typename ByteType>
+        auto multiply_bytes(cpu::unit unit, std::span<const cpu::sides<ByteType>> pairs,
+                            const cpu::totals<std::uint32_t>& totals, cpu::thread_pool& pool) -> void {
+            const auto in_tiles = unit == cpu::unit::amx;
+            const auto rounded_up = [&](std::uint64_t count) -> std::uint64_t {
+                constexpr auto side_of_a_block = std::uint64_t{32};
+                return in_tiles ? (count + side_of_a_block - 1) / side_of_a_block * side_of_a_block : count;
+            };
+            const auto words_of = [&](std::uint64_t inner) -> std::uint64_t {
+                return rounded_up((inner + bytes_of_a_word - 1) / bytes_of_a_word);
+            };
+
+            auto held = std::vector<cpu::scratch<std::uint32_t>>{};
+            const auto in_words = [&](const cpu::side<ByteType>& side, std::uint64_t lines,
+                                      std::uint64_t inner) -> cpu::side<std::uint32_t> {
+                const auto words = words_of(inner);
+                const auto all_lines = rounded_up(lines);
+                held.push_back(hwy::AllocateAligned<std::uint32_t>(all_lines * words));
+                const auto laid_out = std::span{held.back().get(), all_lines * words};
+                const auto weaves = !in_tiles && side.line_step == 1;
+                const auto length = weaves ? lines : words;
+                cpu::in_parts(pool, laid_out.size() / length,
+                              std::max<std::uint64_t>(cpu::elements_of_a_part / length, 1),
+                              [&](std::uint64_t first, std::uint64_t count) -> void {
+                                  for (auto place = first; place < first + count; place++) {
+                                      const auto into = laid_out.subspan(place * length, length);
+                                      if (weaves) {
+                                          weave_rows(side, inner, place, into);
+                                          continue;
+                                      }
+                                      std::ranges::fill(into, 0U);
+                                      if (place < lines) {
+                                          lay_out_line(side, inner, place, into);
+                                      }
+                                  }
+                              });
+                return {
+                    .values = laid_out,
+                    .line_step = weaves ? 1 : words,
+                    .inner_step = weaves ? lines : 1,
+                };
+            };
+            auto words = std::vector<cpu::sides<std::uint32_t>>{};
+            for (const auto& [left, right, inner] : pairs) {
+                const auto one = in_words(left, totals.rows, inner);
+                const auto other = in_words(right, totals.columns, inner);
+                words.push_back({.left = one, .right = other, .inner = words_of(inner)});
+            }
+
+#if defined(__linux__) && defined(__x86_64__)
+            if (in_tiles) {
+                cpu::multiply_bytes_in_amx(cpu::dtype_of<ByteType>, words, totals, pool);
+                return;
+            }
+#endif
+            cpu::multiply_bytes_in_vectors(cpu::dtype_of<ByteType>, words, totals, pool);
         }
 
         template <typename FactorType, typename TotalType>
@@ -59,6 +153,8 @@ namespace rei::ml::backend::cpu {
 #endif
             if constexpr (std::same_as<FactorType, TotalType>) {
                 cpu::multiply_in_vectors(pairs, totals, pool);
+            } else if constexpr (sizeof(FactorType) == 1) {
+                multiply_bytes(unit, pairs, totals, pool);
             }
         }
 
@@ -160,6 +256,8 @@ namespace rei::ml::backend::cpu {
     auto matrix_units_here() noexcept -> cpu::matrix_units {
 #if defined(__APPLE__) && defined(__aarch64__)
         return {.sme2 = cpu::has_sme2(), .accelerate = true};
+#elif defined(__linux__) && defined(__x86_64__)
+        return {.amx = cpu::has_amx()};
 #else
         return {};
 #endif
@@ -173,6 +271,8 @@ namespace rei::ml::backend::cpu {
             return "Accelerate";
         case cpu::unit::sme2:
             return "SME2";
+        case cpu::unit::amx:
+            return "AMX";
         }
 
         std::unreachable();
@@ -193,6 +293,9 @@ namespace rei::ml::backend::cpu {
         if (suits_sme2 && !(suits_accelerate && is_one_large)) {
             return cpu::unit::sme2;
         }
+        if (options.units.amx && ml::bits(factors) == 8 && !floats) {
+            return cpu::unit::amx;
+        }
 
         return suits_accelerate ? cpu::unit::accelerate : cpu::unit::vectors;
     }
@@ -210,7 +313,7 @@ namespace rei::ml::backend::cpu {
             multiply_stacks<double, double>(unit, pairs, result, pool);
         } else if (is_floating(dtype)) {
             multiply_stacks<float, float>(unit, pairs, result, pool);
-        } else if (unit == cpu::unit::sme2) {
+        } else if (unit == cpu::unit::sme2 || ml::bits(dtype) == 8) {
             cpu::in_type_of(dtype, [&]<typename FactorType> -> void {
                 if constexpr (std::integral<FactorType> && sizeof(FactorType) < sizeof(std::uint32_t)) {
                     multiply_stacks<FactorType, std::uint32_t>(unit, pairs, result, pool);

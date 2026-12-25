@@ -4,12 +4,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include "rei/ml/backend/cpu/products_vectors.hpp"
 #include "rei/ml/backend/cpu/sides.hpp"
 #include "rei/ml/backend/cpu/targets.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
+#include "rei/ml/dtype.hpp"
 
 #undef HWY_TARGET_INCLUDE
 #define HWY_TARGET_INCLUDE "rei/ml/backend/cpu/products_vectors.cpp"
@@ -36,12 +38,33 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
         constexpr auto lanes = portable::MaxLanes(portable::ScalableTag<ValueType>{});
         template <typename ValueType> constexpr auto columns_of_a_tile = vectors_of_a_row * lanes<ValueType>;
 
+        template <typename FactorType>
+        using word_of = std::conditional_t<sizeof(FactorType) == 1, std::uint32_t, FactorType>;
+
         template <typename CallType, std::size_t... place>
         HWY_INLINE auto for_each_place(std::index_sequence<place...> /*places*/, CallType call) -> void {
             (call.template operator()<place>(), ...);
         }
 
-        template <typename ValueType>
+        template <typename FactorType, typename TagType, typename VectorType>
+        HWY_INLINE auto added(TagType tag, VectorType sum, VectorType one, VectorType other) -> VectorType {
+            if constexpr (std::floating_point<FactorType>) {
+                return portable::MulAdd(one, other, sum);
+            } else if constexpr (sizeof(FactorType) == sizeof(std::uint32_t)) {
+                return portable::Add(sum, portable::Mul(one, other));
+            } else {
+                using total =
+                    std::conditional_t<std::signed_integral<FactorType>, std::int32_t, std::uint32_t>;
+                const portable::Repartition<FactorType, TagType> bytes;
+                const portable::Rebind<total, TagType> totals;
+                return portable::BitCast(
+                    tag, portable::SumOfMulQuadAccumulate(totals, portable::BitCast(bytes, one),
+                                                          portable::BitCast(bytes, other),
+                                                          portable::BitCast(totals, sum)));
+            }
+        }
+
+        template <typename FactorType, typename ValueType>
         HWY_INLINE auto add_to_tile(const cpu::side<ValueType>& left, std::uint64_t rows,
                                     const cpu::side<ValueType>& right, std::uint64_t turns, ValueType* tile)
             -> void {
@@ -73,12 +96,8 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
                 for_each_place(every_row{}, [&]<std::size_t row> HWY_ATTR -> void {
                     const auto factor = portable::Set(tag, lefts[row][turn * left.inner_step]);
                     for_each_place(every_vector{}, [&]<std::size_t across> HWY_ATTR -> void {
-                        auto& sum = sums[row][across];
-                        if constexpr (std::floating_point<ValueType>) {
-                            sum = portable::MulAdd(factor, factors[across], sum);
-                        } else {
-                            sum = portable::Add(sum, portable::Mul(factor, factors[across]));
-                        }
+                        sums[row][across] =
+                            added<FactorType>(tag, sums[row][across], factor, factors[across]);
                     });
                 });
                 rights += right.inner_step;
@@ -177,9 +196,11 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
             std::uint64_t columns;
         };
 
-        template <typename ValueType>
-        auto multiply_block(std::span<const cpu::sides<ValueType>> pairs,
-                            const cpu::totals<ValueType>& totals, const block& block) -> void {
+        template <typename FactorType>
+        auto multiply_block(std::span<const cpu::sides<word_of<FactorType>>> pairs,
+                            const cpu::totals<word_of<FactorType>>& totals, const block& block) -> void {
+            using ValueType = word_of<FactorType>;
+
             constexpr auto wide = columns_of_a_tile<ValueType>;
             const auto held = hwy::AllocateAligned<ValueType>(turns_of_a_chunk * wide);
             const auto laid = std::span{held.get(), turns_of_a_chunk * wide};
@@ -206,7 +227,7 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
                                     std::copy_n(&place[each * totals.row_step], columns, &tile[each * wide]);
                                 }
                             }
-                            add_to_tile(left.from(row, turn), rows, factors, turns, tile.data());
+                            add_to_tile<FactorType>(left.from(row, turn), rows, factors, turns, tile.data());
                             for (auto each = std::uint64_t{}; each < rows; each++) {
                                 std::copy_n(&tile[each * wide], columns, &place[each * totals.row_step]);
                             }
@@ -217,10 +238,10 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
             }
         }
 
-        template <typename ValueType>
-        auto multiply(std::span<const cpu::sides<ValueType>> pairs, const cpu::totals<ValueType>& totals,
-                      cpu::thread_pool& pool) -> void {
-            constexpr auto wide = std::uint64_t{columns_of_a_tile<ValueType>};
+        template <typename FactorType>
+        auto multiply(std::span<const cpu::sides<word_of<FactorType>>> pairs,
+                      const cpu::totals<word_of<FactorType>>& totals, cpu::thread_pool& pool) -> void {
+            constexpr auto wide = std::uint64_t{columns_of_a_tile<word_of<FactorType>>};
             const auto parts = [](std::uint64_t whole, std::uint64_t part) -> std::uint64_t {
                 return (whole + part - 1) / part;
             };
@@ -235,13 +256,14 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
             pool.run(parts(totals.rows, rows_of_a_block) * blocks_of_a_row, [&](std::uint64_t part) -> void {
                 const auto row = part / blocks_of_a_row * rows_of_a_block;
                 const auto column = part % blocks_of_a_row * columns_of_a_block;
-                multiply_block(pairs, totals,
-                               {
-                                   .first_row = row,
-                                   .rows = std::min(totals.rows - row, rows_of_a_block),
-                                   .first_column = column,
-                                   .columns = std::min(totals.columns - column, columns_of_a_block),
-                               });
+                multiply_block<FactorType>(
+                    pairs, totals,
+                    {
+                        .first_row = row,
+                        .rows = std::min(totals.rows - row, rows_of_a_block),
+                        .first_column = column,
+                        .columns = std::min(totals.columns - column, columns_of_a_block),
+                    });
             });
         }
     } // namespace
@@ -255,6 +277,8 @@ namespace rei::ml::backend::cpu {
         HWY_EXPORT_T(multiply_floats, multiply<float>);
         HWY_EXPORT_T(multiply_doubles, multiply<double>);
         HWY_EXPORT_T(multiply_words, multiply<std::uint32_t>);
+        HWY_EXPORT_T(multiply_signed_bytes, multiply<std::int8_t>);
+        HWY_EXPORT_T(multiply_unsigned_bytes, multiply<std::uint8_t>);
     } // namespace
 
     auto multiply_in_vectors(std::span<const cpu::sides<float>> pairs, const cpu::totals<float>& totals,
@@ -270,6 +294,15 @@ namespace rei::ml::backend::cpu {
     auto multiply_in_vectors(std::span<const cpu::sides<std::uint32_t>> pairs,
                              const cpu::totals<std::uint32_t>& totals, cpu::thread_pool& pool) -> void {
         HWY_DYNAMIC_DISPATCH_T(multiply_words)(pairs, totals, pool);
+    }
+
+    auto multiply_bytes_in_vectors(ml::dtype bytes, std::span<const cpu::sides<std::uint32_t>> pairs,
+                                   const cpu::totals<std::uint32_t>& totals, cpu::thread_pool& pool) -> void {
+        if (bytes == ml::dtype::int8) {
+            HWY_DYNAMIC_DISPATCH_T(multiply_signed_bytes)(pairs, totals, pool);
+        } else {
+            HWY_DYNAMIC_DISPATCH_T(multiply_unsigned_bytes)(pairs, totals, pool);
+        }
     }
 } // namespace rei::ml::backend::cpu
 #endif
