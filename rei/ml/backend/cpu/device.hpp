@@ -73,6 +73,7 @@ namespace rei::ml::backend::cpu {
         device(std::size_t threads, ml::preference prefer);
 
         [[nodiscard]] auto name() const noexcept -> std::string_view { return m_name; }
+        [[nodiscard]] auto threads() const noexcept -> std::size_t { return m_pool->threads(); }
 
         [[nodiscard]] static auto memory_of(const cpu::block& block) noexcept -> backend::memory;
         [[nodiscard]] static auto write(cpu::block& block, std::span<const std::byte> content)

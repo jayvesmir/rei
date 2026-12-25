@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <system_error>
 #include <thread>
 
 #if defined(__APPLE__)
@@ -21,6 +22,7 @@ namespace rei::ml::backend::cpu {
         constexpr auto parts_left = one_turn - 1;
         constexpr auto longest_wait_awake = std::chrono::milliseconds{1};
         constexpr auto wait_before_the_caller_yields = std::chrono::microseconds{200};
+        constexpr auto largest_loss_at_once = std::chrono::milliseconds{10};
         constexpr auto times_a_loss_is_earned_back = 32;
 
         auto pause_until_changed([[maybe_unused]] std::atomic<std::uint64_t>& word,
@@ -63,8 +65,12 @@ namespace rei::ml::backend::cpu {
     }
 
     thread_pool::thread_pool(std::size_t threads) {
-        for (auto i = 1uz; i < threads; i++) {
-            m_helpers.emplace_back([this] -> void { _help(); });
+        try {
+            while (m_helpers.size() + 1 < threads) {
+                m_helpers.emplace_back([this] -> void { _help(); });
+            }
+        } catch (const std::system_error&) {
+            return;
         }
     }
 
@@ -137,7 +143,8 @@ namespace rei::ml::backend::cpu {
         }
 
         const auto alone = worked / static_cast<std::int64_t>(taken) * static_cast<std::int64_t>(parts);
-        m_credit = std::min<clock::duration>(m_credit + alone - passed, m_most_credit);
+        const auto lost = std::min<clock::duration>(passed - alone, largest_loss_at_once);
+        m_credit = std::min<clock::duration>(m_credit - lost, m_most_credit);
         if (m_credit < clock::duration::zero()) {
             m_alone_for = (m_most_credit - m_credit) * times_a_loss_is_earned_back;
             m_credit = m_most_credit;

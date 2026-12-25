@@ -1,11 +1,13 @@
 #include "rei/ml/cpu/engine.hpp"
 
 #include <expected>
+#include <format>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -34,8 +36,16 @@ namespace rei::ml::cpu {
             });
         }
 
-        return cpu::engine{
-            std::make_shared<engine::state>(backend::cpu::device{threads, options.prefer}, options)};
+        auto device = backend::cpu::device{threads, options.prefer};
+        if (options.threads && device.threads() < threads) {
+            return std::unexpected(rei::error{
+                make_error_code(std::errc::resource_unavailable_try_again),
+                std::format("the system gives {} of the {} threads that engine_options::threads asks for",
+                            device.threads(), threads),
+            });
+        }
+
+        return cpu::engine{std::make_shared<engine::state>(std::move(device), options)};
     }
 
     auto engine::evaluate(std::initializer_list<ml::array> arrays) const
