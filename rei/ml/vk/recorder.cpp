@@ -12,8 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <vulkan/vulkan_core.h>
-
 #include "rei/core/error.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -54,7 +52,7 @@ namespace rei::ml::vk::detail {
         };
 
         struct operand {
-            std::reference_wrapper<state::touched> buffer;
+            std::reference_wrapper<state::touched> memory;
             detail::byte_range range;
         };
 
@@ -64,7 +62,7 @@ namespace rei::ml::vk::detail {
         recorder::waiter wait;
         bool is_open{false};
         std::uint64_t pass{};
-        std::unordered_map<VkBuffer, state::touched> buffers{};
+        std::unordered_map<std::uintptr_t, state::touched> memories{};
         std::vector<state::operand> reads{};
         std::vector<state::operand> writes{};
 
@@ -86,10 +84,10 @@ namespace rei::ml::vk::detail {
 
             const auto first = storage.offset * width;
             const auto start = (first / unit) * unit;
-            const auto end = std::min(detail::rounded_up((last + 1) * width, 4), storage.buffer->size());
+            const auto end = std::min(detail::rounded_up((last + 1) * width, 4), storage.memory.size);
 
             return {
-                .range = {.memory = *storage.buffer, .offset = start, .size = end - start},
+                .range = {.memory = storage.memory, .offset = start, .size = end - start},
                 .offset = static_cast<std::uint32_t>((first - start) / width),
             };
         }
@@ -99,7 +97,7 @@ namespace rei::ml::vk::detail {
             for (const auto& tensor : tensors) {
                 const auto& [memory, offset, size] = bind(tensor).range;
                 operands.push_back({
-                    .buffer = buffers[memory.get().handle()],
+                    .memory = memories[memory.get().handle],
                     .range = {.begin = offset, .end = offset + size},
                 });
             }
@@ -108,20 +106,20 @@ namespace rei::ml::vk::detail {
         [[nodiscard]] auto meet(std::span<const state::operand> operands,
                                 detail::byte_ranges state::touched::* ranges) const -> bool {
             return std::ranges::any_of(operands, [&](const state::operand& operand) -> bool {
-                const auto& buffer = operand.buffer.get();
-                return buffer.pass == pass && (buffer.*ranges).meets(operand.range);
+                const auto& memory = operand.memory.get();
+                return memory.pass == pass && (memory.*ranges).meets(operand.range);
             });
         }
 
         auto remember(std::span<const state::operand> operands, detail::byte_ranges state::touched::* ranges)
             -> void {
             for (const auto& operand : operands) {
-                auto& buffer = operand.buffer.get();
-                if (std::exchange(buffer.pass, pass) != pass) {
-                    buffer.read.clear();
-                    buffer.written.clear();
+                auto& memory = operand.memory.get();
+                if (std::exchange(memory.pass, pass) != pass) {
+                    memory.read.clear();
+                    memory.written.clear();
                 }
-                (buffer.*ranges).add(operand.range);
+                (memory.*ranges).add(operand.range);
             }
         }
     };
@@ -163,7 +161,7 @@ namespace rei::ml::vk::detail {
                     .extents = extents,
                     .storage =
                         {
-                            .buffer = std::move(lent.memory),
+                            .memory = std::move(lent.memory),
                             .offset = lent.begin * 8 / ml::bits(dtype),
                             .strides = detail::dense_strides(extents),
                         },
@@ -206,7 +204,7 @@ namespace rei::ml::vk::detail {
     }
 
     auto is_in_place(const detail::tensor& source, const detail::tensor& result) -> bool {
-        return source.storage.buffer == result.storage.buffer &&
+        return source.storage.memory.handle == result.storage.memory.handle &&
                source.storage.offset == result.storage.offset && source.dtype == result.dtype;
     }
 

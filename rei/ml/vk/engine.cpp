@@ -69,7 +69,7 @@ namespace rei::ml::vk {
         constinit auto next_engine = std::atomic<std::uint64_t>{1};
 
         struct readback {
-            detail::shared_buffer buffer;
+            std::shared_ptr<const gpu::vk::buffer> buffer;
             gpu::vk::ticket ticket;
         };
 
@@ -148,7 +148,7 @@ namespace rei::ml::vk {
             detail::resources& m_resources;
             const detail::plan& m_plan;
             detail::memory_plan m_memory;
-            std::vector<detail::shared_buffer> m_workspace;
+            std::vector<detail::memory> m_workspace;
             std::uint32_t m_pass{};
             bool m_writes_over_given{false};
             detail::recording m_recording;
@@ -166,8 +166,8 @@ namespace rei::ml::vk {
                 }
 
                 return m_resources.pool->lend(std::as_bytes(std::span{numbers}))
-                    .transform([&](detail::shared_buffer buffer) -> void {
-                        m_memory.regions[detail::region_of_numbers].buffer = std::move(buffer);
+                    .transform([&](detail::memory memory) -> void {
+                        m_memory.regions[detail::region_of_numbers].memory = std::move(memory);
                     });
             }
 
@@ -179,12 +179,12 @@ namespace rei::ml::vk {
                     }
 
                     auto& region = m_memory.regions[place->region];
-                    auto buffer = m_resources.pool->lend(region.size);
-                    if (!buffer) {
-                        return std::unexpected(ml::detail::error_of(array, buffer.error()));
+                    auto memory = m_resources.pool->lend(region.size);
+                    if (!memory) {
+                        return std::unexpected(ml::detail::error_of(array, memory.error()));
                     }
-                    region.buffer = std::move(*buffer);
-                    m_recording.commands().upload(*region.buffer, tensor->bytes());
+                    region.memory = std::move(*memory);
+                    m_recording.commands().upload(detail::buffer_of(region.memory), tensor->bytes());
                 }
 
                 return {};
@@ -277,17 +277,17 @@ namespace rei::ml::vk {
             }
 
             auto _lend(detail::region& region) -> detail::recorded {
-                if (region.buffer) {
+                if (region.memory.owner) {
                     return {};
                 }
                 if (region.planned_at) {
-                    region.buffer = m_workspace[*region.planned_at / m_resources.pool->block()];
+                    region.memory = m_workspace[*region.planned_at / m_resources.pool->block()];
                     return {};
                 }
 
-                return m_resources.pool->lend(region.size)
-                    .transform(
-                        [&](detail::shared_buffer buffer) -> void { region.buffer = std::move(buffer); });
+                return m_resources.pool->lend(region.size).transform([&](detail::memory memory) -> void {
+                    region.memory = std::move(memory);
+                });
             }
 
             template <typename RangeType>
@@ -298,11 +298,11 @@ namespace rei::ml::vk {
                         continue;
                     }
 
-                    const auto buffer = std::exchange(region.buffer, {});
-                    if (buffer && m_resources.overwrite_freed) {
+                    const auto memory = std::exchange(region.memory, {});
+                    if (memory.owner && m_resources.overwrite_freed) {
                         m_writes_over_given = m_writes_over_given || region.given;
                         const auto place = region.planned_at.value_or(0) % m_resources.pool->block();
-                        if (auto written = _overwrite(buffer, place, region.size); !written) {
+                        if (auto written = _overwrite(memory, place, region.size); !written) {
                             return written;
                         }
                     }
@@ -311,16 +311,16 @@ namespace rei::ml::vk {
                 return {};
             }
 
-            auto _overwrite(const detail::shared_buffer& buffer, std::uint64_t begin, std::uint64_t size)
+            auto _overwrite(const detail::memory& memory, std::uint64_t begin, std::uint64_t size)
                 -> detail::recorded {
-                const auto& numbers = m_memory.regions[detail::region_of_numbers].buffer;
+                const auto& numbers = m_memory.regions[detail::region_of_numbers].memory;
                 const auto words = detail::extents{size / 4};
                 const auto pattern = detail::tensor{
                     .dtype = ml::dtype::uint32,
                     .extents = words,
                     .storage =
                         {
-                            .buffer = numbers,
+                            .memory = numbers,
                             .offset = (m_memory.numbers.size() - 1) * 2,
                             .strides = {0},
                         },
@@ -328,7 +328,7 @@ namespace rei::ml::vk {
                 const auto freed = detail::tensor{
                     .dtype = ml::dtype::uint32,
                     .extents = words,
-                    .storage = {.buffer = buffer, .offset = begin / 4, .strides = {1}},
+                    .storage = {.memory = memory, .offset = begin / 4, .strides = {1}},
                 };
 
                 return detail::copy(m_recording.recorder(), pattern, freed);
@@ -337,11 +337,12 @@ namespace rei::ml::vk {
             [[nodiscard]] auto _tensor(std::size_t index) const -> detail::tensor {
                 const auto& array = m_plan.order[index];
                 const auto& [region, offset, strides] = *m_memory.places[index];
-                const auto& [size, buffer, given, wrapped, planned_at, freed_after] =
+                const auto& [size, memory, given, wrapped, planned_at, freed_after] =
                     m_memory.regions[region];
                 const auto begin =
                     planned_at.value_or(0) % m_resources.pool->block() * 8 / ml::bits(array.dtype());
-                const auto borrowed = detail::shared_buffer{detail::shared_buffer{}, buffer.get()};
+                const auto borrowed =
+                    std::shared_ptr<const void>{std::shared_ptr<const void>{}, memory.owner.get()};
 
                 return {
                     .dtype = array.dtype(),
@@ -349,7 +350,7 @@ namespace rei::ml::vk {
                     .storage =
                         {
                             .engine = m_resources.engine,
-                            .buffer = borrowed,
+                            .memory = {.owner = borrowed, .handle = memory.handle, .size = memory.size},
                             .wrapped = wrapped,
                             .offset = begin + offset,
                             .strides = strides,
@@ -367,7 +368,7 @@ namespace rei::ml::vk {
 
           public:
             evaluation(detail::resources& resources, const detail::plan& plan, detail::memory_plan memory,
-                       std::vector<detail::shared_buffer> workspace)
+                       std::vector<detail::memory> workspace)
                 : m_resources(resources), m_plan(plan), m_memory(std::move(memory)),
                   m_workspace(std::move(workspace)),
                   m_recording(resources, "evaluate",
@@ -423,7 +424,7 @@ namespace rei::ml::vk {
                     operation::of(array).settle(
                         results | std::views::transform([&](std::size_t result) -> std::any {
                             auto storage = _tensor(result).storage;
-                            storage.buffer = m_memory.regions[m_memory.places[result]->region].buffer;
+                            storage.memory = m_memory.regions[m_memory.places[result]->region].memory;
                             storage.path = m_plan.steps[result].choice.path;
 
                             return storage;
@@ -479,7 +480,7 @@ namespace rei::ml::vk {
                 step.choice = *chosen;
 
                 const auto* const stored = std::any_cast<detail::storage>(&operation::output_of(array).value);
-                step.held = step.held || (stored != nullptr && resources.pool->is_held(*stored->buffer));
+                step.held = step.held || (stored != nullptr && resources.pool->is_held(stored->memory));
             }
             if (resources.fuse) {
                 detail::join_tails(made);
@@ -637,7 +638,7 @@ namespace rei::ml::vk {
 
             auto recording = detail::recording{resources, "read"};
             if (transferred) {
-                recording.commands().copy(*source.storage.buffer, *target,
+                recording.commands().copy(detail::buffer_of(source.storage.memory), *target,
                                           {.source_offset = source.storage.offset * width, .size = size});
             } else {
                 auto copied = detail::copy(recording.recorder(), source,
@@ -646,7 +647,7 @@ namespace rei::ml::vk {
                                                .extents = source.extents,
                                                .storage =
                                                    {
-                                                       .buffer = target,
+                                                       .memory = detail::memory_of(target),
                                                        .strides = detail::dense_strides(source.extents),
                                                    },
                                            });
@@ -663,29 +664,29 @@ namespace rei::ml::vk {
         auto fill(const ml::array& array, const gpu::vk::image& image,
                   std::initializer_list<gpu::vk::ticket> after)
             -> std::expected<detail::storage, rei::error> {
-            auto buffer =
+            auto memory =
                 detail::bytes_of(array.dtype(), array.shape().extents(), resources.facts.largest_buffer)
-                    .and_then([&](std::uint64_t bytes) -> std::expected<detail::shared_buffer, rei::error> {
+                    .and_then([&](std::uint64_t bytes) -> std::expected<detail::memory, rei::error> {
                         return resources.pool->lend(bytes);
                     });
-            if (!buffer) {
-                return std::unexpected(std::move(buffer).error());
+            if (!memory) {
+                return std::unexpected(std::move(memory).error());
             }
 
             const auto graphics = resources.device.queue();
             auto commands = graphics.record("from an image");
-            commands.copy(image, **buffer);
+            commands.copy(image, detail::buffer_of(*memory));
             auto waits = std::ranges::to<std::vector>(after);
             waits.push_back(last);
             const auto ticket = graphics.submit(std::move(commands), waits);
             if (!ticket) {
                 return std::unexpected(ticket.error());
             }
-            resources.pool->hold(**buffer, *ticket);
+            resources.pool->hold(*memory, *ticket);
 
             return detail::storage{
                 .engine = resources.engine,
-                .buffer = std::move(*buffer),
+                .memory = std::move(*memory),
                 .strides = detail::dense_strides(array.shape().extents()),
                 .filled_by = *ticket,
             };
@@ -728,11 +729,11 @@ namespace rei::ml::vk {
             }
 
             auto commands = graphics.record("to an image");
-            commands.copy(*source.storage.buffer, image,
+            commands.copy(detail::buffer_of(source.storage.memory), image,
                           {.buffer_offset = source.storage.offset * ml::bits(source.dtype) / 8});
             auto ticket = graphics.submit(std::move(commands), {*computed}).transform_error(refuse);
             if (ticket) {
-                resources.pool->hold(*source.storage.buffer, *ticket);
+                resources.pool->hold(source.storage.memory, *ticket);
             }
 
             return ticket;
@@ -908,7 +909,7 @@ namespace rei::ml::vk {
 
         operation::output_of(made).value = detail::storage{
             .engine = m_state->resources.engine,
-            .buffer = std::move(buffer),
+            .memory = detail::memory_of(std::move(buffer)),
             .wrapped = true,
             .offset = offset / width,
             .strides = detail::dense_strides(made.shape().extents()),

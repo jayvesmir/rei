@@ -34,6 +34,7 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -124,7 +125,7 @@ namespace rei::ml::vk::detail {
             detail::buffer_limits m_limits;
             detail::memory_plan m_made{};
             std::vector<usage> m_usage{};
-            std::unordered_map<VkBuffer, std::size_t> m_stored{};
+            std::unordered_map<std::uintptr_t, std::size_t> m_stored{};
             std::uint32_t m_pass{1};
 
             auto _add(detail::region region, const usage& usage) -> std::size_t {
@@ -142,12 +143,12 @@ namespace rei::ml::vk::detail {
             }
 
             auto _put_stored(std::size_t index, const detail::storage& stored) -> void {
-                const auto [known, is_new] = m_stored.try_emplace(stored.buffer->handle(), m_usage.size());
+                const auto [known, is_new] = m_stored.try_emplace(stored.memory.handle, m_usage.size());
                 if (is_new) {
                     _add(
                         {
-                            .size = stored.buffer->size(),
-                            .buffer = stored.buffer,
+                            .size = stored.memory.size,
+                            .memory = stored.memory,
                             .given = true,
                             .wrapped = stored.wrapped,
                         },
@@ -373,7 +374,8 @@ namespace rei::ml::vk::detail {
                     }
                 }
                 for (const auto& [region, usage] : std::views::zip(m_made.regions, m_usage)) {
-                    const auto is_shared = std::cmp_greater(region.buffer.use_count(), usage.owners + 1);
+                    const auto is_shared =
+                        std::cmp_greater(region.memory.owner.use_count(), usage.owners + 1);
                     usage.lasts = usage.lasts || is_shared;
                 }
                 for (const auto index : indexes) {
@@ -394,7 +396,7 @@ namespace rei::ml::vk::detail {
 
     struct buffer_pool::lease {
         std::weak_ptr<detail::buffer_pool> home;
-        gpu::vk::buffer buffer;
+        detail::memory memory;
         buffer_pool::shelf shelf;
         std::uint64_t needed_in;
 
@@ -429,7 +431,7 @@ namespace rei::ml::vk::detail {
             }
 
             auto lease =
-                std::make_shared<buffer_pool::lease>(weak_from_this(), std::move(spare.buffer), shelf,
+                std::make_shared<buffer_pool::lease>(weak_from_this(), std::move(spare.memory), shelf,
                                                      is_half_empty ? spare.evaluation : m_evaluation);
             m_memory.spare -= held;
             m_memory.used += held;
@@ -470,19 +472,29 @@ namespace rei::ml::vk::detail {
         m_memory.used += size;
         m_memory.peak = std::max(m_memory.peak, m_memory.used + m_memory.spare);
 
-        return std::make_shared<buffer_pool::lease>(weak_from_this(), std::move(*buffer), shelf,
-                                                    m_evaluation);
+        return std::make_shared<buffer_pool::lease>(
+            weak_from_this(), detail::memory_of(std::make_shared<gpu::vk::buffer>(std::move(*buffer))), shelf,
+            m_evaluation);
+    }
+
+    auto buffer_pool::_memory_of(const std::shared_ptr<buffer_pool::lease>& lease) -> detail::memory {
+        const auto& [owner, handle, size] = lease->memory;
+        return {
+            .owner = std::shared_ptr<const void>{lease, owner.get()},
+            .handle = handle,
+            .size = size,
+        };
     }
 
     auto buffer_pool::_take_back(buffer_pool::lease& lease) -> void {
         const auto lock = std::scoped_lock{m_mutex};
-        const auto held = m_held.extract(lease.buffer.handle());
-        const auto size = lease.buffer.size();
+        const auto held = m_held.extract(lease.memory.handle);
+        const auto size = lease.memory.size;
 
         m_memory.used -= size;
         m_memory.spare += size;
         m_returned.push_back({
-            .buffer = std::move(lease.buffer),
+            .memory = std::move(lease.memory),
             .shelf = lease.shelf,
             .submission = m_submitted,
             .evaluation = lease.shelf == buffer_pool::shelf::workspaces ? lease.needed_in : m_evaluation,
@@ -490,44 +502,38 @@ namespace rei::ml::vk::detail {
         });
     }
 
-    auto buffer_pool::lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
+    auto buffer_pool::lend(std::uint64_t size) -> std::expected<detail::memory, rei::error> {
         return _lend(detail::rounded_up(size, detail::memory_unit), buffer_pool::shelf::arrays)
-            .transform([](const std::shared_ptr<buffer_pool::lease>& lease) -> detail::shared_buffer {
-                return {lease, &lease->buffer};
+            .transform(&buffer_pool::_memory_of);
+    }
+
+    auto buffer_pool::lend(std::span<const std::byte> content) -> std::expected<detail::memory, rei::error> {
+        return _lend(detail::rounded_up(content.size(), detail::memory_unit), buffer_pool::shelf::numbers)
+            .transform(&buffer_pool::_memory_of)
+            .and_then([&](detail::memory memory) -> std::expected<detail::memory, rei::error> {
+                return detail::write(memory, content).transform([&] -> detail::memory {
+                    return std::move(memory);
+                });
             });
     }
 
-    auto buffer_pool::lend(std::span<const std::byte> content)
-        -> std::expected<detail::shared_buffer, rei::error> {
-        const auto lease =
-            _lend(detail::rounded_up(content.size(), detail::memory_unit), buffer_pool::shelf::numbers);
-        if (!lease) {
-            return std::unexpected(lease.error());
-        }
-        if (const auto written = (*lease)->buffer.write(content); !written) {
-            return std::unexpected(written.error());
-        }
-
-        return detail::shared_buffer{*lease, &(*lease)->buffer};
-    }
-
     auto buffer_pool::workspace(std::uint64_t size)
-        -> std::expected<std::vector<detail::shared_buffer>, rei::error> {
-        auto blocks = std::vector<detail::shared_buffer>{};
+        -> std::expected<std::vector<detail::memory>, rei::error> {
+        auto blocks = std::vector<detail::memory>{};
         for (auto begin = std::uint64_t{}; begin < size; begin += m_block) {
             const auto lease = _lend(std::min(size - begin, m_block), buffer_pool::shelf::workspaces);
             if (!lease) {
                 return std::unexpected(lease.error());
             }
-            blocks.emplace_back(*lease, &(*lease)->buffer);
+            blocks.push_back(_memory_of(*lease));
         }
 
         return blocks;
     }
 
-    auto buffer_pool::hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void {
+    auto buffer_pool::hold(const detail::memory& memory, gpu::vk::ticket until) -> void {
         const auto lock = std::scoped_lock{m_mutex};
-        m_held.insert_or_assign(buffer.handle(), until);
+        m_held.insert_or_assign(memory.handle, until);
     }
 
     auto buffer_pool::next_evaluation() -> void {
@@ -549,7 +555,7 @@ namespace rei::ml::vk::detail {
     auto buffer_pool::next_pass() -> void {
         const auto lock = std::scoped_lock{m_mutex};
         for (auto& each : m_returned) {
-            const auto size = each.buffer.size();
+            const auto size = each.memory.size;
             auto& spares = m_spare[each.shelf];
             spares.emplace_hint(spares.lower_bound(size), size, std::move(each));
         }
@@ -570,9 +576,9 @@ namespace rei::ml::vk::detail {
         return m_block;
     }
 
-    auto buffer_pool::is_held(const gpu::vk::buffer& buffer) const -> bool {
+    auto buffer_pool::is_held(const detail::memory& memory) const -> bool {
         const auto lock = std::scoped_lock{m_mutex};
-        const auto held = m_held.find(buffer.handle());
+        const auto held = m_held.find(memory.handle);
 
         return held != m_held.end() && !m_device.done(held->second);
     }

@@ -288,7 +288,8 @@ namespace {
             for (const auto& tensor : {left, right}) {
                 operands.push_back(*recorder.scratch(
                     tensor.dtype(), std::ranges::to<detail::extents>(tensor.shape().extents())));
-                recording.commands().upload(*operands.back().storage.buffer, tensor.bytes());
+                recording.commands().upload(detail::buffer_of(operands.back().storage.memory),
+                                            tensor.bytes());
             }
             if (turns_right) {
                 std::ranges::reverse(operands[1].extents);
@@ -314,7 +315,8 @@ namespace {
                                                      .usage = gpu::vk::buffer_usage::transfer_dst,
                                                      .host = gpu::vk::host_access::read_write,
                                                  });
-            recording.commands().copy(*product.storage.buffer, target, {.size = bytes.size()});
+            recording.commands().copy(detail::buffer_of(product.storage.memory), target,
+                                      {.size = bytes.size()});
             const auto ticket = resources.queue.submit(std::move(recording.commands()));
             EXPECT_TRUE(ticket) << ticket.error();
             EXPECT_TRUE(device().wait(*ticket));

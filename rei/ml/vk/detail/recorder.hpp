@@ -74,6 +74,7 @@ namespace rei::ml::vk::detail {
 
         [[nodiscard]] auto facts() const noexcept -> const detail::facts&;
         [[nodiscard]] auto bind(const detail::tensor& tensor) const -> detail::binding;
+        auto bind(const detail::tensor&& tensor) const -> detail::binding = delete;
 
         auto scratch(ml::dtype dtype, detail::extents extents) -> std::expected<detail::tensor, rei::error>;
         auto ready(std::span<const detail::tensor> operands) -> void;

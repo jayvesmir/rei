@@ -14,10 +14,15 @@
 #include <type_traits>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/buffer.hpp"
 
 namespace rei::ml::vk::detail {
     using recorded = std::expected<void, rei::error>;
+
+    struct memory {
+        std::shared_ptr<const void> owner{};
+        std::uintptr_t handle{};
+        std::uint64_t size{};
+    };
 
     struct threads {
         std::uint32_t width;
@@ -42,7 +47,7 @@ namespace rei::ml::vk::detail {
     };
 
     struct bound_memory {
-        std::reference_wrapper<const gpu::vk::buffer> memory;
+        std::reference_wrapper<const detail::memory> memory;
         std::uint64_t offset;
         std::uint64_t size;
     };
@@ -62,7 +67,7 @@ namespace rei::ml::vk::detail {
     };
 
     struct lent_memory {
-        std::shared_ptr<const gpu::vk::buffer> memory;
+        detail::memory memory;
         std::uint64_t begin{};
     };
 

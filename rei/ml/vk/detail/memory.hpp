@@ -15,10 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <vulkan/vulkan_core.h>
-
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -47,8 +44,6 @@ namespace rei::ml::vk::detail {
         return ((value + unit - 1) / unit) * unit;
     }
 
-    using shared_buffer = std::shared_ptr<const gpu::vk::buffer>;
-
     using hole_source = std::function<auto(std::uint64_t size)->std::optional<detail::lent_memory>>;
 
     class buffer_pool : public std::enable_shared_from_this<detail::buffer_pool> {
@@ -58,7 +53,7 @@ namespace rei::ml::vk::detail {
         struct lease;
 
         struct spare_buffer {
-            gpu::vk::buffer buffer;
+            detail::memory memory;
             buffer_pool::shelf shelf;
             std::uint64_t submission;
             std::uint64_t evaluation;
@@ -75,7 +70,7 @@ namespace rei::ml::vk::detail {
         mutable std::mutex m_mutex{};
         std::map<buffer_pool::shelf, buffer_pool::sized_buffers> m_spare{};
         std::vector<buffer_pool::spare_buffer> m_returned{};
-        std::unordered_map<VkBuffer, gpu::vk::ticket> m_held{};
+        std::unordered_map<std::uintptr_t, gpu::vk::ticket> m_held{};
         ml::engine_memory m_memory{};
         std::uint64_t m_evaluation{};
         std::uint64_t m_submitted{};
@@ -84,14 +79,16 @@ namespace rei::ml::vk::detail {
         auto _lend(std::uint64_t size, buffer_pool::shelf shelf)
             -> std::expected<std::shared_ptr<buffer_pool::lease>, rei::error>;
         auto _take_back(buffer_pool::lease& lease) -> void;
+        [[nodiscard]] static auto _memory_of(const std::shared_ptr<buffer_pool::lease>& lease)
+            -> detail::memory;
 
       public:
         buffer_pool(gpu::vk::device device, std::string_view name, std::optional<std::uint64_t> limit);
 
-        auto lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error>;
-        auto lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error>;
-        auto workspace(std::uint64_t size) -> std::expected<std::vector<detail::shared_buffer>, rei::error>;
-        auto hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void;
+        auto lend(std::uint64_t size) -> std::expected<detail::memory, rei::error>;
+        auto lend(std::span<const std::byte> content) -> std::expected<detail::memory, rei::error>;
+        auto workspace(std::uint64_t size) -> std::expected<std::vector<detail::memory>, rei::error>;
+        auto hold(const detail::memory& memory, gpu::vk::ticket until) -> void;
 
         auto next_evaluation() -> void;
         auto next_pass() -> void;
@@ -99,7 +96,7 @@ namespace rei::ml::vk::detail {
         auto finished(gpu::vk::ticket ticket) -> void;
 
         [[nodiscard]] auto block() const noexcept -> std::uint64_t;
-        [[nodiscard]] auto is_held(const gpu::vk::buffer& buffer) const -> bool;
+        [[nodiscard]] auto is_held(const detail::memory& memory) const -> bool;
         [[nodiscard]] auto memory() const -> ml::engine_memory;
         auto trim() -> void;
     };
@@ -157,7 +154,7 @@ namespace rei::ml::vk::detail {
 
     struct region {
         std::uint64_t size{};
-        detail::shared_buffer buffer{};
+        detail::memory memory{};
         bool given{false};
         bool wrapped{false};
         std::optional<std::uint64_t> planned_at{};

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
@@ -44,6 +45,22 @@ namespace rei::ml::vk::detail {
                                     std::ranges::to<std::vector>(),
                         .pushed = true,
                     });
+    }
+
+    auto memory_of(std::shared_ptr<const gpu::vk::buffer> buffer) -> detail::memory {
+        const auto handle = reinterpret_cast<std::uintptr_t>(buffer->handle());
+        const auto size = buffer->size();
+
+        return {.owner = std::move(buffer), .handle = handle, .size = size};
+    }
+
+    auto buffer_of(const detail::memory& memory) noexcept -> const gpu::vk::buffer& {
+        return *static_cast<const gpu::vk::buffer*>(memory.owner.get());
+    }
+
+    auto write(const detail::memory& memory, std::span<const std::byte> content)
+        -> std::expected<void, rei::error> {
+        return const_cast<gpu::vk::buffer&>(detail::buffer_of(memory)).write(content);
     }
 
     target::target(detail::resources& resources, std::string_view name, detail::hole_source holes)
@@ -139,9 +156,7 @@ namespace rei::ml::vk::detail {
         }
 
         return m_resources.pool->lend(bytes).transform(
-            [](detail::shared_buffer buffer) -> detail::lent_memory {
-                return {.memory = std::move(buffer)};
-            });
+            [](detail::memory memory) -> detail::lent_memory { return {.memory = std::move(memory)}; });
     }
 
     auto target::run(const detail::dispatch& dispatch) -> detail::recorded {
@@ -157,8 +172,8 @@ namespace rei::ml::vk::detail {
         }
         m_descriptors.clear();
         for (const auto& [memory, offset, size] : arrays) {
-            m_descriptors.emplace_back(static_cast<std::uint32_t>(m_descriptors.size()), memory.get(), offset,
-                                       size);
+            m_descriptors.emplace_back(static_cast<std::uint32_t>(m_descriptors.size()),
+                                       detail::buffer_of(memory), offset, size);
         }
 
         auto& pass = m_open->pass;

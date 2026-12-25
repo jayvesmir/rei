@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
@@ -114,6 +115,11 @@ namespace rei::ml::vk::detail {
     };
 
     static_assert(detail::runs_kernels<detail::target>);
+
+    [[nodiscard]] auto memory_of(std::shared_ptr<const gpu::vk::buffer> buffer) -> detail::memory;
+    [[nodiscard]] auto buffer_of(const detail::memory& memory) noexcept -> const gpu::vk::buffer&;
+    [[nodiscard]] auto write(const detail::memory& memory, std::span<const std::byte> content)
+        -> std::expected<void, rei::error>;
 
     [[nodiscard]] auto layout_of(const gpu::vk::device& device, std::size_t arrays)
         -> std::expected<gpu::vk::set_layout, rei::error>;

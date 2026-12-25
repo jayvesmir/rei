@@ -217,7 +217,7 @@ namespace rei::ml::vk {
                 if (!held) {
                     return std::unexpected(held.error());
                 }
-                recording.commands().upload(*held->storage.buffer, numbers);
+                recording.commands().upload(detail::buffer_of(held->storage.memory), numbers);
                 if (auto converted = detail::convert(recorder, *held, operand); !converted) {
                     return converted;
                 }
@@ -269,7 +269,7 @@ namespace rei::ml::vk {
             if (!recorded) {
                 return std::unexpected(std::move(recorded).error());
             }
-            recording.commands().copy(*result.storage.buffer, *target, {.size = size});
+            recording.commands().copy(detail::buffer_of(result.storage.memory), *target, {.size = size});
 
             auto bytes = std::vector<std::byte>(size);
             return run(session, std::move(recording.commands()))

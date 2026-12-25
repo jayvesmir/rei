@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <expected>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -10,7 +9,6 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -43,7 +41,7 @@ namespace rei::ml::vk::detail {
 
     struct storage {
         std::uint64_t engine{};
-        std::shared_ptr<const gpu::vk::buffer> buffer{};
+        detail::memory memory{};
         bool wrapped{false};
         std::uint64_t offset{};
         detail::extents strides{};
