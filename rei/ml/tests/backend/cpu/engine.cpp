@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <ctime>
 #include <random>
+#include <ranges>
 #include <string>
 #include <thread>
 #include <utility>
@@ -143,6 +144,41 @@ namespace {
             EXPECT_EQ(steps->front().path, ml::path::generic);
             EXPECT_EQ(steps->front().kernel != ml::backend::cpu::vector_unit(), has_matrices && rows > 5);
             EXPECT_EQ(values_of<float>(joined), values_of<float>(apart, made()));
+        }
+    }
+
+    TEST_F(ml_cpu_engine, products_that_read_a_matrix_turned_never_take_another_for_it) {
+        make_engine();
+        auto random = std::mt19937{8};
+        const auto weights = fractions(random, {48, 60});
+        const auto lefts = std::pair{fractions(random, {70, 60}), fractions(random, {70, 24})};
+        const auto upper = ml::slice(weights, 0, {0, 24});
+        const auto lower = ml::slice(weights, 0, {24, 48});
+        const auto shaped = ml::reshape(upper, {60, 24});
+        ASSERT_TRUE(engine().evaluate({upper, lower, shaped}));
+
+        const auto products_with = [&](const auto& turned) -> std::vector<ml::array> {
+            auto products = std::vector<ml::array>{};
+            const auto multiply_by = [&](const ml::array& matrix, const ml::array& left) -> void {
+                products.push_back(ml::matmul(left, turned(matrix)));
+                products.push_back(ml::matmul(left * 2.0F, turned(matrix)));
+            };
+            multiply_by(upper, lefts.first);
+            multiply_by(lower, lefts.first);
+            multiply_by(shaped, lefts.second);
+            for (auto turn = 0; turn < 4; turn++) {
+                multiply_by(upper * ml::max(products.back()), lefts.first);
+            }
+            return products;
+        };
+        const auto products =
+            products_with([](const ml::array& matrix) -> ml::array { return ml::transpose(matrix, {1, 0}); });
+        ASSERT_TRUE(engine().evaluate(products));
+        const auto separate = products_with(
+            [](const ml::array& matrix) -> ml::array { return ml::transpose(matrix, {1, 0}) + 0.0F; });
+        ASSERT_TRUE(engine().evaluate(separate));
+        for (const auto& [product, expected] : std::views::zip(products, separate)) {
+            EXPECT_EQ(values_of<float>(product), values_of<float>(expected));
         }
     }
 
