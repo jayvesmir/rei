@@ -8,6 +8,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -230,7 +231,7 @@ namespace {
             extents{.rows = 70, .inner = 100, .columns = 192},
         };
 
-        make_engine();
+        make_engine({}, {.prefer = ml::preference::matrices});
         if (!ready()) {
             return;
         }
@@ -267,7 +268,7 @@ namespace {
         }
 
         for (const auto dtype : listed) {
-            const auto path = ml::bits(dtype) == 16 ? ml::path::generic : ml::path::converted;
+            const auto path = ml::bits(dtype) == 8 ? ml::path::converted : ml::path::generic;
             for (const auto& size : sizes) {
                 check(dtype, size, exact_range_of(dtype), path, layouts::dense);
             }
@@ -276,7 +277,7 @@ namespace {
 
     TEST_F(ml_matmul, stacks_equal_pytorch_on_every_path) {
         constexpr auto shared_on_both_sides = 1U;
-        constexpr auto large_enough_for_matrices = 4U;
+        constexpr auto of_several_tiles = 4U;
         const auto check_each = [&](std::span<const ml::dtype> dtypes,
                                     std::initializer_list<std::uint32_t> products) -> void {
             const auto listed = built_matrices();
@@ -286,8 +287,7 @@ namespace {
 
                 for (const auto index : products) {
                     SCOPED_TRACE(std::format("product {} in {}", index, dtype));
-                    const auto path =
-                        has_matrices && index == large_enough_for_matrices ? ml::path::hardware : plain;
+                    const auto path = has_matrices ? ml::path::hardware : plain;
                     const auto left = ml::array{stored(index, "left", dtype)};
                     const auto right = ml::array{stored(index, "right", dtype)};
                     const auto product = ml::matmul(left, right);
@@ -317,7 +317,7 @@ namespace {
             }
         };
 
-        make_engine();
+        make_engine({}, {.prefer = ml::preference::matrices});
         if (!ready()) {
             return;
         }
@@ -333,14 +333,14 @@ namespace {
                 ml::dtype::uint8,
                 ml::dtype::int32,
             },
-            {shared_on_both_sides, large_enough_for_matrices});
+            {shared_on_both_sides, of_several_tiles});
 
         make_engine({without::matrices});
         if (!ready()) {
             return;
         }
 
-        check_each(listed, {large_enough_for_matrices});
+        check_each(listed, {shared_on_both_sides, of_several_tiles});
     }
 
     TEST_F(ml_matmul, stacks_that_share_a_side_or_are_views) {
@@ -351,21 +351,28 @@ namespace {
         };
         const auto orders = std::vector<ml::axes>{{0, 1, 2, 3}, {0, 2, 1, 3}, {0, 1, 3, 2}, {3, 2, 1, 0}};
 
-        make_engine();
+        make_engine({}, {.prefer = ml::preference::matrices});
         if (!ready()) {
             return;
         }
 
-        auto dtypes = built_matrices();
-        dtypes.push_back(ml::dtype::float32);
-        for (const auto dtype : dtypes) {
+        const auto listed = built_matrices();
+        auto taken = listed | std::views::transform([](ml::dtype dtype) -> std::pair<ml::dtype, ml::path> {
+                         return {dtype, ml::path::hardware};
+                     }) |
+                     std::ranges::to<std::vector>();
+        taken.emplace_back(ml::dtype::float32, ml::path::generic);
+        for (const auto& [dtype, path] : taken) {
+            const auto is_tiled = path == ml::path::hardware;
+            if (!is_tiled && std::ranges::contains(listed, dtype)) {
+                make_engine({without::matrices});
+            }
             for (const auto& size : sizes) {
                 const auto [rows, inner, columns] = size;
-                if (dtype == ml::dtype::float32 ? rows == 64 : rows < 32) {
+                if (is_tiled ? rows < 32 : rows == 64) {
                     continue;
                 }
 
-                const auto path = dtype == ml::dtype::float32 ? ml::path::generic : ml::path::hardware;
                 const auto range = exact_range_of(dtype);
                 SCOPED_TRACE(std::format("{} {} x {} x {}", dtype, rows, inner, columns));
 

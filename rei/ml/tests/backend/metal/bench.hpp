@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -28,15 +29,26 @@ namespace rei::ml::tests {
       private:
         std::optional<gpu::metal::device> m_device;
         std::optional<ml::metal::engine> m_engine;
+        bool m_has_matrices{true};
 
-        static auto _options_of(const tests::engine_options& options) -> ml::metal::engine_options {
+        [[nodiscard]] auto _options_of(const tests::engine_options& options) const
+            -> ml::metal::engine_options {
             return {
                 .narrow_float64 = options.narrow_float64,
                 .fuse = options.fuse,
-                .prefer = options.prefer,
+                .prefer = m_has_matrices ? options.prefer : ml::preference::plain,
                 .memory_limit = options.memory_limit,
                 .overwrite_freed = options.overwrite_freed,
             };
+        }
+
+        [[nodiscard]] auto _runs(std::string_view kernel) const -> bool {
+            constexpr auto lanes_of_a_matrix = 32U;
+            const auto made = gpu::metal::compute_pipeline::make(
+                *m_device,
+                {.text = std::format("#include <metal_stdlib>\nusing namespace metal;\n{}", kernel)});
+
+            return made && made->lanes() == lanes_of_a_matrix;
         }
 
         [[nodiscard]] auto _does_without(tests::without part) const -> bool {
@@ -60,6 +72,7 @@ namespace rei::ml::tests {
         using engine_type = ml::metal::engine;
 
         static constexpr auto out_of_memory = gpu::metal::error_code::out_of_memory;
+        static constexpr auto tiles_slopes_of_weights = false;
 
         auto TearDown() -> void override {
             m_engine.reset();
@@ -84,11 +97,8 @@ namespace rei::ml::tests {
 
         auto open(std::initializer_list<tests::without> withheld, const tests::engine_options& options)
             -> void {
-            auto chosen = _options_of(options);
-            if (std::ranges::contains(withheld, tests::without::matrices)) {
-                chosen.prefer = ml::preference::plain;
-            }
-            open_metal(chosen);
+            m_has_matrices = !std::ranges::contains(withheld, tests::without::matrices);
+            open_metal(_options_of(options));
             if (ready() && !std::ranges::all_of(
                                withheld, [&](tests::without part) -> bool { return _does_without(part); })) {
                 m_engine.reset();
@@ -110,9 +120,7 @@ namespace rei::ml::tests {
 
         [[nodiscard]] auto keep_busy() const -> gpu::metal::ticket {
             constexpr auto submissions = 4;
-            const auto number = gpu::metal::buffer::make(*m_device, {.size = sizeof(std::uint32_t)});
-            EXPECT_TRUE(number) << number.error();
-            const auto on_one_thread = gpu::metal::compute_pipeline::make(*m_device, {.text = R"(
+            constexpr auto text = R"(
                 kernel void count(device uint* number [[buffer(0)]]) {
                     uint value = *number;
                     for (uint i = 0; i < 10000000; i++) {
@@ -120,7 +128,10 @@ namespace rei::ml::tests {
                     }
                     *number = value;
                 }
-            )"});
+            )";
+            const auto number = gpu::metal::buffer::make(*m_device, {.size = sizeof(std::uint32_t)});
+            EXPECT_TRUE(number) << number.error();
+            const auto on_one_thread = gpu::metal::compute_pipeline::make(*m_device, {.text = text});
             EXPECT_TRUE(on_one_thread) << on_one_thread.error();
 
             auto last = gpu::metal::ticket{};
@@ -142,18 +153,47 @@ namespace rei::ml::tests {
         }
 
         [[nodiscard]] auto path_of_sums() const -> std::optional<ml::path> {
-            const auto adds = gpu::metal::compute_pipeline::make(*m_device, {.text = R"(
-                #include <metal_stdlib>
-
-                kernel void add(device metal::atomic_float* sum [[buffer(0)]]) {
-                    metal::atomic_fetch_add_explicit(sum, 1.0f, metal::memory_order_relaxed);
+            return _runs(R"(
+                kernel void add(device atomic_float* sum [[buffer(0)]]) {
+                    atomic_fetch_add_explicit(sum, 1.0f, memory_order_relaxed);
                 }
-            )"});
-            return adds ? std::optional{ml::path::generic} : std::nullopt;
+            )")
+                       ? std::optional{ml::path::generic}
+                       : std::nullopt;
         }
 
-        [[nodiscard]] static auto built_matrices() -> std::vector<ml::dtype> { return {}; }
-        [[nodiscard]] static auto side_of_matrices() -> std::uint32_t { return 0; }
+        [[nodiscard]] auto built_matrices() const -> std::vector<ml::dtype> {
+            auto listed = std::vector<ml::dtype>{};
+            if (!m_has_matrices) {
+                return listed;
+            }
+
+            for (const auto& [dtype, element] : {
+                     std::pair{ml::dtype::float32, "float"},
+                     std::pair{ml::dtype::float16, "half"},
+                     std::pair{ml::dtype::bfloat16, "bfloat"},
+                 }) {
+                if (_runs(std::format(R"(
+                        kernel void multiply(device const {0}* given [[buffer(0)]],
+                                             device float* product [[buffer(1)]]) {{
+                            simdgroup_matrix<{0}, 8, 8> factor;
+                            simdgroup_load(factor, given, 8);
+                            simdgroup_float8x8 sum(0.0f);
+                            simdgroup_multiply_accumulate(sum, factor, factor, sum);
+                            simdgroup_store(sum, product, 8);
+                        }}
+                    )",
+                                      element))) {
+                    listed.push_back(dtype);
+                }
+            }
+
+            return listed;
+        }
+
+        [[nodiscard]] auto side_of_matrices() const -> std::uint32_t {
+            return built_matrices().empty() ? 0 : 8;
+        }
 
         [[nodiscard]] auto wrapped(const ml::tensor& tensor, std::uint64_t offset = 0,
                                    std::uint64_t behind = 0) const -> ml::array {

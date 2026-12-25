@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <ranges>
 #include <span>
@@ -9,6 +10,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include "gtest/gtest.h"
 
@@ -94,6 +97,56 @@ namespace {
         EXPECT_GT(*second - *first, 3U);
         for (const auto& result : {awaits_its_pipeline, finds_its_pipeline}) {
             EXPECT_EQ(values_of<float>(result), std::vector<float>(8, 1.0F + steps));
+        }
+    }
+
+    TEST_F(ml_metal_engine, every_part_of_an_evaluation_waits_for_a_programs_own_work) {
+        constexpr auto count = std::uint64_t{8};
+        constexpr auto steps = 300;
+        constexpr auto text = R"(
+            kernel void fill_slowly(constant float& value [[buffer(0)]], device float* values [[buffer(1)]]) {
+                uint number = 1;
+                for (uint i = 0; i < 10000000; i++) {
+                    number = (number * 1664525u) + 1013904223u;
+                }
+                for (uint i = 0; i < 8; i++) {
+                    values[i] = number == 0 ? 0.0f : value;
+                }
+            }
+        )";
+        make_engine({}, {.fuse = false});
+        if (!ready()) {
+            return;
+        }
+
+        const auto page = static_cast<std::size_t>(getpagesize());
+        const auto pages = std::shared_ptr<std::byte>{
+            static_cast<std::byte*>(std::aligned_alloc(page, page)),
+            [](std::byte* memory) -> void { std::free(memory); },
+        };
+        const auto adopted = [&] -> gpu::metal::buffer {
+            return gpu::metal::buffer::adopt(device(), {pages.get(), page}, pages).value();
+        };
+        const auto written = adopted();
+        const auto wrapped =
+            engine().wrap(std::make_shared<const gpu::metal::buffer>(adopted()), ml::dtype::float32, {count});
+        const auto fill_slowly = gpu::metal::compute_pipeline::make(device(), {.text = text});
+        ASSERT_TRUE(fill_slowly) << fill_slowly.error();
+
+        for (const auto value : {2.0F, 3.0F}) {
+            auto filling = device().record("fill");
+            filling.bind(*fill_slowly);
+            filling.push(0, std::as_bytes(std::span{&value, 1}));
+            filling.bind(1, written);
+            filling.dispatch(1);
+            const auto filled = device().submit(std::move(filling));
+            ASSERT_TRUE(filled) << filled.error();
+
+            const auto result = counted_on(floats({count}, std::vector<float>(count, 1.0F)), steps) + wrapped;
+            const auto done = engine().evaluate({result}, {*filled});
+            ASSERT_TRUE(done) << done.error();
+            EXPECT_FALSE(device().done(*filled));
+            EXPECT_EQ(values_of<float>(result), std::vector<float>(count, 1.0F + steps + value));
         }
     }
 } // namespace

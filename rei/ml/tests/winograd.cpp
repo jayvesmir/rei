@@ -72,7 +72,7 @@ namespace {
 
         auto make_all() -> void {
             m_direct.reset();
-            make_engines();
+            make_engines({}, {.prefer = preference::plain});
             if (!ready()) {
                 return;
             }

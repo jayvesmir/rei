@@ -314,6 +314,14 @@ namespace {
             return result;
         }
 
+        auto make_engine_on(bool matrices) -> void {
+            if (matrices) {
+                make_engine({}, {.prefer = ml::preference::matrices});
+            } else {
+                make_engine({without::matrices});
+            }
+        }
+
         [[nodiscard]] auto path_of(ml::dtype dtype, const problem& given) const -> ml::path {
             const auto narrow = given.options.multiply_in;
             if (given.options.groups == 1 && std::ranges::max(given.options.stride) < (1U << 28U) &&
@@ -321,7 +329,16 @@ namespace {
                 return ml::path::hardware;
             }
 
-            return narrow || ml::bits(dtype) == 8 ? ml::path::converted : ml::path::generic;
+            return plain_path_of(dtype, given);
+        }
+
+        static auto plain_path_of(ml::dtype dtype, const problem& given) -> ml::path {
+            return given.options.multiply_in || ml::bits(dtype) == 8 ? ml::path::converted
+                                                                     : ml::path::generic;
+        }
+
+        [[nodiscard]] auto path_of_a_weights_slope(ml::dtype dtype, const problem& given) const -> ml::path {
+            return tiles_slopes_of_weights ? path_of(dtype, given) : plain_path_of(dtype, given);
         }
 
         auto expect(const ml::array& result, const std::vector<double>& values, ml::path path) const -> void {
@@ -382,11 +399,13 @@ namespace {
             const auto bias = given.bias.transform([&](const std::vector<double>& values) -> ml::array {
                 return numbers<double>(dtype, {values.size()}, values);
             });
+            const auto path_of_the_weights =
+                path == ml::path::hardware ? path_of_a_weights_slope(dtype, given) : path;
             const auto expect_slopes = [&](const problem& expected, const ml::array& from,
                                            const ml::array& factor, const auto& loss_of) -> void {
                 const auto result = convolved(given, from, factor, bias);
                 const auto slopes = ml::gradients(loss_of(result), {factor, from, bias.value_or(from)});
-                expect(slopes[0], expected.weight_slope.values, path);
+                expect(slopes[0], expected.weight_slope.values, path_of_the_weights);
                 expect(slopes[1], expected.value_slope.values, path);
                 if (bias) {
                     EXPECT_EQ(read<double>(slopes[2]), rounded<double>(dtype, expected.bias_slope));
@@ -431,7 +450,7 @@ namespace {
         }));
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({without::matrices});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -490,7 +509,7 @@ namespace {
         }
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({without::matrices});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -543,7 +562,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({without::matrices});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -668,7 +687,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({without::matrices});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -729,7 +748,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({without::matrices});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -779,7 +798,8 @@ namespace {
                         const auto slopes =
                             ml::gradients(ml::sum(result * array_of(dtype, problem.slope)), {weight, from});
                         expect(result, problem.result.values, path_of(dtype, problem));
-                        expect(slopes[0], problem.weight_slope.values, path_of(dtype, problem));
+                        expect(slopes[0], problem.weight_slope.values,
+                               path_of_a_weights_slope(dtype, problem));
                         expect(slopes[1], problem.value_slope.values, path_of(dtype, problem));
                     }
                 }
@@ -883,7 +903,7 @@ namespace {
             },
         };
 
-        make_engine();
+        make_engine_on(true);
         if (!ready()) {
             return;
         }
@@ -938,7 +958,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({without::matrices});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -976,7 +996,7 @@ namespace {
     }
 
     TEST_F(ml_convolution, more_pixels_than_one_axis_of_groups_takes_are_all_computed) {
-        make_engine();
+        make_engine_on(true);
         if (!ready()) {
             return;
         }
@@ -1010,7 +1030,8 @@ namespace {
         const auto weight = array_of(ml::dtype::float32, wide.weight);
         const auto slope = array_of(ml::dtype::float32, wide.slope);
         const auto loss = ml::sum(convolved(wide, value, weight, {}) * slope);
-        expect(ml::gradients(loss, {weight})[0], wide.weight_slope.values, path_of(ml::dtype::float32, wide));
+        expect(ml::gradients(loss, {weight})[0], wide.weight_slope.values,
+               path_of_a_weights_slope(ml::dtype::float32, wide));
         wide.options.multiply_in = ml::dtype::float16;
         expect(convolved(wide, value, weight, {}), wide.result.values, path_of(ml::dtype::float32, wide));
 
