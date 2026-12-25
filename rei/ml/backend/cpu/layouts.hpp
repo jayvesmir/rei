@@ -21,6 +21,8 @@ namespace rei::ml::backend::cpu {
     [[nodiscard]] auto merged(std::span<const std::uint64_t> extents,
                               std::span<const std::span<const std::uint64_t>> strides) -> cpu::layout;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
+    [[nodiscard]] auto place_of(const cpu::layout& layout, std::size_t operand,
+                                std::uint64_t element) noexcept -> std::uint64_t;
     [[nodiscard]] auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
     [[nodiscard]] auto is_constant(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
 

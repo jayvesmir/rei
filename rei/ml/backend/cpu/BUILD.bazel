@@ -6,6 +6,15 @@ EXACT = select({
     "//conditions:default": ["-ffp-contract=off"],
 })
 
+config_setting(
+    name = "macos_arm64",
+
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
 cc_library(
     name = "cpu",
 
@@ -13,15 +22,27 @@ cc_library(
         "blocks.cpp",
         "conversions.cpp",
         "layouts.cpp",
+        "products.cpp",
+        "products_vectors.cpp",
         "rows.cpp",
         "threads.cpp",
-    ],
+    ] + select({
+        ":macos_arm64": [
+            "products_accelerate.cpp",
+            "products_sme.cpp",
+        ],
+        "//conditions:default": [],
+    }),
 
     hdrs = [
         "blocks.hpp",
         "conversions.hpp",
         "layouts.hpp",
+        "products.hpp",
+        "products_apple.hpp",
+        "products_vectors.hpp",
         "rows.hpp",
+        "sides.hpp",
         "targets.hpp",
         "threads.hpp",
         "types.hpp",
@@ -33,6 +54,19 @@ cc_library(
         "//rei/ml",
         "@highway//:hwy",
     ],
+
+    linkopts = select({
+        ":macos_arm64": ["-Wl,-framework,Accelerate"],
+        "//conditions:default": [],
+    }),
+
+    local_defines = select({
+        ":macos_arm64": [
+            "ACCELERATE_NEW_LAPACK",
+            "ACCELERATE_LAPACK_ILP64",
+        ],
+        "//conditions:default": [],
+    }),
 
     # Highway's Bazel target declares its functions dllimport under MSVC, although it is linked statically.
     defines = ["HWY_DLLEXPORT="],

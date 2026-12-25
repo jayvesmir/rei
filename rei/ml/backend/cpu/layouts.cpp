@@ -43,6 +43,17 @@ namespace rei::ml::backend::cpu {
         return std::accumulate(extents.begin(), extents.end(), std::uint64_t{1}, std::multiplies{});
     }
 
+    auto place_of(const cpu::layout& layout, std::size_t operand, std::uint64_t element) noexcept
+        -> std::uint64_t {
+        auto place = std::uint64_t{};
+        for (auto axis = layout.rank; axis > 0; axis--) {
+            place += element % layout.extents[axis - 1] * layout.strides[operand][axis - 1];
+            element /= layout.extents[axis - 1];
+        }
+
+        return place;
+    }
+
     auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool {
         auto dense = std::uint64_t{1};
         for (auto axis = layout.rank; axis > 0; axis--) {
