@@ -120,7 +120,7 @@ namespace rei::ml::vk::detail {
         return found;
     }
 
-    auto join_tails(detail::plan& plan) -> void {
+    auto join_tails(detail::plan& plan, const detail::tail_rule& takes_a_tail) -> void {
         const auto is_private = [&](const ml::array& array) -> bool {
             const auto& step = plan.steps[plan.index_of(array)];
             return step.readers == 1 && !step.held && !step.is_replaced && !array.evaluated();
@@ -140,7 +140,7 @@ namespace rei::ml::vk::detail {
             const auto& source = tail->replaced.front();
             const auto& node = std::get<nodes::convolve>(operation::of(source).node());
             const auto& choice = plan.steps[plan.index_of(source)].choice;
-            if (!detail::takes_a_tail(node, choice, source)) {
+            if (!takes_a_tail(node, choice, source)) {
                 continue;
             }
 

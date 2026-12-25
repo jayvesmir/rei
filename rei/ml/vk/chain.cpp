@@ -65,6 +65,7 @@ namespace rei::ml::vk::detail {
             };
 
             detail::plan& m_plan;
+            detail::chain_limits m_limits;
             std::vector<std::size_t> m_steps{};
             std::vector<joiner::input> m_inputs{};
             std::vector<joiner::input> m_instead{};
@@ -112,7 +113,7 @@ namespace rei::ml::vk::detail {
                 const auto number = input != m_inputs.end()
                                         ? input - m_inputs.begin()
                                         : std::ranges::lower_bound(m_steps, read) - m_steps.begin() +
-                                              static_cast<std::ptrdiff_t>(most_inputs);
+                                              static_cast<std::ptrdiff_t>(m_limits.inputs);
 
                 return static_cast<std::uint32_t>(number);
             }
@@ -130,7 +131,7 @@ namespace rei::ml::vk::detail {
             auto _take_up(std::size_t place) -> bool {
                 const auto index = m_inputs[place].step;
                 const auto condition = _condition_of(index);
-                if (m_steps.size() + (condition ? 2 : 1) > most_steps) {
+                if (m_steps.size() + (condition ? 2 : 1) > m_limits.steps) {
                     return false;
                 }
 
@@ -145,7 +146,7 @@ namespace rei::ml::vk::detail {
                     std::ranges::for_each(m_plan.steps[*condition].reads,
                                           [&](std::size_t read) -> void { _read_instead(read); });
                 }
-                if (m_instead.size() > most_inputs) {
+                if (m_instead.size() > m_limits.inputs) {
                     return false;
                 }
 
@@ -184,7 +185,7 @@ namespace rei::ml::vk::detail {
             }
 
           public:
-            explicit joiner(detail::plan& plan) : m_plan(plan) {}
+            joiner(detail::plan& plan, const detail::chain_limits& limits) : m_plan(plan), m_limits(limits) {}
 
             auto join(std::size_t last) -> void {
                 const auto folds = _is_fold(last);
@@ -196,7 +197,7 @@ namespace rei::ml::vk::detail {
                 const auto wide =
                     std::ranges::count_if(m_plan.order[end].shape().extents(),
                                           [](std::uint64_t extent) -> bool { return extent != 1; });
-                if (std::cmp_greater(wide, most_axes)) {
+                if (std::cmp_greater(wide, m_limits.axes)) {
                     return;
                 }
 
@@ -290,11 +291,15 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
-    auto join_chains(detail::plan& plan) -> void {
-        auto joiner = detail::joiner{plan};
+    auto join_chains(detail::plan& plan, const detail::chain_limits& limits) -> void {
+        auto joiner = detail::joiner{plan, limits};
         for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {
             joiner.join(index);
         }
+    }
+
+    auto limits_of_chains() noexcept -> detail::chain_limits {
+        return {.axes = most_axes, .inputs = most_inputs, .steps = most_steps};
     }
 
     auto record(detail::recorder& recorder, const detail::chain& chain,

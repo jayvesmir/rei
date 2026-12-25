@@ -410,7 +410,7 @@ namespace {
             SCOPED_TRACE(name);
             const auto result = made(drawn({64, 64}));
             auto plan = detail::plan_of({&result, 1});
-            detail::join_chains(plan);
+            detail::join_chains(plan, detail::limits_of_chains());
             const auto chain = std::ranges::find_if(
                 plan.steps, [](const detail::step& step) -> bool { return step.chain.has_value(); });
             ASSERT_NE(chain, plan.steps.end());

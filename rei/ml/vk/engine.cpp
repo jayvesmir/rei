@@ -17,7 +17,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <tuple>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -53,7 +52,6 @@
 #include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/detail/tail.hpp"
 #include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/kernels/chain.hpp"
 #include "rei/ml/vk/support.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -483,10 +481,10 @@ namespace rei::ml::vk {
                 step.held = step.held || (stored != nullptr && resources.pool->is_held(stored->memory));
             }
             if (resources.fuse) {
-                detail::join_tails(made);
+                detail::join_tails(made, &detail::takes_a_tail);
             }
             if (resources.fuse && resources.joins_steps) {
-                detail::join_chains(made);
+                detail::join_chains(made, detail::limits_of_chains());
             }
 
             return made;
@@ -805,8 +803,7 @@ namespace rei::ml::vk {
             .engine = next_engine.fetch_add(1, std::memory_order_relaxed),
             .pool = std::make_shared<detail::buffer_pool>(device, options.name, options.memory_limit),
             .compiler = gpu::vk::shader_compiler{options.compiler},
-            .joins_steps = limits.maxPerStageDescriptorStorageBuffers >
-                           std::tuple_size_v<decltype(kernels::chain::constants::sources)>,
+            .joins_steps = limits.maxPerStageDescriptorStorageBuffers > detail::limits_of_chains().inputs,
             .fuse = options.fuse,
             .overwrite_freed = options.overwrite_freed,
             .unused_tuning = std::move(table.unused),

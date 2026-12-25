@@ -22,10 +22,12 @@ namespace rei::ml::vk::detail {
     };
 
     using is_private = std::function<auto(const ml::array& array)->bool>;
+    using tail_rule = std::function<
+        auto(const nodes::convolve& node, const detail::choice& choice, const ml::array& array)->bool>;
 
     [[nodiscard]] auto tail_ending_in(const ml::array& last, const detail::is_private& is_private)
         -> std::optional<detail::tail_steps>;
-    auto join_tails(detail::plan& plan) -> void;
+    auto join_tails(detail::plan& plan, const detail::tail_rule& takes_a_tail) -> void;
     [[nodiscard]] auto function_of(const detail::tail& tail) noexcept -> detail::rectifier;
     [[nodiscard]] auto leak_of(const detail::tail& tail, ml::dtype dtype)
         -> std::expected<double, rei::error>;
