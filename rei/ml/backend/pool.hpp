@@ -66,6 +66,7 @@ namespace rei::ml::backend {
         const DeviceType& m_device;
         std::uint64_t m_block;
         std::optional<std::uint64_t> m_limit;
+        std::optional<std::uint64_t> m_working_set;
 
         mutable std::mutex m_mutex{};
         std::map<backend::use, memory_pool::sized_spares> m_spare{};
@@ -86,7 +87,8 @@ namespace rei::ml::backend {
 
       public:
         memory_pool(const DeviceType& device, std::optional<std::uint64_t> limit)
-            : m_device(device), m_block(device.limits().allocated), m_limit(limit) {}
+            : m_device(device), m_block(device.limits().allocated), m_limit(limit),
+              m_working_set(device.limits().working_set) {}
 
         auto lend(std::uint64_t size) -> std::expected<backend::memory, rei::error>;
         auto lend(std::span<const std::byte> content) -> std::expected<backend::memory, rei::error>;
@@ -142,12 +144,16 @@ namespace rei::ml::backend {
         }
 
         const auto held = m_memory.used + m_memory.spare;
-        if (m_limit && held + size > *m_limit) {
+        const auto most = m_limit ? m_limit : m_working_set;
+        if (most && held + size > *most) {
             return std::unexpected(rei::error{
                 make_error_code(DeviceType::out_of_memory),
-                std::format("{} bytes more are needed, the engine holds {}, {} of them spare, and "
-                            "engine_options::memory_limit is {}",
-                            size, held, m_memory.spare, *m_limit),
+                std::format("{} bytes more are needed, the engine holds {}, {} of them spare, and {} {}",
+                            size, held, m_memory.spare,
+                            m_limit ? "engine_options::memory_limit is"
+                                    : "without an engine_options::memory_limit the most is the device's "
+                                      "working set of",
+                            *most),
             });
         }
         lock.unlock();

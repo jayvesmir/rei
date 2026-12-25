@@ -59,6 +59,7 @@ namespace rei::ml::backend::metal {
                 .allocated = largest / backend::memory_unit * backend::memory_unit,
                 .under_way = most_under_way,
                 .dispatches_of_a_part = most_dispatches_of_a_command_buffer,
+                .working_set = device.limits().working_set,
             };
         }
 
