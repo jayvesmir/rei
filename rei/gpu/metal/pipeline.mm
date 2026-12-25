@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -99,9 +100,14 @@ namespace rei::gpu::metal {
                 });
             }
 
+            const auto [width, height, depth] = options.threads;
+            const auto threads = std::uint64_t{width} * height * depth;
+            const auto most_threads = std::uint64_t{device.m_state->device.maxThreadsPerThreadgroup.width};
+
             auto* const description = [MTLComputePipelineDescriptor new];
             description.computeFunction = function;
             description.label = detail::utf8(options.name);
+            description.maxTotalThreadsPerThreadgroup = std::min(threads, most_threads);
 
             MTLComputePipelineReflection* reflection = nil;
             id<MTLComputePipelineState> made =
@@ -117,8 +123,6 @@ namespace rei::gpu::metal {
                 });
             }
 
-            const auto [width, height, depth] = options.threads;
-            const auto threads = std::uint64_t{width} * height * depth;
             if (threads == 0 || threads > made.maxTotalThreadsPerThreadgroup) {
                 return std::unexpected(rei::error{
                     metal::error_code::invalid_argument,
