@@ -282,6 +282,32 @@ cc_test(
 )
 
 cc_test(
+    name = "neural_metal",
+    size = "medium",
+
+    srcs = ["backend/metal/neural.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        ":bench_metal",
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/ml",
+        "//rei/ml:cpu",
+        "//rei/ml:error",
+        "//rei/ml:metal",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
     name = "shaders_metal",
     size = "medium",
 
