@@ -1,12 +1,16 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <format>
 #include <functional>
+#include <future>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -481,6 +485,43 @@ namespace rei::gpu::tests {
         bare.dispatch(1);
         EXPECT_TRUE(has_error(device().submit(std::move(bare)), metal::error_code::invalid_argument,
                               "dispatch in submission 'bare': no compute pipeline is bound"));
+
+        auto opened = std::packaged_task<auto()->std::pair<std::size_t, rei::error>>{
+            [target = device()] -> std::pair<std::size_t, rei::error> {
+                auto open = std::vector<metal::commands>{};
+                while (true) {
+                    const auto more = target.submit(target.record("one more"));
+                    if (!more) {
+                        return {open.size(), more.error()};
+                    }
+                    open.push_back(target.record("open"));
+                }
+            },
+        };
+        auto refusal = opened.get_future();
+        std::thread{std::move(opened)}.detach();
+        ASSERT_EQ(refusal.wait_for(std::chrono::seconds{30}), std::future_status::ready);
+        const auto [open, refused] = refusal.get();
+        EXPECT_EQ(refused.code(), metal::error_code::invalid_argument);
+        EXPECT_TRUE(refused.detail().starts_with(
+            std::format("record of submission 'one more': {} recordings are open", open)))
+            << refused;
+        EXPECT_TRUE(device().submit(device().record("in their place")));
+
+        constexpr auto at_once = 100;
+        auto all_are_open = std::barrier{at_once};
+        auto accepted = std::atomic<std::int32_t>{};
+        {
+            auto threads = std::vector<std::jthread>{};
+            for (auto i = 0; i < at_once; i++) {
+                threads.emplace_back([&, target = device()] -> void {
+                    auto commands = target.record();
+                    all_are_open.arrive_and_wait();
+                    accepted += target.submit(std::move(commands)) ? 1 : 0;
+                });
+            }
+        }
+        EXPECT_EQ(accepted, at_once);
 
         auto empty = device().record("empty");
         empty.bind(stir);
