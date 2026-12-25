@@ -2,16 +2,12 @@
 #include <array>
 #include <cstddef>
 #include <format>
-#include <memory>
-#include <optional>
 #include <ranges>
-#include <span>
 #include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
@@ -20,9 +16,9 @@
 #include "rei/ml/backend/gpu/matrices.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
+#include "rei/ml/backend/gpu/steps.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/backend/pool.hpp"
 #include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/backend/vk/shaders.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -33,7 +29,6 @@
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
     namespace backend = ml::backend;
@@ -49,50 +44,23 @@ namespace {
         [[nodiscard]] auto product_with(const backend::facts& facts, const ml::tensor& left,
                                         const ml::tensor& right, bool turns_right) const
             -> std::vector<std::byte> {
-            auto another = *backend::vk::device::make(device(), {});
-            const auto pool =
-                std::make_shared<backend::memory_pool<backend::vk::device>>(another, std::nullopt);
-            auto recording = another.record("another device", pool->lender());
-            auto recorder = backend::recorder{facts, recording.target()};
-
-            auto operands = std::vector<backend::tensor>{};
-            for (const auto& tensor : {left, right}) {
-                operands.push_back(*recorder.scratch(
-                    tensor.dtype(), std::ranges::to<backend::extents>(tensor.shape().extents())));
-                recording.commands().upload(backend::vk::buffer_of(operands.back().storage.memory),
-                                            tensor.bytes());
-            }
-            if (turns_right) {
-                std::ranges::reverse(operands[1].extents);
-                std::ranges::reverse(operands[1].storage.strides);
-            }
-
             const auto product =
-                *recorder.scratch(left.dtype(), {operands[0].extents[0], operands[1].extents[1]});
-            const auto factor = turns_right ? ml::transpose(right, {1, 0}) : ml::array{right};
-            const auto choice = backend::choose(facts, ml::detail::nodes::matmul{}, ml::matmul(left, factor));
-            EXPECT_TRUE(choice) << choice.error();
-            const auto recorded =
-                backend::record(recorder, ml::detail::nodes::matmul{}, *choice, operands, product);
-            EXPECT_TRUE(recorded) << recorded.error();
-            recorder.wait_for_writes();
+                ml::matmul(left, turns_right ? ml::transpose(right, {1, 0}) : ml::array{right});
 
-            auto bytes =
-                std::vector<std::byte>(backend::elements(product.extents) * ml::bits(left.dtype()) / 8);
-            const auto target =
-                *gpu::vk::buffer::make(device(), {
-                                                     .size = bytes.size(),
-                                                     .usage = gpu::vk::buffer_usage::transfer_dst,
-                                                     .host = gpu::vk::host_access::read_write,
-                                                 });
-            recording.commands().copy(backend::vk::buffer_of(product.storage.memory), target,
-                                      {.size = bytes.size()});
-            const auto ticket = another.submit(std::move(recording), {});
-            EXPECT_TRUE(ticket) << ticket.error();
-            EXPECT_TRUE(device().wait(*ticket));
-            EXPECT_TRUE(target.read(bytes));
+            return bytes_recorded(facts, std::array{left, right}, product,
+                                  [&](backend::recorder& recorder, std::vector<backend::tensor> operands,
+                                      const backend::tensor& result) -> backend::recorded {
+                                      if (turns_right) {
+                                          std::ranges::reverse(operands[1].extents);
+                                          std::ranges::reverse(operands[1].storage.strides);
+                                      }
 
-            return bytes;
+                                      return backend::choose(facts, product)
+                                          .and_then([&](const backend::choice& choice) -> backend::recorded {
+                                              return backend::record(recorder, ml::detail::nodes::matmul{},
+                                                                     choice, operands, result);
+                                          });
+                                  });
         }
     };
 

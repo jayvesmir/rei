@@ -157,6 +157,7 @@ KERNELS = {
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
     },
+    "unfold": {"bits32": _WORDS["bits32"]},
     "winograd_apart": {
         "float32": {},
         "float32_in_sixteens": {"HELD_TOGETHER": "16u"},

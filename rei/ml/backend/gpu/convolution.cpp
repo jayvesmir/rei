@@ -28,6 +28,7 @@
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/gpu/scaling.hpp"
+#include "rei/ml/backend/gpu/unfold.hpp"
 #include "rei/ml/backend/gpu/winograd.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
@@ -947,6 +948,9 @@ namespace rei::ml::backend {
                 std::ranges::rotate(found, std::prev(found.end()));
             }
         }
+        if (const auto unfolded = backend::unfold_candidate(facts, node, array)) {
+            found.insert(found.begin(), *unfolded);
+        }
         if (const auto transformed = backend::winograd_candidate(facts, node, array)) {
             const auto standing = backend::standing_of_winograd(facts, node, array);
             auto place = found.end();
@@ -967,6 +971,9 @@ namespace rei::ml::backend {
         -> std::string {
         if (choice.kernel == "winograd") {
             return std::format("tiles of {} by Winograd", choice.variant);
+        }
+        if (choice.kernel == "unfold") {
+            return "its taps laid out for a product";
         }
         if (choice.path != ml::path::hardware) {
             return "plain";
@@ -1003,7 +1010,7 @@ namespace rei::ml::backend {
                                (dtype == ml::dtype::float32 && (choice.path == ml::path::hardware ||
                                                                 node.options.multiply_in != ml::dtype::int8));
 
-        return is_floating && is_direct && node.target != nodes::role::second;
+        return is_floating && is_direct && node.target != nodes::role::second && choice.kernel != "unfold";
     }
 
     auto choose(const backend::facts& facts, const nodes::convolve& node, const ml::array& array)
@@ -1058,6 +1065,9 @@ namespace rei::ml::backend {
                 const backend::tensor& result) -> backend::recorded {
         if (choice.kernel == "winograd") {
             return backend::record_winograd(recorder, node, choice, inputs, tail, result);
+        }
+        if (choice.kernel == "unfold") {
+            return backend::record_unfolded(recorder, node, inputs, result);
         }
 
         const auto narrow = node.options.multiply_in;

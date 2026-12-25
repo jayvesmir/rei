@@ -17,6 +17,7 @@
 #include "rei/ml/backend/gpu/kernels/matrices.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/memory.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/tests/devices.hpp"
 
@@ -105,6 +106,27 @@ namespace rei::ml::tests {
                 .largest_box = 8192,
             },
         };
+        using enum ml::detail::nodes::role;
+        static constexpr auto unfoldings = std::array{
+            backend::unfolding{
+                .target = result,
+                .fewest_stride = 2,
+                .fewest_outputs = 256,
+                .most_bytes = 32U << 20U,
+            },
+            backend::unfolding{
+                .target = second,
+                .fewest_stride = 1,
+                .fewest_outputs = 64,
+                .most_bytes = 32U << 20U,
+            },
+        };
+        static constexpr auto winograd_first = std::array{
+            backend::convolution_kind{.target = result, .stride = 1},
+            backend::convolution_kind{.target = first, .stride = 1},
+            backend::convolution_kind{.target = second, .stride = 1},
+            backend::convolution_kind{.target = first, .stride = 2},
+        };
 
         auto facts = tests::m4();
         facts.multiplied.add(ml::dtype::float32);
@@ -119,6 +141,8 @@ namespace rei::ml::tests {
         });
         facts.rules.products = products;
         facts.rules.convolutions = convolutions;
+        facts.rules.unfoldings = unfoldings;
+        facts.rules.winograd_before_tiles = winograd_first;
         facts.rules.smallest_tiled_extent = 1;
         facts.rules.cost_of_filling_up = 3'000'000;
 

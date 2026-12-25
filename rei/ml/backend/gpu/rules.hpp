@@ -59,10 +59,18 @@ namespace rei::ml::backend {
         auto operator==(const convolution_kind& other) const noexcept -> bool = default;
     };
 
+    struct unfolding {
+        ml::detail::nodes::role target;
+        std::uint32_t fewest_stride;
+        std::uint64_t fewest_outputs;
+        std::uint64_t most_bytes;
+    };
+
     struct rules {
         std::span<const backend::product_tiling> products{};
         std::span<const backend::convolution_tiling> convolutions{};
         std::span<const backend::slope_tiling> slopes{};
+        std::span<const backend::unfolding> unfoldings{};
         std::uint64_t smallest_tiled_extent{32};
         std::optional<std::uint64_t> cost_of_filling_up{};
         std::uint64_t fewest_channels_of_winograd{48};

@@ -24,7 +24,11 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/choices.hpp"
+#include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/memory.hpp"
+#include "rei/ml/backend/pool.hpp"
 #include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/backend/vk/tuned.hpp"
 #include "rei/ml/dtype.hpp"
@@ -97,6 +101,46 @@ namespace rei::ml::tests {
             ASSERT_TRUE(device) << device.error();
 
             m_device = std::move(*device);
+        }
+
+        template <typename RecordType>
+        [[nodiscard]] auto bytes_recorded(const backend::facts& facts, std::span<const ml::tensor> given,
+                                          const ml::array& made, const RecordType& record) const
+            -> std::vector<std::byte> {
+            auto another = *backend::vk::device::make(device(), {});
+            const auto pool =
+                std::make_shared<backend::memory_pool<backend::vk::device>>(another, std::nullopt);
+            auto recording = another.record("another device", pool->lender());
+            auto recorder = backend::recorder{facts, recording.target()};
+
+            auto operands = std::vector<backend::tensor>{};
+            for (const auto& tensor : given) {
+                operands.push_back(*recorder.scratch(
+                    tensor.dtype(), std::ranges::to<backend::extents>(tensor.shape().extents())));
+                recording.commands().upload(backend::vk::buffer_of(operands.back().storage.memory),
+                                            tensor.bytes());
+            }
+            const auto result =
+                *recorder.scratch(made.dtype(), std::ranges::to<backend::extents>(made.shape().extents()));
+            const auto recorded = record(recorder, operands, result);
+            EXPECT_TRUE(recorded) << recorded.error();
+            recorder.wait_for_writes();
+
+            auto bytes = std::vector<std::byte>(*made.shape().elements() * ml::bits(made.dtype()) / 8);
+            const auto target =
+                *gpu::vk::buffer::make(device(), {
+                                                     .size = bytes.size(),
+                                                     .usage = gpu::vk::buffer_usage::transfer_dst,
+                                                     .host = gpu::vk::host_access::read_write,
+                                                 });
+            recording.commands().copy(backend::vk::buffer_of(result.storage.memory), target,
+                                      {.size = bytes.size()});
+            const auto ticket = another.submit(std::move(recording), {});
+            EXPECT_TRUE(ticket) << ticket.error();
+            EXPECT_TRUE(device().wait(*ticket));
+            EXPECT_TRUE(target.read(bytes));
+
+            return bytes;
         }
 
         [[nodiscard]] auto ready() const -> bool { return m_device.has_value(); }

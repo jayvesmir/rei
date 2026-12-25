@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <optional>
@@ -23,8 +24,10 @@
 #include "rei/ml/backend/gpu/kernels/convolve_tiles.hpp"
 #include "rei/ml/backend/gpu/kernels/correlate.hpp"
 #include "rei/ml/backend/gpu/kernels/correlate_tiles.hpp"
+#include "rei/ml/backend/gpu/kernels/unfold.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
+#include "rei/ml/backend/gpu/steps.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -98,6 +101,29 @@ namespace {
             EXPECT_EQ(chosen->path, path);
             EXPECT_EQ(chosen->variant, std::to_underlying(variant));
             EXPECT_EQ(chosen->lanes, lanes);
+        }
+
+        static auto dispatches_of(const ml::backend::facts& facts, const ml::array& array)
+            -> std::vector<ml::tests::noted_dispatch> {
+            auto target = ml::tests::noting_target{};
+            auto recorder = ml::backend::recorder{facts, target};
+            const auto tensor_of = [&](const ml::array& each) -> ml::backend::tensor {
+                return *recorder.scratch(each.dtype(),
+                                         std::ranges::to<ml::backend::extents>(each.shape().extents()));
+            };
+
+            const auto& source = ml::detail::operation::of(array);
+            const auto& node = std::get<ml::detail::nodes::convolve>(source.node());
+            const auto operands =
+                source.inputs() | std::views::transform(tensor_of) | std::ranges::to<std::vector>();
+            const auto recorded =
+                ml::backend::choose(facts, node, array)
+                    .and_then([&](const ml::backend::choice& choice) -> ml::backend::recorded {
+                        return ml::backend::record(recorder, node, choice, operands, tensor_of(array));
+                    });
+            EXPECT_TRUE(recorded) << recorded.error();
+
+            return std::ranges::to<std::vector>(target.noted());
         }
 
         static auto lists_both_sizes() -> ml::backend::facts {
@@ -431,23 +457,9 @@ namespace {
             facts.threads_of_a_group = 1024;
             facts.subgroups_of_a_group = subgroups;
             facts.most_groups = {65535, 65535, 65535};
-            auto target = ml::tests::noting_target{};
-            auto recorder = ml::backend::recorder{facts, target};
-            const auto scratch = [&](const ml::array& each) -> ml::backend::tensor {
-                return *recorder.scratch(each.dtype(),
-                                         std::ranges::to<ml::backend::extents>(each.shape().extents()));
-            };
-
-            const auto& source = ml::detail::operation::of(array);
-            const auto& node = std::get<ml::detail::nodes::convolve>(source.node());
-            const auto choice = ml::backend::choose(facts, node, array);
+            const auto choice = ml::backend::choose(facts, array);
             ASSERT_TRUE(choice) << choice.error();
-            const auto operands =
-                source.inputs() | std::views::transform(scratch) | std::ranges::to<std::vector>();
-            const auto recorded = ml::backend::record(recorder, node, *choice, operands, scratch(array));
-            ASSERT_TRUE(recorded) << recorded.error();
-
-            const auto noted = target.noted();
+            const auto noted = dispatches_of(facts, array);
             const auto found = std::ranges::find(noted, kernel, &ml::tests::noted_dispatch::kernel);
             ASSERT_NE(found, noted.end()) << kernel;
             ASSERT_GE(found->constants.size(), 2U);
@@ -523,28 +535,13 @@ namespace {
 
         const auto filled_with = [](const ml::backend::facts& facts,
                                     std::uint64_t side) -> std::pair<std::uint32_t, std::uint32_t> {
-            auto target = ml::tests::noting_target{};
-            auto recorder = ml::backend::recorder{facts, target};
-            const auto scratch = [&](ml::backend::extents extents) -> ml::backend::tensor {
-                return *recorder.scratch(ml::dtype::float32, std::move(extents));
-            };
             const auto padding = static_cast<std::uint32_t>(side / 2);
-            const auto node = ml::detail::nodes::convolve{
-                .target = role::result,
-                .options = {.stride = {2, 2}, .padding = {padding, padding}},
-            };
-            const auto choice = ml::backend::choice{
-                .kernel = "convolve_tiles",
-                .path = ml::path::hardware,
-                .variant = facts.rules.convolutions.front().variant,
-                .lanes = 32,
-            };
-            const auto recorded = ml::backend::record(
-                recorder, node, choice, std::array{scratch({1, 28, 64, 64}), scratch({16, 28, side, side})},
-                scratch({1, 16, 32, 32}));
-            EXPECT_TRUE(recorded) << recorded.error();
-
-            const auto constants = target.noted().back().constants;
+            const auto constants =
+                dispatches_of(facts,
+                              ml::convolve(ml::full({1, 28, 64, 64}, 1), ml::full({16, 28, side, side}, 1),
+                                           std::nullopt, {.stride = {2, 2}, .padding = {padding, padding}}))
+                    .back()
+                    .constants;
             const auto value_of = [&](std::uint32_t number) -> std::uint32_t {
                 return std::ranges::find(constants, number, &ml::backend::constant::id)->bits;
             };
@@ -558,5 +555,115 @@ namespace {
         without_a_limit.largest_box = std::nullopt;
         facts.rules.convolutions = {&without_a_limit, 1};
         EXPECT_EQ(filled_with(facts, 3), (std::pair{4U, 1U}));
+    }
+
+    TEST_F(ml_convolution, taps_are_laid_out_where_a_product_pays) {
+        struct expectation {
+            outline given;
+            std::string_view for_values;
+            std::string_view for_slopes;
+        };
+
+        const auto expect_kernels = [](const ml::backend::facts& facts, const expectation& expected) -> void {
+            const auto& [given, for_values, for_slopes] = expected;
+            const auto [pictures, inputs, rows, columns] = given.value;
+            const auto weight =
+                ml::full({given.weight[0], given.weight[1], given.weight[2], given.weight[3]}, 1);
+            const auto made =
+                ml::convolve(ml::full({pictures, inputs, rows, columns}, 1), weight, {}, given.options);
+            const auto slope = ml::gradients(ml::sum(made), {weight})[0];
+            EXPECT_EQ(ml::backend::choose(facts, made)->kernel, for_values) << given.name;
+            EXPECT_EQ(ml::backend::choose(facts, slope)->kernel, for_slopes) << given.name;
+        };
+
+        const auto strided = outline{
+            .name = "a stride to 256 outputs",
+            .value = {64, 128, 8, 8},
+            .weight = {256, 128, 3, 3},
+            .options = {.stride = {2, 2}, .padding = {1, 1}},
+        };
+        const auto facts = ml::tests::m4_with_matrices();
+        for (const auto& expected : {
+                 expectation{strided, "unfold", "unfold"},
+                 expectation{
+                     {
+                         .name = "a stride to 64 outputs",
+                         .value = {64, 3, 64, 64},
+                         .weight = {64, 3, 7, 7},
+                         .options = {.stride = {2, 2}, .padding = {3, 3}},
+                     },
+                     "convolve_tiles",
+                     "unfold",
+                 },
+                 expectation{
+                     {
+                         .name = "a stride down alone",
+                         .value = {2, 64, 16, 16},
+                         .weight = {256, 64, 1, 1},
+                         .options = {.stride = {2, 1}},
+                     },
+                     "convolve_tiles",
+                     "unfold",
+                 },
+                 expectation{
+                     {
+                         .name = "every pixel, by Winograd",
+                         .value = {64, 256, 4, 4},
+                         .weight = {256, 256, 3, 3},
+                         .options = {.padding = {1, 1}},
+                     },
+                     "winograd",
+                     "winograd",
+                 },
+                 expectation{
+                     {
+                         .name = "outputs that end inside a block",
+                         .value = {2, 64, 16, 16},
+                         .weight = {264, 64, 1, 1},
+                         .options = {.stride = {2, 2}},
+                     },
+                     "convolve_tiles",
+                     "correlate",
+                 },
+                 expectation{
+                     {
+                         .name = "a picture whose taps take 64 MiB",
+                         .value = {1, 512, 128, 256},
+                         .weight = {256, 512, 1, 1},
+                     },
+                     "convolve_tiles",
+                     "correlate",
+                 },
+             }) {
+            expect_kernels(facts, expected);
+        }
+
+        auto accurate = facts;
+        accurate.prefer = ml::preference::accuracy;
+        expect_kernels(accurate, {strided, "convolve", "correlate"});
+        expect_kernels(ml::tests::m4(), {strided, "convolve", "winograd"});
+    }
+
+    TEST_F(ml_convolution, taps_take_no_more_memory_than_their_rule_allows) {
+        namespace unfold = ml::backend::kernels::unfold;
+        constexpr auto pictures = 64U;
+        constexpr auto bytes_of_a_thread = std::uint64_t{32};
+
+        const auto facts = ml::tests::m4_with_matrices();
+        const auto weight = ml::full({64, 3, 7, 7}, 1);
+        const auto made = ml::convolve(ml::full({pictures, 3, 64, 64}, 1), weight, std::nullopt,
+                                       {.stride = {2, 2}, .padding = {3, 3}});
+        auto laid_out = 0U;
+        for (const auto& each : dispatches_of(facts, ml::gradients(ml::sum(made), {weight})[0])) {
+            if (each.kernel != "unfold") {
+                continue;
+            }
+
+            auto pushed = unfold::constants{};
+            std::memcpy(&pushed, each.pushed.data(), sizeof(pushed));
+            EXPECT_LE(pushed.count * bytes_of_a_thread, facts.rules.unfoldings.back().most_bytes);
+            laid_out += pushed.pictures;
+        }
+        EXPECT_EQ(laid_out, pictures);
     }
 } // namespace
