@@ -291,6 +291,38 @@ namespace {
         }
     }
 
+    TEST_F(ml_plans, a_group_has_memory_of_its_own_with_rows_at_64_bytes) {
+        constexpr auto sum = 1uz;
+        constexpr auto joined = 2uz;
+        constexpr auto turned = 3uz;
+        constexpr auto after = 4uz;
+        const auto given = leaf({510, 500});
+        const auto result =
+            ml::tanh(ml::transpose(ml::tanh(ml::transpose(ml::exp(given + given), {1, 0})), {1, 0}));
+        auto plan = backend::plan_of({&result, 1});
+
+        const auto without = backend::plan_memory(plan, limits);
+        ASSERT_TRUE(without) << without.error();
+        EXPECT_EQ(without->places[joined]->region, without->places[sum]->region);
+        EXPECT_TRUE(without->regions[without->places[sum]->region].planned_at);
+
+        plan.groups.push_back({.steps = {joined}, .inputs = {sum}});
+        plan.steps[joined].group = 0;
+        const auto memory = backend::plan_memory(plan, limits);
+        ASSERT_TRUE(memory) << memory.error();
+        const auto region_of = [&](std::size_t index) -> const backend::region& {
+            return memory->regions[memory->places[index]->region];
+        };
+        EXPECT_NE(memory->places[joined]->region, memory->places[sum]->region);
+        EXPECT_FALSE(region_of(sum).planned_at);
+        EXPECT_FALSE(region_of(joined).planned_at);
+        EXPECT_TRUE(region_of(after).planned_at);
+        EXPECT_EQ(memory->places[joined]->strides, (backend::extents{512, 1}));
+        EXPECT_EQ(memory->places[turned]->strides, (backend::extents{1, 512}));
+        EXPECT_EQ(region_of(joined).size, mebibyte);
+        EXPECT_EQ(region_of(sum).size, backend::rounded_up(510 * 500 * sizeof(float), backend::memory_unit));
+    }
+
     TEST_F(ml_plans, chains_keep_to_the_limits_they_are_given) {
         using sizes = std::vector<std::size_t>;
         constexpr auto wide = backend::chain_limits{.axes = 4, .inputs = 8, .steps = 16};
