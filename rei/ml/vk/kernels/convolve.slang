@@ -199,7 +199,7 @@ void convolve(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             if (adds_in_parts && steps % steps_of_a_part == 0u) {
                 [unroll]
                 for (uint k = 0u; k < outputs; k++) {
-                    sums[k] += parts[k];
+                    sums[k] = sum_as_written(sums[k], parts[k]);
                     parts[k] = kind.value(0);
                 }
             }
@@ -208,7 +208,7 @@ void convolve(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
     if (adds_in_parts) {
         [unroll]
         for (uint k = 0u; k < outputs; k++) {
-            sums[k] += parts[k];
+            sums[k] = sum_as_written(sums[k], parts[k]);
         }
     }
 

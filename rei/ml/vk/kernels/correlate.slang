@@ -157,7 +157,7 @@ void correlate(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
         if (adds_in_parts && steps % steps_of_a_part == 0u) {
             [unroll]
             for (uint i = 0u; i < outputs * inputs; i++) {
-                sums[i] += parts[i];
+                sums[i] = sum_as_written(sums[i], parts[i]);
                 parts[i] = kind.value(0);
             }
         }
@@ -165,7 +165,7 @@ void correlate(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
 
     [unroll]
     for (uint i = 0u; i < outputs * inputs; i++) {
-        held[thread * outputs * inputs + i] = adds_in_parts ? sums[i] + parts[i] : parts[i];
+        held[thread * outputs * inputs + i] = adds_in_parts ? sum_as_written(sums[i], parts[i]) : parts[i];
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -187,7 +187,7 @@ void correlate(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
             for (uint i = 1u; i < threads_of_a_part; i++) {
                 part += held[(first + i) * outputs * inputs + thread];
             }
-            total += part;
+            total = sum_as_written(total, part);
         }
     } else {
         for (uint i = 1u; i < threads; i++) {

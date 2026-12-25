@@ -196,7 +196,7 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
                         for (uint u = 1u; u < burst; u++) {
                             part += lefts[u][i] * rights[u][j];
                         }
-                        sums[i][j] += part;
+                        sums[i][j] = sum_as_written(sums[i][j], part);
                     }
                 }
             } else {
