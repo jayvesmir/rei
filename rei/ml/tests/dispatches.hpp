@@ -149,7 +149,7 @@ namespace rei::ml::tests {
         facts.rules.unfoldings = unfoldings;
         facts.rules.winograd_before_tiles = winograd_first;
         facts.rules.smallest_tiled_extent = 1;
-        facts.rules.cost_of_filling_up = 3'000'000;
+        facts.rules.cost_of_filling_up = 60;
 
         return facts;
     }

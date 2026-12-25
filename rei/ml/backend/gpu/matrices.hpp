@@ -1,12 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/dtype.hpp"
@@ -53,6 +55,8 @@ namespace rei::ml::backend {
     [[nodiscard]] auto is_one_matrix(const ml::array& stack) -> bool;
     [[nodiscard]] auto choose_for_stacks(const backend::facts& facts, const backend::product_size& size,
                                          bool adds_in_parts) -> backend::choice;
+    auto multiply_stacks(backend::recorder& recorder, std::span<const backend::tensor> operands,
+                         bool adds_in_parts, const backend::tensor& result) -> backend::recorded;
     [[nodiscard]] auto strips_of(const backend::facts& facts, const backend::product_size& size,
                                  backend::dense right, std::uint64_t bytes_of_a_sum) -> backend::strips;
 } // namespace rei::ml::backend

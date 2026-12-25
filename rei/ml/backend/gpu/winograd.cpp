@@ -303,14 +303,6 @@ namespace rei::ml::backend {
             };
         }
 
-        auto multiply(backend::recorder& recorder, const backend::tensor& left, const backend::tensor& right,
-                      bool adds_in_parts, const backend::tensor& result) -> backend::recorded {
-            const auto size = size_of(left.extents[0], left.extents[1], left.extents[2], right.extents[2]);
-            return backend::record(recorder, nodes::matmul{},
-                                   backend::choose_for_stacks(recorder.facts(), size, adds_in_parts),
-                                   std::array{left, right}, result);
-        }
-
         template <typename SizeType>
         auto held_tiles(const backend::facts& facts, std::uint64_t count, const SizeType& size_with)
             -> std::uint64_t {
@@ -416,11 +408,12 @@ namespace rei::ml::backend {
                                 .function = tail.function,
                             },
                     };
-                    const auto done = multiply(recorder, picture, taps, adds_in_parts, sum)
-                                          .and_then([&] -> backend::recorded {
-                                              return put_together(recorder, sum, over_results(slice), finish,
-                                                                  block_of(result));
-                                          });
+                    const auto done =
+                        backend::multiply_stacks(recorder, std::array{picture, taps}, adds_in_parts, sum)
+                            .and_then([&] -> backend::recorded {
+                                return put_together(recorder, sum, over_results(slice), finish,
+                                                    block_of(result));
+                            });
                     if (!done) {
                         return done;
                     }
@@ -478,8 +471,9 @@ namespace rei::ml::backend {
                         take_apart(recorder, part_of(slope, 1, begin, channels), over_slopes, std::nullopt,
                                    other)
                             .and_then([&] -> backend::recorded {
-                                return multiply(recorder, backend::turned(other), picture, adds_in_parts,
-                                                sum);
+                                return backend::multiply_stacks(recorder,
+                                                                std::array{backend::turned(other), picture},
+                                                                adds_in_parts, sum);
                             })
                             .and_then([&] -> backend::recorded {
                                 return put_together(recorder, sum,

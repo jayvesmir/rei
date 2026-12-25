@@ -40,6 +40,7 @@ namespace rei::ml::backend {
         constexpr auto tile_alignment = std::uint64_t{16};
         constexpr auto rows_for_a_spare_one = std::uint64_t{8};
         constexpr auto speed_of_tiles = std::uint64_t{2};
+        constexpr auto layers_of_a_node = std::uint64_t{1};
 
         auto size_of(std::span<const std::uint64_t> left, std::span<const std::uint64_t> result) noexcept
             -> backend::product_size {
@@ -85,19 +86,19 @@ namespace rei::ml::backend {
             return *std::ranges::find(facts.rules.products, choice.variant, &product_tiling::variant);
         }
 
-        auto products_of(const backend::product_size& size) noexcept -> std::uint64_t {
-            return size.layers.result * size.rows * size.columns * size.inner;
+        auto blocks_of_a_layer(const backend::product_tiling& tiling,
+                               const backend::product_size& size) noexcept -> std::uint64_t {
+            const auto block = block_of_a_group(tiling);
+
+            return backend::parts(size.rows, block.rows) * backend::parts(size.columns, block.columns);
         }
 
-        auto has_enough_blocks(const backend::product_tiling& tiling,
-                               const backend::product_size& size) noexcept -> bool {
-            const auto block = block_of_a_group(tiling);
-            const auto whole = in_whole_blocks(size, block);
-            const auto blocks =
-                whole.layers.result * (whole.rows / block.rows) * (whole.columns / block.columns);
+        auto has_enough_blocks(const backend::product_tiling& tiling, const backend::product_size& size,
+                               std::uint64_t layers) noexcept -> bool {
+            const auto whole = in_whole_blocks(size, block_of_a_group(tiling));
 
             return tiling.fewest_blocks == 0 ||
-                   (blocks >= tiling.fewest_blocks &&
+                   (layers * blocks_of_a_layer(tiling, size) >= tiling.fewest_blocks &&
                     (whole.rows - size.rows) * rows_for_a_spare_one <= size.rows);
         }
 
@@ -105,16 +106,26 @@ namespace rei::ml::backend {
                            const backend::product_size& size) -> bool {
             const auto whole = in_whole_blocks(size, block_of_a_group(tiling_of(facts, tiled)));
             const auto& filling = facts.rules.cost_of_filling_up;
+            if (!filling || whole == size) {
+                return true;
+            }
 
-            return !filling || whole == size ||
-                   products_of(whole) + *filling <= speed_of_tiles * products_of(size);
+            const auto fills_rows = whole.rows != size.rows;
+            const auto fills_columns = whole.columns != size.columns;
+            const auto fills_inner = whole.inner != size.inner;
+            const auto copied = (fills_rows || fills_inner ? whole.rows * whole.inner : 0) +
+                                (fills_columns || fills_inner ? whole.inner * whole.columns : 0) +
+                                (fills_rows || fills_columns ? size.rows * size.columns : 0);
+
+            return (whole.rows * whole.columns * whole.inner) + (*filling * copied) <=
+                   speed_of_tiles * size.rows * size.columns * size.inner;
         }
 
         auto splits_of(const backend::facts& facts, const backend::product_tiling& tiling,
-                       const backend::choice& choice, const backend::product_size& whole) -> std::uint32_t {
+                       const backend::choice& choice, const backend::product_size& whole,
+                       std::uint64_t layers) -> std::uint32_t {
             const auto block = block_of_a_group(tiling);
-            const auto blocks =
-                whole.layers.result * (whole.rows / block.rows) * (whole.columns / block.columns);
+            const auto blocks = layers * blocks_of_a_layer(tiling, whole);
             const auto cells =
                 std::uint64_t{tiling.side} * tiling.side * tiling.tiles.rows * tiling.tiles.columns;
             const auto most = std::min({
@@ -143,15 +154,16 @@ namespace rei::ml::backend {
             return largest <= facts.largest_buffer;
         }
 
-        auto tiled_candidates(const backend::facts& facts, const backend::product_size& size, ml::dtype dtype,
-                              ml::dtype result) -> std::vector<backend::candidate> {
-            auto usable = facts.rules.products |
-                          std::views::filter([&](const backend::product_tiling& tiling) -> bool {
-                              return tiling.dtype == dtype && tiling.fewest_lanes <= facts.lanes.max &&
-                                     backend::multiplies(facts, tiling.side, dtype, tiling.total, result) &&
-                                     has_enough_blocks(tiling, size) && fits(facts, tiling, size, result);
-                          }) |
-                          std::ranges::to<std::vector>();
+        auto tiled_candidates(const backend::facts& facts, const backend::product_size& size,
+                              std::uint64_t layers, ml::dtype dtype, ml::dtype result)
+            -> std::vector<backend::candidate> {
+            auto usable =
+                facts.rules.products | std::views::filter([&](const backend::product_tiling& tiling) -> bool {
+                    return tiling.dtype == dtype && tiling.fewest_lanes <= facts.lanes.max &&
+                           backend::multiplies(facts, tiling.side, dtype, tiling.total, result) &&
+                           has_enough_blocks(tiling, size, layers) && fits(facts, tiling, size, result);
+                }) |
+                std::ranges::to<std::vector>();
             const auto columns_of = [](const backend::product_tiling& tiling) -> std::uint32_t {
                 return block_of_a_group(tiling).columns;
             };
@@ -316,8 +328,8 @@ namespace rei::ml::backend {
         }
 
         auto multiply_tiles(backend::recorder& recorder, const backend::choice& choice,
-                            std::span<const backend::tensor> operands, const backend::tensor& result)
-            -> backend::recorded {
+                            std::span<const backend::tensor> operands, std::uint64_t layers_that_count,
+                            const backend::tensor& result) -> backend::recorded {
             const auto& facts = recorder.facts();
             const auto& tiling = tiling_of(facts, choice);
             const auto block = block_of_a_group(tiling);
@@ -338,7 +350,8 @@ namespace rei::ml::backend {
             const auto tiled = std::array{std::move(*left), std::move(*right)};
             const auto constants = matrices::specializations{
                 .lanes = *choice.lanes,
-                .width = *choice.lanes * tiling.subgroups * splits_of(facts, tiling, choice, size),
+                .width = *choice.lanes * tiling.subgroups *
+                         splits_of(facts, tiling, choice, size, layers_that_count),
                 .band = tiling.band,
                 .left_by_columns = tiled[0].storage.strides.back() != 1,
                 .right_by_columns = tiled[1].storage.strides.back() != 1,
@@ -404,7 +417,7 @@ namespace rei::ml::backend {
         const auto dtype = operands[0].dtype();
         const auto size = size_of(array);
 
-        auto found = tiled_candidates(facts, size, dtype, array.dtype());
+        auto found = tiled_candidates(facts, size, layers_of_a_node, dtype, array.dtype());
         const auto words = backend::check_words(facts, dtype);
         const auto path = dtype == array.dtype() ? backend::arithmetic(facts, dtype)
                                                  : std::expected<ml::path, rei::error>{ml::path::converted};
@@ -442,7 +455,8 @@ namespace rei::ml::backend {
 
     auto choose_for_stacks(const backend::facts& facts, const backend::product_size& size, bool adds_in_parts)
         -> backend::choice {
-        const auto tiled = tiled_candidates(facts, size, ml::dtype::float32, ml::dtype::float32);
+        const auto tiled =
+            tiled_candidates(facts, size, size.layers.result, ml::dtype::float32, ml::dtype::float32);
         const auto whole = std::ranges::find_if(tiled, [&](const backend::candidate& each) -> bool {
             return in_whole_blocks(size, block_of_a_group(tiling_of(facts, each.choice))) == size;
         });
@@ -457,6 +471,16 @@ namespace rei::ml::backend {
         choice.adds_in_parts = adds_in_parts;
 
         return choice;
+    }
+
+    auto multiply_stacks(backend::recorder& recorder, std::span<const backend::tensor> operands,
+                         bool adds_in_parts, const backend::tensor& result) -> backend::recorded {
+        const auto size = size_of(operands[0].extents, result.extents);
+        const auto choice = backend::choose_for_stacks(recorder.facts(), size, adds_in_parts);
+
+        return choice.path == ml::path::hardware
+                   ? multiply_tiles(recorder, choice, operands, size.layers.result, result)
+                   : multiply(recorder, choice, operands, result);
     }
 
     auto choose(const backend::facts& facts, const nodes::matmul& node, const ml::array& array)
@@ -487,7 +511,7 @@ namespace rei::ml::backend {
                 const backend::choice& choice, std::span<const backend::tensor> inputs,
                 const backend::tensor& result) -> backend::recorded {
         if (choice.path == ml::path::hardware) {
-            return multiply_tiles(recorder, choice, inputs, result);
+            return multiply_tiles(recorder, choice, inputs, layers_of_a_node, result);
         }
 
         if (std::ranges::all_of(

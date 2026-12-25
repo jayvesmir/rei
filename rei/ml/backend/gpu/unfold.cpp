@@ -151,23 +151,10 @@ namespace rei::ml::backend {
 
         auto multiply(backend::recorder& recorder, const std::array<backend::tensor, 2>& operands,
                       const backend::tensor& result) -> backend::recorded {
-            const auto count = result.extents[0];
-            const auto size = backend::product_size{
-                .layers =
-                    {
-                        .left = operands[0].storage.strides[0] == 0 ? 1 : count,
-                        .right = count,
-                        .result = count,
-                    },
-                .rows = result.extents[1],
-                .columns = result.extents[2],
-                .inner = operands[0].extents[2],
-            };
-            const auto& facts = recorder.facts();
-            const auto adds_in_parts = size.inner > facts.rules.most_channels_of_a_plain_sum;
+            const auto inner = operands[0].extents[2];
+            const auto adds_in_parts = inner > recorder.facts().rules.most_channels_of_a_plain_sum;
 
-            return backend::record(recorder, nodes::matmul{},
-                                   backend::choose_for_stacks(facts, size, adds_in_parts), operands, result);
+            return backend::multiply_stacks(recorder, operands, adds_in_parts, result);
         }
 
         auto folded(backend::recorder& recorder, const backend::tensor& taps, const backend::window& window,

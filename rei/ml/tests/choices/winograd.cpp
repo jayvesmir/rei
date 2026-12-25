@@ -284,6 +284,7 @@ namespace {
             std::uint32_t variant;
             std::uint32_t rows;
             std::uint32_t inner;
+            std::uint32_t splits;
             apart before;
             together after;
 
@@ -312,6 +313,7 @@ namespace {
                 .variant = multiplied.variant,
                 .rows = is_tiled ? multiplied.pushed[8] / multiplied.pushed[1] : multiplied.pushed[0],
                 .inner = is_tiled ? multiplied.pushed[0] : multiplied.pushed[1],
+                .splits = is_tiled ? multiplied.constants[1].bits / multiplied.constants[0].bits : 1,
                 .before = static_cast<apart>(noted[0].variant),
                 .after = static_cast<together>(noted[3].variant),
             };
@@ -326,17 +328,17 @@ namespace {
         constexpr auto whole = outline{.value = {4, 64, 16, 32}, .outputs = 64};
         EXPECT_EQ(
             product_on(facts, convolution_of(uneven)),
-            (product{"matrices", low, 48, 64, apart::float32_in_sixteens, together::float32_in_sixteens}));
+            (product{"matrices", low, 48, 64, 1, apart::float32_in_sixteens, together::float32_in_sixteens}));
         EXPECT_EQ(product_on(facts, slope_of(second, uneven)),
-                  (product{"matrices", in_parts, 96, 48, apart::float32_in_sixteens, together::float32}));
+                  (product{"matrices", in_parts, 96, 48, 1, apart::float32_in_sixteens, together::float32}));
         EXPECT_EQ(product_on(facts, convolution_of(whole)),
-                  (product{"matrices", tall, 128, 64, apart::float32, together::float32}));
+                  (product{"matrices", tall, 128, 64, 1, apart::float32, together::float32}));
         for (const auto& [without, given] : {
                  std::pair{facts, off_the_tiles},
                  std::pair{ml::tests::m4(), uneven},
              }) {
             EXPECT_EQ(product_on(without, convolution_of(given)),
-                      (product{"matmul", 0, 35, 64, apart::float32, together::float32}));
+                      (product{"matmul", 0, 35, 64, 1, apart::float32, together::float32}));
         }
     }
 } // namespace

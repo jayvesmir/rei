@@ -414,34 +414,37 @@ namespace {
                               ml::full({layers, size.inner, size.columns}, 1));
         };
         const auto facts = ml::tests::m4_with_matrices();
-        for (const auto& [size, layers, tiles] : {
-                 std::tuple{extents{.rows = 16, .inner = 16, .columns = 32}, 1U, low},
-                 std::tuple{extents{.rows = 224, .inner = 64, .columns = 512}, 1U, low},
-                 std::tuple{extents{.rows = 256, .inner = 64, .columns = 512}, 1U, tall},
-                 std::tuple{extents{.rows = 32, .inner = 64, .columns = 32}, 128U, tall},
-                 std::tuple{extents{.rows = 112, .inner = 1024, .columns = 1024}, 4U, low},
-                 std::tuple{extents{.rows = 1000, .inner = 1000, .columns = 1000}, 1U, tall},
-                 std::tuple{extents{.rows = 200, .inner = 200, .columns = 200}, 1U, low},
-                 std::tuple{extents{.rows = 100, .inner = 100, .columns = 100}, 1U, plain},
-                 std::tuple{extents{.rows = 1, .inner = 4096, .columns = 4096}, 1U, plain},
+        for (const auto& [size, tiles] : {
+                 std::pair{extents{.rows = 16, .inner = 16, .columns = 32}, low},
+                 std::pair{extents{.rows = 224, .inner = 64, .columns = 512}, low},
+                 std::pair{extents{.rows = 256, .inner = 64, .columns = 512}, tall},
+                 std::pair{extents{.rows = 112, .inner = 1024, .columns = 1024}, low},
+                 std::pair{extents{.rows = 1000, .inner = 1000, .columns = 1000}, tall},
+                 std::pair{extents{.rows = 250, .inner = 250, .columns = 250}, low},
+                 std::pair{extents{.rows = 100, .inner = 100, .columns = 100}, plain},
+                 std::pair{extents{.rows = 1070, .inner = 1743, .columns = 20}, plain},
+                 std::pair{extents{.rows = 1, .inner = 4096, .columns = 4096}, plain},
              }) {
-            SCOPED_TRACE(std::format("{} x {} x {} x {}", layers, size.rows, size.inner, size.columns));
-            EXPECT_EQ(ml::tests::chosen(facts, product_of(size, layers)), tiles);
-            EXPECT_EQ(ml::tests::chosen(ml::tests::m4(), product_of(size, layers)), plain);
+            for (const auto layers : {1U, 3U, 128U}) {
+                SCOPED_TRACE(std::format("{} x {} x {} x {}", layers, size.rows, size.inner, size.columns));
+                EXPECT_EQ(ml::tests::chosen(facts, product_of(size, layers)), tiles);
+                EXPECT_EQ(ml::tests::chosen(ml::tests::m4(), product_of(size, layers)), plain);
+            }
         }
     }
 
     TEST_F(ml_matmul, few_blocks_share_their_sums_among_subgroups) {
         using tiled = kernels::matrices::variant;
 
-        const auto product_on = [](const backend::facts& facts, const extents& size) -> auto {
+        const auto product_on = [](const backend::facts& facts, const extents& size,
+                                   std::uint64_t layers = 1) -> ml::tests::noted_dispatch {
             auto target = ml::tests::noting_target{};
             auto recorder = backend::recorder{facts, target};
-            const auto left = *recorder.scratch(ml::dtype::float32, {size.rows, size.inner});
-            const auto right = *recorder.scratch(ml::dtype::float32, {size.inner, size.columns});
-            const auto result = *recorder.scratch(ml::dtype::float32, {size.rows, size.columns});
-            const auto product =
-                ml::matmul(ml::full({size.rows, size.inner}, 1), ml::full({size.inner, size.columns}, 1));
+            const auto left = *recorder.scratch(ml::dtype::float32, {layers, size.rows, size.inner});
+            const auto right = *recorder.scratch(ml::dtype::float32, {layers, size.inner, size.columns});
+            const auto result = *recorder.scratch(ml::dtype::float32, {layers, size.rows, size.columns});
+            const auto product = ml::matmul(ml::full({layers, size.rows, size.inner}, 1),
+                                            ml::full({layers, size.inner, size.columns}, 1));
             const auto choice = backend::choose(facts, ml::detail::nodes::matmul{}, product);
             EXPECT_TRUE(choice) << choice.error();
             const auto recorded = backend::record(recorder, ml::detail::nodes::matmul{}, *choice,
@@ -451,8 +454,9 @@ namespace {
 
             return target.noted().front();
         };
-        const auto splits_on = [&](const backend::facts& facts, const extents& size) -> std::uint32_t {
-            const auto constants = product_on(facts, size).constants;
+        const auto splits_on = [&](const backend::facts& facts, const extents& size,
+                                   std::uint64_t layers = 1) -> std::uint32_t {
+            const auto constants = product_on(facts, size, layers).constants;
             return constants[1].bits / constants[0].bits;
         };
 
@@ -467,6 +471,7 @@ namespace {
              }) {
             SCOPED_TRACE(std::format("{} x {} x {}", size.rows, size.inner, size.columns));
             EXPECT_EQ(splits_on(facts, size), splits);
+            EXPECT_EQ(splits_on(facts, size, 100), splits);
         }
 
         constexpr auto few_blocks = extents{.rows = 32, .inner = 1024, .columns = 128};
