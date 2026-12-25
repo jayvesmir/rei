@@ -207,6 +207,8 @@ namespace {
         const auto wrapped =
             engine().wrap(std::make_shared<const gpu::metal::buffer>(adopted()), ml::dtype::float32, {count});
         const auto read_first_and_last = [&] -> ml::array { return counted_on(wrapped, steps) + wrapped; };
+        const auto view = ml::reshape(wrapped, {2, count / 2});
+        ASSERT_TRUE(engine().evaluate({view}));
         const auto fill = gpu::metal::compute_pipeline::make(device(), {.text = text});
         ASSERT_TRUE(fill) << fill.error();
         const auto filled_slowly = [&](float value, std::uint32_t length) -> gpu::metal::ticket {
@@ -234,6 +236,7 @@ namespace {
             const auto second = engine().evaluate({finds_its_pipeline}, {filled});
             EXPECT_TRUE(second) << second.error();
             const auto is_ahead = !device().done(filled);
+            EXPECT_EQ(values_of<float>(view), std::vector<float>(count, value));
             EXPECT_EQ(values_of<float>(finds_its_pipeline), std::vector<float>(count, value + steps + value));
 
             return is_ahead;
