@@ -32,9 +32,12 @@ namespace rei::ml::backend {
             node);
     }
 
-    auto plan_of(std::span<const ml::array> arrays) -> backend::plan {
-        auto [order, places] = ml::detail::walk_from(arrays);
-        auto made = backend::plan{.order = std::move(order), .places = std::move(places)};
+    auto plan_of(ml::detail::walk walk) -> backend::plan {
+        auto made = backend::plan{
+            .order = std::move(walk.order),
+            .places = std::move(walk.places),
+            .claims = std::move(walk.claims),
+        };
         made.steps.resize(made.order.size());
 
         for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {
@@ -62,6 +65,10 @@ namespace rei::ml::backend {
         }
 
         return made;
+    }
+
+    auto plan_of(std::span<const ml::array> arrays) -> backend::plan {
+        return backend::plan_of(ml::detail::walk_from(arrays));
     }
 
     auto explained(const backend::plan& plan) -> std::vector<ml::engine_step> {

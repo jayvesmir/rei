@@ -433,7 +433,18 @@ namespace rei::ml::backend {
 
         [[nodiscard]] auto _plan_of(std::span<const ml::array> arrays) const
             -> std::expected<backend::plan, rei::error> {
-            auto made = backend::plan_of(arrays);
+            auto walk = ml::detail::walk_from(
+                arrays, ml::detail::claims{m_number, m_device.limits().computes_at_once});
+            if (const auto& refused = walk.refused) {
+                return std::unexpected(rei::error{
+                    ml::error_code::invalid_argument,
+                    std::format("{} {}: another engine computes with it at this moment", refused->dtype(),
+                                refused->shape()),
+                    ml::detail::operation::of(*refused).location(),
+                });
+            }
+
+            auto made = backend::plan_of(std::move(walk));
             for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {
                 const auto chosen = _choose(array);
                 if (!chosen) {
@@ -552,10 +563,12 @@ namespace rei::ml::backend {
         [[nodiscard]] auto _reading(const ml::array& array)
             -> std::function<auto()->std::expected<ml::tensor, rei::error>> {
             const auto lock = std::scoped_lock{m_mutex};
+            auto values = ml::detail::operation::hold_host_values();
             if (const auto* const host =
                     std::any_cast<ml::detail::given_tensor>(&ml::detail::operation::output_of(array).value)) {
                 return [given = *host] -> std::expected<ml::tensor, rei::error> { return *given; };
             }
+            values.unlock();
 
             auto copied = _with_room(
                 [&] -> std::expected<engine_state::readback, rei::error> { return _copy_out(array); });
@@ -681,6 +694,7 @@ namespace rei::ml::backend {
 
             m_awaited_arrivals = newest ? newest->number : m_awaited_arrivals;
             evaluating.settle(submitted->number);
+            planned->claims.reset();
             while (!planned->order.empty()) {
                 planned->order.pop_back();
             }
@@ -769,6 +783,7 @@ namespace rei::ml::backend {
             }
 
             const auto lock = std::scoped_lock{m_mutex};
+            const auto values = ml::detail::operation::hold_host_values();
             const auto& value = ml::detail::operation::output_of(array).value;
             if (const auto* const stored = std::any_cast<backend::storage>(&value)) {
                 return stored->path;

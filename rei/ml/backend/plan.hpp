@@ -73,11 +73,13 @@ namespace rei::ml::backend {
         std::vector<ml::array> order{};
         ml::detail::places places{};
         std::vector<backend::step> steps{};
+        std::optional<ml::detail::claims> claims{};
 
         [[nodiscard]] auto index_of(const ml::array& array) const -> std::size_t;
     };
 
     [[nodiscard]] auto is_computed(const ml::detail::node& node) -> bool;
+    [[nodiscard]] auto plan_of(ml::detail::walk walk) -> backend::plan;
     [[nodiscard]] auto plan_of(std::span<const ml::array> arrays) -> backend::plan;
     [[nodiscard]] auto explained(const backend::plan& plan) -> std::vector<ml::engine_step>;
 } // namespace rei::ml::backend
