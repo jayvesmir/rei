@@ -33,8 +33,8 @@ namespace rei::gpu::tests {
         constexpr auto hint = std::string_view{"_Pragma(\"clang loop unroll(full)\")"};
 
         auto found = 0uz;
-        for (auto at = text.find(hint); at != std::string_view::npos;
-             at = text.find(hint, at + hint.size())) {
+        for (auto place = text.find(hint); place != std::string_view::npos;
+             place = text.find(hint, place + hint.size())) {
             found++;
         }
 

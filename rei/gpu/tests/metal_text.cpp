@@ -99,9 +99,10 @@ namespace rei::gpu::tests {
 
     TEST_F(metal_text, constants_of_every_type_stay_open_and_size_arrays_and_groups) {
         constexpr auto rounds = std::uint32_t{9};
-        const auto numbers = std::views::iota(1, 97) |
-                             std::views::transform([](int number) -> float { return 0.25F * number; }) |
-                             std::ranges::to<std::vector>();
+        const auto numbers =
+            std::views::iota(1, 97) |
+            std::views::transform([](std::int32_t number) -> float { return 0.25F * number; }) |
+            std::ranges::to<std::vector>();
         const auto given = buffer(std::span<const float>{numbers});
         const auto results = buffer(std::span<const float>{numbers});
 

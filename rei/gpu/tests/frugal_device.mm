@@ -56,11 +56,13 @@
                                                                                options:options
                                                                             reflection:reflection
                                                                                  error:error];
+    if (made == nil) {
+        return nil;
+    }
+
     const auto asked = descriptor.maxTotalThreadsPerThreadgroup;
 
-    return made == nil
-               ? nil
-               : [[rei_frugal_pipeline alloc] initWithTarget:made threads:asked == 0 ? m_threads : asked];
+    return [[rei_frugal_pipeline alloc] initWithTarget:made threads:asked == 0 ? m_threads : asked];
 }
 @end
 
