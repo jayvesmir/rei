@@ -397,6 +397,7 @@ cc_library(
         ":kernels_metal",
         ":metal_rules",
         ":ml",
+        ":neural",
         "//rei/core:error",
         "//rei/gpu:metal",
     ],
