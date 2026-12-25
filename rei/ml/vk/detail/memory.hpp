@@ -46,6 +46,11 @@ namespace rei::ml::vk::detail {
 
     using hole_source = std::function<auto(std::uint64_t size)->std::optional<detail::lent_memory>>;
 
+    struct arrival {
+        std::uint64_t number;
+        gpu::vk::ticket ticket;
+    };
+
     class buffer_pool : public std::enable_shared_from_this<detail::buffer_pool> {
       private:
         enum class shelf : std::uint8_t { arrays, numbers, workspaces };
@@ -60,6 +65,11 @@ namespace rei::ml::vk::detail {
             std::optional<gpu::vk::ticket> held_until;
         };
 
+        struct hold_on_memory {
+            gpu::vk::ticket until;
+            std::optional<std::uint64_t> arrival{};
+        };
+
         using sized_buffers = std::multimap<std::uint64_t, buffer_pool::spare_buffer>;
 
         gpu::vk::device m_device;
@@ -70,9 +80,10 @@ namespace rei::ml::vk::detail {
         mutable std::mutex m_mutex{};
         std::map<buffer_pool::shelf, buffer_pool::sized_buffers> m_spare{};
         std::vector<buffer_pool::spare_buffer> m_returned{};
-        std::unordered_map<std::uintptr_t, gpu::vk::ticket> m_held{};
+        std::unordered_map<std::uintptr_t, buffer_pool::hold_on_memory> m_held{};
         ml::engine_memory m_memory{};
         std::uint64_t m_evaluation{};
+        std::uint64_t m_arrivals{};
         std::uint64_t m_submitted{};
         std::uint64_t m_finished{};
 
@@ -89,6 +100,7 @@ namespace rei::ml::vk::detail {
         auto lend(std::span<const std::byte> content) -> std::expected<detail::memory, rei::error>;
         auto workspace(std::uint64_t size) -> std::expected<std::vector<detail::memory>, rei::error>;
         auto hold(const detail::memory& memory, gpu::vk::ticket until) -> void;
+        auto arrives(const detail::memory& memory, gpu::vk::ticket ticket) -> void;
 
         auto next_evaluation() -> void;
         auto next_pass() -> void;
@@ -97,6 +109,7 @@ namespace rei::ml::vk::detail {
 
         [[nodiscard]] auto block() const noexcept -> std::uint64_t;
         [[nodiscard]] auto is_held(const detail::memory& memory) const -> bool;
+        [[nodiscard]] auto arrival_of(const detail::memory& memory) const -> std::optional<detail::arrival>;
         [[nodiscard]] auto memory() const -> ml::engine_memory;
         auto trim() -> void;
     };

@@ -438,7 +438,7 @@ namespace rei::ml::vk {
         std::mutex mutex{};
         std::vector<gpu::vk::ticket> running{};
         gpu::vk::ticket last{};
-        gpu::vk::ticket awaited{};
+        std::uint64_t awaited_arrivals{};
 
         [[nodiscard]] auto choose(const ml::array& array) const -> detail::chosen {
             const auto& value = operation::output_of(array).value;
@@ -488,6 +488,21 @@ namespace rei::ml::vk {
             }
 
             return made;
+        }
+
+        [[nodiscard]] auto newest_arrival_in(std::span<const ml::array> arrays) const
+            -> std::optional<detail::arrival> {
+            auto newest = std::optional<detail::arrival>{};
+            for (const auto& array : arrays) {
+                const auto* const stored = std::any_cast<detail::storage>(&operation::output_of(array).value);
+                const auto arrival = stored == nullptr ? std::optional<detail::arrival>{}
+                                                       : resources.pool->arrival_of(stored->memory);
+                if (arrival && arrival->number > (newest ? newest->number : awaited_arrivals)) {
+                    newest = arrival;
+                }
+            }
+
+            return newest;
         }
 
         auto catch_up() -> std::expected<void, rei::error> {
@@ -549,17 +564,10 @@ namespace rei::ml::vk {
                 return std::unexpected(std::move(planned).error());
             }
 
-            auto filled = awaited;
-            for (const auto& array : planned->order) {
-                const auto* const stored = std::any_cast<detail::storage>(&operation::output_of(array).value);
-                if (stored != nullptr && stored->filled_by && stored->filled_by->value > filled.value) {
-                    filled = *stored->filled_by;
-                }
-            }
-
             auto waits = std::ranges::to<std::vector>(after);
-            if (filled.value > awaited.value) {
-                waits.push_back(filled);
+            const auto newest = newest_arrival_in(planned->order);
+            if (newest) {
+                waits.push_back(newest->ticket);
             }
             if (waits.empty() && std::ranges::all_of(planned->order, &ml::array::evaluated)) {
                 return last;
@@ -591,7 +599,7 @@ namespace rei::ml::vk {
                 return submit(evaluating.recording(), waits);
             });
             if (ticket) {
-                awaited = filled;
+                awaited_arrivals = newest ? newest->number : awaited_arrivals;
                 evaluating.settle();
                 while (!planned->order.empty()) {
                     planned->order.pop_back();
@@ -680,13 +688,12 @@ namespace rei::ml::vk {
             if (!ticket) {
                 return std::unexpected(ticket.error());
             }
-            resources.pool->hold(*memory, *ticket);
+            resources.pool->arrives(*memory, *ticket);
 
             return detail::storage{
                 .engine = resources.engine,
                 .memory = std::move(*memory),
                 .strides = detail::dense_strides(array.shape().extents()),
-                .filled_by = *ticket,
             };
         }
 

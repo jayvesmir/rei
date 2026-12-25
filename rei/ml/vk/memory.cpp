@@ -498,7 +498,7 @@ namespace rei::ml::vk::detail {
             .shelf = lease.shelf,
             .submission = m_submitted,
             .evaluation = lease.shelf == buffer_pool::shelf::workspaces ? lease.needed_in : m_evaluation,
-            .held_until = held ? std::optional{held.mapped()} : std::nullopt,
+            .held_until = held ? std::optional{held.mapped().until} : std::nullopt,
         });
     }
 
@@ -533,7 +533,14 @@ namespace rei::ml::vk::detail {
 
     auto buffer_pool::hold(const detail::memory& memory, gpu::vk::ticket until) -> void {
         const auto lock = std::scoped_lock{m_mutex};
-        m_held.insert_or_assign(memory.handle, until);
+        m_held.insert_or_assign(memory.handle, buffer_pool::hold_on_memory{.until = until});
+    }
+
+    auto buffer_pool::arrives(const detail::memory& memory, gpu::vk::ticket ticket) -> void {
+        const auto lock = std::scoped_lock{m_mutex};
+        m_arrivals++;
+        m_held.insert_or_assign(memory.handle,
+                                buffer_pool::hold_on_memory{.until = ticket, .arrival = m_arrivals});
     }
 
     auto buffer_pool::next_evaluation() -> void {
@@ -580,7 +587,17 @@ namespace rei::ml::vk::detail {
         const auto lock = std::scoped_lock{m_mutex};
         const auto held = m_held.find(memory.handle);
 
-        return held != m_held.end() && !m_device.done(held->second);
+        return held != m_held.end() && !m_device.done(held->second.until);
+    }
+
+    auto buffer_pool::arrival_of(const detail::memory& memory) const -> std::optional<detail::arrival> {
+        const auto lock = std::scoped_lock{m_mutex};
+        const auto held = m_held.find(memory.handle);
+        if (held == m_held.end() || !held->second.arrival) {
+            return std::nullopt;
+        }
+
+        return detail::arrival{.number = *held->second.arrival, .ticket = held->second.until};
     }
 
     auto buffer_pool::memory() const -> ml::engine_memory {

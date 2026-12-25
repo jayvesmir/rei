@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/device.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -46,7 +45,6 @@ namespace rei::ml::vk::detail {
         std::uint64_t offset{};
         detail::extents strides{};
         std::optional<ml::path> path{};
-        std::optional<gpu::vk::ticket> filled_by{};
     };
 
     struct tensor {
