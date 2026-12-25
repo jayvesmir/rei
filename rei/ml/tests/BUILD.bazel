@@ -171,6 +171,7 @@ cc_test(
         "steps/host.hpp",
         "steps/plans.cpp",
         "steps/recorder.cpp",
+        "steps/sums.cpp",
     ],
 
     deps = [

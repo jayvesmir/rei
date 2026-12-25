@@ -13,7 +13,9 @@
 
 #include "rei/ml/adamw.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/cpu/blocks.hpp"
 #include "rei/ml/backend/cpu/device.hpp"
+#include "rei/ml/backend/cpu/products.hpp"
 #include "rei/ml/backend/work.hpp"
 #include "rei/ml/cpu/engine.hpp"
 #include "rei/ml/dtype.hpp"
@@ -24,6 +26,7 @@
 #include "rei/ml/loss.hpp"
 #include "rei/ml/parameters.hpp"
 #include "rei/ml/recurrent.hpp"
+#include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
@@ -105,6 +108,41 @@ namespace {
             for (auto i = 0uz; i < alone.size(); i++) {
                 EXPECT_TRUE(together[i] == alone[i]) << alone[i].first;
             }
+        }
+    }
+
+    TEST_F(ml_cpu_engine, products_added_up_in_one_step_are_those_of_separate_steps) {
+        make_engine();
+        const auto apart = another_engine({.fuse = false});
+        auto random = std::mt19937{5};
+        const auto whole_numbers = [&](const ml::shape& shape) -> ml::array {
+            auto values = std::vector<float>(*shape.elements());
+            for (auto& value : values) {
+                value = static_cast<float>(random() % 9) - 4;
+            }
+            return floats(shape, values);
+        };
+
+        const auto units = ml::backend::cpu::matrix_units_here();
+        const auto has_matrices = units.sme2 || units.accelerate;
+        for (const auto& [rows, columns] : {std::pair{5U, 3U}, std::pair{10U, 10U}, std::pair{70U, 96U}}) {
+            SCOPED_TRACE(rows);
+            const auto plain = std::array{whole_numbers({2, rows, 7}), whole_numbers({2, 7, columns})};
+            const auto turned = std::array{whole_numbers({2, columns, 40}), whole_numbers({2, 40, rows})};
+            const auto view = std::array{whole_numbers({2, 9, rows}), whole_numbers({2, columns, 9})};
+            const auto made = [&] -> ml::array {
+                const auto of_views =
+                    ml::matmul(ml::transpose(view[0], {0, 2, 1}), ml::transpose(view[1], {0, 2, 1}));
+                const auto of_turned = ml::matmul(turned[0], turned[1]);
+                return (ml::matmul(plain[0], plain[1]) + ml::transpose(of_turned, {0, 2, 1})) + of_views;
+            };
+            const auto joined = made();
+            const auto steps = engine().explain({joined});
+            ASSERT_TRUE(steps) << steps.error();
+            ASSERT_EQ(steps->size(), 1U);
+            EXPECT_EQ(steps->front().path, ml::path::generic);
+            EXPECT_EQ(steps->front().kernel != ml::backend::cpu::vector_unit(), has_matrices && rows > 5);
+            EXPECT_EQ(values_of<float>(joined), values_of<float>(apart, made()));
         }
     }
 
