@@ -6,8 +6,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <thread>
 #include <vector>
+
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <csignal>
+#endif
 
 namespace rei::ml::backend::cpu {
     [[nodiscard]] auto fast_cores() -> std::size_t;
@@ -61,6 +66,20 @@ namespace rei::ml::backend::cpu {
         spinning(const spinning&) = delete;
         auto operator=(const spinning&) -> spinning& = delete;
         ~spinning();
+    };
+
+    // A signal handler costs a thread on macOS (27.3) all but the low 128 bits of its streaming vectors.
+    class blocking_signals {
+      private:
+#if defined(__APPLE__) && defined(__aarch64__)
+        std::optional<sigset_t> m_before{};
+#endif
+
+      public:
+        blocking_signals();
+        blocking_signals(const blocking_signals&) = delete;
+        auto operator=(const blocking_signals&) -> blocking_signals& = delete;
+        ~blocking_signals();
     };
 
     template <typename WorkType>

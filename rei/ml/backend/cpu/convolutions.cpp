@@ -672,6 +672,7 @@ namespace rei::ml::backend::cpu {
     auto compute(const nodes::convolve& node, std::span<const cpu::view> inputs,
                  const cpu::writable_view& result, const cpu::product_options& options,
                  cpu::thread_pool& pool) -> void {
+        const auto guard = cpu::blocking_signals{};
         if (const auto narrow = node.options.multiply_in) {
             convolve_narrowed(node, *narrow, inputs, result, options, pool);
             return;

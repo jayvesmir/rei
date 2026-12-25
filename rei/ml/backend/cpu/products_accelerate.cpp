@@ -10,11 +10,26 @@
 
 #include "rei/ml/backend/cpu/products_apple.hpp"
 #include "rei/ml/backend/cpu/sides.hpp"
+#include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 
 namespace rei::ml::backend::cpu {
     namespace {
         constexpr auto most_products_of_a_small_one = std::uint64_t{65536};
+        constexpr auto fewest_products_to_share = std::uint64_t{1} << 28U;
+        constexpr auto parts_of_a_shared_one = std::uint64_t{8};
+
+        // Accelerate's own threads take SIGPROF and SIGPIPE inside a product, whatever its caller blocks.
+        class on_this_thread_alone {
+          private:
+            BLAS_THREADING m_before{BLASGetThreading()};
+
+          public:
+            on_this_thread_alone() { BLASSetThreading(BLAS_THREADING_SINGLE_THREADED); }
+            on_this_thread_alone(const on_this_thread_alone&) = delete;
+            auto operator=(const on_this_thread_alone&) -> on_this_thread_alone& = delete;
+            ~on_this_thread_alone() { BLASSetThreading(m_before); }
+        };
 
         enum class lie : std::uint8_t { by_lines, by_turns };
 
@@ -55,7 +70,9 @@ namespace rei::ml::backend::cpu {
                 }
             }
 
-            [[nodiscard]] auto first() const noexcept -> const ValueType* { return m_first; }
+            [[nodiscard]] auto from(std::uint64_t line) const noexcept -> const ValueType* {
+                return m_first + (m_lie == cpu::lie::by_lines ? line * m_step : line);
+            }
             [[nodiscard]] auto step() const noexcept -> __LAPACK_int {
                 return static_cast<__LAPACK_int>(m_step);
             }
@@ -65,17 +82,16 @@ namespace rei::ml::backend::cpu {
         };
 
         template <typename ValueType>
-        auto multiply(std::span<const cpu::sides<ValueType>> pairs, const cpu::totals<ValueType>& totals)
-            -> void {
-            const auto rows = static_cast<__LAPACK_int>(totals.rows);
+        auto multiply(std::span<const cpu::sides<ValueType>> pairs, const cpu::totals<ValueType>& totals,
+                      cpu::thread_pool& pool) -> void {
             const auto columns = static_cast<__LAPACK_int>(totals.columns);
             const auto row_step =
                 static_cast<__LAPACK_int>(totals.rows == 1 ? totals.columns : totals.row_step);
             auto kept = ValueType{0};
             for (const auto& pair : pairs) {
+                const auto products = totals.rows * totals.columns * pair.inner;
                 const auto is_small =
-                    std::min(totals.rows, totals.columns) == 1 ||
-                    totals.rows * totals.columns * pair.inner <= most_products_of_a_small_one;
+                    std::min(totals.rows, totals.columns) == 1 || products <= most_products_of_a_small_one;
                 const auto straight = [&](cpu::lie lie) -> std::optional<cpu::lie> {
                     return is_small ? std::optional{lie} : std::nullopt;
                 };
@@ -85,27 +101,34 @@ namespace rei::ml::backend::cpu {
                 const auto inner = static_cast<__LAPACK_int>(pair.inner);
                 const auto turns_left = left.turned_from(cpu::lie::by_lines);
                 const auto turns_right = right.turned_from(cpu::lie::by_turns);
-                if constexpr (std::same_as<ValueType, float>) {
-                    cblas_sgemm(CblasRowMajor, turns_left, turns_right, rows, columns, inner, 1, left.first(),
-                                left.step(), right.first(), right.step(), kept, totals.values.data(),
-                                row_step);
-                } else {
-                    cblas_dgemm(CblasRowMajor, turns_left, turns_right, rows, columns, inner, 1, left.first(),
-                                left.step(), right.first(), right.step(), kept, totals.values.data(),
-                                row_step);
-                }
+                const auto parts = products < fewest_products_to_share ? 1 : parts_of_a_shared_one;
+                const auto multiply_rows = [&](std::uint64_t first, std::uint64_t count) -> void {
+                    const auto alone = on_this_thread_alone{};
+                    const auto rows = static_cast<__LAPACK_int>(count);
+                    const auto into = totals.values.subspan(first * totals.row_step);
+                    if constexpr (std::same_as<ValueType, float>) {
+                        cblas_sgemm(CblasRowMajor, turns_left, turns_right, rows, columns, inner, 1,
+                                    left.from(first), left.step(), right.from(0), right.step(), kept,
+                                    into.data(), row_step);
+                    } else {
+                        cblas_dgemm(CblasRowMajor, turns_left, turns_right, rows, columns, inner, 1,
+                                    left.from(first), left.step(), right.from(0), right.step(), kept,
+                                    into.data(), row_step);
+                    }
+                };
+                cpu::in_parts(pool, totals.rows, (totals.rows + parts - 1) / parts, multiply_rows);
                 kept = 1;
             }
         }
     } // namespace
 
-    auto multiply_in_accelerate(std::span<const cpu::sides<float>> pairs, const cpu::totals<float>& totals)
-        -> void {
-        multiply(pairs, totals);
+    auto multiply_in_accelerate(std::span<const cpu::sides<float>> pairs, const cpu::totals<float>& totals,
+                                cpu::thread_pool& pool) -> void {
+        multiply(pairs, totals, pool);
     }
 
-    auto multiply_in_accelerate(std::span<const cpu::sides<double>> pairs, const cpu::totals<double>& totals)
-        -> void {
-        multiply(pairs, totals);
+    auto multiply_in_accelerate(std::span<const cpu::sides<double>> pairs, const cpu::totals<double>& totals,
+                                cpu::thread_pool& pool) -> void {
+        multiply(pairs, totals, pool);
     }
 } // namespace rei::ml::backend::cpu

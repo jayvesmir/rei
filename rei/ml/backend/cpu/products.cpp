@@ -3,6 +3,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -146,7 +147,7 @@ namespace rei::ml::backend::cpu {
             }
             if constexpr (std::floating_point<FactorType>) {
                 if (unit == cpu::unit::accelerate) {
-                    cpu::multiply_in_accelerate(pairs, totals);
+                    cpu::multiply_in_accelerate(pairs, totals, pool);
                     return;
                 }
             }
@@ -302,6 +303,11 @@ namespace rei::ml::backend::cpu {
         }
 
         const auto unit = cpu::unit_for(dtype, products, pairs.size(), options);
+        auto guard = std::optional<cpu::blocking_signals>{};
+        if (unit == cpu::unit::sme2 || unit == cpu::unit::accelerate) {
+            guard.emplace();
+        }
+
         if (dtype == ml::dtype::float64 || (is_floating(dtype) && options.sums == cpu::sums::in_float64)) {
             multiply_stacks<double, double>(unit, pairs, result, pool);
         } else if (is_floating(dtype)) {

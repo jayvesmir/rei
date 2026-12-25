@@ -8,6 +8,7 @@
 #include <thread>
 
 #if defined(__APPLE__)
+#include <csignal>
 #include <sys/sysctl.h>
 #endif
 
@@ -35,6 +36,20 @@ namespace rei::ml::backend::cpu {
             hwy::Pause();
 #endif
         }
+
+#if defined(__APPLE__) && defined(__aarch64__)
+        thread_local auto are_blocked = false;
+
+        auto signals_from_outside() -> sigset_t {
+            auto signals = sigset_t{};
+            sigfillset(&signals);
+            for (const auto own : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGSYS, SIGEMT}) {
+                sigdelset(&signals, own);
+            }
+
+            return signals;
+        }
+#endif
 
         auto threads_of_a_core() -> std::size_t {
 #if HWY_ARCH_X86
@@ -65,6 +80,7 @@ namespace rei::ml::backend::cpu {
     }
 
     thread_pool::thread_pool(std::size_t threads) {
+        const auto guard = cpu::blocking_signals{};
         try {
             while (m_helpers.size() + 1 < threads) {
                 m_helpers.emplace_back([this] -> void { _help(); });
@@ -99,6 +115,7 @@ namespace rei::ml::backend::cpu {
     }
 
     auto thread_pool::_help() -> void {
+        const auto guard = cpu::blocking_signals{};
         while (true) {
             _take_parts();
 
@@ -180,4 +197,24 @@ namespace rei::ml::backend::cpu {
     spinning::~spinning() {
         m_pool.m_guards.fetch_sub(1, std::memory_order_relaxed);
     }
+
+#if defined(__APPLE__) && defined(__aarch64__)
+    blocking_signals::blocking_signals() {
+        if (!are_blocked) {
+            static const auto signals = signals_from_outside();
+            pthread_sigmask(SIG_BLOCK, &signals, &m_before.emplace());
+            are_blocked = true;
+        }
+    }
+
+    blocking_signals::~blocking_signals() {
+        if (m_before) {
+            are_blocked = false;
+            pthread_sigmask(SIG_SETMASK, &*m_before, nullptr);
+        }
+    }
+#else
+    blocking_signals::blocking_signals() = default;
+    blocking_signals::~blocking_signals() = default;
+#endif
 } // namespace rei::ml::backend::cpu
