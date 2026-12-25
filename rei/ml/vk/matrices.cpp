@@ -136,7 +136,8 @@ namespace rei::ml::vk::detail {
             detail::parts(size.rows, rows_of_a_strip) * narrow_blocks <= few_strips ||
             results < size.inner * wanted_lanes;
         const auto most_parts = is_short_of_strips ? 8U : 4U;
-        const auto wanted_parts = std::uint64_t{results < enough_results ? most_parts : 1U};
+        const auto adds_parts = results < enough_results || lanes < wanted_lanes;
+        const auto wanted_parts = std::uint64_t{adds_parts ? most_parts : 1U};
         const auto lines = std::bit_ceil(detail::parts(size.inner, turns_of_a_line));
         const auto split = std::bit_floor(
             std::max(std::min({wanted_parts, lines, most_subgroups, most_columns}), std::uint64_t{1}));
