@@ -17,6 +17,7 @@ namespace rei::ml::backend::cpu {
     namespace {
         constexpr auto most_products_of_a_small_one = std::uint64_t{65536};
         constexpr auto fewest_products_to_share = std::uint64_t{1} << 28U;
+        constexpr auto fewest_rows_to_share = std::uint64_t{1024};
         constexpr auto parts_of_a_shared_one = std::uint64_t{8};
 
         // Accelerate's own threads take SIGPROF and SIGPIPE inside a product, whatever its caller blocks.
@@ -101,7 +102,9 @@ namespace rei::ml::backend::cpu {
                 const auto inner = static_cast<__LAPACK_int>(pair.inner);
                 const auto turns_left = left.turned_from(cpu::lie::by_lines);
                 const auto turns_right = right.turned_from(cpu::lie::by_turns);
-                const auto parts = products < fewest_products_to_share ? 1 : parts_of_a_shared_one;
+                const auto is_shared =
+                    products >= fewest_products_to_share && totals.rows >= fewest_rows_to_share;
+                const auto parts = is_shared ? parts_of_a_shared_one : 1;
                 const auto multiply_rows = [&](std::uint64_t first, std::uint64_t count) -> void {
                     const auto alone = on_this_thread_alone{};
                     const auto rows = static_cast<__LAPACK_int>(count);
