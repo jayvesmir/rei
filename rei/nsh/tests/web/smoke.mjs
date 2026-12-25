@@ -55,23 +55,39 @@ const pressable = (label) => {
   return parent;
 };
 
-const press = (label, details = {}) => {
-  const payload = { position: { x: 1, y: 1 }, pagePosition: { x: 1, y: 1 }, clicks: 1, ...details };
-  const strings = ["onPress", JSON.stringify(payload)];
-  const placed = strings.map((value) => {
-    const bytes = new TextEncoder().encode(value);
-    const pointer = exports.nsh_alloc(bytes.length);
-    new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
-    return [pointer, bytes.length];
-  });
-  exports.nsh_event(pressable(label), ...placed.flat());
+const placed = (value) => {
+  const bytes = new TextEncoder().encode(value);
+  const pointer = exports.nsh_alloc(bytes.length);
+  new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
+  return [pointer, bytes.length];
+};
+
+const send = (id, name, payload) => {
+  exports.nsh_event(id, ...placed(name), ...placed(JSON.stringify(payload)));
   pump();
 };
+
+const press = (label, details = {}) =>
+  send(pressable(label), "onPress", {
+    position: { x: 1, y: 1 },
+    pagePosition: { x: 1, y: 1 },
+    clicks: 1,
+    ...details,
+  });
+
+const root = 1;
+
+const commands = (name) =>
+  batches
+    .flat()
+    .filter((item) => item[0] === "cmd" && item[1] === root && item[2] === name)
+    .map((item) => item.slice(3));
 
 for (const name of exported.filter((name) => /^nsh_(part|std|feature|ui_set)_/.test(name))) {
   exports[name]();
 }
 exports.nsh_app_init();
+exports.nsh_environment(...placed(JSON.stringify({ audio: true })));
 exports.nsh_start_rust(4000, 600, 0, 1);
 pump();
 
@@ -112,4 +128,45 @@ assert.ok(
 press("post");
 assert.ok(shown("posted from a callback"), "a posted callable runs on the page's thread");
 assert.ok(shown("a nested run_app was refused with on_engine_thread"));
+assert.deepEqual(reports, []);
+
+const [[click, clicked, , longest]] = commands("audioLoadUrl");
+const [[song, ...opened]] = commands("playerOpen");
+assert.deepEqual([clicked, longest], ["asset:/click.wav", 5], "a sound's text reaches the page unchanged, as an asset");
+assert.deepEqual(opened, ["asset:/song.mp3", 0.5, 1, false], "a player opens with its settings");
+assert.ok(shown("no click yet"));
+assert.ok(shown("song state 0 at 0 of 0 ns, no error"));
+
+press("play");
+assert.deepEqual(commands("audioPlay"), [], "a sound waits for its load");
+assert.deepEqual(commands("playerResume"), [[song]]);
+assert.ok(shown("song state 1 at 0 of 0 ns, no error"), "a player asked to play is loading");
+send(root, "onAudio", { id: click, event: "loaded", duration: 0.25, bytes: 1000, truncated: false });
+assert.ok(shown("a click of 250000000 ns"), "a bound text shows the length once the sound is loaded");
+assert.deepEqual(commands("audioPlay"), [[click, 1, 2]], "the play that waited plays once");
+
+const failures = [
+  ["not-allowed", "not allowed"],
+  ["network", "the network failed"],
+  ["decode", "the sound cannot be decoded"],
+  ["not-supported", "not supported"],
+  ["quota-exceeded", "limit exceeded"],
+  ["unavailable", "nothing plays sound here"],
+  ["failed", "nsh failed"],
+];
+for (const [error, said] of failures) {
+  send(root, "onAudio", { id: song, event: "failed", error, message: "the page's words" });
+  assert.ok(shown(`song state 5 at 0 of 0 ns, ${said}`), `the page's ${error} is the player's error`);
+}
+press("play");
+assert.equal(commands("playerOpen").length, 1, "a player the page knows is not opened again");
+assert.equal(commands("playerResume").length, 2);
+send(root, "onAudio", { id: song, event: "load", duration: 2 });
+send(root, "onAudio", { id: song, event: "playing" });
+send(root, "onAudio", { id: song, event: "progress", position: 0.5 });
+assert.ok(shown("song state 2 at 500000000 of 2000000000 ns, no error"), "play() clears the error, and progress keeps the duration");
+send(root, "onAudio", { id: song, event: "buffer", buffering: true });
+assert.ok(shown("song state 1 at 500000000 of 2000000000 ns, no error"), "a player that waits for data is loading");
+send(root, "onAudio", { id: song, event: "ended" });
+assert.ok(shown("song state 4 at 2000000000 of 2000000000 ns, no error"), "a player that ended is at its duration");
 assert.deepEqual(reports, []);

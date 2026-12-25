@@ -5,8 +5,13 @@ mod targets;
 mod win32_surface;
 
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use nsh_core::element::Root;
+use nsh_platform_windows::windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use nsh_platform_windows::windows::core::w;
 use nsh_platform_windows::{AppOptions, AppSource, run_app, set_components};
 
 use win32_surface::native;
@@ -25,6 +30,25 @@ pub struct launch {
     pub title: Option<String>,
     pub app_id: Option<String>,
     pub size: Option<(i32, i32)>,
+}
+
+pub const player_has_rate: bool = true;
+
+static missing: OnceLock<Option<&'static str>> = OnceLock::new();
+
+pub fn missing_sound_library() -> Option<&'static str> {
+    *missing.get_or_init(|| {
+        [
+            ("mfplat.dll", w!("mfplat.dll")),
+            ("mfreadwrite.dll", w!("mfreadwrite.dll")),
+            ("xaudio2_8.dll", w!("xaudio2_8.dll")),
+        ]
+        .into_iter()
+        .find(|(_, name)| {
+            unsafe { LoadLibraryExW(*name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err()
+        })
+        .map(|(library, _)| library)
+    })
 }
 
 pub fn run(root: Root, given: launch) -> Result<(), refusal> {

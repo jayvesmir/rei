@@ -4,6 +4,7 @@ mod abi;
 mod accessible;
 mod animated;
 mod app;
+mod audio;
 mod base;
 #[cfg(not(target_arch = "wasm32"))]
 mod drawn;

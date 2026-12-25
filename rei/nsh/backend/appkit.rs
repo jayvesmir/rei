@@ -27,6 +27,12 @@ pub struct launch {
     pub size: Option<(i32, i32)>,
 }
 
+pub const player_has_rate: bool = true;
+
+pub fn missing_sound_library() -> Option<&'static str> {
+    None
+}
+
 pub fn run(root: Root, given: launch) -> Result<(), refusal> {
     if unsafe { libc::pthread_main_np() == 0 } {
         return Err(refusal::not_main_thread(

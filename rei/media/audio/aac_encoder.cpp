@@ -297,10 +297,10 @@ namespace rei::media {
 
             const auto has = [&](std::uint32_t speaker) -> bool { return (speakers & speaker) != 0; };
             for (const auto [left, right] : {
-                     std::array{speaker::front_left, speaker::front_right},
-                     std::array{speaker::front_left_of_center, speaker::front_right_of_center},
-                     std::array{speaker::side_left, speaker::side_right},
-                     std::array{speaker::back_left, speaker::back_right},
+                     std::array{channel::front_left, channel::front_right},
+                     std::array{channel::front_left_of_center, channel::front_right_of_center},
+                     std::array{channel::side_left, channel::side_right},
+                     std::array{channel::back_left, channel::back_right},
                  }) {
                 if (has(left) != has(right)) {
                     return std::unexpected(rei::error{
@@ -311,7 +311,7 @@ namespace rei::media {
                     });
                 }
             }
-            if (has(speaker::front_left_of_center) && !has(speaker::front_left)) {
+            if (has(channel::front_left_of_center) && !has(channel::front_left)) {
                 return std::unexpected(rei::error{
                     media::error_code::not_supported,
                     std::format("AAC can't place front center left and right without front "
@@ -337,30 +337,30 @@ namespace rei::media {
                 pairs++;
             };
 
-            if (has(speaker::front_center)) {
-                single(speaker::front_center);
+            if (has(channel::front_center)) {
+                single(channel::front_center);
             }
-            if (has(speaker::front_left_of_center)) {
-                pair(speaker::front_left_of_center, speaker::front_right_of_center);
+            if (has(channel::front_left_of_center)) {
+                pair(channel::front_left_of_center, channel::front_right_of_center);
             }
-            if (has(speaker::front_left)) {
-                pair(speaker::front_left, speaker::front_right);
+            if (has(channel::front_left)) {
+                pair(channel::front_left, channel::front_right);
             }
             plan.placed[0] = plan.elements.size();
-            if (has(speaker::side_left)) {
-                pair(speaker::side_left, speaker::side_right);
+            if (has(channel::side_left)) {
+                pair(channel::side_left, channel::side_right);
             }
             plan.placed[1] = plan.elements.size() - plan.placed[0];
-            if (has(speaker::back_left)) {
-                pair(speaker::back_left, speaker::back_right);
+            if (has(channel::back_left)) {
+                pair(channel::back_left, channel::back_right);
             }
-            if (has(speaker::back_center)) {
-                single(speaker::back_center);
+            if (has(channel::back_center)) {
+                single(channel::back_center);
             }
             plan.placed[2] = plan.elements.size() - plan.placed[0] - plan.placed[1];
-            if (has(speaker::low_frequency)) {
+            if (has(channel::low_frequency)) {
                 plan.elements.push_back(
-                    {.kind = element::effects, .tag = 0, .inputs = {input(speaker::low_frequency), 0}});
+                    {.kind = element::effects, .tag = 0, .inputs = {input(channel::low_frequency), 0}});
             }
 
             for (const auto configuration : {1U, 2U, 3U, 4U, 5U, 6U, 11U, 12U}) {

@@ -27,6 +27,12 @@ pub struct launch {
     pub size: Option<(i32, i32)>,
 }
 
+pub const player_has_rate: bool = false;
+
+pub fn missing_sound_library() -> Option<&'static str> {
+    None
+}
+
 const transparent_rule: &str = "window.nsh-transparent, window.nsh-transparent .nsh-light, \
      window.nsh-transparent .nsh-dark { background: none; }";
 

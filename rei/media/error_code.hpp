@@ -12,6 +12,8 @@ namespace rei::media {
         not_supported,
         limit_exceeded,
         invalid_argument,
+        no_device,
+        device_failed,
     };
 
     namespace detail {
@@ -34,6 +36,10 @@ namespace rei::media {
                     return "limit exceeded";
                 case media::error_code::invalid_argument:
                     return "invalid argument";
+                case media::error_code::no_device:
+                    return "no sound output";
+                case media::error_code::device_failed:
+                    return "the sound output failed";
                 }
 
                 return "unknown media error";

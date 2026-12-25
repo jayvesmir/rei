@@ -27,6 +27,12 @@ pub struct launch {
     pub size: Option<(i32, i32)>,
 }
 
+pub const player_has_rate: bool = true;
+
+pub fn missing_sound_library() -> Option<&'static str> {
+    None
+}
+
 pub fn run(_: Root, _: launch) -> Result<(), refusal> {
     Err(refusal::no_backend(
         "on the web the page starts the app: define rei::nsh::make_app() and link //rei/nsh:main"

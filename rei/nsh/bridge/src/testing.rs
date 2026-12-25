@@ -19,6 +19,7 @@ use nsh_testing::{
 use crate::abi::{borrowed, closure, depth, failure, guard, sink, status, string_view};
 use crate::accessible::{accessibility_state, role_index};
 use crate::app::{option_kind, text_option};
+use crate::audio::{faked, time_option};
 use crate::drawn::{drawing, drawn_look, drawn_record};
 use crate::element::{bounds, closure_props, point, root_closure};
 use crate::journal::{class_record, install, unknown_classes};
@@ -108,6 +109,7 @@ pub unsafe extern "C" fn rei_nsh_headless_start(
         let unknown = class_record::default();
         let record = unknown.clone();
         let made = crate::app::rooted(windows, move || {
+            faked.set(true);
             unknown_classes.set(Some(record.clone()));
             closure_props(Some(root.clone()))
         });
@@ -813,6 +815,107 @@ pub unsafe extern "C" fn rei_nsh_headless_set_environment(
             })
             .map_err(|text| (status::step, text))
         })
+    })
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum audio_command {
+    load = 0,
+    play = 1,
+    stop = 2,
+    unload = 3,
+    open = 4,
+    preload = 5,
+    resume = 6,
+    pause = 7,
+    seek = 8,
+    set = 9,
+    close = 10,
+}
+
+impl audio_command {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "load" => Some(Self::load),
+            "play" => Some(Self::play),
+            "stop" => Some(Self::stop),
+            "unload" => Some(Self::unload),
+            "open" => Some(Self::open),
+            "preload" => Some(Self::preload),
+            "resume" => Some(Self::resume),
+            "pause" => Some(Self::pause),
+            "seek" => Some(Self::seek),
+            "set" => Some(Self::set),
+            "close" => Some(Self::close),
+            _ => None,
+        }
+    }
+}
+
+#[repr(C)]
+pub struct number_option {
+    pub kind: option_kind,
+    pub number: f32,
+}
+
+impl From<Option<f32>> for number_option {
+    fn from(number: Option<f32>) -> Self {
+        Self {
+            kind: option_kind::of(&number),
+            number: number.unwrap_or_default(),
+        }
+    }
+}
+
+#[repr(C)]
+pub struct audio_call {
+    pub command: audio_command,
+    pub source: string_view,
+    pub volume: number_option,
+    pub rate: number_option,
+    pub position: time_option,
+}
+
+/// # Safety
+/// `each` takes a pointer to an `audio_call` whose source is readable during that call, and does not
+/// unwind. Called from outside nsh's callbacks, `app` is null or a live app that nothing else uses
+/// during the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_audio_calls(
+    failure: sink,
+    app: *mut headless_app,
+    each: borrowed,
+) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| {
+            run.settle();
+            for call in run.audio_calls() {
+                let command = audio_command::named(call.command).ok_or_else(|| {
+                    let text = format!("the speaker heard an unknown `{}`", call.command);
+                    (status::step, text)
+                })?;
+                let mut seen = audio_call {
+                    command,
+                    source: string_view::from(call.src.as_str()),
+                    volume: number_option::from(call.volume),
+                    rate: number_option::from(call.rate),
+                    position: time_option::from(call.position),
+                };
+                unsafe { each.call((&raw mut seen).cast()) };
+            }
+            Ok(())
+        })
+    })
+}
+
+/// # Safety
+/// Called from outside nsh's callbacks, `app` is null or a live app that nothing else uses during
+/// the call; called from inside one, `app` is not read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_headless_end_audio(failure: sink, app: *mut headless_app) -> i32 {
+    guard(failure, || {
+        unsafe { driver(app) }?.step(|run| run.end_audio().map_err(|text| (status::step, text)))
     })
 }
 

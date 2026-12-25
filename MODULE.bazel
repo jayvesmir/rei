@@ -93,6 +93,17 @@ crate.annotation(
     repositories = ["rei_nsh_crates"],
     additive_build_file_content = 'filegroup(name = "page_script", srcs = ["web/nsh.js"])',
     extra_aliased_targets = {"nsh-platform-web-page-script": "page_script"},
+    patches = ["//third_party/patches:nsh_platform_web_audio_progress.patch"],
+    patch_args = ["-p1"],
+)
+
+# nsh's players report their position every 250 ms, and rei::nsh promises 100 ms. The desktop backends take the
+# interval from nsh-core, the web module has its own.
+crate.annotation(
+    crate = "nsh-core",
+    repositories = ["rei_nsh_crates"],
+    patches = ["//third_party/patches:nsh_core_audio_progress.patch"],
+    patch_args = ["-p1"],
 )
 
 # nsh's GTK backend draws no backdrop filter. The patch draws it with the copy and paste nodes of GTK 4.22.

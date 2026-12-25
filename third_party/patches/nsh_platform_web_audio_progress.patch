@@ -1,0 +1,11 @@
+--- a/web/nsh.js
++++ b/web/nsh.js
+@@ -8356,7 +8356,7 @@
+     el.addEventListener("playing", () => {
+       buffer(false);
+       this.playerStopTimer(player);
+-      player.timer = setInterval(() => this.playerProgress(player), 250);
++      player.timer = setInterval(() => this.playerProgress(player), 100);
+     });
+     el.addEventListener("waiting", () => buffer(true));
+     el.addEventListener("canplay", () => buffer(false));

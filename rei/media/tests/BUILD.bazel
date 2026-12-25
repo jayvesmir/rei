@@ -1,3 +1,4 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//rei:copts.bzl", "CXXOPTS")
 
@@ -329,4 +330,153 @@ cc_test(
 
     cxxopts = CXXOPTS,
     target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_library(
+    name = "heard",
+    testonly = True,
+
+    srcs = select({
+        "@platforms//os:macos": ["heard_apple.cpp"],
+        "@platforms//os:windows": ["heard_wasapi.cpp"],
+        "//conditions:default": ["heard_pulse.cpp"],
+    }),
+
+    hdrs = ["heard.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:speaker_output",
+        "//rei/media:tracks",
+        "@googletest//:gtest",
+    ],
+
+    linkopts = select({
+        "@platforms//os:windows": [
+            "mmdevapi.lib",
+            "winmm.lib",
+        ],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
+
+cc_test(
+    name = "speaker_core",
+    size = "small",
+
+    srcs = ["speaker_core.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker_core",
+        "//rei/media:speaker_feed",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
+
+cc_test(
+    name = "speaker_thread",
+    size = "small",
+
+    srcs = [
+        "hand_output.cpp",
+        "hand_output.hpp",
+        "speaker_thread.cpp",
+        "//rei/media:speaker_sources",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:audio_detail",
+        "//rei/media:error",
+        "//rei/media:speaker_core",
+        "//rei/media:speaker_feed",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
+
+cc_test(
+    name = "speaker_output",
+    size = "small",
+
+    srcs = select({
+        "@platforms//os:macos": ["speaker_apple.cpp"],
+        "@platforms//os:windows": ["speaker_wasapi.cpp"],
+        "//conditions:default": ["speaker_pulse.cpp"],
+    }),
+
+    deps = [
+        ":heard",
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker_feed",
+        "//rei/media:speaker_output",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    tags = ["exclusive"],
+    visibility = ["//rei/nsh/tests:__pkg__"],
+)
+
+cc_test(
+    name = "speaker_follow",
+    size = "small",
+
+    srcs = ["speaker_follow.cpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker_feed",
+        "//rei/media:speaker_output",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
+    name = "speaker",
+    size = "small",
+
+    srcs = ["speaker.cpp"],
+
+    deps = [
+        ":heard",
+        "//rei/core:error",
+        "//rei/media:error",
+        "//rei/media:speaker",
+        "//rei/media:tracks",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    tags = ["exclusive"],
+    visibility = ["//rei/nsh/tests:__pkg__"],
 )

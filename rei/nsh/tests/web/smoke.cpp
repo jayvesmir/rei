@@ -2,8 +2,10 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "rei/core/error.hpp"
 #include "rei/log/log.hpp"
@@ -59,6 +61,20 @@ namespace rei::nsh::tests {
             held.ctrl, held.alt, held.shift, held.cmd, held.alt_graph);
     }
 
+    auto told(const nsh::audio_player& song) -> std::string {
+        const auto state = song.state();
+        const auto position = song.position();
+        const auto duration = song.duration();
+        const auto failure = song.error();
+        if (!state || !position || !duration || !failure) {
+            return "the song is closed";
+        }
+
+        return std::format("song state {} at {} of {} ns, {}", std::to_underlying(*state), position->count(),
+                           duration->value_or(std::chrono::nanoseconds::zero()).count(),
+                           *failure ? (*failure)->code().message() : "no error");
+    }
+
     auto nested_run() -> std::string {
         auto ran = nsh::run_app([] -> nsh::view { return {}; });
         if (ran) {
@@ -86,6 +102,8 @@ namespace rei::nsh {
                 auto posted = nsh::signal<std::string>{"nothing posted"};
                 auto event = nsh::signal<std::string>{"not pressed"};
                 auto posting = nsh::dispatcher{};
+                auto click = nsh::sound{"click.wav"};
+                auto song = nsh::audio_player{"song.mp3", {.volume = 0.5F}};
 
                 return nsh::view()
                     .child(nsh::text(tests::refusal))
@@ -114,7 +132,23 @@ namespace rei::nsh {
                                            });
                                        });
                                })
-                               .child(nsh::text("post")));
+                               .child(nsh::text("post")))
+                    .child(nsh::text([click] -> std::expected<std::string, rei::error> {
+                        return click.duration().transform(
+                            [](std::optional<std::chrono::nanoseconds> length) -> std::string {
+                                return length ? std::format("a click of {} ns", length->count())
+                                              : "no click yet";
+                            });
+                    }))
+                    .child(nsh::text([song] -> std::string { return tests::told(song); }))
+                    .child(nsh::view()
+                               .on_press([click, song] -> std::expected<void, rei::error> {
+                                   return click.play({.rate = 2.0F})
+                                       .and_then([&song] -> std::expected<void, rei::error> {
+                                           return song.play();
+                                       });
+                               })
+                               .child(nsh::text("play")));
             },
             .options = {.title = "rei::nsh smoke", .app_id = "rei.tests.web.smoke"},
         };

@@ -2,6 +2,11 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
 load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
 
+NOT_ON_THE_WEB = select({
+    "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
 cc_library(
     name = "error",
     include_prefix = "media",
@@ -221,6 +226,119 @@ cc_library(
     ],
 
     cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "speaker_feed",
+    include_prefix = "media",
+
+    hdrs = ["speaker/output.hpp"],
+
+    deps = [
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = NOT_ON_THE_WEB,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "speaker_core",
+    include_prefix = "media",
+
+    srcs = ["speaker/core.cpp"],
+
+    hdrs = [
+        "speaker.hpp",
+        "speaker/core.hpp",
+    ],
+
+    deps = [
+        ":error",
+        ":resample",
+        ":speaker_feed",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = NOT_ON_THE_WEB,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
+    name = "speaker_output",
+    include_prefix = "media",
+
+    srcs = select({
+        "@platforms//os:macos": ["backend/apple/speaker.cpp"],
+        "@platforms//os:windows": ["backend/wasapi/speaker.cpp"],
+        "//conditions:default": ["backend/pulse/speaker.cpp"],
+    }),
+
+    hdrs = select({
+        "@platforms//os:macos": ["backend/apple/speaker.hpp"],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["backend/pulse/api.hpp"],
+    }),
+
+    deps = [
+        ":error",
+        ":speaker_feed",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-Wl,-framework,AudioToolbox",
+            "-Wl,-framework,CoreAudio",
+            "-Wl,-framework,CoreFoundation",
+        ],
+        "@platforms//os:windows": [
+            "avrt.lib",
+            "ole32.lib",
+        ],
+        "//conditions:default": ["-ldl"],
+    }),
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = NOT_ON_THE_WEB,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+filegroup(
+    name = "speaker_sources",
+    srcs = [
+        "speaker.cpp",
+        "speaker.hpp",
+    ],
+    visibility = ["//rei/media/tests:__pkg__"],
+)
+
+cc_library(
+    name = "speaker",
+    include_prefix = "media",
+
+    srcs = ["speaker.cpp"],
+
+    hdrs = ["speaker.hpp"],
+
+    deps = [
+        ":audio_detail",
+        ":error",
+        ":speaker_core",
+        ":speaker_feed",
+        ":speaker_output",
+        ":tracks",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = NOT_ON_THE_WEB,
     visibility = ["//visibility:public"],
 )
 
