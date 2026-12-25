@@ -9,16 +9,31 @@ EXACT = select({
 cc_library(
     name = "cpu",
 
-    srcs = ["blocks.cpp"],
+    srcs = [
+        "blocks.cpp",
+        "conversions.cpp",
+        "layouts.cpp",
+        "rows.cpp",
+        "threads.cpp",
+    ],
 
     hdrs = [
         "blocks.hpp",
+        "conversions.hpp",
+        "layouts.hpp",
+        "rows.hpp",
         "targets.hpp",
+        "threads.hpp",
+        "types.hpp",
+        "values.hpp",
+        "views.hpp",
     ],
 
     deps = [
         "//rei/ml",
         "@highway//:hwy",
+        "@highway//:thread_pool",
+        "@highway//:topology",
     ],
 
     copts = EXACT,

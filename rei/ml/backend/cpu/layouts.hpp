@@ -1,0 +1,89 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "rei/ml/detail/graph.hpp"
+
+namespace rei::ml::backend::cpu {
+    using per_axis = std::array<std::uint64_t, ml::detail::max_rank>;
+
+    struct layout {
+        std::size_t rank{};
+        cpu::per_axis extents{};
+        std::vector<cpu::per_axis> strides{};
+    };
+
+    [[nodiscard]] auto merged(std::span<const std::uint64_t> extents,
+                              std::span<const std::span<const std::uint64_t>> strides) -> cpu::layout;
+    [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
+    [[nodiscard]] auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
+    [[nodiscard]] auto is_constant(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
+
+    template <typename RunType>
+    auto for_each_run(const cpu::layout& layout, std::size_t operand, std::uint64_t first,
+                      std::uint64_t count, const RunType& run) -> void {
+        const auto& extents = layout.extents;
+        const auto& strides = layout.strides[operand];
+        const auto last = layout.rank - 1;
+
+        auto index = cpu::per_axis{};
+        auto place = std::uint64_t{};
+        auto rest = first;
+        for (auto axis = layout.rank; axis > 0; axis--) {
+            index[axis - 1] = rest % extents[axis - 1];
+            rest /= extents[axis - 1];
+            place += index[axis - 1] * strides[axis - 1];
+        }
+
+        for (auto done = std::uint64_t{}; done < count;) {
+            const auto length = std::min(extents[last] - index[last], count - done);
+            run(place, done, length);
+            done += length;
+
+            index[last] += length;
+            place += length * strides[last];
+            for (auto axis = last; axis > 0 && index[axis] == extents[axis]; axis--) {
+                place += strides[axis - 1] - (index[axis] * strides[axis]);
+                index[axis] = 0;
+                index[axis - 1]++;
+            }
+        }
+    }
+
+    template <typename ElementType>
+    auto gather(std::span<const ElementType> from, const cpu::layout& layout, std::size_t operand,
+                std::uint64_t first, std::span<ElementType> into) -> void {
+        const auto stride = layout.strides[operand][layout.rank - 1];
+        cpu::for_each_run(layout, operand, first, into.size(),
+                          [&](std::uint64_t place, std::uint64_t done, std::uint64_t length) -> void {
+                              if (stride == 1) {
+                                  std::ranges::copy(from.subspan(place, length), into.subspan(done).begin());
+                                  return;
+                              }
+                              for (auto i = std::uint64_t{}; i < length; i++) {
+                                  into[done + i] = from[place + (i * stride)];
+                              }
+                          });
+    }
+
+    template <typename ElementType>
+    auto scatter(std::span<const ElementType> from, const cpu::layout& layout, std::size_t operand,
+                 std::uint64_t first, std::span<ElementType> into) -> void {
+        const auto stride = layout.strides[operand][layout.rank - 1];
+        cpu::for_each_run(layout, operand, first, from.size(),
+                          [&](std::uint64_t place, std::uint64_t done, std::uint64_t length) -> void {
+                              if (stride == 1) {
+                                  std::ranges::copy(from.subspan(done, length), into.subspan(place).begin());
+                                  return;
+                              }
+                              for (auto i = std::uint64_t{}; i < length; i++) {
+                                  into[place + (i * stride)] = from[done + i];
+                              }
+                          });
+    }
+} // namespace rei::ml::backend::cpu
