@@ -65,8 +65,14 @@ namespace {
             return path != nullptr ? path : "";
         }
 
-        auto open_with_slang() -> void {
-            open_metal({.compiler = {.library = path_in("REI_GPU_VK_SDK") / "lib"}});
+        auto open_with_slang(std::vector<std::filesystem::path> search_paths = {}) -> void {
+            open_metal({
+                .compiler =
+                    {
+                        .library = path_in("REI_GPU_VK_SDK") / "lib",
+                        .search_paths = std::move(search_paths),
+                    },
+            });
         }
 
         static auto divide_in(ml::shader_language language) -> ml::kernel {
@@ -247,6 +253,10 @@ namespace {
         expect_refusal(in_slang(buffer, "missing"), 1, 1, gpu::metal::error_code::compile_failed,
                        "undefined identifier 'missing'");
 
+        auto with_too_many_constants = in_metal(fitting);
+        with_too_many_constants.constants.resize(4100);
+        expect_refusal(with_too_many_constants, 1, 1, invalid,
+                       "4100 bytes of constants, and Metal takes 30 and 4096");
         auto with_another_entry = in_metal(fitting);
         with_another_entry.entry_point = "wrap";
         expect_refusal(with_another_entry, 1, 1, gpu::metal::error_code::invalid_argument,
@@ -272,5 +282,36 @@ namespace {
         EXPECT_TRUE(engine().evaluate(run(in_metal(fitting), 1, 1)));
         expect_refusal(in_slang(buffer, "numbers[0]"), 1, 1, gpu::metal::error_code::compiler_not_found,
                        "Slang couldn't be loaded");
+    }
+
+    TEST_F(ml_metal_custom, a_shader_that_failed_is_compiled_again) {
+        const auto folder = std::filesystem::path{testing::TempDir()} / "ml_metal_custom";
+        std::filesystem::remove_all(folder);
+        std::filesystem::create_directories(folder);
+        open_with_slang({folder});
+        if (!ready()) {
+            return;
+        }
+
+        const auto scaled = [] -> ml::array {
+            const auto kernel = ml::kernel{.source = std::string{R"(
+                #include "factor.slang"
+
+                StructuredBuffer<float> numbers;
+                RWStructuredBuffer<float> results;
+
+                [shader("compute")]
+                [numthreads(4, 1, 1)]
+                void scale(uint at : SV_GroupIndex) {
+                    results[at] = numbers[at] * factor;
+                }
+            )"}};
+            return ml::run(kernel, {ml::full({4}, 2)}, {{.dtype = ml::dtype::float32, .shape = {4}}}).front();
+        };
+        EXPECT_TRUE(
+            has_error(engine().read(scaled()), make_error_code(gpu::metal::error_code::compile_failed)));
+
+        std::ofstream{folder / "factor.slang"} << "static const float factor = 3.0;\n";
+        EXPECT_EQ(values_of<float>(scaled()), std::vector<float>(4, 6.0F));
     }
 } // namespace

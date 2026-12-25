@@ -118,12 +118,12 @@ namespace rei::ml::tests {
             return *ml::metal::engine::make(*m_device, _options_of(options));
         }
 
-        [[nodiscard]] auto keep_busy() const -> gpu::metal::ticket {
-            constexpr auto submissions = 4;
+        auto take_long(gpu::metal::commands& commands) const -> void {
+            constexpr auto short_dispatches = 100;
             constexpr auto text = R"(
                 kernel void count(device uint* number [[buffer(0)]]) {
                     uint value = *number;
-                    for (uint i = 0; i < 10000000; i++) {
+                    for (uint i = 0; i < 100000; i++) {
                         value = (value * 1664525u) + 1013904223u;
                     }
                     *number = value;
@@ -131,15 +131,23 @@ namespace rei::ml::tests {
             )";
             const auto number = gpu::metal::buffer::make(*m_device, {.size = sizeof(std::uint32_t)});
             EXPECT_TRUE(number) << number.error();
-            const auto on_one_thread = gpu::metal::compute_pipeline::make(*m_device, {.text = text});
-            EXPECT_TRUE(on_one_thread) << on_one_thread.error();
+            const auto count = gpu::metal::compute_pipeline::make(*m_device, {.text = text});
+            EXPECT_TRUE(count) << count.error();
 
+            commands.bind(*count);
+            commands.bind(0, *number);
+            for (auto i = 0; i < short_dispatches; i++) {
+                commands.dispatch(1);
+                commands.barrier();
+            }
+        }
+
+        [[nodiscard]] auto keep_busy() const -> gpu::metal::ticket {
+            constexpr auto submissions = 4;
             auto last = gpu::metal::ticket{};
             for (auto i = 0; i < submissions; i++) {
                 auto commands = m_device->record("busy");
-                commands.bind(*on_one_thread);
-                commands.bind(0, *number);
-                commands.dispatch(1);
+                take_long(commands);
                 const auto submitted = m_device->submit(std::move(commands));
                 EXPECT_TRUE(submitted) << submitted.error();
                 last = submitted.value_or(last);

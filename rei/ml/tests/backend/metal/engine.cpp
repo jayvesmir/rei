@@ -104,13 +104,9 @@ namespace {
         constexpr auto count = std::uint64_t{8};
         constexpr auto steps = 300;
         constexpr auto text = R"(
-            kernel void fill_slowly(constant float& value [[buffer(0)]], device float* values [[buffer(1)]]) {
-                uint number = 1;
-                for (uint i = 0; i < 10000000; i++) {
-                    number = (number * 1664525u) + 1013904223u;
-                }
+            kernel void fill(device float* values [[buffer(0)]]) {
                 for (uint i = 0; i < 8; i++) {
-                    values[i] = number == 0 ? 0.0f : value;
+                    values[i] = 2.0f;
                 }
             }
         )";
@@ -124,29 +120,32 @@ namespace {
             static_cast<std::byte*>(std::aligned_alloc(page, page)),
             [](std::byte* memory) -> void { std::free(memory); },
         };
+        std::ranges::fill(std::span{pages.get(), page}, std::byte{});
         const auto adopted = [&] -> gpu::metal::buffer {
             return gpu::metal::buffer::adopt(device(), {pages.get(), page}, pages).value();
         };
         const auto written = adopted();
         const auto wrapped =
             engine().wrap(std::make_shared<const gpu::metal::buffer>(adopted()), ml::dtype::float32, {count});
-        const auto fill_slowly = gpu::metal::compute_pipeline::make(device(), {.text = text});
-        ASSERT_TRUE(fill_slowly) << fill_slowly.error();
+        const auto read_at_the_end = [&] -> ml::array {
+            return counted_on(floats({count}, std::vector<float>(count, 1.0F)), steps) + wrapped;
+        };
+        EXPECT_EQ(values_of<float>(read_at_the_end()), std::vector<float>(count, 1.0F + steps));
 
-        for (const auto value : {2.0F, 3.0F}) {
-            auto filling = device().record("fill");
-            filling.bind(*fill_slowly);
-            filling.push(0, std::as_bytes(std::span{&value, 1}));
-            filling.bind(1, written);
-            filling.dispatch(1);
-            const auto filled = device().submit(std::move(filling));
-            ASSERT_TRUE(filled) << filled.error();
+        const auto fill = gpu::metal::compute_pipeline::make(device(), {.text = text});
+        ASSERT_TRUE(fill) << fill.error();
+        auto filling = device().record("fill");
+        take_long(filling);
+        filling.bind(*fill);
+        filling.bind(0, written);
+        filling.dispatch(1);
+        const auto filled = device().submit(std::move(filling));
+        ASSERT_TRUE(filled) << filled.error();
 
-            const auto result = counted_on(floats({count}, std::vector<float>(count, 1.0F)), steps) + wrapped;
-            const auto done = engine().evaluate({result}, {*filled});
-            ASSERT_TRUE(done) << done.error();
-            EXPECT_FALSE(device().done(*filled));
-            EXPECT_EQ(values_of<float>(result), std::vector<float>(count, 1.0F + steps + value));
-        }
+        const auto result = read_at_the_end();
+        const auto done = engine().evaluate({result}, {*filled});
+        ASSERT_TRUE(done) << done.error();
+        EXPECT_FALSE(device().done(*filled));
+        EXPECT_EQ(values_of<float>(result), std::vector<float>(count, 1.0F + steps + 2.0F));
     }
 } // namespace

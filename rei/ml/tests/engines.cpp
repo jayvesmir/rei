@@ -6,6 +6,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <iostream>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -329,6 +330,7 @@ namespace {
                 return gpu::vk::device::make(made, {.prefer = ml::vk::engine::features(), .compute = true});
             });
             if (!device && std::getenv("REI_GPU_VK_REQUIRE_DRIVER") == nullptr) {
+                std::cout << "without Vulkan: " << device.error() << "\n";
                 return;
             }
             ASSERT_TRUE(device) << device.error();
