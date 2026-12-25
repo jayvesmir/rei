@@ -1,17 +1,36 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <ranges>
+#include <span>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "rei/ml/backend/cpu/chains.hpp"
+#include "rei/ml/backend/cpu/convolutions.hpp"
+#include "rei/ml/backend/cpu/loops.hpp"
+#include "rei/ml/backend/cpu/pictures.hpp"
+#include "rei/ml/backend/cpu/products.hpp"
+#include "rei/ml/backend/cpu/reductions.hpp"
+#include "rei/ml/backend/cpu/rows.hpp"
+#include "rei/ml/backend/cpu/tests/support.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
 
+namespace ml = rei::ml;
 namespace cpu = rei::ml::backend::cpu;
+namespace nodes = rei::ml::detail::nodes;
 
 namespace {
     class tally {
@@ -87,5 +106,137 @@ namespace {
 
         EXPECT_GE(cpu::fast_cores(), 1U);
         EXPECT_LE(cpu::fast_cores(), std::thread::hardware_concurrency());
+    }
+
+    using cpu::tests::order;
+    using cpu::tests::placed;
+    using nodes::role;
+
+    struct kernel {
+        std::string_view name;
+        std::function<auto(cpu::thread_pool& pool)->ml::tensor> run;
+    };
+
+    template <typename NodeType>
+    auto computed_by(cpu::thread_pool& pool, const NodeType& node, const std::vector<ml::tensor>& inputs,
+                     const ml::shape& shape) -> ml::tensor {
+        const auto given =
+            inputs | std::views::transform([](const ml::tensor& input) -> placed { return placed{input}; }) |
+            std::ranges::to<std::vector>();
+        const auto views = given | std::views::transform(&placed::view) | std::ranges::to<std::vector>();
+        auto result = placed{ml::dtype::float32, shape, order::dense};
+        cpu::compute(node, views, result.writable(), pool);
+        return result.values();
+    }
+
+    auto normal_numbers(const ml::shape& shape, std::uint32_t key) -> ml::tensor {
+        auto pool = cpu::thread_pool{1};
+        const auto node = nodes::random{.distribution = nodes::distribution::normal, .key = {key, 7}};
+        return computed_by(pool, node, {}, shape);
+    }
+
+    auto kernels() -> std::vector<kernel> {
+        const auto one = normal_numbers({300, 400}, 1);
+        const auto other = normal_numbers({300, 400}, 2);
+        const auto left = normal_numbers({100, 200}, 3);
+        const auto right = normal_numbers({200, 300}, 4);
+        const auto small = normal_numbers({4, 32, 38, 38}, 5);
+        const auto large = normal_numbers({4, 16, 40, 40}, 6);
+        const auto weight = normal_numbers({32, 16, 3, 3}, 7);
+        const auto positions = normal_numbers({4, 2, 38, 38}, 8);
+        const auto pooled = normal_numbers({4, 16, 38, 38}, 9);
+        auto rows = std::vector<std::uint32_t>(300);
+        std::ranges::generate(rows, [row = 0U] mutable -> std::uint32_t { return (row += 17) % 90; });
+        const auto places = cpu::tests::tensor_of(ml::dtype::uint32, {300}, rows);
+
+        const auto computing = [](const auto& node, const std::vector<ml::tensor>& inputs,
+                                  const ml::shape& shape)
+                                   ->std::function<auto(cpu::thread_pool&) -> ml::tensor> {
+                                       return [=](cpu::thread_pool& pool) -> ml::tensor {
+                                           return computed_by(pool, node, inputs, shape);
+                                       };
+                                   };
+        const auto product_in =
+            [=](const cpu::matrix_units& units)->std::function<auto(cpu::thread_pool&) -> ml::tensor> {
+                return [=](cpu::thread_pool& pool) -> ml::tensor {
+                    const auto given = std::pair{placed{left}, placed{right}};
+                    auto result = placed{ml::dtype::float32, {100, 300}, order::dense};
+                    cpu::multiply(
+                        std::array{cpu::factors{.left = given.first.view(), .right = given.second.view()}},
+                        result.writable(), {.units = units}, pool);
+                    return result.values();
+                };
+            };
+        static constexpr auto chain = std::array{
+            cpu::link{.node = nodes::binary::multiply, .reads = {0, 1}},
+            cpu::link{.node = nodes::unary{.function = nodes::function::tanh}, .reads = {2}},
+            cpu::link{.node = nodes::binary::add, .reads = {3, 0}},
+        };
+        const auto window =
+            nodes::max_pool{.target = role::first, .window = {3, 3}, .stride = {1, 1}, .padding = {0, 0}};
+        return {
+            {
+                .name = "random",
+                .run = computing(nodes::random{.distribution = nodes::distribution::normal, .key = {5, 6}},
+                                 {}, {300, 400}),
+            },
+            {
+                .name = "chain",
+                .run = computing(std::span<const cpu::link>{chain}, {one, other}, {300, 400}),
+            },
+            {
+                .name = "sum over rows",
+                .run = computing(nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, {one}, {1, 400}),
+            },
+            {
+                .name = "sum of all",
+                .run = computing(nodes::reduce{.kind = nodes::reduction::sum, .axes = {0, 1}}, {one}, {1, 1}),
+            },
+            {
+                .name = "slope of a table",
+                .run = computing(nodes::take{.target = role::first}, {one, places}, {90, 400}),
+            },
+            {.name = "product", .run = product_in(cpu::matrix_units_here())},
+            {.name = "product in vectors", .run = product_in({})},
+            {
+                .name = "convolution",
+                .run = computing(nodes::convolve{.target = role::result, .options = {}}, {large, weight},
+                                 {4, 32, 38, 38}),
+            },
+            {
+                .name = "slope of a picture",
+                .run = computing(nodes::convolve{.target = role::first, .options = {}}, {small, weight},
+                                 {4, 16, 40, 40}),
+            },
+            {
+                .name = "slope of a weight",
+                .run = computing(nodes::convolve{.target = role::second, .options = {}}, {small, large},
+                                 {32, 16, 3, 3}),
+            },
+            {
+                .name = "slope of a pool",
+                .run = computing(window, {pooled, large}, {4, 16, 40, 40}),
+            },
+            {
+                .name = "slope of a resize",
+                .run = computing(nodes::resize{.target = role::first}, {small}, {4, 32, 20, 30}),
+            },
+            {
+                .name = "slope of a sample",
+                .run = computing(nodes::sample{.target = role::first}, {small, positions}, {4, 32, 5, 6}),
+            },
+        };
+    }
+
+    TEST(ml_cpu_threads, every_kernel_gives_the_same_bits_with_any_number_of_threads) {
+        auto alone = cpu::thread_pool{1};
+        for (const auto& [name, run] : kernels()) {
+            SCOPED_TRACE(name);
+            const auto expected = run(alone);
+            for (const auto threads : {2uz, 7uz}) {
+                auto pool = cpu::thread_pool{threads};
+                EXPECT_TRUE(std::ranges::equal(run(pool).bytes(), expected.bytes())) << threads << " threads";
+            }
+        }
     }
 } // namespace
