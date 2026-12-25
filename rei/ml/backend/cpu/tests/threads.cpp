@@ -2,6 +2,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -143,19 +144,22 @@ namespace {
     }
 #endif
 
-    TEST(ml_cpu_threads, a_helper_that_costs_more_than_it_brings_is_left_out_for_a_while) {
+    class watched_pool {
+      private:
         using clock = std::chrono::steady_clock;
-        using std::chrono::microseconds;
-        using std::chrono::milliseconds;
 
-        const auto caller = std::this_thread::get_id();
-        auto pool = cpu::thread_pool{4};
-        const auto helped_with = [&](std::uint64_t parts, microseconds delay) -> bool {
+        std::thread::id m_caller{std::this_thread::get_id()};
+        cpu::thread_pool m_pool{4};
+
+      public:
+        [[nodiscard]] auto pool() -> cpu::thread_pool& { return m_pool; }
+
+        auto helped_with(std::uint64_t parts, clock::duration delay) -> bool {
             auto is_helped = std::atomic<bool>{false};
-            pool.run(parts, [&](std::uint64_t /*part*/) -> void {
+            m_pool.run(parts, [&](std::uint64_t /*part*/) -> void {
                 const auto begun = clock::now();
-                auto length = microseconds{20};
-                if (std::this_thread::get_id() != caller) {
+                auto length = clock::duration{std::chrono::microseconds{20}};
+                if (std::this_thread::get_id() != m_caller) {
                     is_helped.store(true, std::memory_order_relaxed);
                     length += delay;
                 }
@@ -163,39 +167,64 @@ namespace {
                 }
             });
             return is_helped.load(std::memory_order_relaxed);
-        };
-        const auto helps_within = [&](milliseconds span) -> bool {
+        }
+
+        auto helps_within(clock::duration span) -> bool {
             const auto begun = clock::now();
             while (clock::now() - begun < span) {
-                if (helped_with(64, microseconds{0})) {
+                if (helped_with(64, clock::duration{})) {
                     return true;
                 }
             }
             return false;
-        };
-
-        std::this_thread::sleep_for(milliseconds{50});
-        EXPECT_TRUE(helps_within(milliseconds{10000}));
-        const auto guard = cpu::spinning{pool};
-        auto is_late = false;
-        for (auto turn = 0; turn < 100 && !is_late; turn++) {
-            ASSERT_TRUE(helps_within(milliseconds{10000}));
-            is_late = helped_with(64, milliseconds{10});
         }
-        ASSERT_TRUE(is_late);
+
+        auto is_held_up_for(clock::duration delay) -> bool {
+            for (auto turn = 0; turn < 100; turn++) {
+                if (helps_within(std::chrono::seconds{10}) && helped_with(64, delay)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    TEST(ml_cpu_threads, a_helper_that_costs_more_than_it_brings_is_left_out_for_a_while) {
+        using std::chrono::microseconds;
+        using std::chrono::milliseconds;
+        using std::chrono::seconds;
+
+        auto watched = watched_pool{};
+        std::this_thread::sleep_for(milliseconds{50});
+        EXPECT_TRUE(watched.helps_within(seconds{10}));
+        const auto guard = cpu::spinning{watched.pool()};
+        ASSERT_TRUE(watched.is_held_up_for(milliseconds{10}));
         std::this_thread::sleep_for(milliseconds{500});
-        EXPECT_FALSE(helps_within(milliseconds{100}));
-        EXPECT_TRUE(helps_within(milliseconds{10000}));
+        EXPECT_FALSE(watched.helps_within(milliseconds{100}));
+        EXPECT_TRUE(watched.helps_within(seconds{10}));
 
         for (auto turn = 0; turn < 50; turn++) {
-            helped_with(64, microseconds{0});
+            watched.helped_with(64, microseconds{0});
         }
         auto helped = 0;
         for (auto turn = 0; turn < 200; turn++) {
-            helped += helped_with(2, microseconds{30}) ? 1 : 0;
+            helped += watched.helped_with(2, microseconds{30}) ? 1 : 0;
         }
         EXPECT_LT(helped, 100);
-        EXPECT_TRUE(helps_within(milliseconds{10000}));
+        EXPECT_TRUE(watched.helps_within(seconds{10}));
+    }
+
+    TEST(ml_cpu_threads, a_pause_of_the_whole_program_does_not_leave_the_helpers_out_for_long) {
+        constexpr auto runs_of_a_second = 800;
+
+        auto watched = watched_pool{};
+        const auto guard = cpu::spinning{watched.pool()};
+        ASSERT_TRUE(watched.is_held_up_for(std::chrono::milliseconds{200}));
+        auto runs_alone = 0;
+        while (runs_alone < runs_of_a_second && !watched.helped_with(64, std::chrono::microseconds{0})) {
+            runs_alone++;
+        }
+        EXPECT_LT(runs_alone, runs_of_a_second);
     }
 
     using cpu::tests::order;
@@ -215,7 +244,11 @@ namespace {
             std::ranges::to<std::vector>();
         const auto views = given | std::views::transform(&placed::view) | std::ranges::to<std::vector>();
         auto result = placed{dtype, shape, order::dense};
-        cpu::compute(node, views, result.writable(), pool);
+        if constexpr (std::same_as<NodeType, nodes::convolve>) {
+            cpu::compute(node, views, result.writable(), {}, pool);
+        } else {
+            cpu::compute(node, views, result.writable(), pool);
+        }
         return result.values();
     }
 

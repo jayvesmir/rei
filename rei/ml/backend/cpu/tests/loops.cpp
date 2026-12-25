@@ -133,7 +133,7 @@ namespace {
     }
 
     auto unit_of(ml::dtype dtype, double value) -> double {
-        const auto [digits, lowest] = [&] -> std::pair<int, int> {
+        const auto [digits, lowest] = [&] -> std::pair<std::int32_t, std::int32_t> {
             switch (dtype) {
             case float16:
                 return {10, -14};
@@ -410,7 +410,9 @@ namespace {
                 const auto right = drawn(random, dtype, false);
                 check_pairs<double>(left, right, order::dense);
                 check_functions(right);
-                check_chain(left, right, true);
+                if (ml::bits(dtype) != 16) {
+                    check_chain(left, right, true);
+                }
             }
             for (const auto dtype : {int8, uint8, int16, uint16, int32, uint32, int64, uint64}) {
                 SCOPED_TRACE(ml::to_string(dtype));

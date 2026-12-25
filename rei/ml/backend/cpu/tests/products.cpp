@@ -242,10 +242,11 @@ namespace {
                     }
 
                     for (const auto one : every_order) {
+                        const auto into = one == order::apart ? order::apart : order::dense;
                         for (const auto other : every_order) {
                             SCOPED_TRACE(std::format("orders {} and {}", std::to_underlying(one),
                                                      std::to_underlying(other)));
-                            expect_equal(product_on(machine, placed{left, one}, placed{right, other}, one),
+                            expect_equal(product_on(machine, placed{left, one}, placed{right, other}, into),
                                          straight);
                         }
                     }
