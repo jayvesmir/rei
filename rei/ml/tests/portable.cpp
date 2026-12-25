@@ -39,11 +39,13 @@ namespace {
 
         [[nodiscard]] auto engine() const -> const ml::engine& { return *m_engine; }
 
-        static auto values_of(const ml::engine& engine, const ml::array& array) -> std::vector<float> {
+        template <ml::element ValueType = float>
+        static auto values_of(const ml::engine& engine, const ml::array& array) -> std::vector<ValueType> {
             const auto tensor = engine.read(array);
             EXPECT_TRUE(tensor) << tensor.error();
 
-            return tensor ? std::ranges::to<std::vector>(*tensor->values<float>()) : std::vector<float>{};
+            return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
+                          : std::vector<ValueType>{};
         }
     };
 
@@ -59,19 +61,26 @@ namespace {
         for (auto i = 0; i < steps; i++) {
             const auto error = ml::matmul(inputs, weight) + bias - targets;
             const auto slopes = ml::gradients(ml::mean(error * error), {weight, bias});
-            weight = weight - rate * slopes[0];
-            bias = bias - rate * slopes[1];
+            weight = weight - (rate * slopes[0]);
+            bias = bias - (rate * slopes[1]);
 
-            const auto done = engine().evaluate({weight, bias});
+            const auto done = engine().evaluate(std::vector{weight, bias});
             ASSERT_TRUE(done) << done.error();
             ASSERT_TRUE(engine().wait(*done));
+            ASSERT_TRUE(weight.evaluated() && bias.evaluated());
         }
+        EXPECT_GT(engine().memory().spare, 0U);
+        engine().trim();
+        EXPECT_EQ(engine().memory().spare, 0U);
 
         const auto learned = values_of(engine(), weight);
         ASSERT_EQ(learned.size(), 2U);
         EXPECT_NEAR(learned[0], 2, off);
         EXPECT_NEAR(learned[1], -3, off);
         EXPECT_NEAR(values_of(engine(), bias).front(), 1, off);
+
+        const auto whole = ml::convert(targets, ml::dtype::int8);
+        EXPECT_EQ(values_of<std::int8_t>(engine(), whole + whole), (std::vector<std::int8_t>{4, -8, 12, 0}));
     }
 
     TEST_F(ml_portable, its_options_reach_the_engine_beneath) {
@@ -91,7 +100,7 @@ namespace {
         EXPECT_EQ(values_of(*chosen, ml::convert(wide, ml::dtype::float32)), (std::vector{3.0F, 6.0F}));
 
         const auto chain = ml::tanh(floats({2}, {1, 2}) + 1);
-        const auto together = engine().explain({chain});
+        const auto together = engine().explain(std::vector{chain});
         const auto apart = chosen->explain({chain});
         ASSERT_TRUE(together && apart);
         EXPECT_EQ(together->size(), 1U);
@@ -111,8 +120,12 @@ namespace {
     TEST_F(ml_portable, an_engine_of_the_programs_own_lies_beneath) {
         const auto same = ml::engine{engine().native()};
         const auto value = floats({3}, {1, 2, 3}) * 2;
+        EXPECT_TRUE(same.path(value));
         ASSERT_TRUE(engine().evaluate({value}));
         EXPECT_EQ(values_of(same, value), (std::vector{2.0F, 4.0F, 6.0F}));
+        EXPECT_GT(same.memory().used, 0U);
+        EXPECT_EQ(same.memory().used, engine().native().memory().used);
+        EXPECT_EQ(same.device_name(), engine().native().device_name());
 
         const auto other = ml::engine::make();
         ASSERT_TRUE(other) << other.error();
