@@ -40,17 +40,19 @@ namespace rei::ml::backend::cpu {
         template <typename WordType>
         auto copy_range(std::span<const WordType> from, std::span<WordType> into, const cpu::layout& layout,
                         std::uint64_t first, std::uint64_t count) -> void {
-            if (cpu::is_dense(layout, 0)) {
-                cpu::gather(from, layout, 1, first, into.subspan(first, count));
-                return;
-            }
-
-            auto held = std::array<WordType, cpu::most_at_once>{};
-            cpu::in_blocks(count, [&](std::size_t done, std::size_t size) -> void {
-                const auto block = std::span{held}.first(size);
-                cpu::gather(from, layout, 1, first + done, block);
-                cpu::scatter(std::span<const WordType>{block}, layout, 0, first + done, into);
-            });
+            const auto onto = layout.strides[0][layout.rank - 1];
+            const auto along = layout.strides[1][layout.rank - 1];
+            cpu::for_each_run(layout, 0, first, count,
+                              [&](std::uint64_t place, std::uint64_t done, std::uint64_t length) -> void {
+                                  if (onto == 1) {
+                                      cpu::gather(from, layout, 1, first + done, into.subspan(place, length));
+                                      return;
+                                  }
+                                  const auto source = cpu::place_of(layout, 1, first + done);
+                                  for (auto i = std::uint64_t{}; i < length; i++) {
+                                      into[place + (i * onto)] = from[source + (i * along)];
+                                  }
+                              });
         }
 
         auto rows_of(const cpu::view& indices) -> std::vector<std::uint32_t> {

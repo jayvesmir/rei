@@ -20,10 +20,13 @@ cc_library(
 
     srcs = [
         "blocks.cpp",
+        "chains.cpp",
         "conversions.cpp",
         "layouts.cpp",
+        "loops.cpp",
         "products.cpp",
         "products_vectors.cpp",
+        "reductions.cpp",
         "rows.cpp",
         "threads.cpp",
     ] + select({
@@ -36,11 +39,14 @@ cc_library(
 
     hdrs = [
         "blocks.hpp",
+        "chains.hpp",
         "conversions.hpp",
         "layouts.hpp",
+        "loops.hpp",
         "products.hpp",
         "products_apple.hpp",
         "products_vectors.hpp",
+        "reductions.hpp",
         "rows.hpp",
         "sides.hpp",
         "targets.hpp",
@@ -53,6 +59,7 @@ cc_library(
     deps = [
         "//rei/ml",
         "@highway//:hwy",
+        "@highway//:math",
     ],
 
     linkopts = select({

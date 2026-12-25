@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <span>
 
+#include "hwy/aligned_allocator.h"
+
 #include "rei/ml/backend/cpu/blocks.hpp"
 #include "rei/ml/backend/cpu/conversions.hpp"
 #include "rei/ml/backend/cpu/layouts.hpp"
@@ -14,9 +16,26 @@
 #include "rei/ml/backend/cpu/views.hpp"
 
 namespace rei::ml::backend::cpu {
+    template <typename ValueType> using scratch = decltype(hwy::AllocateAligned<ValueType>(0));
+
     template <typename WorkType> auto in_blocks(std::size_t count, const WorkType& work) -> void {
         for (auto done = 0uz; done < count; done += cpu::most_at_once) {
             work(done, std::min(cpu::most_at_once, count - done));
+        }
+    }
+
+    template <typename WorkType>
+    auto for_each_block(const cpu::layout& layout, std::uint64_t first, std::uint64_t count,
+                        const WorkType& work) -> void {
+        constexpr auto fewest_of_a_row = cpu::most_at_once / 2;
+        const auto row = layout.extents[layout.rank - 1];
+        for (auto done = std::uint64_t{}; done < count;) {
+            const auto element = first + done;
+            const auto left =
+                row < fewest_of_a_row ? count - done : std::min(count - done, row - (element % row));
+            const auto size = std::min<std::uint64_t>(left, cpu::most_at_once);
+            work(element, size);
+            done += size;
         }
     }
 

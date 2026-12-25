@@ -3,11 +3,7 @@
 #include <cstdint>
 #include <span>
 
-#include "hwy/aligned_allocator.h"
-
 namespace rei::ml::backend::cpu {
-    template <typename ValueType> using scratch = decltype(hwy::AllocateAligned<ValueType>(0));
-
     template <typename ValueType> struct side {
         std::span<const ValueType> values;
         std::uint64_t line_step;

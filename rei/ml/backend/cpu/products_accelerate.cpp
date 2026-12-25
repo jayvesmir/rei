@@ -10,6 +10,7 @@
 
 #include "rei/ml/backend/cpu/products_apple.hpp"
 #include "rei/ml/backend/cpu/sides.hpp"
+#include "rei/ml/backend/cpu/values.hpp"
 
 namespace rei::ml::backend::cpu {
     namespace {

@@ -117,15 +117,9 @@ namespace rei::ml::backend::cpu {
                 auto bytes = std::array<std::uint8_t, 256>{};
                 std::ranges::iota(bytes, std::uint8_t{0});
                 auto floats = std::array<float, 256>{};
-                if constexpr (dtype == ml::dtype::boolean) {
-                    std::ranges::fill(floats, 1.0F);
-                    floats[0] = 0;
-                } else {
-                    const auto given =
-                        ml::tensor_view::make(dtype, {bytes.size()}, std::as_bytes(std::span{bytes}));
-                    std::ranges::copy(*ml::convert(*given, ml::dtype::float32)->values<float>(),
-                                      floats.begin());
-                }
+                const auto given =
+                    ml::tensor_view::make(dtype, {bytes.size()}, std::as_bytes(std::span{bytes}));
+                std::ranges::copy(*ml::convert(*given, ml::dtype::float32)->values<float>(), floats.begin());
 
                 return floats;
             }();
@@ -141,10 +135,8 @@ namespace rei::ml::backend::cpu {
                 return floats_of_bytes<ml::dtype::float8_e5m2>();
             case ml::dtype::float8_e4m3fnuz:
                 return floats_of_bytes<ml::dtype::float8_e4m3fnuz>();
-            case ml::dtype::float8_e5m2fnuz:
-                return floats_of_bytes<ml::dtype::float8_e5m2fnuz>();
             default:
-                return floats_of_bytes<ml::dtype::boolean>();
+                return floats_of_bytes<ml::dtype::float8_e5m2fnuz>();
             }
         }
 
@@ -169,6 +161,12 @@ namespace rei::ml::backend::cpu {
         template <typename SourceType>
         auto convert_from(std::span<const SourceType> values, ml::dtype target, std::span<std::byte> into)
             -> void {
+            if (target == ml::dtype::boolean) {
+                std::ranges::transform(
+                    values, cpu::elements_in<std::uint8_t>(into).begin(),
+                    [](SourceType value) -> std::uint8_t { return value != SourceType{} ? 1 : 0; });
+                return;
+            }
             if (target != ml::dtype::float16 && target != ml::dtype::bfloat16) {
                 cpu::in_type_of(target, [&]<typename TargetType> -> void {
                     std::ranges::transform(
@@ -196,7 +194,15 @@ namespace rei::ml::backend::cpu {
         auto held = std::array<float, cpu::most_at_once>{};
         const auto floats = std::span{held}.first(values.size() * 8 / ml::bits(from));
         switch (from) {
-        case ml::dtype::boolean:
+        case ml::dtype::boolean: {
+            auto bits = std::array<std::uint8_t, cpu::most_at_once>{};
+            const auto held_bits = std::span{bits}.first(values.size());
+            std::ranges::transform(values, held_bits.begin(), [](std::byte value) -> std::uint8_t {
+                return value != std::byte{} ? 1 : 0;
+            });
+            convert_from<std::uint8_t>(held_bits, target, into);
+            break;
+        }
         case ml::dtype::float8_e4m3:
         case ml::dtype::float8_e5m2:
         case ml::dtype::float8_e4m3fnuz:

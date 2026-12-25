@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -52,6 +53,15 @@ namespace rei::ml::backend::cpu {
         }
 
         return place;
+    }
+
+    auto place_of_run(const cpu::layout& layout, std::size_t operand, std::uint64_t first,
+                      std::uint64_t count) noexcept -> std::optional<std::uint64_t> {
+        const auto last = layout.rank - 1;
+        const auto lies_in_a_row = (first % layout.extents[last]) + count <= layout.extents[last];
+        return lies_in_a_row && layout.strides[operand][last] == 1
+                   ? std::optional{cpu::place_of(layout, operand, first)}
+                   : std::nullopt;
     }
 
     auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool {

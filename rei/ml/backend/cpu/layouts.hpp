@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -23,6 +24,8 @@ namespace rei::ml::backend::cpu {
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto place_of(const cpu::layout& layout, std::size_t operand,
                                 std::uint64_t element) noexcept -> std::uint64_t;
+    [[nodiscard]] auto place_of_run(const cpu::layout& layout, std::size_t operand, std::uint64_t first,
+                                    std::uint64_t count) noexcept -> std::optional<std::uint64_t>;
     [[nodiscard]] auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
     [[nodiscard]] auto is_constant(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
 
@@ -65,6 +68,10 @@ namespace rei::ml::backend::cpu {
                           [&](std::uint64_t place, std::uint64_t done, std::uint64_t length) -> void {
                               if (stride == 1) {
                                   std::ranges::copy(from.subspan(place, length), into.subspan(done).begin());
+                                  return;
+                              }
+                              if (stride == 0) {
+                                  std::ranges::fill(into.subspan(done, length), from[place]);
                                   return;
                               }
                               for (auto i = std::uint64_t{}; i < length; i++) {
