@@ -19,6 +19,7 @@
 
 #include "rei/ml/backend/cpu/rows.hpp"
 #include "rei/ml/backend/cpu/tests/support.hpp"
+#include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/threefry.hpp"
 #include "rei/ml/dtype.hpp"
@@ -195,6 +196,16 @@ namespace {
                         ASSERT_TRUE(is_right) << i;
                     }
                 }
+            }
+        }
+
+        const auto in_several_parts = patterned(float32, {3, 4, 5000});
+        ASSERT_GT(in_several_parts.elements(), 3 * cpu::elements_of_a_part);
+        for (const auto from : every_order) {
+            for (const auto into : every_order) {
+                auto copied = placed{float32, in_several_parts.shape(), into};
+                cpu::copy(placed{in_several_parts, from}.view(), copied.writable(), pool());
+                expect_equal(copied.values(), in_several_parts);
             }
         }
 
