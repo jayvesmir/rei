@@ -82,7 +82,7 @@ namespace rei::ml::backend {
                 }
 
                 auto& region = m_memory.regions[place->region];
-                auto memory = _memory_with(*tensor, region.size);
+                auto memory = _memory_with(array, *tensor, region.size);
                 if (!memory) {
                     return std::unexpected(ml::detail::error_of(array, memory.error()));
                 }
@@ -92,11 +92,12 @@ namespace rei::ml::backend {
             return {};
         }
 
-        auto _memory_with(ml::tensor& tensor, std::uint64_t size)
+        auto _memory_with(const ml::array& array, ml::tensor& tensor, std::uint64_t size)
             -> std::expected<backend::memory, rei::error> {
             const auto bytes = tensor.bytes();
             if (m_device.limits().computes_at_once) {
                 return backend::memory{
+                    .owner = {std::make_shared<const ml::array>(array), nullptr},
                     .handle = reinterpret_cast<std::uintptr_t>(bytes.data()),
                     .size = bytes.size(),
                     .bytes = bytes,

@@ -125,6 +125,13 @@ namespace {
         EXPECT_EQ(engine().memory().peak, backend::rounded_up(1000 * sizeof(float), 256));
         EXPECT_EQ(values_of(sum)[999], 1998.0F);
 
+        auto rows = std::optional{floats({2, 3}, counted(6, 0.0F))};
+        const auto turned = ml::transpose(*rows, {1, 0});
+        ASSERT_TRUE(evaluate({&turned, 1}));
+        EXPECT_EQ(operation::references_to(*rows), 2U);
+        rows.reset();
+        EXPECT_EQ(values_of(turned), (std::vector<float>{0, 3, 1, 4, 2, 5}));
+
         make_engine(in_turn);
         ASSERT_TRUE(evaluate(std::array{given + given, given}));
         EXPECT_FALSE(tensor_in(given));
