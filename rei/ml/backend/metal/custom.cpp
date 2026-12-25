@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/metal/device.hpp"
 #include "rei/gpu/metal/pipeline.hpp"
 #include "rei/gpu/metal/shader.hpp"
 #include "rei/ml/backend/gpu/custom.hpp"
@@ -117,8 +118,9 @@ namespace rei::ml::backend::metal {
             return std::nullopt;
         }
 
-        auto pipeline_of(const metal::device& device, const ml::kernel& kernel, std::size_t inputs,
-                         std::size_t outputs) -> std::expected<metal::pipeline, rei::error> {
+        auto pipeline_of(const gpu::metal::device& device, const gpu::metal::shader_compiler& compiler,
+                         const ml::kernel& kernel, std::size_t inputs, std::size_t outputs)
+            -> metal::made_pipeline {
             const auto arrays = inputs + outputs;
             const auto constants = kernel.constants.size();
             if (arrays >= most_buffers || constants > most_constants) {
@@ -131,13 +133,13 @@ namespace rei::ml::backend::metal {
 
             auto shader = kernel.language == ml::shader_language::metal
                               ? written_in_metal(kernel, arrays)
-                              : translated(device.compiler(), kernel, arrays);
+                              : translated(compiler, kernel, arrays);
             if (!shader) {
                 return std::unexpected(std::move(shader).error());
             }
             shader->options.name = kernel.name;
 
-            auto native = gpu::metal::compute_pipeline::make(device.native(), shader->options);
+            auto native = gpu::metal::compute_pipeline::make(device, shader->options);
             if (!native) {
                 return std::unexpected(std::move(native).error());
             }
@@ -166,14 +168,15 @@ namespace rei::ml::backend::metal {
                                              kernel.entry_point.size(), kernel.entry_point,
                                              std::get<std::string>(kernel.source));
 
-                return device
-                    .pipeline(key,
-                              [&] -> std::expected<metal::pipeline, rei::error> {
-                                  return pipeline_of(device, kernel, inputs.size(), results.size());
-                              })
-                    .transform([&](const metal::pipeline& pipeline) -> void {
-                        target.run(pipeline, arrays, kernel.constants, kernel.groups);
+                const auto& pipeline = device.pipeline(
+                    key,
+                    [native = device.native(), compiler = device.compiler(), kernel = node.kernel,
+                     made = inputs.size(), outputs = results.size()] -> metal::made_pipeline {
+                        return pipeline_of(native, compiler, *kernel, made, outputs);
                     });
+                target.run(pipeline, arrays, kernel.constants, kernel.groups);
+
+                return {};
             });
     }
 } // namespace rei::ml::backend::metal

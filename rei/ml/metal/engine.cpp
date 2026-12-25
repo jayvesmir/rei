@@ -35,10 +35,9 @@ namespace rei::ml::metal {
 
     auto engine::make(const gpu::metal::device& device, const metal::engine_options& options)
         -> std::expected<metal::engine, rei::error> {
-        return backend::metal::device::make(device, options)
-            .transform([&](backend::metal::device made) -> metal::engine {
-                return metal::engine{std::make_shared<engine::state>(std::move(made), options)};
-            });
+        return metal::engine{
+            std::make_shared<engine::state>(backend::metal::device{device, options}, options),
+        };
     }
 
     auto engine::evaluate(std::initializer_list<ml::array> arrays,
