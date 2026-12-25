@@ -6,6 +6,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -35,6 +36,7 @@ namespace rei::ml::tests {
         std::vector<std::weak_ptr<std::vector<std::byte>>> allocated{};
         std::vector<tests::host_submission> submissions{};
         std::uint64_t finished{};
+        std::optional<std::uint64_t> fails{};
     };
 
     class host_recording {
@@ -49,7 +51,7 @@ namespace rei::ml::tests {
         std::vector<tests::host_step> m_steps{};
 
         static auto _numbers_of(const backend::tensor& tensor) -> host_recording::numbers {
-            const auto& [engine, memory, wrapped, offset, strides, path] = tensor.storage;
+            const auto& [engine, memory, wrapped, offset, strides, path, submission] = tensor.storage;
             const auto all = std::span{
                 reinterpret_cast<float*>(memory.bytes.data()),
                 memory.bytes.size() / sizeof(float),
@@ -183,6 +185,10 @@ namespace rei::ml::tests {
         }
         [[nodiscard]] auto wait(std::uint64_t ticket) const -> std::expected<void, rei::error> {
             while (m_host->finished < ticket) {
+                if (m_host->fails == m_host->finished + 1) {
+                    return std::unexpected(
+                        rei::error{std::make_error_code(std::errc::io_error), "the submission failed"});
+                }
                 for (const auto& step : std::exchange(m_host->submissions[m_host->finished].steps, {})) {
                     step();
                 }

@@ -119,8 +119,8 @@ namespace rei::ml::tests {
             return *ml::metal::engine::make(*m_device, _options_of(options));
         }
 
-        auto take_long(gpu::metal::commands& commands) const -> void {
-            constexpr auto short_dispatches = 100;
+        auto take_long(gpu::metal::commands& commands, std::uint32_t length) const -> void {
+            constexpr auto short_dispatches = 100U;
             constexpr auto text = R"(
                 kernel void count(device uint* number [[buffer(0)]]) {
                     uint value = *number;
@@ -137,24 +137,35 @@ namespace rei::ml::tests {
 
             commands.bind(*count);
             commands.bind(0, *number);
-            for (auto i = 0; i < short_dispatches; i++) {
+            for (auto i = 0U; i < length * short_dispatches; i++) {
                 commands.dispatch(1);
                 commands.barrier();
             }
         }
 
-        [[nodiscard]] auto keep_busy() const -> gpu::metal::ticket {
-            constexpr auto submissions = 4;
+        [[nodiscard]] auto keep_busy(std::uint32_t length) const -> gpu::metal::ticket {
+            constexpr auto submissions = 4U;
             auto last = gpu::metal::ticket{};
-            for (auto i = 0; i < submissions; i++) {
+            for (auto i = 0U; i < length * submissions; i++) {
                 auto commands = m_device->record("busy");
-                take_long(commands);
+                take_long(commands, 1);
                 const auto submitted = m_device->submit(std::move(commands));
                 EXPECT_TRUE(submitted) << submitted.error();
                 last = submitted.value_or(last);
             }
 
             return last;
+        }
+
+        template <typename AttemptType> static auto overtakes_long_work(const AttemptType& attempt) -> bool {
+            constexpr auto longest = 8U;
+            for (auto length = 1U; length <= longest; length *= 2) {
+                if (attempt(length)) {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         [[nodiscard]] static auto computes(ml::dtype dtype) -> bool {

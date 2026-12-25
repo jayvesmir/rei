@@ -234,6 +234,9 @@ namespace {
         EXPECT_EQ(awaited_by(first + 1.0F), std::vector{far_away});
         EXPECT_EQ(awaited_by(first + 2.0F), std::vector<std::uint64_t>{});
         EXPECT_EQ(awaited_by(second + first), std::vector{far_away + 1});
+        EXPECT_EQ(host().finished, 0U);
+        EXPECT_TRUE(engine().read(first));
+        EXPECT_GE(host().finished, 1U);
 
         auto shown = std::optional{ml::full({large}, 0.5F) + 0.5F};
         EXPECT_EQ(values_of(*shown)[0], 1.0F);
@@ -258,6 +261,23 @@ namespace {
         const auto refused = engine().evaluate(std::array{ml::full({4 * large}, 1.0F) + 1.0F}, {});
         ASSERT_TRUE(has_error(refused, std::make_error_code(std::errc::not_enough_memory)));
         EXPECT_TRUE(refused.error().detail().starts_with("add of float32")) << refused.error();
+    }
+
+    TEST_F(ml_steps, a_value_is_read_once_its_own_submission_has_run) {
+        make_engine(in_turn);
+        const auto given = floats({1000}, counted(1000, 0.0F));
+        const auto sum = given + given;
+        const auto product = given * given;
+        ASSERT_TRUE(evaluate({&sum, 1}));
+        ASSERT_TRUE(evaluate({&product, 1}));
+        ASSERT_EQ(host().submissions.size(), 2U);
+
+        EXPECT_EQ(values_of(sum)[999], 1998.0F);
+        EXPECT_EQ(host().finished, 1U);
+
+        host().fails = 2;
+        EXPECT_FALSE(engine().read(product));
+        EXPECT_EQ(values_of(sum)[999], 1998.0F);
     }
 
     TEST_F(ml_steps, a_value_that_lies_in_a_row_is_read_without_a_copy) {

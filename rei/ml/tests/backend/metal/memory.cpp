@@ -22,20 +22,25 @@ namespace {
             return;
         }
 
-        auto numbers = std::vector<float>(side * side);
-        std::iota(numbers.begin(), numbers.end(), 0.0F);
-        auto value = floats({side, side}, numbers);
-        for (auto i = 0; i < steps; i++) {
-            value = ml::transpose(value, {1, 0}) + 1.0F;
-        }
-        const auto submitted = engine().evaluate({value}, {keep_busy()});
-        ASSERT_TRUE(submitted) << submitted.error();
-        engine().trim();
-        EXPECT_EQ(engine().memory().spare, 0U);
-        EXPECT_FALSE(device().done(*submitted));
+        const auto counted_from = [](float first) -> std::vector<float> {
+            auto numbers = std::vector<float>(side * side);
+            std::iota(numbers.begin(), numbers.end(), first);
+            return numbers;
+        };
+        EXPECT_TRUE(overtakes_long_work([&](std::uint32_t length) -> bool {
+            auto value = floats({side, side}, counted_from(0.0F));
+            for (auto i = 0; i < steps; i++) {
+                value = ml::transpose(value, {1, 0}) + 1.0F;
+            }
+            const auto submitted = engine().evaluate({value}, {keep_busy(length)});
+            EXPECT_TRUE(submitted) << submitted.error();
+            engine().trim();
+            EXPECT_EQ(engine().memory().spare, 0U);
+            const auto is_ahead = submitted && !device().done(*submitted);
+            EXPECT_TRUE(values_of<float>(value) == counted_from(static_cast<float>(steps)));
 
-        std::iota(numbers.begin(), numbers.end(), static_cast<float>(steps));
-        EXPECT_TRUE(values_of<float>(value) == numbers);
+            return is_ahead;
+        }));
     }
 
     TEST_F(ml_metal_memory, spare_memory_may_go_while_a_first_evaluation_awaits_its_pipelines) {

@@ -36,6 +36,7 @@ namespace {
         std::uint64_t outputs{};
         std::array<std::uint32_t, 2> padding{1, 1};
         std::array<std::uint32_t, 2> stride{1, 1};
+        std::optional<ml::dtype> multiply_in{};
     };
 
     struct arrays {
@@ -143,7 +144,8 @@ namespace {
 
         template <typename LayType>
         auto expect_values_and_slopes(const outline& given, const LayType& lay) const -> void {
-            const auto options = ml::convolution_options{.padding = given.padding};
+            const auto options =
+                ml::convolution_options{.padding = given.padding, .multiply_in = given.multiply_in};
             {
                 SCOPED_TRACE("value");
                 expect_the_direct_sums([&] -> ml::array {
@@ -246,6 +248,24 @@ namespace {
             expect_values_and_slopes(first, [&](const ml::array& array) -> ml::array {
                 return ml::broadcast(ml::slice(array, axis, {.begin = 0, .end = 1}), array.shape());
             });
+        }
+    }
+
+    TEST_F(ml_winograd, it_stands_in_for_products_in_16_bits) {
+        make_all();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto narrow : {ml::dtype::float16, ml::dtype::bfloat16}) {
+            SCOPED_TRACE(std::format("multiplied in {}", narrow));
+            expect_values_and_slopes(
+                {
+                    .value = {3, 256, 2, 2},
+                    .outputs = 260,
+                    .multiply_in = narrow,
+                },
+                &ml_winograd::as_it_is);
         }
     }
 
