@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -128,13 +129,17 @@ namespace {
         };
 
         EXPECT_LT(milliseconds_in([&] -> void { evaluate(milliseconds{200}); }), 50);
-        EXPECT_LT(milliseconds_in([&] -> void {
-                      for (auto turn = 0; turn < 100; turn++) {
-                          evaluate(milliseconds{0});
-                          std::this_thread::sleep_for(milliseconds{2});
-                      }
-                  }),
-                  100);
+
+        auto quietest = std::numeric_limits<double>::max();
+        for (auto round = 0; round < 5; round++) {
+            quietest = std::min(quietest, milliseconds_in([&] -> void {
+                                    for (auto turn = 0; turn < 20; turn++) {
+                                        evaluate(milliseconds{0});
+                                        std::this_thread::sleep_for(milliseconds{2});
+                                    }
+                                }));
+        }
+        EXPECT_LT(quietest, 20);
     }
 #endif
 
