@@ -13,7 +13,6 @@ cc_library(
         "//rei/ml/backend/cpu",
         "@googletest//:gtest",
         "@highway//:hwy",
-        "@highway//:thread_pool",
     ],
 
     cxxopts = CXXOPTS,
@@ -32,7 +31,6 @@ cc_library(
             "//rei/ml/backend/cpu",
             "@googletest//:gtest_main",
             "@highway//:hwy",
-            "@highway//:thread_pool",
         ],
 
         cxxopts = CXXOPTS,
@@ -40,5 +38,6 @@ cc_library(
     for family in [
         "blocks",
         "rows",
+        "threads",
     ]
 ]

@@ -115,12 +115,12 @@ namespace rei::ml::backend::cpu::tests {
 
     class every_unit : public testing::Test {
       private:
-        hwy::ThreadPool m_pool{2};
+        cpu::thread_pool m_pool{3};
 
       protected:
         auto TearDown() -> void override { hwy::SetSupportedTargetsForTest(0); }
 
-        [[nodiscard]] auto pool() -> hwy::ThreadPool& { return m_pool; }
+        [[nodiscard]] auto pool() -> cpu::thread_pool& { return m_pool; }
 
         template <typename NodeType>
         auto computed(const NodeType& node, const std::vector<tests::placed>& inputs, ml::dtype dtype,
