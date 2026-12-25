@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("//rei:copts.bzl", "CXXOPTS")
 load("//rei/gpu:vk/vocabulary.bzl", "vk_vocabulary_headers")
 
@@ -113,6 +114,57 @@ cc_library(
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]
+)
+
+METAL_HEADERS = [
+    "metal.hpp",
+    "metal/buffer.hpp",
+    "metal/commands.hpp",
+    "metal/device.hpp",
+    "metal/error_code.hpp",
+    "metal/pipeline.hpp",
+]
+
+objc_library(
+    name = "metal_objc",
+
+    srcs = METAL_HEADERS + [
+        "metal/detail/state.hpp",
+
+        "metal/buffer.mm",
+        "metal/commands.mm",
+        "metal/device.mm",
+        "metal/pipeline.mm",
+    ],
+
+    deps = ["//rei/core:error"],
+
+    linkopts = [
+        "-Wl,-framework,Foundation",
+        "-Wl,-framework,Metal",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "metal",
+    include_prefix = "gpu",
+
+    hdrs = METAL_HEADERS,
+
+    deps = [
+        ":metal_objc",
+        "//rei/core:error",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
 )
 
 SLANG_PLATFORMS = {
