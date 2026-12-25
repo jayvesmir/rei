@@ -19,7 +19,7 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/places.hpp"
 #include "rei/ml/vk/detail/recording.hpp"

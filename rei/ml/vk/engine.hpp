@@ -18,7 +18,7 @@
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/tuning.hpp"
@@ -27,7 +27,7 @@ namespace rei::ml::vk {
     struct engine_options {
         bool narrow_float64{false};
         bool fuse{true};
-        vk::preference prefer{vk::preference::speed};
+        ml::preference prefer{ml::preference::speed};
         std::optional<vk::tuning> tuning{};
         std::optional<std::uint64_t> memory_limit{};
         bool overwrite_freed{false};

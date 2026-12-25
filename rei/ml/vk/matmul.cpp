@@ -17,7 +17,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
@@ -30,7 +30,6 @@
 #include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -364,7 +363,7 @@ namespace rei::ml::vk::detail {
                                      .kernel = "matmul",
                                      .path = taken,
                                      .variant = std::to_underlying(variant),
-                                     .adds_in_parts = facts.prefer == vk::preference::accuracy,
+                                     .adds_in_parts = facts.prefer == ml::preference::accuracy,
                                  },
                          });
         }

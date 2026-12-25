@@ -15,13 +15,12 @@
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/plan.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -95,8 +94,8 @@ namespace rei::ml::vk::detail {
             return found == candidates.end() ? candidates.front().choice : found->choice;
         };
 
-        const auto takes_matrices = facts.prefer == vk::preference::matrices;
-        if (takes_matrices || facts.prefer == vk::preference::plain) {
+        const auto takes_matrices = facts.prefer == ml::preference::matrices;
+        if (takes_matrices || facts.prefer == ml::preference::plain) {
             return first_that([&](const detail::candidate& each) -> bool {
                 return (each.choice.path == ml::path::hardware) == takes_matrices;
             });

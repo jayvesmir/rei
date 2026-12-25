@@ -15,7 +15,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/device.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 
 namespace rei::ml::vk::detail {

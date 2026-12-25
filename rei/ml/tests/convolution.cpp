@@ -26,7 +26,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/devices.hpp"
@@ -640,7 +640,7 @@ namespace {
         constexpr auto rows = std::uint64_t{68};
         constexpr auto of_a_step = std::uint64_t{4};
 
-        make_engine({}, {.prefer = ml::vk::preference::accuracy});
+        make_engine({}, {.prefer = ml::preference::accuracy});
         if (!ready()) {
             return;
         }

@@ -23,7 +23,7 @@
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
@@ -913,7 +913,7 @@ namespace {
         constexpr auto inner = std::uint64_t{1024};
         constexpr auto of_a_part = 8;
 
-        make_engine({}, {.prefer = ml::vk::preference::accuracy});
+        make_engine({}, {.prefer = ml::preference::accuracy});
         if (!ready()) {
             return;
         }

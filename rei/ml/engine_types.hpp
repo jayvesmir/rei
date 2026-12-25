@@ -13,6 +13,7 @@
 
 namespace rei::ml {
     enum class path : std::uint8_t { hardware, generic, converted };
+    enum class preference : std::uint8_t { speed, accuracy, matrices, plain };
 
     [[nodiscard]] auto to_string(ml::path path) noexcept -> std::string_view;
 

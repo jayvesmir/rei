@@ -16,7 +16,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/threefry.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/random.hpp"

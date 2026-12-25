@@ -25,7 +25,7 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
@@ -54,9 +54,9 @@ namespace gpu = rei::gpu;
 namespace {
     namespace detail = ml::vk::detail;
     namespace kernels = ml::vk::kernels;
+    using ml::preference;
     using ml::tests::chosen;
     using ml::tests::rdna4;
-    using ml::vk::preference;
 
     struct operation {
         std::string_view name;

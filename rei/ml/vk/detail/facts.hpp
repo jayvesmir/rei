@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/vk/detail/rules.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     class dtype_set {
@@ -76,7 +76,7 @@ namespace rei::ml::vk::detail {
         std::uint32_t subgroups_of_a_group{};
         std::array<std::uint32_t, 3> most_groups{};
         bool narrow_float64{false};
-        vk::preference prefer{vk::preference::speed};
+        ml::preference prefer{ml::preference::speed};
         detail::rules rules{};
         std::unordered_map<std::string, detail::tuned_kernel> tuned{};
     };

@@ -14,6 +14,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
@@ -36,7 +37,7 @@ namespace rei::ml::vk::detail {
             "matmul",
         });
 
-        static_assert(names_of_preferences.size() == std::to_underlying(vk::preference::plain) + 1uz);
+        static_assert(names_of_preferences.size() == std::to_underlying(ml::preference::plain) + 1uz);
 
         auto hash_of_shaders(std::string_view kernel, std::uint32_t variant)
             -> std::expected<std::uint64_t, rei::error> {
@@ -107,7 +108,7 @@ namespace rei::ml::vk::detail {
                                                count, tuning.device, device));
             return table;
         }
-        if (count > 0 && facts.prefer != vk::preference::speed) {
+        if (count > 0 && facts.prefer != ml::preference::speed) {
             table.unused.push_back(std::format("all {} operations: the engine prefers {}, whatever is faster",
                                                count,
                                                names_of_preferences[std::to_underlying(facts.prefer)]));

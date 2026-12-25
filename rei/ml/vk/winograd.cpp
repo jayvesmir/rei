@@ -12,7 +12,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -24,7 +24,6 @@
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/winograd_apart.hpp"
 #include "rei/ml/vk/kernels/winograd_together.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -500,7 +499,7 @@ namespace rei::ml::vk::detail {
             std::ranges::max(padding) > widest_padding ||
             fewer < (narrow ? facts.rules.fewest_channels_of_winograd_beside_matrices
                             : facts.rules.fewest_channels_of_winograd) ||
-            facts.prefer == vk::preference::accuracy || more > most_channels_of_a_sum) {
+            facts.prefer == ml::preference::accuracy || more > most_channels_of_a_sum) {
             return std::nullopt;
         }
 

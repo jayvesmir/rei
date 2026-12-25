@@ -13,7 +13,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/places.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 
 namespace rei::ml::vk::detail {
     namespace nodes = ml::detail::nodes;

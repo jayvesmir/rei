@@ -20,7 +20,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/facts.hpp"
@@ -36,7 +36,6 @@
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
 #include "rei/ml/vk/kernels/correlate.hpp"
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -914,7 +913,7 @@ namespace rei::ml::vk::detail {
                         .variant = is_slope
                                        ? std::to_underlying(detail::variant_of<summed::variant>(dtype, taken))
                                        : std::to_underlying(detail::variant_of<plain::variant>(dtype, taken)),
-                        .adds_in_parts = facts.prefer == vk::preference::accuracy,
+                        .adds_in_parts = facts.prefer == ml::preference::accuracy,
                     },
             });
         }

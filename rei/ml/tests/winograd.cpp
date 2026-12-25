@@ -20,7 +20,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/devices.hpp"
@@ -36,8 +36,8 @@ namespace gpu = rei::gpu;
 namespace {
     namespace detail = ml::vk::detail;
     namespace nodes = ml::detail::nodes;
+    using ml::preference;
     using ml::tests::chosen;
-    using ml::vk::preference;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
     constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
