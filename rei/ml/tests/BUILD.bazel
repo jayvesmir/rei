@@ -278,6 +278,56 @@ cc_test(
 )
 
 cc_test(
+    name = "shaders_metal",
+    size = "medium",
+
+    srcs = ["backend/metal/shaders.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/gpu/tests:metal_text_check",
+        "//rei/ml:kernels_metal",
+        "//rei/ml:metal",
+        "//rei/ml:vk",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
+    name = "engines",
+    size = "medium",
+
+    srcs = ["engines.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:cpu",
+        "//rei/ml:metal",
+        "//rei/ml:vk",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
     name = "tuning",
     size = "medium",
     timeout = "long",
