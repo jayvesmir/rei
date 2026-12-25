@@ -24,7 +24,7 @@
 #include "hwy/targets.h"
 
 namespace rei::ml::backend::cpu::tests {
-    enum class order : std::uint8_t { dense, turned, apart };
+    enum class order : std::uint8_t { dense, turned, apart, in_rows };
 
     inline constexpr auto every_order = std::array{order::dense, order::turned, order::apart};
 
@@ -58,10 +58,11 @@ namespace rei::ml::backend::cpu::tests {
                 std::ranges::reverse(axes);
             }
 
+            const auto has_gaps = order == tests::order::apart || order == tests::order::in_rows;
             auto stride = order == tests::order::apart ? std::uint64_t{2} : std::uint64_t{1};
             for (const auto axis : axes) {
                 m_strides[axis] = stride;
-                stride *= m_extents[axis] + (order == tests::order::apart ? 1 : 0);
+                stride *= m_extents[axis] + (has_gaps ? 1 : 0);
             }
             m_bytes.assign(stride * _width(), m_gap);
         }

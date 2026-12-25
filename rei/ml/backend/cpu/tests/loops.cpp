@@ -364,6 +364,39 @@ namespace {
         }
     };
 
+    TEST_F(ml_cpu_loops, rows_are_computed_where_they_lie_and_numbers_beside_them_stay) {
+        static constexpr auto chain = std::array{
+            cpu::link{.node = nodes::binary::multiply, .reads = {0, 1}},
+            cpu::link{.node = nodes::binary::add, .reads = {3, 2}},
+        };
+        auto random = std::mt19937{12};
+        auto spread = std::uniform_real_distribution<float>{-2.0F, 2.0F};
+        for (const auto width : {std::uint64_t{200}, std::uint64_t{300}, std::uint64_t{1500}}) {
+            SCOPED_TRACE(std::format("rows of {}", width));
+            const auto shape = ml::shape{40, width};
+            auto left = std::vector<float>(40 * width);
+            auto right = left;
+            std::ranges::generate(left, [&] -> float { return spread(random); });
+            std::ranges::generate(right, [&] -> float { return spread(random); });
+            auto expected = left;
+            std::ranges::transform(left, right, expected.begin(), std::multiplies{});
+            for (auto& value : expected) {
+                value += 0.75F;
+            }
+
+            const auto number = placed{numbers(float32, {1, 1}, {0.75})}.spread(0, 40).spread(1, width);
+            const auto other = placed{tensor_of(float32, shape, right), order::in_rows};
+            for (const auto from : {order::dense, order::in_rows, order::turned}) {
+                for (const auto into : {order::dense, order::in_rows, order::turned}) {
+                    const auto one = placed{tensor_of(float32, shape, left), from};
+                    expect_equal(computed(std::span<const cpu::link>{chain}, {one, other, number}, float32,
+                                          shape, into),
+                                 tensor_of(float32, shape, expected));
+                }
+            }
+        }
+    }
+
     TEST_F(ml_cpu_loops, every_step_follows_the_host_and_a_chain_has_the_bits_of_its_steps) {
         for (const auto target : hwy::SupportedAndGeneratedTargets()) {
             hwy::SetSupportedTargetsForTest(target);

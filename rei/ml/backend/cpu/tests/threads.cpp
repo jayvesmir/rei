@@ -202,6 +202,8 @@ namespace {
         const auto weight = normal_numbers({32, 16, 3, 3}, 7);
         const auto positions = normal_numbers({4, 2, 38, 38}, 8);
         const auto pooled = normal_numbers({4, 16, 38, 38}, 9);
+        const auto few = normal_numbers({60, 100}, 10);
+        const auto tall = normal_numbers({3000, 40}, 11);
         auto rows = std::vector<std::uint32_t>(300);
         std::ranges::generate(rows, [row = 0U] mutable -> std::uint32_t { return (row += 17) % 90; });
         const auto places = cpu::tests::tensor_of(ml::dtype::uint32, {300}, rows);
@@ -231,13 +233,13 @@ namespace {
         };
         const auto of_doubles = [=](cpu::thread_pool& pool) -> ml::tensor {
             const auto wide = std::vector{
-                *ml::convert(one.view(), ml::dtype::float64),
-                *ml::convert(other.view(), ml::dtype::float64),
+                *ml::convert(tall.view(), ml::dtype::float64),
+                *ml::convert(tall.view(), ml::dtype::float64),
             };
             const auto products =
-                computed_by(pool, nodes::binary::multiply, wide, {300, 400}, ml::dtype::float64);
+                computed_by(pool, nodes::binary::multiply, wide, {3000, 40}, ml::dtype::float64);
             return computed_by(pool, nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, {products},
-                               {1, 400}, ml::dtype::float64);
+                               {1, 40}, ml::dtype::float64);
         };
         const auto window =
             nodes::max_pool{.target = role::first, .window = {3, 3}, .stride = {1, 1}, .padding = {0, 0}};
@@ -252,6 +254,10 @@ namespace {
                 .run = computing(std::span<const cpu::link>{chain}, {one, other}, {300, 400}),
             },
             {
+                .name = "chain of few elements",
+                .run = computing(std::span<const cpu::link>{chain}, {few, few}, {60, 100}),
+            },
+            {
                 .name = "sum over rows",
                 .run = computing(nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, {one}, {1, 400}),
             },
@@ -259,7 +265,7 @@ namespace {
                 .name = "sum of all",
                 .run = computing(nodes::reduce{.kind = nodes::reduction::sum, .axes = {0, 1}}, {one}, {1, 1}),
             },
-            {.name = "sum over rows in float64", .run = of_doubles},
+            {.name = "sum over many rows in float64", .run = of_doubles},
             {
                 .name = "slope of a table",
                 .run = computing(nodes::take{.target = role::first}, {one, places}, {90, 400}),
