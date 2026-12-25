@@ -1,0 +1,27 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//rei:copts.bzl", "CXXOPTS")
+
+EXACT = select({
+    "@platforms//os:windows": ["/fp:precise"],
+    "//conditions:default": ["-ffp-contract=off"],
+})
+
+cc_library(
+    name = "cpu",
+
+    srcs = ["blocks.cpp"],
+
+    hdrs = [
+        "blocks.hpp",
+        "targets.hpp",
+    ],
+
+    deps = [
+        "//rei/ml",
+        "@highway//:hwy",
+    ],
+
+    copts = EXACT,
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml:__subpackages__"],
+)
