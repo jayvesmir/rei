@@ -1,27 +1,64 @@
 #include <algorithm>
+#include <chrono>
+#include <concepts>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
+#include <future>
 #include <optional>
 #include <ranges>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
+#include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/native.hpp"
+#include "rei/ml/backend/open.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/background.hpp"
 #include "rei/ml/tests/checks.hpp"
 
 namespace ml = rei::ml;
 
 namespace {
+    using ticket = ml::engine::ticket;
+    using reading = std::expected<ml::tensor, rei::error>;
+
+    static_assert(std::copyable<ticket> && !std::default_initializable<ticket> &&
+                  !std::equality_comparable<ticket>);
+    static_assert(!std::convertible_to<ticket, ml::backend::ticket> &&
+                  !std::convertible_to<ml::backend::ticket, ticket>);
+
+    template <typename WaitedType>
+    concept awaited_in_a_window = requires { typename WaitedType::awaited_in_a_task; };
+    static_assert(!awaited_in_a_window<ticket>);
+
+    auto count_to(std::int32_t last, ml::engine engine, std::promise<reading>& counted)
+        -> ml::tests::background {
+        auto count = ml::full({4}, 0.0F);
+        auto ended = std::expected<void, rei::error>{};
+        for (auto i = 0; ended && i < last; i++) {
+            count = count + 1.0F;
+            const auto handed_over = engine.evaluate({count});
+            if (handed_over) {
+                ended = co_await *handed_over;
+            } else {
+                ended = std::unexpected(handed_over.error());
+            }
+        }
+        counted.set_value(ended.and_then([&] -> reading { return engine.read(count); }));
+    }
+
     class ml_portable : public ml::tests::checks {
       private:
         std::optional<ml::engine> m_engine;
@@ -67,6 +104,7 @@ namespace {
             const auto done = engine().evaluate(std::vector{weight, bias});
             ASSERT_TRUE(done) << done.error();
             ASSERT_TRUE(engine().wait(*done));
+            ASSERT_TRUE(engine().native().wait(done->native()));
             ASSERT_TRUE(weight.evaluated() && bias.evaluated());
         }
         EXPECT_GT(engine().memory().spare, 0U);
@@ -130,5 +168,48 @@ namespace {
         const auto other = ml::engine::make();
         ASSERT_TRUE(other) << other.error();
         EXPECT_TRUE(has_error(other->read(value), ml::error_code::invalid_argument));
+    }
+
+    TEST_F(ml_portable, a_coroutine_waits_for_its_tickets_and_handlers_are_told) {
+        constexpr auto long_enough = std::chrono::seconds{60};
+        constexpr auto steps = 50;
+        auto counted = std::promise<reading>{};
+        auto count = counted.get_future();
+        count_to(steps, *ml::engine::make(), counted);
+        ASSERT_EQ(count.wait_for(long_enough), std::future_status::ready);
+        const auto last = count.get();
+        ASSERT_TRUE(last) << last.error();
+        EXPECT_TRUE(
+            std::ranges::equal(*last->values<float>(), std::vector<float>(4, static_cast<float>(steps))));
+
+        const auto of_another = [] -> std::expected<ticket, rei::error> {
+            const auto another = ml::engine::make().value();
+            auto last = another.evaluate({ml::full({4}, 1.0F) + 1.0F});
+            for (const auto more : {2.0F, 3.0F}) {
+                last = another.evaluate({ml::full({4}, 1.0F) + more});
+            }
+
+            return last;
+        }();
+        ASSERT_TRUE(of_another) << of_another.error();
+        EXPECT_TRUE(engine().wait(*of_another));
+        EXPECT_TRUE(engine().done(*of_another));
+        auto told_on = std::promise<std::thread::id>{};
+        auto told = told_on.get_future();
+        engine().wait(*of_another, [&](const std::expected<void, rei::error>& ended) -> void {
+            EXPECT_TRUE(ended);
+            told_on.set_value(std::this_thread::get_id());
+        });
+        ASSERT_EQ(told.wait_for(long_enough), std::future_status::ready);
+        EXPECT_NE(told.get(), std::this_thread::get_id());
+
+        auto read = std::promise<reading>{};
+        auto value = read.get_future();
+        engine().read(ml::full({4}, 1.0F) + 1.0F,
+                      [&](reading given) -> void { read.set_value(std::move(given)); });
+        ASSERT_EQ(value.wait_for(long_enough), std::future_status::ready);
+        const auto twos = value.get();
+        ASSERT_TRUE(twos) << twos.error();
+        EXPECT_TRUE(std::ranges::equal(*twos->values<float>(), std::vector<float>(4, 2.0F)));
     }
 } // namespace
