@@ -69,7 +69,9 @@ namespace {
         std::function<auto(double value, double exact, double unit)->double> allowed;
     };
 
-    auto functions() -> std::vector<bounded_function> {
+    constexpr auto leak = 0.1;
+
+    auto functions(double leak_in_the_dtype) -> std::vector<bounded_function> {
         const auto exact = [](double, double, double unit) -> double { return 0.5 * unit; };
         return {
             {
@@ -117,7 +119,9 @@ namespace {
             },
             {
                 .node = nodes::function::leaky_relu,
-                .on_host = [](double value) -> double { return value > 0 ? value : value * 0.375; },
+                .on_host = [=](double value) -> double {
+                    return value > 0 ? value : value * leak_in_the_dtype;
+                },
                 .allowed = exact,
             },
             {
@@ -294,8 +298,9 @@ namespace {
             const auto wide = *ml::convert(values.view(), float64);
             const auto given = *wide.values<double>();
             const auto is_narrow = ml::bits(values.dtype()) == 16;
-            for (const auto& [node, on_host, allowed] : functions()) {
-                const auto unary = nodes::unary{.function = node, .parameter = 0.375};
+            const auto rounded_leak = *ml::convert(numbers(values.dtype(), {1}, {leak}).view(), float64);
+            for (const auto& [node, on_host, allowed] : functions(rounded_leak.values<double>()->front())) {
+                const auto unary = nodes::unary{.function = node, .parameter = leak};
                 SCOPED_TRACE(std::format("{} of {}", ml::detail::name_of(unary), values.dtype()));
                 auto exact = std::vector<double>(given.size());
                 std::ranges::transform(given, exact.begin(), on_host);
@@ -324,7 +329,7 @@ namespace {
             };
             if (is_float) {
                 chain.push_back({.node = nodes::unary{.function = nodes::function::tanh}, .reads = {8}});
-                const auto leaky = nodes::unary{.function = nodes::function::leaky_relu, .parameter = 0.1};
+                const auto leaky = nodes::unary{.function = nodes::function::leaky_relu, .parameter = leak};
                 chain.push_back({.node = leaky, .reads = {9}});
                 chain.push_back({.node = nodes::binary::divide, .reads = {10, 3}});
             }

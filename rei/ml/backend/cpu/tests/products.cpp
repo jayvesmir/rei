@@ -100,6 +100,9 @@ namespace {
         if (here.sme2) {
             found.push_back({.name = "SME2", .target = best, .units = here});
         }
+        if (here.amx) {
+            found.push_back({.name = "AMX", .target = best, .units = here});
+        }
 
         return found;
     }
