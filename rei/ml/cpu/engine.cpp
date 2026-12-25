@@ -62,8 +62,20 @@ namespace rei::ml::cpu {
         return m_state->wait(ticket);
     }
 
+    auto engine::wait(engine::ticket ticket, ml::wait_handler then) const -> void {
+        m_state->wait(ticket, std::move(then));
+    }
+
+    auto engine::done(engine::ticket ticket) const noexcept -> bool {
+        return m_state->done(ticket);
+    }
+
     auto engine::read(const ml::array& array) const -> std::expected<ml::tensor, rei::error> {
         return m_state->read(array);
+    }
+
+    auto engine::read(const ml::array& array, ml::read_handler then) const -> void {
+        m_state->read(array, std::move(then));
     }
 
     auto engine::path(const ml::array& array) const -> std::optional<ml::path> {

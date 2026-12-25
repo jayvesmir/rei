@@ -43,7 +43,10 @@ namespace rei::ml::cpu {
         [[nodiscard]] auto evaluate(std::span<const ml::array> arrays) const
             -> std::expected<engine::ticket, rei::error>;
         [[nodiscard]] auto wait(engine::ticket ticket) const -> std::expected<void, rei::error>;
+        auto wait(engine::ticket ticket, ml::wait_handler then) const -> void;
+        [[nodiscard]] auto done(engine::ticket ticket) const noexcept -> bool;
         [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ml::tensor, rei::error>;
+        auto read(const ml::array& array, ml::read_handler then) const -> void;
 
         [[nodiscard]] auto path(const ml::array& array) const -> std::optional<ml::path>;
         [[nodiscard]] auto explain(std::initializer_list<ml::array> arrays) const

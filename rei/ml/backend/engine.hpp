@@ -27,6 +27,7 @@
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/pool.hpp"
 #include "rei/ml/backend/tails.hpp"
+#include "rei/ml/backend/waiting.hpp"
 #include "rei/ml/backend/work.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -408,6 +409,7 @@ namespace rei::ml::backend {
         std::vector<engine_state::submission> m_running{};
         engine_state::submission m_last{};
         std::uint64_t m_awaited_arrivals{};
+        backend::waiting_thread m_waiting{};
 
         [[nodiscard]] auto _choose(const ml::array& array) const -> backend::chosen {
             const auto& value = ml::detail::operation::output_of(array).value;
@@ -547,6 +549,38 @@ namespace rei::ml::backend {
                 });
         }
 
+        [[nodiscard]] auto _reading(const ml::array& array)
+            -> std::function<auto()->std::expected<ml::tensor, rei::error>> {
+            const auto lock = std::scoped_lock{m_mutex};
+            if (const auto* const host =
+                    std::any_cast<ml::detail::given_tensor>(&ml::detail::operation::output_of(array).value)) {
+                return [given = *host] -> std::expected<ml::tensor, rei::error> { return *given; };
+            }
+
+            auto copied = _with_room(
+                [&] -> std::expected<engine_state::readback, rei::error> { return _copy_out(array); });
+            return [this, copied = std::move(copied), dtype = array.dtype(),
+                    shape = array.shape()] -> std::expected<ml::tensor, rei::error> {
+                if (!copied) {
+                    return std::unexpected(copied.error());
+                }
+                const auto& [memory, offset, submission] = *copied;
+                if (auto waited = m_device.wait(submission.ticket); !waited) {
+                    return std::unexpected(std::move(waited).error());
+                }
+                m_pool->finished(submission.number);
+
+                auto made = ml::tensor::make(dtype, shape);
+                if (made) {
+                    if (auto read = DeviceType::read(memory, offset, made->bytes()); !read) {
+                        return std::unexpected(std::move(read).error());
+                    }
+                }
+
+                return made;
+            };
+        }
+
       protected:
         [[nodiscard]] auto _pool() const noexcept -> memory_pool& { return *m_pool; }
         [[nodiscard]] auto _number() const noexcept -> std::uint64_t { return m_number; }
@@ -674,33 +708,27 @@ namespace rei::ml::backend {
             return m_device.wait(ticket);
         }
 
+        auto wait(const engine_state::ticket& ticket, ml::wait_handler then) -> void {
+            m_waiting.add([this, ticket,
+                           then = std::move(then)](const std::expected<void, rei::error>& started) -> void {
+                then(started.and_then(
+                    [&] -> std::expected<void, rei::error> { return m_device.wait(ticket); }));
+            });
+        }
+
+        [[nodiscard]] auto done(const engine_state::ticket& ticket) const noexcept -> bool {
+            return m_device.done(ticket);
+        }
+
         [[nodiscard]] auto read(const ml::array& array) -> std::expected<ml::tensor, rei::error> {
-            auto lock = std::unique_lock{m_mutex};
-            if (const auto* const host =
-                    std::any_cast<ml::detail::given_tensor>(&ml::detail::operation::output_of(array).value)) {
-                return **host;
-            }
-            const auto copied = _with_room(
-                [&] -> std::expected<engine_state::readback, rei::error> { return _copy_out(array); });
-            lock.unlock();
+            return _reading(array)();
+        }
 
-            if (!copied) {
-                return std::unexpected(copied.error());
-            }
-            const auto& [memory, offset, submission] = *copied;
-            if (auto waited = m_device.wait(submission.ticket); !waited) {
-                return std::unexpected(std::move(waited).error());
-            }
-            m_pool->finished(submission.number);
-
-            auto made = ml::tensor::make(array.dtype(), array.shape());
-            if (made) {
-                if (auto read = DeviceType::read(memory, offset, made->bytes()); !read) {
-                    return std::unexpected(std::move(read).error());
-                }
-            }
-
-            return made;
+        auto read(const ml::array& array, ml::read_handler then) -> void {
+            m_waiting.add([value = _reading(array),
+                           then = std::move(then)](const std::expected<void, rei::error>& started) -> void {
+                then(started.and_then(value));
+            });
         }
 
         [[nodiscard]] auto wrap(ml::array made, backend::memory memory, std::uint64_t offset) const

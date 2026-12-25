@@ -58,7 +58,10 @@ namespace rei::ml::vk {
                                     std::initializer_list<gpu::vk::ticket> after = {}) const
             -> std::expected<gpu::vk::ticket, rei::error>;
         [[nodiscard]] auto wait(engine::ticket ticket) const -> std::expected<void, rei::error>;
+        auto wait(engine::ticket ticket, ml::wait_handler then) const -> void;
+        [[nodiscard]] auto done(engine::ticket ticket) const noexcept -> bool;
         [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ml::tensor, rei::error>;
+        auto read(const ml::array& array, ml::read_handler then) const -> void;
 
         [[nodiscard]] auto wrap(std::shared_ptr<const gpu::vk::buffer> buffer, ml::dtype dtype,
                                 ml::shape shape, std::uint64_t offset = 0,
