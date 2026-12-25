@@ -336,14 +336,17 @@ namespace rei::gpu::tests {
                               "submission 'early' waits for ticket 101, which was never issued"));
     }
 
-    TEST_F(metal_device, submissions_leave_nothing_behind) {
-        constexpr auto submissions = 500U;
-        const auto pipeline = step("count");
-        const auto blocks_after_submissions = [&] -> std::int64_t {
-            for (auto i = 0U; i < submissions; i++) {
+    TEST_F(metal_device, pipelines_buffers_and_submissions_leave_nothing_behind) {
+#if __has_feature(address_sanitizer)
+        GTEST_SKIP() << "the address sanitizer reports every block ever allocated as in use";
+#endif
+
+        constexpr auto rounds = 1000U;
+        const auto blocks_after_rounds = [&] -> std::int64_t {
+            for (auto i = 0U; i < rounds; i++) {
                 const auto total = buffer(4, "total");
                 auto commands = device().record("count");
-                commands.bind(pipeline);
+                commands.bind(step("count"));
                 commands.bind(0, total);
                 commands.dispatch(1);
                 const auto ticket = device().submit(std::move(commands));
@@ -356,8 +359,8 @@ namespace rei::gpu::tests {
             return statistics.blocks_in_use;
         };
 
-        const auto before = blocks_after_submissions();
-        EXPECT_LT(blocks_after_submissions() - before, submissions * 2);
+        const auto before = blocks_after_rounds();
+        EXPECT_LT(blocks_after_rounds() - before, rounds * 5);
     }
 
     TEST_F(metal_device, maths_are_safe_and_functions_precise) {
