@@ -46,6 +46,29 @@ cc_library(
 )
 
 cc_library(
+    name = "bench_metal",
+    testonly = True,
+    include_prefix = "rei/ml/tests",
+    strip_include_prefix = "backend/metal",
+
+    hdrs = ["backend/metal/bench.hpp"],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/ml",
+        "//rei/ml:metal",
+        "@googletest//:gtest",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
     name = "devices",
     testonly = True,
 
@@ -247,6 +270,15 @@ ENGINE_TESTS = {
 }
 
 BACKENDS = {
+    "metal": {
+        "deps": [
+            ":bench_metal",
+            "//rei/gpu:metal",
+            "//rei/ml:metal",
+        ],
+        "env": {"MTL_DEBUG_LAYER": "1"},
+        "compatible_with": ["@platforms//os:macos"],
+    },
     "vk": {
         "deps": [
             ":bench_vk",
@@ -254,6 +286,7 @@ BACKENDS = {
             "//rei/ml:vk",
             "//rei/ml/tests/shaders:divide",
         ],
+        "env": {},
         "compatible_with": SHADER_COMPILER,
     },
 }
@@ -275,7 +308,9 @@ REFERENCES = {
             allow_empty = True,
         ),
         data = [REFERENCES.get(name, "data/reference.safetensors")],
-        env = {"ML_REFERENCE": "$(rootpath " + REFERENCES.get(name, "data/reference.safetensors") + ")"},
+        env = settings["env"] | {
+            "ML_REFERENCE": "$(rootpath " + REFERENCES.get(name, "data/reference.safetensors") + ")",
+        },
 
         deps = [
             ":support",
