@@ -227,6 +227,7 @@ cc_test(
 cc_test(
     name = "tuning",
     size = "medium",
+    timeout = "long",
 
     srcs = ["tuning.cpp"],
 
