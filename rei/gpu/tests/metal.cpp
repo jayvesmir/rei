@@ -348,6 +348,7 @@ namespace rei::gpu::tests {
 
         constexpr auto rounds = 1000;
         constexpr auto rounds_under_way = 20;
+        constexpr auto majority = 6;
         const auto blocks_after_rounds = [&] -> std::int64_t {
             for (auto i = 1; i <= rounds; i++) {
                 const auto total = buffer(4, "total");
@@ -366,13 +367,14 @@ namespace rei::gpu::tests {
         };
 
         auto before = blocks_after_rounds();
-        auto least_growth = std::numeric_limits<std::int64_t>::max();
-        for (auto i = 0; i < 4; i++) {
+        auto grown_batches = 0;
+        auto calm_batches = 0;
+        while (grown_batches < majority && calm_batches < majority) {
             const auto after = blocks_after_rounds();
-            least_growth = std::min(least_growth, after - before);
+            (after - before < rounds / 2 ? calm_batches : grown_batches)++;
             before = after;
         }
-        EXPECT_LT(least_growth, rounds / 2);
+        EXPECT_EQ(calm_batches, majority);
     }
 
     TEST_F(metal_device, maths_are_safe_and_functions_precise) {
