@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -84,15 +85,6 @@ namespace rei::ml::backend::cpu {
             cpu::in_parts(pool, count, (pixels_of_a_part / (pixels + 1)) + 1, work);
         }
 
-        template <typename CallType>
-        auto for_each_pixel(const cpu::range& rows, const cpu::range& columns, const CallType& call) -> void {
-            for (auto row = rows.begin; row < rows.end; row++) {
-                for (auto column = columns.begin; column < columns.end; column++) {
-                    call(row, column);
-                }
-            }
-        }
-
         template <typename ValueType> class windows {
           private:
             cpu::phase m_phase;
@@ -157,7 +149,10 @@ namespace rei::ml::backend::cpu {
             const auto [pictures, channels, height, width] =
                 std::array{result.extents[0], result.extents[1], result.extents[2], result.extents[3]};
             const auto value = windows<ValueType>{node, inputs.back(), {height, width}, pool};
-            const auto other = windows<ValueType>{node, inputs.front(), {height, width}, pool};
+            auto other = std::optional<windows<ValueType>>{};
+            if (node.target != nodes::role::result) {
+                other.emplace(node, inputs.front(), std::array{height, width}, pool);
+            }
             const auto positions = pictures * height * width;
             const auto steps =
                 std::array{result.strides[1], result.strides[0], result.strides[2], result.strides[3]};
@@ -175,13 +170,13 @@ namespace rei::ml::backend::cpu {
                 const auto largest = held.subspan(size, count);
                 value.lay_out(channel, first, count, taps, pool);
                 largest_of<ValueType>(taps, largest);
-                if (node.target == nodes::role::result) {
+                if (!other) {
                     cpu::store<ValueType>(largest, result, places, 0, (channel * positions) + first);
                     return;
                 }
 
                 const auto taken = held.subspan(size + count, size);
-                other.lay_out(channel, first, count, taken, pool);
+                other->lay_out(channel, first, count, taken, pool);
                 auto totals = std::array<double, cpu::most_at_once>{};
                 auto ties = std::array<double, cpu::most_at_once>{};
                 for (auto tap = std::uint64_t{}; tap < size; tap += count) {
@@ -200,7 +195,7 @@ namespace rei::ml::backend::cpu {
             };
             for_each_line(pool, channels * blocks, at_once * value.taps(),
                           [&](std::uint64_t first, std::uint64_t count) -> void {
-                              const auto sides = node.target == nodes::role::result ? 1U : 2U;
+                              const auto sides = other ? 2U : 1U;
                               const auto size = ((sides * value.taps()) + 1) * at_once;
                               const auto held = hwy::AllocateAligned<ValueType>(size);
                               for (auto block = first; block < first + count; block++) {
@@ -472,18 +467,19 @@ namespace rei::ml::backend::cpu {
                         totals[(row * width) + column] += share;
                     }
                 };
-                for_each_pixel({.begin = 0, .end = slope.height}, {.begin = 0, .end = slope.width},
-                               [&](std::uint64_t down, std::uint64_t across) -> void {
-                                   const auto given = static_cast<double>(slopes.at(down, across));
-                                   const auto column = place_within(horizontal.at(down, across), width);
-                                   const auto row = place_within(vertical.at(down, across), height);
-                                   const auto above = given * (1 - double{row.part});
-                                   const auto below = given * double{row.part};
-                                   add(row.corner, column.corner, above * (1 - double{column.part}));
-                                   add(row.corner, column.next, above * double{column.part});
-                                   add(row.next, column.corner, below * (1 - double{column.part}));
-                                   add(row.next, column.next, below * double{column.part});
-                               });
+                for (auto down = std::uint64_t{}; down < slope.height; down++) {
+                    for (auto across = std::uint64_t{}; across < slope.width; across++) {
+                        const auto given = static_cast<double>(slopes.at(down, across));
+                        const auto column = place_within(horizontal.at(down, across), width);
+                        const auto row = place_within(vertical.at(down, across), height);
+                        const auto above = given * (1 - double{row.part});
+                        const auto below = given * double{row.part};
+                        add(row.corner, column.corner, above * (1 - double{column.part}));
+                        add(row.corner, column.next, above * double{column.part});
+                        add(row.next, column.corner, below * (1 - double{column.part}));
+                        add(row.next, column.next, below * double{column.part});
+                    }
+                }
             };
             for_each_line(pool, result.extents[0] * channels, slope.height * slope.width,
                           [&](std::uint64_t first, std::uint64_t count) -> void {
