@@ -318,6 +318,30 @@ cc_library(
 )
 
 cc_library(
+    name = "cpu",
+    include_prefix = "ml",
+
+    srcs = ["cpu/engine.cpp"],
+
+    hdrs = [
+        "cpu.hpp",
+        "cpu/engine.hpp",
+    ],
+
+    deps = [
+        ":backend_core",
+        ":error",
+        ":ml",
+        "//rei/core:error",
+        "//rei/ml/backend/cpu",
+        "//rei/ml/backend/cpu:device",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "tuning",
     include_prefix = "ml",
 

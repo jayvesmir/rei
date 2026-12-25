@@ -49,7 +49,7 @@ namespace rei::ml::backend::cpu {
             std::uint64_t apart;
             std::uint64_t count;
             std::uint64_t step;
-            std::vector<tap> taps{};
+            std::vector<tap> taps;
         };
 
         using phase = std::array<axis, 2>;
@@ -65,7 +65,13 @@ namespace rei::ml::backend::cpu {
 
         auto reading_axis(const ml::convolution_options& options, std::size_t which, std::uint64_t taps,
                           std::uint64_t pixels) -> axis {
-            auto made = axis{.first = 0, .apart = 1, .count = pixels, .step = options.stride[which]};
+            auto made = axis{
+                .first = 0,
+                .apart = 1,
+                .count = pixels,
+                .step = options.stride[which],
+                .taps = {},
+            };
             for (auto index = std::uint64_t{}; index < taps; index++) {
                 const auto reach = static_cast<std::int64_t>(index * options.dilation[which]);
                 made.taps.push_back({.index = index, .offset = reach - options.padding[which]});
@@ -82,6 +88,7 @@ namespace rei::ml::backend::cpu {
                 .apart = options.stride[which],
                 .count = parts(pixels - first, options.stride[which]),
                 .step = 1,
+                .taps = {},
             };
             for (auto index = std::uint64_t{}; index < taps; index++) {
                 const auto reach = static_cast<std::int64_t>(index * options.dilation[which]);
@@ -543,7 +550,7 @@ namespace rei::ml::backend::cpu {
         struct number_format {
             std::int32_t digits;
             std::int32_t lowest_unit;
-            std::optional<std::int32_t> top{};
+            std::optional<std::int32_t> top;
             double largest{std::numeric_limits<double>::infinity()};
         };
 
@@ -558,7 +565,7 @@ namespace rei::ml::backend::cpu {
             case ml::dtype::int8:
                 return {.digits = 7, .lowest_unit = 0, .top = 6, .largest = 127};
             default:
-                return {.digits = 7, .lowest_unit = -133};
+                return {.digits = 7, .lowest_unit = -133, .top = std::nullopt};
             }
         }
 

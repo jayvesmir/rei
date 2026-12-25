@@ -96,3 +96,27 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//rei/ml:__subpackages__"],
 )
+
+cc_library(
+    name = "device",
+
+    srcs = ["device.cpp"],
+    hdrs = ["device.hpp"],
+
+    deps = [
+        ":cpu",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:backend_core",
+        "//rei/ml:error",
+        "@highway//:hwy",
+    ],
+
+    local_defines = select({
+        "@platforms//os:windows": ["NOMINMAX"],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml:__subpackages__"],
+)

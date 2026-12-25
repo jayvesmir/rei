@@ -19,25 +19,23 @@ namespace rei::ml::backend {
     namespace {
         using ml::detail::operation;
 
-        enum class step_kind : std::uint32_t { unary, binary, comparison, select };
-
         auto word_of(const ml::detail::node& node) -> std::optional<std::uint32_t> {
-            const auto packed = [](step_kind kind, auto operation) -> std::uint32_t {
+            const auto packed = [](backend::step_kind kind, auto operation) -> std::uint32_t {
                 return std::to_underlying(kind) | (std::uint32_t{std::to_underlying(operation)} << 4U);
             };
 
             if (const auto* const unary = std::get_if<nodes::unary>(&node);
                 unary != nullptr && unary->function != nodes::function::leaky_relu) {
-                return packed(step_kind::unary, unary->function);
+                return packed(backend::step_kind::unary, unary->function);
             }
             if (const auto* const binary = std::get_if<nodes::binary>(&node)) {
-                return packed(step_kind::binary, *binary);
+                return packed(backend::step_kind::binary, *binary);
             }
             if (const auto* const comparison = std::get_if<nodes::comparison>(&node)) {
-                return packed(step_kind::comparison, *comparison);
+                return packed(backend::step_kind::comparison, *comparison);
             }
             if (std::holds_alternative<nodes::select>(node)) {
-                return std::to_underlying(step_kind::select);
+                return std::to_underlying(backend::step_kind::select);
             }
 
             return std::nullopt;
