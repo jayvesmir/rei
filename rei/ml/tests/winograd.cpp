@@ -25,7 +25,9 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/rules.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
@@ -671,6 +673,45 @@ namespace {
                 EXPECT_EQ(chosen(small, shape_of(role, given)), by_fours);
             }
         }
+
+        constexpr auto tiled = std::array{
+            detail::convolution_tiling{
+                .variant = 0,
+                .dtype = ml::dtype::float32,
+                .sum = ml::dtype::float32,
+                .result = ml::dtype::float32,
+                .side = 8,
+                .lines = 2,
+                .lanes = 32,
+            },
+        };
+        constexpr auto kinds = std::array{
+            detail::convolution_kind{.target = result, .stride = 1},
+            detail::convolution_kind{.target = first, .stride = 1},
+        };
+        auto in_float32 = ml::tests::m4();
+        in_float32.multiplied.add(ml::dtype::float32);
+        in_float32.matrices.push_back({
+            .rows = 8,
+            .columns = 8,
+            .inner = 8,
+            .left = ml::dtype::float32,
+            .right = ml::dtype::float32,
+            .addend = ml::dtype::float32,
+            .result = ml::dtype::float32,
+        });
+        in_float32.rules.convolutions = tiled;
+        constexpr auto with_two_steps = outline{.value = {1, 64, 12, 12}, .outputs = 64, .stride = {2, 2}};
+        for (const auto role : {result, first}) {
+            EXPECT_TRUE(chosen(in_float32, shape_of(role, plain)).starts_with("tiles of 8 in 2 lines"));
+        }
+        in_float32.rules.winograd_before_tiles = kinds;
+        for (const auto role : {result, first}) {
+            EXPECT_EQ(chosen(in_float32, shape_of(role, plain)), by_fours);
+        }
+        EXPECT_TRUE(chosen(in_float32, slope_of(first, with_two_steps)).starts_with("tiles of 8 in 2 lines"));
+        in_float32.rules.fewest_channels_of_winograd = 65;
+        EXPECT_TRUE(chosen(in_float32, shape_of(result, plain)).starts_with("tiles of 8 in 2 lines"));
 
         const auto stays_whole = [&](const outline& given) -> bool {
             const auto array = slope_of(second, given);

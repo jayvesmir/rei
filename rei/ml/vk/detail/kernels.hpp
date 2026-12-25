@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -8,20 +7,18 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/small_vector.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     namespace nodes = ml::detail::nodes;
@@ -42,22 +39,6 @@ namespace rei::ml::vk::detail {
     struct candidate {
         detail::choice choice;
         bool is_exact{true};
-    };
-
-    struct facts {
-        std::vector<gpu::vk::feature> features{};
-        std::vector<gpu::vk::cooperative_matrix_properties> matrices{};
-        gpu::vk::subgroup_sizes subgroups{};
-        std::uint64_t largest_buffer{};
-        std::uint64_t offset_alignment{1};
-        std::uint64_t shared_memory{};
-        std::uint32_t threads_of_a_group{};
-        std::uint32_t subgroups_of_a_group{};
-        std::array<std::uint32_t, 3> most_groups{};
-        bool joins_steps{false};
-        bool narrow_float64{false};
-        vk::preference prefer{vk::preference::speed};
-        std::unordered_map<std::string, vk::tuned_operation> tuned{};
     };
 
     struct storage {
@@ -122,8 +103,10 @@ namespace rei::ml::vk::detail {
                                   const ml::array& array) -> std::vector<detail::candidate>;
     [[nodiscard]] auto candidates(const detail::facts& facts, const nodes::convolve& node,
                                   const ml::array& array) -> std::vector<detail::candidate>;
-    [[nodiscard]] auto describe(const nodes::matmul& node, const detail::choice& choice) -> std::string;
-    [[nodiscard]] auto describe(const nodes::convolve& node, const detail::choice& choice) -> std::string;
+    [[nodiscard]] auto describe(const detail::facts& facts, const nodes::matmul& node,
+                                const detail::choice& choice) -> std::string;
+    [[nodiscard]] auto describe(const detail::facts& facts, const nodes::convolve& node,
+                                const detail::choice& choice) -> std::string;
     [[nodiscard]] auto takes_a_tail(const nodes::convolve& node, const detail::choice& choice,
                                     const ml::array& array) -> bool;
 

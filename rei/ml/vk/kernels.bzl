@@ -1,4 +1,4 @@
-"""The kernels of //rei/ml:vk: for each Slang source its variants, and for each variant its defines."""
+"""The kernels that run on a GPU: for each Slang source its variants, and for each variant its defines."""
 
 _FLOATS = {
     "float32": {"ELEMENT": "plain<float>"},

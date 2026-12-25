@@ -45,7 +45,6 @@ namespace ml = rei::ml;
 namespace gpu = rei::gpu;
 
 namespace {
-    using gpu::vk::component_type;
     using gpu::vk::feature;
     using ml::detail::nodes::role;
 
@@ -1049,14 +1048,11 @@ namespace {
             needed.push_back(feature::vulkan_memory_model_device_scope);
             for (const auto missing : needed) {
                 SCOPED_TRACE(std::to_underlying(missing));
-                auto without = rdna4;
-                std::erase(without.features, missing);
-                const auto chosen = choose(without, dtype, large);
+                const auto chosen = choose(ml::tests::rdna4({missing}), dtype, large);
                 EXPECT_TRUE(!chosen || chosen->path == off_matrices);
             }
 
-            auto unscoped = rdna4;
-            std::erase(unscoped.features, feature::vulkan_memory_model_device_scope);
+            const auto unscoped = ml::tests::rdna4({feature::vulkan_memory_model_device_scope});
             expect_choice(choose(unscoped, dtype, large), off_matrices, without_matrices, {});
             auto unlisted = rdna4;
             unlisted.matrices.clear();
@@ -1099,10 +1095,10 @@ namespace {
         }
 
         auto narrow = rdna4;
-        narrow.subgroups = {.min = 32, .max = 32, .selectable = false};
+        narrow.lanes = {.min = 32, .max = 32};
         expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::hardware, tiled::float16_16_tall,
                       {32});
-        narrow.subgroups = {.min = 8, .max = 32, .selectable = false};
+        narrow.lanes = {.min = 8, .max = 32};
         expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::generic, plain::float16_generic,
                       {});
 
@@ -1164,8 +1160,7 @@ namespace {
             }
 
             if (ml::bits(narrow) == 8) {
-                auto wordless = rdna4;
-                std::erase(wordless.features, feature::storage_buffer16_bit_access);
+                const auto wordless = ml::tests::rdna4({feature::storage_buffer16_bit_access});
                 EXPECT_TRUE(
                     has_error(choose(wordless, ml::dtype::float16, multiplied), ml::error_code::no_kernel));
             }
@@ -1244,14 +1239,12 @@ namespace {
             };
             expect_choice(choose_in(rdna4, 1), ml::path::hardware, tiled_slope, {64});
             expect_choice(choose_in(rdna4, 2), off_matrices, plain_slope, {});
-            auto unscoped = rdna4;
-            std::erase(unscoped.features, feature::vulkan_memory_model_device_scope);
+            const auto unscoped = ml::tests::rdna4({feature::vulkan_memory_model_device_scope});
             expect_choice(choose_in(unscoped, 1), off_matrices, plain_slope, {});
             auto unsummed = rdna4;
-            std::erase_if(unsummed.matrices,
-                          [](const gpu::vk::cooperative_matrix_properties& matrix) -> bool {
-                              return matrix.addend == component_type::float32;
-                          });
+            std::erase_if(unsummed.matrices, [](const ml::vk::detail::matrix_unit& unit) -> bool {
+                return unit.addend == ml::dtype::float32;
+            });
             expect_choice(choose_in(unsummed, 1), off_matrices, plain_slope, {});
 
             auto exact = rdna4;
@@ -1286,7 +1279,7 @@ namespace {
             EXPECT_EQ(choose_in()->path, ml::path::converted);
         }
         auto four_lanes = rdna4;
-        four_lanes.subgroups = {.min = 4, .max = 4, .selectable = false};
+        four_lanes.lanes = {.min = 4, .max = 4};
         expect_choice(choose_slope(four_lanes, ml::dtype::float16, {2, 40, 6, 7}, {2, 34, 8, 9}, {}),
                       ml::path::hardware, summed_tiles::float16_16, {4});
         four_lanes.matrices.clear();

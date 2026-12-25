@@ -8,7 +8,6 @@
 #include <variant>
 #include <vector>
 
-#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -17,7 +16,6 @@
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -44,25 +42,22 @@ namespace rei::ml::vk::detail {
 
     auto multiplies(const detail::facts& facts, std::uint32_t side, ml::dtype element, ml::dtype total,
                     ml::dtype result) -> bool {
-        if (!detail::offers(facts, vk::matrix_features(element)) || !detail::check_words(facts, element) ||
-            (!facts.subgroups.selectable && facts.subgroups.min != facts.subgroups.max)) {
+        if (!facts.multiplied.contains(element) || !detail::check_words(facts, element) ||
+            (!facts.lanes.selectable && facts.lanes.min != facts.lanes.max)) {
             return false;
         }
 
-        const auto factor = vk::component(element);
-        const auto sum = vk::component(total);
-        const auto stored = vk::component(result);
         auto has_product = false;
         auto has_store = false;
-        for (const auto& entry : facts.matrices) {
-            if (entry.rows != side || entry.columns != side || entry.scope != gpu::vk::scope::subgroup) {
+        for (const auto& unit : facts.matrices) {
+            if (unit.rows != side || unit.columns != side) {
                 continue;
             }
 
-            has_store = has_store || entry.addend == stored || entry.result == stored;
+            has_store = has_store || unit.addend == result || unit.result == result;
             has_product =
-                has_product || (entry.inner == side && entry.left == factor && entry.right == factor &&
-                                entry.addend == sum && entry.result == sum && !entry.saturating);
+                has_product || (unit.inner == side && unit.left == element && unit.right == element &&
+                                unit.addend == total && unit.result == total);
         }
 
         return has_product && has_store;
@@ -83,10 +78,10 @@ namespace rei::ml::vk::detail {
 
     auto lanes_of(const detail::facts& facts, std::uint32_t wanted, std::uint32_t fewest)
         -> std::vector<std::uint32_t> {
-        const auto& subgroups = facts.subgroups;
-        auto lanes = std::vector{std::clamp(wanted, subgroups.min, subgroups.max)};
-        for (const auto other : {subgroups.min, subgroups.max}) {
-            if (subgroups.selectable && other >= fewest && !std::ranges::contains(lanes, other)) {
+        const auto& [least, most, selectable] = facts.lanes;
+        auto lanes = std::vector{std::clamp(wanted, least, most)};
+        for (const auto other : {least, most}) {
+            if (selectable && other >= fewest && !std::ranges::contains(lanes, other)) {
                 lanes.push_back(other);
             }
         }
@@ -120,7 +115,7 @@ namespace rei::ml::vk::detail {
 
     auto strips_of(const detail::facts& facts, const detail::product_size& size, detail::dense right,
                    std::uint64_t bytes_of_a_sum) -> detail::strips {
-        const auto& offered = facts.subgroups;
+        const auto& offered = facts.lanes;
         const auto pinned =
             (offered.selectable || offered.min == offered.max) && offered.max >= fewest_lanes_of_a_strip;
         const auto lanes = pinned ? std::clamp(wanted_lanes, offered.min, offered.max) : wanted_lanes;

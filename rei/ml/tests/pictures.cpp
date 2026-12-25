@@ -29,7 +29,8 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/detail/scatter.hpp"
 
 namespace ml = rei::ml;
@@ -613,7 +614,8 @@ namespace {
         expect_slopes(std::nullopt);
 
         auto facts = ml::vk::detail::facts{
-            .features = {whole, floating, feature::shader_int64},
+            .adds_int64 = true,
+            .adds_float32 = true,
             .largest_buffer = 800,
         };
         const auto chosen = [&](std::uint64_t elements) -> ml::vk::detail::summing {
@@ -623,9 +625,22 @@ namespace {
         EXPECT_EQ(chosen(101), ml::vk::detail::summing::floating);
         const auto refused = ml::vk::detail::choose_summing(facts, "a sum", ml::dtype::float32, 1, 201);
         EXPECT_TRUE(has_error(refused, ml::error_code::too_large));
-        EXPECT_TRUE(std::ranges::contains(ml::vk::engine::features(), whole));
-        facts.features.pop_back();
+        facts.adds_int64 = false;
         EXPECT_EQ(chosen(100), ml::vk::detail::summing::floating);
+
+        constexpr auto model = feature::vulkan_memory_model;
+        constexpr auto scope = feature::vulkan_memory_model_device_scope;
+        EXPECT_TRUE(std::ranges::contains(ml::vk::engine::features(), whole));
+        for (const auto& [features, adds_int64, adds_float32] : {
+                 std::tuple{std::vector{whole, floating, feature::shader_int64}, true, true},
+                 std::tuple{std::vector{whole, floating}, false, true},
+                 std::tuple{std::vector{whole, floating, feature::shader_int64, model}, false, false},
+                 std::tuple{std::vector{whole, feature::shader_int64, model, scope}, true, false},
+             }) {
+            const auto offered = ml::vk::detail::facts_of(features, {});
+            EXPECT_EQ(offered.adds_int64, adds_int64);
+            EXPECT_EQ(offered.adds_float32, adds_float32);
+        }
 
         make_engine({feature::shader_int16});
         const auto half = ml::full({1, 1, 2, 2}, 1, ml::dtype::float16);

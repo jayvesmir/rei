@@ -46,6 +46,7 @@
 #include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -483,7 +484,7 @@ namespace rei::ml::vk {
             if (resources.fuse) {
                 detail::join_tails(made);
             }
-            if (resources.fuse && resources.facts.joins_steps) {
+            if (resources.fuse && resources.joins_steps) {
                 detail::join_chains(made);
             }
 
@@ -773,25 +774,22 @@ namespace rei::ml::vk {
 
         auto enabled = engine::features();
         std::erase_if(enabled, [&](gpu::vk::feature feature) -> bool { return !device.has(feature); });
-        auto facts = detail::facts{
-            .features = std::move(enabled),
-            .matrices = std::move(*matrices),
-            .subgroups = device.subgroups(),
-            .largest_buffer = detail::limits_of(device).bound,
-            .offset_alignment = device.limits().minStorageBufferOffsetAlignment,
-            .shared_memory = device.limits().maxComputeSharedMemorySize,
-            .threads_of_a_group = std::min({
-                device.limits().maxComputeWorkGroupInvocations,
-                device.limits().maxComputeWorkGroupSize[0],
-                device.limits().maxComputeWorkGroupSize[1],
-            }),
-            .subgroups_of_a_group = most_subgroups(device),
-            .most_groups = std::to_array(device.limits().maxComputeWorkGroupCount),
-            .joins_steps = device.limits().maxPerStageDescriptorStorageBuffers >
-                           std::tuple_size_v<decltype(kernels::chain::constants::sources)>,
-            .narrow_float64 = options.narrow_float64,
-            .prefer = options.prefer,
-        };
+        const auto subgroups = device.subgroups();
+        const auto& limits = device.limits();
+        auto facts = detail::facts_of(enabled, *matrices);
+        facts.lanes = {.min = subgroups.min, .max = subgroups.max, .selectable = subgroups.selectable};
+        facts.largest_buffer = detail::limits_of(device).bound;
+        facts.offset_alignment = limits.minStorageBufferOffsetAlignment;
+        facts.shared_memory = limits.maxComputeSharedMemorySize;
+        facts.threads_of_a_group = std::min({
+            limits.maxComputeWorkGroupInvocations,
+            limits.maxComputeWorkGroupSize[0],
+            limits.maxComputeWorkGroupSize[1],
+        });
+        facts.subgroups_of_a_group = most_subgroups(device);
+        facts.most_groups = std::to_array(limits.maxComputeWorkGroupCount);
+        facts.narrow_float64 = options.narrow_float64;
+        facts.prefer = options.prefer;
         auto table = options.tuning
                          .transform([&](const vk::tuning& tuning) -> detail::table {
                              return detail::table_of(facts, tuning, device.physical().name);
@@ -806,6 +804,8 @@ namespace rei::ml::vk {
             .engine = next_engine.fetch_add(1, std::memory_order_relaxed),
             .pool = std::make_shared<detail::buffer_pool>(device, options.name, options.memory_limit),
             .compiler = gpu::vk::shader_compiler{options.compiler},
+            .joins_steps = limits.maxPerStageDescriptorStorageBuffers >
+                           std::tuple_size_v<decltype(kernels::chain::constants::sources)>,
             .fuse = options.fuse,
             .overwrite_freed = options.overwrite_freed,
             .unused_tuning = std::move(table.unused),

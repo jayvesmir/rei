@@ -6,20 +6,18 @@
 #include <expected>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
     struct layout {
@@ -122,9 +120,6 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid;
     [[nodiscard]] auto grid_over(const detail::facts& facts, std::uint64_t down, std::uint64_t across)
         -> detail::grid;
-    [[nodiscard]] auto offers(const detail::facts& facts,
-                              std::optional<std::span<const gpu::vk::feature>> needed) -> bool;
-    [[nodiscard]] auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool;
     [[nodiscard]] auto check_words(const detail::facts& facts, ml::dtype dtype)
         -> std::expected<void, rei::error>;
     [[nodiscard]] auto arithmetic(const detail::facts& facts, ml::dtype dtype)

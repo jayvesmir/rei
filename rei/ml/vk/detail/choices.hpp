@@ -15,12 +15,13 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
     struct table {
-        std::unordered_map<std::string, vk::tuned_operation> choices{};
+        std::unordered_map<std::string, detail::tuned_kernel> choices{};
         std::vector<std::string> unused{};
     };
 

@@ -239,12 +239,8 @@ namespace {
 
     TEST_F(ml_lookups, how_a_slope_is_added_up_follows_from_the_table_and_the_indices) {
         const auto facts = ml::vk::detail::facts{
-            .features =
-                {
-                    feature::shader_buffer_int64_atomics,
-                    feature::shader_buffer_float32_atomic_add_ext,
-                    feature::shader_int64,
-                },
+            .adds_int64 = true,
+            .adds_float32 = true,
             .largest_buffer = 800,
         };
         const auto chosen = [&](std::uint64_t rows, std::uint64_t count) -> ml::vk::detail::chosen {

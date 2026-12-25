@@ -16,13 +16,13 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/shaders.hpp"
@@ -83,9 +83,8 @@ namespace rei::ml::vk::detail {
                 return !entry.lanes;
             }
 
-            return std::ranges::contains(facts.features, gpu::vk::feature::cooperative_matrix_khr) &&
-                   entry.lanes && std::has_single_bit(*entry.lanes) && *entry.lanes >= facts.subgroups.min &&
-                   *entry.lanes <= facts.subgroups.max;
+            return !facts.multiplied.empty() && entry.lanes && std::has_single_bit(*entry.lanes) &&
+                   *entry.lanes >= facts.lanes.min && *entry.lanes <= facts.lanes.max;
         }
     } // namespace
 
@@ -194,7 +193,14 @@ namespace rei::ml::vk::detail {
                                                    entry.kernel,
                                                    entry.lanes ? std::format("{} lanes", *entry.lanes)
                                                                : "a number of lanes that is not given"));
-            } else if (!table.choices.emplace(entry.operation, entry).second) {
+            } else if (!table.choices
+                            .emplace(entry.operation,
+                                     detail::tuned_kernel{
+                                         .kernel = entry.kernel,
+                                         .variant = entry.variant,
+                                         .lanes = entry.lanes,
+                                     })
+                            .second) {
                 table.unused.push_back(std::format("{}: the table has it twice", entry.operation));
             }
         }
@@ -224,7 +230,7 @@ namespace rei::ml::vk::detail {
             return candidates.front().choice;
         }
 
-        const auto& [operation, kernel, variant, lanes, shader] = tuned->second;
+        const auto& [kernel, variant, lanes] = tuned->second;
         return first_that([&](const detail::candidate& each) -> bool {
             return each.choice.kernel == kernel && each.choice.variant == variant &&
                    each.choice.lanes == lanes;

@@ -1,4 +1,3 @@
-#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <expected>
@@ -7,7 +6,6 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
@@ -25,17 +23,8 @@ namespace rei::ml::vk::detail {
     auto choose_summing(const detail::facts& facts, std::string_view what, ml::dtype dtype,
                         std::uint64_t elements, std::uint64_t shares)
         -> std::expected<detail::summing, rei::error> {
-        const auto has = [&](gpu::vk::feature feature) -> bool {
-            return std::ranges::contains(facts.features, feature);
-        };
-        const auto in_scope = !has(gpu::vk::feature::vulkan_memory_model) ||
-                              has(gpu::vk::feature::vulkan_memory_model_device_scope);
-        const auto adds_whole = has(gpu::vk::feature::shader_int64) &&
-                                has(gpu::vk::feature::shader_buffer_int64_atomics) &&
-                                elements <= facts.largest_buffer / sizeof(std::int64_t);
-        const auto adds_floating = has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
-
-        if (!in_scope || (!adds_whole && !adds_floating)) {
+        const auto adds_whole = facts.adds_int64 && elements <= facts.largest_buffer / sizeof(std::int64_t);
+        if (!adds_whole && !facts.adds_float32) {
             return std::unexpected(rei::error{
                 ml::error_code::no_kernel,
                 std::format("{} is a sum of atomic additions in the scope of the device, which has them "

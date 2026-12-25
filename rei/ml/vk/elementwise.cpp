@@ -20,7 +20,6 @@
 #include "rei/ml/vk/kernels/binary.hpp"
 #include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/kernels/unary.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::binary& node,
@@ -76,7 +75,7 @@ namespace rei::ml::vk::detail {
             if (!facts.narrow_float64) {
                 return std::unexpected(rei::error{
                     ml::error_code::no_kernel,
-                    "Vulkan has no such function in float64, and engine_options::narrow_float64 is off",
+                    "the device has no such function in float64, and engine_options::narrow_float64 is off",
                 });
             }
 
@@ -84,7 +83,7 @@ namespace rei::ml::vk::detail {
         }
         if (approximated && dtype == ml::dtype::float16 && node.precision == ml::precision::full &&
             path == ml::path::hardware) {
-            if (!detail::supports(facts, ml::dtype::uint16, vk::level::storage)) {
+            if (!facts.stored.contains(ml::dtype::uint16)) {
                 return std::unexpected(rei::error{
                     ml::error_code::no_kernel,
                     "ml::precision::full needs 16-bit integers here, which the device lacks",

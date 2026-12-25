@@ -19,7 +19,9 @@
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/shader.hpp"
+#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -38,6 +40,7 @@ namespace rei::ml::vk::detail {
         std::uint64_t engine;
         std::shared_ptr<detail::buffer_pool> pool;
         gpu::vk::shader_compiler compiler;
+        bool joins_steps{true};
         bool fuse{true};
         bool overwrite_freed{false};
         std::vector<std::string> unused_tuning{};
@@ -45,6 +48,9 @@ namespace rei::ml::vk::detail {
         std::unordered_map<std::string, gpu::vk::compute_pipeline> pipelines{};
     };
 
+    [[nodiscard]] auto facts_of(std::span<const gpu::vk::feature> features,
+                                std::span<const gpu::vk::cooperative_matrix_properties> matrices)
+        -> detail::facts;
     [[nodiscard]] auto resources_of(const gpu::vk::device& device, const vk::engine_options& options)
         -> std::expected<detail::resources, rei::error>;
 

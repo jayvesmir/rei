@@ -142,9 +142,10 @@ namespace rei::ml::vk {
                                        });
         }
 
-        auto describe(const ml::array& array, const detail::candidate& candidate) -> std::string {
+        auto describe(const session& session, const ml::array& array, const detail::candidate& candidate)
+            -> std::string {
             return with_node(array, [&](const auto& node) -> std::string {
-                return detail::describe(node, candidate.choice);
+                return detail::describe(session.resources.facts, node, candidate.choice);
             });
         }
 
@@ -382,13 +383,14 @@ namespace rei::ml::vk {
                 const auto& each = candidates[i];
                 const auto is_right = agree(session, *given, i, trusted, each);
                 if (!is_right && i > 0 && does_not_fit(is_right.error())) {
-                    report.not_reached.push_back(
-                        std::format("{} by {}: {}", name, describe(array, each), is_right.error().detail()));
+                    report.not_reached.push_back(std::format(
+                        "{} by {}: {}", name, describe(session, array, each), is_right.error().detail()));
                 } else if (!is_right) {
                     return std::unexpected(is_right.error());
                 } else if (!*is_right) {
                     report.wrong.push_back(std::format("{} by {}: other numbers than by {}", name,
-                                                       describe(array, each), describe(array, trusted)));
+                                                       describe(session, array, each),
+                                                       describe(session, array, trusted)));
                 } else {
                     right.push_back({.candidate = each, .is_built_in = i == 0});
                 }
@@ -441,9 +443,10 @@ namespace rei::ml::vk {
                 });
         }
 
-        auto judge(const match& match, double margin, vk::tuning_report& report)
+        auto judge(const session& session, const match& match, vk::tuning_report& report)
             -> std::expected<void, rei::error> {
-            const auto [chosen, built_in_time, chosen_time] = detail::verdict_on(match.rounds, margin);
+            const auto [chosen, built_in_time, chosen_time] =
+                detail::verdict_on(match.rounds, session.rules.margin);
             const auto& best = match.contenders[chosen].candidate;
             auto entry = detail::entry_of(match.array, best);
             if (!entry) {
@@ -454,8 +457,8 @@ namespace rei::ml::vk {
             if (const auto& first = match.contenders.front(); first.is_built_in) {
                 report.rows.push_back({
                     .operation = match.name,
-                    .built_in = describe(match.array, first.candidate),
-                    .chosen = describe(match.array, best),
+                    .built_in = describe(session, match.array, first.candidate),
+                    .chosen = describe(session, match.array, best),
                     .built_in_time = std::chrono::round<std::chrono::nanoseconds>(duration{built_in_time}),
                     .chosen_time = std::chrono::round<std::chrono::nanoseconds>(duration{chosen_time}),
                 });
@@ -547,7 +550,7 @@ namespace rei::ml::vk {
                 const auto is_left_out = !can_be_compared(array, each);
                 if (is_left_out) {
                     report.not_reached.push_back(std::format("{} by {}: its sums are too long to be compared",
-                                                             name, vk::describe(array, each)));
+                                                             name, vk::describe(session, array, each)));
                 }
 
                 return is_left_out;
@@ -604,7 +607,7 @@ namespace rei::ml::vk {
             if (each.rounds.empty()) {
                 continue;
             }
-            if (auto judged = judge(each, rules.margin, report); !judged) {
+            if (auto judged = judge(session, each, report); !judged) {
                 return std::unexpected(std::move(judged).error());
             }
         }

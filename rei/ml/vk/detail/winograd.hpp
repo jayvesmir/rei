@@ -7,6 +7,7 @@
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 
 namespace rei::ml::vk::detail {
@@ -16,8 +17,8 @@ namespace rei::ml::vk::detail {
 
     [[nodiscard]] auto winograd_candidate(const detail::facts& facts, const nodes::convolve& node,
                                           const ml::array& array) -> std::optional<detail::candidate>;
-    [[nodiscard]] auto standing_of_winograd(const nodes::convolve& node, const ml::array& array)
-        -> detail::standing;
+    [[nodiscard]] auto standing_of_winograd(const detail::facts& facts, const nodes::convolve& node,
+                                            const ml::array& array) -> detail::standing;
     [[nodiscard]] auto winograd_keeps_whole_numbers(const nodes::convolve& node, const ml::array& array)
         -> bool;
     auto record_winograd(detail::recorder& recorder, const nodes::convolve& node,

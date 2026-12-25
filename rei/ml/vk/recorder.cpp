@@ -6,7 +6,6 @@
 #include <format>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <ranges>
 #include <span>
 #include <unordered_map>
@@ -16,7 +15,6 @@
 #include <vulkan/vulkan_core.h>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -24,10 +22,10 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/dispatch.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -330,20 +328,10 @@ namespace rei::ml::vk::detail {
         return {.row = row, .groups = {row, static_cast<std::uint32_t>(down), 1}};
     }
 
-    auto offers(const detail::facts& facts, std::optional<std::span<const gpu::vk::feature>> needed) -> bool {
-        return needed && std::ranges::all_of(*needed, [&](gpu::vk::feature feature) -> bool {
-                   return std::ranges::contains(facts.features, feature);
-               });
-    }
-
-    auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool {
-        return detail::offers(facts, vk::features(dtype, level));
-    }
-
     auto check_words(const detail::facts& facts, ml::dtype dtype) -> std::expected<void, rei::error> {
         const auto width = ml::bits(dtype);
         const auto whole = width == 8 ? ml::dtype::uint8 : ml::dtype::uint16;
-        if (width <= 16 && !detail::supports(facts, whole, vk::level::storage)) {
+        if (width <= 16 && !facts.stored.contains(whole)) {
             return std::unexpected(rei::error{
                 ml::error_code::no_kernel,
                 std::format("the device does not read and write {} bits by themselves", width),
@@ -356,11 +344,10 @@ namespace rei::ml::vk::detail {
     auto arithmetic(const detail::facts& facts, ml::dtype dtype) -> std::expected<ml::path, rei::error> {
         const auto has_generic = dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16;
 
-        if (detail::supports(facts, dtype, vk::level::storage) &&
-            detail::supports(facts, dtype, vk::level::arithmetic)) {
+        if (facts.stored.contains(dtype) && facts.computed.contains(dtype)) {
             return ml::path::hardware;
         }
-        if (has_generic && detail::supports(facts, ml::dtype::uint16, vk::level::storage)) {
+        if (has_generic && facts.stored.contains(ml::dtype::uint16)) {
             return ml::path::generic;
         }
         if (dtype == ml::dtype::float64 && facts.narrow_float64) {

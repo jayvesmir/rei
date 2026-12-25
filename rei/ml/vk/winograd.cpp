@@ -14,10 +14,11 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/vk/detail/choices.hpp"
+#include "rei/ml/vk/detail/facts.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/rules.hpp"
 #include "rei/ml/vk/detail/tail.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/winograd_apart.hpp"
@@ -40,8 +41,6 @@ namespace rei::ml::vk::detail {
         constexpr auto rows_of_a_step = std::uint64_t{64};
         constexpr auto most_channels_of_a_plain_sum = std::uint64_t{256};
         constexpr auto most_tiles_of_a_whole_number = std::uint64_t{200'704};
-        constexpr auto fewest_channels = std::uint64_t{48};
-        constexpr auto fewest_channels_beside_matrices = std::uint64_t{256};
         constexpr auto enough_channels = std::uint64_t{64};
         constexpr auto enough_channels_beside_few = std::uint64_t{128};
         constexpr auto enough_channels_made = std::uint64_t{128};
@@ -498,7 +497,8 @@ namespace rei::ml::vk::detail {
         if (!takes_floats || groups != 1 || std::ranges::max(stride) > widest_stride ||
             dilation != std::array{1U, 1U} || weight[2] != 3 || weight[3] != 3 ||
             std::ranges::max(padding) > widest_padding ||
-            fewer < (narrow ? fewest_channels_beside_matrices : fewest_channels) ||
+            fewer < (narrow ? facts.rules.fewest_channels_of_winograd_beside_matrices
+                            : facts.rules.fewest_channels_of_winograd) ||
             facts.prefer == vk::preference::accuracy || more > most_channels_of_a_sum) {
             return std::nullopt;
         }
@@ -519,7 +519,8 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto standing_of_winograd(const nodes::convolve& node, const ml::array& array) -> detail::standing {
+    auto standing_of_winograd(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
+        -> detail::standing {
         const auto weight = weight_of(node, array);
         const auto made = pictures_of(node, array).made;
         const auto pixels = made[2] * made[3];
@@ -532,15 +533,22 @@ namespace rei::ml::vk::detail {
             return pixels <= most ? detail::standing::first : detail::standing::before_plain;
         }
 
-        if (std::ranges::max(node.options.stride) > 1) {
+        const auto kind = detail::convolution_kind{
+            .target = node.target,
+            .stride = std::ranges::max(node.options.stride),
+        };
+        const auto where_it_pays = std::ranges::contains(facts.rules.winograd_before_tiles, kind)
+                                       ? detail::standing::first
+                                       : detail::standing::before_plain;
+        if (kind.stride > 1) {
             const auto makes_enough = made[1] >= enough_channels_made && weight[1] >= enough_channels;
-            return makes_enough || !is_slope ? detail::standing::before_plain : detail::standing::last;
+            return makes_enough || !is_slope ? where_it_pays : detail::standing::last;
         }
 
         const auto [fewer, more] = std::minmax(weight[0], weight[1]);
         const auto pays = is_slope || fewer >= enough_channels || more >= enough_channels_beside_few ||
                           pixels <= most_pixels_of_few_channels;
-        return pays ? detail::standing::before_plain : detail::standing::last;
+        return pays ? where_it_pays : detail::standing::last;
     }
 
     auto winograd_keeps_whole_numbers(const nodes::convolve& node, const ml::array& array) -> bool {

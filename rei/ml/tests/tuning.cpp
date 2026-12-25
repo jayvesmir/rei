@@ -421,8 +421,7 @@ namespace {
         }
         EXPECT_TRUE(detail::table_of(rdna4(), {}, "that card").unused.empty());
 
-        auto without_matrices = rdna4();
-        std::erase(without_matrices.features, gpu::vk::feature::cooperative_matrix_khr);
+        const auto without_matrices = rdna4({gpu::vk::feature::cooperative_matrix_khr});
         EXPECT_EQ(detail::table_of(without_matrices, given, "this card").unused.size(), 1U);
 
         for (const auto& [name, change] : {
@@ -558,10 +557,9 @@ namespace {
             EXPECT_EQ(chosen(facts, array), expected);
 
             auto tuned = facts;
-            tuned.tuned.emplace("another operation",
-                                entry(array, "matmul", kernels::matmul::variant::float32));
+            tuned.tuned.emplace("another operation", detail::tuned_kernel{.kernel = "matmul"});
             EXPECT_EQ(chosen(tuned, array), expected);
-            tuned.tuned.emplace(name, entry(array, "matrices", kernels::matrices::variant::float16_8, 128));
+            tuned.tuned.emplace(name, detail::tuned_kernel{.kernel = "matrices", .lanes = 128});
             EXPECT_EQ(chosen(tuned, array), expected);
         }
 

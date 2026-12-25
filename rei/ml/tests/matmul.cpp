@@ -603,16 +603,16 @@ namespace {
     }
 
     TEST_F(ml_matmul, the_path_of_a_stack_follows_from_its_matrices) {
-        const auto facts = detail::facts{
-            .features = ml::vk::engine::features(),
-            .matrices =
-                {
-                    square_matrix(16, component_type::float16, component_type::float16),
-                    square_matrix(16, component_type::float16, component_type::float32),
-                },
-            .subgroups = {.min = 32, .max = 64, .selectable = true},
-            .largest_buffer = 4 * 250 * 128 * 128 * 2,
-        };
+        const auto facts = [] -> detail::facts {
+            auto listing = ml::tests::facts_listing({
+                square_matrix(16, component_type::float16, component_type::float16),
+                square_matrix(16, component_type::float16, component_type::float32),
+            });
+            listing.lanes = {.min = 32, .max = 64, .selectable = true};
+            listing.largest_buffer = 4 * 250 * 128 * 128 * 2;
+
+            return listing;
+        }();
         const auto choose = [&](std::vector<std::uint64_t> left, std::vector<std::uint64_t> right,
                                 const extents& size) -> detail::choice {
             left.append_range(std::array{size.rows, size.inner});
@@ -711,9 +711,7 @@ namespace {
             auto needed = std::ranges::to<std::vector>(*ml::vk::matrix_features(dtype));
             needed.push_back(ml::bits(dtype) == 16 ? feature::shader_int16 : feature::shader_int8);
             for (const auto missing : needed) {
-                auto without = rdna4;
-                std::erase(without.features, missing);
-                const auto other = choose(without, dtype);
+                const auto other = choose(ml::tests::rdna4({missing}), dtype);
                 EXPECT_TRUE(!other || other->path != ml::path::hardware) << std::to_underlying(missing);
             }
         }
@@ -747,7 +745,7 @@ namespace {
         misses[9][0] = added_in_float;
         for (auto i = 0uz; i < misses.size(); i++) {
             auto facts = rdna4;
-            facts.matrices = misses[i];
+            facts.matrices = ml::tests::facts_listing(misses[i]).matrices;
             EXPECT_EQ(choose(facts, ml::dtype::float16)->path, ml::path::generic) << i;
         }
 
@@ -795,23 +793,19 @@ namespace {
         EXPECT_EQ(choose(small, ml::dtype::int8, {.rows = 128, .inner = 64, .columns = 64})->path,
                   ml::path::converted);
 
-        for (const auto& [subgroups, columns, variant, lanes] : {
-                 std::tuple{gpu::vk::subgroup_sizes{.min = 8, .max = 128, .selectable = true}, 128U,
+        for (const auto& [offered, columns, variant, lanes] : {
+                 std::tuple{detail::lane_range{.min = 8, .max = 128, .selectable = true}, 128U,
                             tiled::float16_16, 64U},
-                 std::tuple{gpu::vk::subgroup_sizes{.min = 8, .max = 128, .selectable = true}, 64U,
+                 std::tuple{detail::lane_range{.min = 8, .max = 128, .selectable = true}, 64U,
                             tiled::float16_16_narrow, 32U},
-                 std::tuple{gpu::vk::subgroup_sizes{.min = 128, .max = 128, .selectable = false}, 128U,
-                            tiled::float16_16, 128U},
-                 std::tuple{gpu::vk::subgroup_sizes{.min = 64, .max = 64, .selectable = false}, 64U,
-                            tiled::float16_16_narrow, 64U},
-                 std::tuple{gpu::vk::subgroup_sizes{.min = 32, .max = 32, .selectable = false}, 128U,
-                            tiled::float16_16_narrow, 32U},
-                 std::tuple{gpu::vk::subgroup_sizes{.min = 16, .max = 16, .selectable = false}, 128U,
-                            tiled::float16_16_narrow, 16U},
+                 std::tuple{detail::lane_range{.min = 128, .max = 128}, 128U, tiled::float16_16, 128U},
+                 std::tuple{detail::lane_range{.min = 64, .max = 64}, 64U, tiled::float16_16_narrow, 64U},
+                 std::tuple{detail::lane_range{.min = 32, .max = 32}, 128U, tiled::float16_16_narrow, 32U},
+                 std::tuple{detail::lane_range{.min = 16, .max = 16}, 128U, tiled::float16_16_narrow, 16U},
              }) {
-            SCOPED_TRACE(std::format("{} columns in {} to {} lanes", columns, subgroups.min, subgroups.max));
+            SCOPED_TRACE(std::format("{} columns in {} to {} lanes", columns, offered.min, offered.max));
             auto facts = rdna4;
-            facts.subgroups = subgroups;
+            facts.lanes = offered;
             const auto chosen =
                 choose(facts, ml::dtype::float16, {.rows = 32768, .inner = 64, .columns = columns});
             ASSERT_TRUE(chosen) << chosen.error();
@@ -821,7 +815,7 @@ namespace {
         }
 
         auto unpinned = rdna4;
-        unpinned.subgroups = {.min = 8, .max = 32, .selectable = false};
+        unpinned.lanes = {.min = 8, .max = 32};
         const auto plainly = choose(unpinned, ml::dtype::float16);
         ASSERT_TRUE(plainly) << plainly.error();
         EXPECT_EQ(plainly->path, ml::path::generic);
@@ -841,8 +835,7 @@ namespace {
                                        ml::dtype dtype) -> testing::AssertionResult {
             return has_error(choose(facts, dtype), ml::error_code::no_kernel);
         };
-        auto without_int16 = rdna4;
-        std::erase(without_int16.features, feature::shader_int16);
+        const auto without_int16 = ml::tests::rdna4({feature::shader_int16});
         EXPECT_TRUE(has_no_kernel(without_int16, ml::dtype::float16));
         EXPECT_TRUE(has_no_kernel(without_int16, ml::dtype::bfloat16));
 
@@ -960,14 +953,14 @@ namespace {
         const auto plain = detail::module_of("matmul", std::to_underlying(kernels::matmul::variant::float32));
         ASSERT_TRUE(plain) << plain.error();
         EXPECT_GE((*plain)[1], first_with_full_subgroups);
-        for (const auto& subgroups : {
-                 gpu::vk::subgroup_sizes{.min = 1, .max = 1, .selectable = false},
-                 gpu::vk::subgroup_sizes{.min = 4, .max = 4, .selectable = true},
-                 gpu::vk::subgroup_sizes{.min = 8, .max = 8, .selectable = true},
-                 gpu::vk::subgroup_sizes{.min = 8, .max = 32, .selectable = false},
-                 gpu::vk::subgroup_sizes{.min = 16, .max = 32, .selectable = true},
-                 gpu::vk::subgroup_sizes{.min = 32, .max = 64, .selectable = true},
-                 gpu::vk::subgroup_sizes{.min = 128, .max = 128, .selectable = false},
+        for (const auto& lanes : {
+                 detail::lane_range{.min = 1, .max = 1},
+                 detail::lane_range{.min = 4, .max = 4, .selectable = true},
+                 detail::lane_range{.min = 8, .max = 8, .selectable = true},
+                 detail::lane_range{.min = 8, .max = 32},
+                 detail::lane_range{.min = 16, .max = 32, .selectable = true},
+                 detail::lane_range{.min = 32, .max = 64, .selectable = true},
+                 detail::lane_range{.min = 128, .max = 128},
              }) {
             for (const auto& [threads, most_subgroups, shared] : {
                      std::tuple{128U, 32U, 16384U},
@@ -977,7 +970,7 @@ namespace {
                      std::tuple{1024U, std::numeric_limits<std::uint32_t>::max(), 65536U},
                  }) {
                 const auto facts = detail::facts{
-                    .subgroups = subgroups,
+                    .lanes = lanes,
                     .shared_memory = shared,
                     .threads_of_a_group = threads,
                     .subgroups_of_a_group = most_subgroups,
@@ -1013,8 +1006,8 @@ namespace {
 
                             const auto has_the_lanes =
                                 !strips.pinned ||
-                                (strips.lanes >= std::max(subgroups.min, factors_read_at_once) &&
-                                 strips.lanes <= subgroups.max && strips.subgroups <= most_subgroups);
+                                (strips.lanes >= std::max(lanes.min, factors_read_at_once) &&
+                                 strips.lanes <= lanes.max && strips.subgroups <= most_subgroups);
                             const auto fits_a_group = strips.subgroups % strips.split == 0 &&
                                                       strips.lanes * strips.subgroups <= threads;
                             const auto fits_shared_memory =
@@ -1027,12 +1020,26 @@ namespace {
                                        "{} x {} x {} in {} bytes, layout {}, {} layers, {} to {} lanes, "
                                        "{} threads, {} bytes shared",
                                        rows, inner, columns, bytes_of_a_sum, std::to_underlying(right),
-                                       layers, subgroups.min, subgroups.max, threads, shared);
+                                       layers, lanes.min, lanes.max, threads, shared);
                         }
                     }
                 }
             }
         }
+
+        const auto parts_of_a_sum_on = [](std::uint32_t lanes) -> std::uint32_t {
+            auto facts = ml::tests::m4();
+            facts.lanes = {.min = lanes, .max = lanes};
+            const auto size = detail::product_size{
+                .layers = {.left = 1, .right = 1, .result = 1},
+                .rows = 1024,
+                .columns = 1024,
+                .inner = 1024,
+            };
+            return detail::strips_of(facts, size, dense::in_rows, sizeof(float)).split;
+        };
+        EXPECT_EQ(parts_of_a_sum_on(32), 4U);
+        EXPECT_EQ(parts_of_a_sum_on(64), 1U);
 
         make_engine();
         if (!ready()) {
@@ -1044,10 +1051,10 @@ namespace {
         least.shared_memory = 16384;
         least.threads_of_a_group = 128;
         auto smallest = whole;
-        smallest.subgroups.max = smallest.subgroups.min;
+        smallest.lanes.max = smallest.lanes.min;
         smallest.shared_memory = 32768;
         auto unpinned = whole;
-        unpinned.subgroups = {.min = 8, .max = 32, .selectable = false};
+        unpinned.lanes = {.min = 8, .max = 32};
         for (const auto& [name, facts] : {
                  std::pair{"the least that Vulkan promises", least},
                  std::pair{"the fewest lanes", smallest},
