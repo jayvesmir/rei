@@ -125,7 +125,7 @@ namespace rei::ml::backend {
         for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {
             const auto& array = plan.order[index];
             auto& step = plan.steps[index];
-            if (step.is_replaced || array.evaluated()) {
+            if (step.is_replaced || step.group || array.evaluated()) {
                 continue;
             }
 
