@@ -10,5 +10,6 @@
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/swapchain.hpp"
+#include "rei/gpu/vk/ticket.hpp"
 #include "rei/gpu/vk/timer.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"

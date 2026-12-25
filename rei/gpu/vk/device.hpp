@@ -15,6 +15,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/instance.hpp"
+#include "rei/gpu/vk/ticket.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 
 namespace volk {
@@ -34,11 +35,6 @@ namespace rei::gpu::vk {
     class set_layout;
     class swapchain;
     class timer;
-
-    struct ticket {
-        std::uint32_t queue{};
-        std::uint64_t value{};
-    };
 
     struct device_options {
         std::vector<vk::feature> require{};
