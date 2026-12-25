@@ -113,6 +113,8 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 
+    linkstatic = True,
+
     cxxopts = CXXOPTS,
 )
 
