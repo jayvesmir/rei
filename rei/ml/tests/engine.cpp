@@ -313,7 +313,7 @@ namespace {
     }
 
     TEST_F(ml_engine, explain_lists_what_evaluate_would_compute) {
-        make_engine({without::float64});
+        make_engine();
         if (!ready()) {
             return;
         }
@@ -341,10 +341,18 @@ namespace {
             EXPECT_EQ(step.dtype, array.dtype());
             EXPECT_EQ(step.shape, array.shape());
             EXPECT_EQ(step.path, engine().path(array));
-            EXPECT_EQ(step.kernel, name == "matmul" ? std::optional{std::string_view{name}} : std::nullopt);
+            EXPECT_EQ(step.kernel,
+                      name == "matmul" ? std::optional{kernel_of_small_products()} : std::nullopt);
         }
         EXPECT_EQ(steps->front().location.line(), here.line());
         EXPECT_TRUE(engine().explain({total})->empty());
+        EXPECT_EQ(std::format("{} {} {}", ml::path::hardware, ml::path::generic, ml::path::converted),
+                  "hardware generic converted");
+
+        make_engine({without::float64});
+        if (!ready()) {
+            return;
+        }
 
         const auto refused = ml::full({2}, 1, ml::dtype::float64) + 1;
         const auto explained = engine().explain({refused});
@@ -353,8 +361,6 @@ namespace {
         ASSERT_FALSE(evaluated);
         EXPECT_EQ(explained.error().code(), evaluated.error().code());
         EXPECT_EQ(explained.error().detail(), evaluated.error().detail());
-        EXPECT_EQ(std::format("{} {} {}", ml::path::hardware, ml::path::generic, ml::path::converted),
-                  "hardware generic converted");
     }
 
     TEST_F(ml_engine, a_failure_leaves_every_array_as_it_was) {
@@ -378,14 +384,14 @@ namespace {
         EXPECT_NE(std::any_cast<ml::tensor>(&operation::output_of(start).value), nullptr);
         EXPECT_EQ(engine().memory().used, 0U);
 
-        const auto larger = ml::broadcast(held, {1U << 24U, 1000}) + 1.0F;
+        const auto larger = ml::broadcast(held, {1U << 30U, 1000}) + 1.0F;
         const auto line = std::source_location::current().line() - 1;
         const auto unbound = engine().evaluate({result, larger});
         ASSERT_TRUE(has_error(unbound, ml::error_code::too_large));
         EXPECT_EQ(unbound.error().location().line(), line);
         EXPECT_FALSE(result.evaluated());
 
-        const auto unread = engine().read(ml::broadcast(held, {1U << 24U, 1000}));
+        const auto unread = engine().read(ml::broadcast(held, {1U << 30U, 1000}));
         EXPECT_TRUE(has_error(unread, ml::error_code::too_large));
 
         const auto wrong = (held + floats({3}, counted(3))) * 2.0F;
@@ -527,6 +533,6 @@ namespace {
         EXPECT_EQ(right[0], rounds);
         EXPECT_EQ(right[1], rounds);
         EXPECT_EQ(values_of<float>(fresh.back()), numbers);
-        EXPECT_EQ(engine().memory().used, (rounds + 1) * 64 * sizeof(float));
+        EXPECT_EQ(engine().memory().used, (computes_at_once ? 1 : rounds + 1) * 64 * sizeof(float));
     }
 } // namespace

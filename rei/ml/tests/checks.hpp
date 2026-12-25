@@ -8,6 +8,7 @@
 #include <expected>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -49,6 +50,13 @@ namespace rei::ml::tests {
 
     class checks : public testing::Test {
       protected:
+        static constexpr auto joins_tails = true;
+        static constexpr auto counts_in_32_bits = true;
+        static constexpr auto computes_at_once = false;
+        static constexpr auto has_every_kernel_in_float64 = false;
+
+        static auto kernel_of_small_products() -> std::string_view { return "matmul"; }
+
         static auto has_error(const std::optional<rei::error>& error, std::error_code expected)
             -> testing::AssertionResult {
             if (!error) {

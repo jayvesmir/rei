@@ -532,7 +532,8 @@ namespace {
             },
             {
                 .name = "a step that is folded",
-                .steps = {"multiply add", "convolve add relu", "multiply add"},
+                .steps = joins_tails ? names{"multiply add", "convolve add relu", "multiply add"}
+                                     : names{"multiply add", "convolve", "add relu multiply add"},
                 .made = [] -> ml::array {
                     const auto value = (drawn({1, 2, 4, 5}) * 2) + 1;
                     const auto convolved = ml::convolve(value, drawn({3, 2, 1, 1}), std::nullopt);

@@ -238,7 +238,12 @@ namespace {
                   std::vector{8'388'608});
         EXPECT_EQ(values_of<float>(ml::sum(ml::select(below_two, array, 0.0F))), std::vector{4'194'304.0F});
 
-        const auto too_large = ml::sum(ml::full({256, count}, 1.0F));
-        EXPECT_TRUE(has_error(engine().evaluate({too_large}), ml::error_code::too_large));
+        const auto of_more_than_32_bits_count = ml::sum(ml::full({256, count}, 1.0F));
+        if (counts_in_32_bits) {
+            EXPECT_TRUE(
+                has_error(engine().evaluate({of_more_than_32_bits_count}), ml::error_code::too_large));
+        } else {
+            EXPECT_EQ(values_of<float>(of_more_than_32_bits_count), std::vector{0x1p32F});
+        }
     }
 } // namespace

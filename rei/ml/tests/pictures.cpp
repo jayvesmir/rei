@@ -344,7 +344,7 @@ namespace {
             const auto adds = path_of_sums();
 
             for (const auto dtype : ml::detail::floating_dtypes) {
-                const auto is_converted = dtype == ml::dtype::float64;
+                const auto is_converted = dtype == ml::dtype::float64 && !has_every_kernel_in_float64;
                 const auto scatters = adds && (!is_converted || path_of(dtype) == ml::path::converted);
                 const auto expect_slopes = [&](std::span<const ml::array> slopes, const ml::array& of_value,
                                                const ml::array& of_positions) -> void {
@@ -521,7 +521,8 @@ namespace {
         if (path_of_sums()) {
             const auto picture = numbers<double>(ml::dtype::float64, {1, 1, 2, 2}, {1, 2, 5, 6});
             const auto scattered = slopes_of(picture, picture, ml::full({1, 2, 2, 2}, 0.5F))[0];
-            EXPECT_EQ(engine().path(scattered), ml::path::converted);
+            EXPECT_EQ(engine().path(scattered),
+                      has_every_kernel_in_float64 ? *path_of_sums() : ml::path::converted);
             EXPECT_EQ(read<double>(scattered), (std::vector<double>{3.5, 3.5, 3.5, 3.5}));
         }
     }

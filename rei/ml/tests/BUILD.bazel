@@ -46,6 +46,27 @@ cc_library(
 )
 
 cc_library(
+    name = "bench_cpu",
+    testonly = True,
+    include_prefix = "rei/ml/tests",
+    strip_include_prefix = "backend/cpu",
+
+    hdrs = ["backend/cpu/bench.hpp"],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:cpu",
+        "//rei/ml/backend/cpu",
+        "@googletest//:gtest",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
     name = "bench_metal",
     testonly = True,
     include_prefix = "rei/ml/tests",
@@ -302,6 +323,19 @@ ENGINE_TESTS = {
 }
 
 BACKENDS = {
+    "cpu": {
+        "deps": [
+            ":bench_cpu",
+            "//rei/ml:cpu",
+            "//rei/ml/backend/cpu:device",
+        ],
+        "env": {},
+        "without": [
+            "tails",
+            "winograd",
+        ],
+        "compatible_with": [],
+    },
     "metal": {
         "deps": [
             ":bench_metal",
@@ -309,6 +343,7 @@ BACKENDS = {
             "//rei/ml:metal",
         ],
         "env": {"MTL_DEBUG_LAYER": "1"},
+        "without": [],
         "compatible_with": ["@platforms//os:macos"],
     },
     "vk": {
@@ -319,6 +354,7 @@ BACKENDS = {
             "//rei/ml/tests/shaders:divide",
         ],
         "env": {},
+        "without": [],
         "compatible_with": SHADER_COMPILER,
     },
 }
@@ -361,4 +397,5 @@ REFERENCES = {
     )
     for name, srcs in ENGINE_TESTS.items()
     for backend, settings in BACKENDS.items()
+    if name not in settings["without"]
 ]

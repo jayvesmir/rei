@@ -173,7 +173,8 @@ namespace {
             }
 
             for (const auto dtype : ml::detail::floating_dtypes) {
-                const auto path = dtype == ml::dtype::float64 ? ml::path::converted : *path_of_sums();
+                const auto is_converted = dtype == ml::dtype::float64 && !has_every_kernel_in_float64;
+                const auto path = is_converted ? ml::path::converted : *path_of_sums();
 
                 for (const auto index : {0U, 1U, 2U}) {
                     SCOPED_TRACE(std::format("lookup {} in {}", index, dtype));
@@ -268,7 +269,12 @@ namespace {
             const auto of_the_host = array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{-1, 1});
             EXPECT_TRUE(ml::take(table, of_the_host).error());
             ASSERT_TRUE(engine().evaluate({of_the_host + 1}));
-            EXPECT_EQ(read<double>(ml::take(table, of_the_host)), (std::vector<double>{0, 0, 3, 4}));
+            const auto after_an_evaluation = ml::take(table, of_the_host);
+            if (computes_at_once) {
+                EXPECT_TRUE(after_an_evaluation.error());
+            } else {
+                EXPECT_EQ(read<double>(after_an_evaluation), (std::vector<double>{0, 0, 3, 4}));
+            }
 
             const auto of_three = numbers<double>(ml::dtype::float32, {3, 1}, {1, 2, 3});
             const auto slope_through = [&](const ml::array& places, double far) -> ml::array {

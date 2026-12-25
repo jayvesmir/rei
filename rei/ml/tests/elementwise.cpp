@@ -530,11 +530,12 @@ namespace {
         EXPECT_EQ(read<double>(doubles + 1), (std::vector{fine + 1.0, -1.5, 1e300, 1.0}));
         EXPECT_EQ(read<double>(ml::leaky_relu(doubles, 0.1)),
                   (std::vector{fine, -2.5 * 0.1, 1e300, 0x1p-140}));
-        EXPECT_FALSE(engine().evaluate({ml::exp(doubles)}));
+        EXPECT_EQ(engine().evaluate({ml::exp(doubles)}).has_value(), has_every_kernel_in_float64);
 
         make_engine({}, {.narrow_float64 = true});
         const auto zeros = numbers<double>(ml::dtype::float64, {2}, {0.0, 0.0});
-        EXPECT_EQ(engine().path(ml::exp(zeros)), ml::path::converted);
+        EXPECT_EQ(engine().path(ml::exp(zeros)),
+                  has_every_kernel_in_float64 ? ml::path::hardware : ml::path::converted);
         EXPECT_EQ(engine().path(zeros + 1), ml::path::hardware);
         EXPECT_EQ(read<double>(ml::exp(zeros)), (std::vector{1.0, 1.0}));
     }

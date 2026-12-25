@@ -335,7 +335,9 @@ namespace {
             chain = (chain * 0.5F) + 1.0F;
             ASSERT_TRUE(engine().evaluate({chain}));
         }
-        EXPECT_LT(engine().memory().used + engine().memory().spare, before.used + mebibyte + 65536);
+        const auto in_turns = std::uint64_t{computes_at_once ? 2U : 1U};
+        EXPECT_LT(engine().memory().used + engine().memory().spare,
+                  before.used + (in_turns * mebibyte) + 65536);
         for (const auto& [largest, expected] :
              std::views::zip(read_before, std::array{65.0F, 33.5F, 17.75F, 9.875F, 5.9375F})) {
             EXPECT_EQ(values_of<float>(largest), std::vector{expected});
