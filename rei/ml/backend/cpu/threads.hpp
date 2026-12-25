@@ -23,18 +23,18 @@ namespace rei::ml::backend::cpu {
         static constexpr auto m_most_credit = std::chrono::microseconds{100};
 
         alignas(m_cache_line) std::atomic<std::uint64_t> m_tickets{};
+        std::atomic<std::uint32_t> m_guards{};
         alignas(m_cache_line) std::atomic<std::uint64_t> m_done{};
         alignas(m_cache_line) std::uint64_t m_parts{};
         thread_pool::work m_work{};
-        std::atomic<std::uint32_t> m_guards{};
         std::atomic<bool> m_ends{false};
-        std::atomic<bool> m_stays_awake{false};
         std::atomic_flag m_is_taken{};
         clock::duration m_credit{m_most_credit};
         clock::duration m_alone_for{};
         std::vector<std::thread> m_helpers{};
 
         auto _help() -> void;
+        auto _wait_for_tickets_after(std::uint64_t tickets) -> void;
         auto _take_parts() -> std::uint64_t;
         auto _share(std::uint64_t parts, const thread_pool::work& work) -> void;
         auto _run(std::uint64_t parts, const thread_pool::work& work) -> void;

@@ -19,9 +19,20 @@ namespace rei::ml::backend::cpu {
     namespace {
         constexpr auto one_turn = std::uint64_t{1} << 32U;
         constexpr auto parts_left = one_turn - 1;
-        constexpr auto looks_before_a_helper_yields = 4096U;
+        constexpr auto longest_wait_awake = std::chrono::milliseconds{1};
         constexpr auto wait_before_the_caller_yields = std::chrono::microseconds{200};
         constexpr auto times_a_loss_is_earned_back = 32;
+
+        auto pause_until_changed([[maybe_unused]] std::atomic<std::uint64_t>& word,
+                                 [[maybe_unused]] std::uint64_t seen) -> void {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__clang__)
+            if (__builtin_arm_ldaex(reinterpret_cast<std::uint64_t*>(&word)) == seen) {
+                __builtin_arm_wfe();
+            }
+#else
+            hwy::Pause();
+#endif
+        }
 
         auto threads_of_a_core() -> std::size_t {
 #if HWY_ARCH_X86
@@ -82,23 +93,26 @@ namespace rei::ml::backend::cpu {
     }
 
     auto thread_pool::_help() -> void {
-        for (auto look = 1U;; look++) {
+        while (true) {
             _take_parts();
 
             const auto tickets = m_tickets.load(std::memory_order_acquire);
             if (m_ends.load(std::memory_order_relaxed)) {
                 return;
             }
-            if (!m_stays_awake.load(std::memory_order_relaxed)) {
-                if ((tickets & parts_left) == 0) {
-                    m_tickets.wait(tickets, std::memory_order_acquire);
-                }
-            } else if (look % looks_before_a_helper_yields == 0) {
-                std::this_thread::yield();
-            } else {
-                hwy::Pause();
+            if ((tickets & parts_left) == 0) {
+                _wait_for_tickets_after(tickets);
             }
         }
+    }
+
+    auto thread_pool::_wait_for_tickets_after(std::uint64_t tickets) -> void {
+        const auto until = clock::now() + longest_wait_awake;
+        while (m_tickets.load(std::memory_order_relaxed) == tickets &&
+               m_guards.load(std::memory_order_relaxed) > 0 && clock::now() < until) {
+            pause_until_changed(m_tickets, tickets);
+        }
+        m_tickets.wait(tickets, std::memory_order_acquire);
     }
 
     auto thread_pool::_share(std::uint64_t parts, const thread_pool::work& work) -> void {
@@ -106,19 +120,16 @@ namespace rei::ml::backend::cpu {
         m_work = work;
         m_parts = parts;
         m_done.store(0, std::memory_order_relaxed);
-        const auto are_awake =
-            m_stays_awake.exchange(m_guards.load(std::memory_order_relaxed) > 0, std::memory_order_relaxed);
         m_tickets.fetch_add(one_turn + parts, std::memory_order_release);
-        if (!are_awake) {
-            m_tickets.notify_all();
-        }
+        m_tickets.notify_all();
 
         const auto taken = std::max(_take_parts(), std::uint64_t{1});
         const auto worked = clock::now() - begun;
         auto passed = worked;
-        while (m_done.load(std::memory_order_acquire) != parts) {
+        for (auto done = m_done.load(std::memory_order_acquire); done != parts;
+             done = m_done.load(std::memory_order_acquire)) {
             if (passed - worked < wait_before_the_caller_yields) {
-                hwy::Pause();
+                pause_until_changed(m_done, done);
             } else {
                 std::this_thread::yield();
             }
@@ -130,7 +141,6 @@ namespace rei::ml::backend::cpu {
         if (m_credit < clock::duration::zero()) {
             m_alone_for = (m_most_credit - m_credit) * times_a_loss_is_earned_back;
             m_credit = m_most_credit;
-            m_stays_awake.store(false, std::memory_order_relaxed);
         }
     }
 
@@ -161,8 +171,6 @@ namespace rei::ml::backend::cpu {
     }
 
     spinning::~spinning() {
-        if (m_pool.m_guards.fetch_sub(1, std::memory_order_relaxed) == 1) {
-            m_pool.m_stays_awake.store(false, std::memory_order_relaxed);
-        }
+        m_pool.m_guards.fetch_sub(1, std::memory_order_relaxed);
     }
 } // namespace rei::ml::backend::cpu
