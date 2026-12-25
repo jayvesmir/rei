@@ -1,17 +1,27 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
+#include <map>
 #include <optional>
 #include <random>
 #include <ranges>
+#include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <pthread.h>
+#include <sys/time.h>
+#endif
 
 #include "gtest/gtest.h"
 
@@ -31,6 +41,7 @@
 #include "rei/ml/parameters.hpp"
 #include "rei/ml/recurrent.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
@@ -248,6 +259,121 @@ namespace {
             EXPECT_EQ(values_of<float>(product), values_of<float>(expected));
         }
     }
+
+#if !defined(_WIN32)
+    std::atomic<std::int32_t> signals_taken{};
+
+    class interruptions {
+      private:
+        struct sigaction m_user_before{};
+        struct sigaction m_timer_before{};
+        std::jthread m_sender{};
+
+      public:
+        interruptions() {
+            struct sigaction counts{};
+            counts.sa_handler = [](int /*signal*/) -> void { signals_taken++; };
+            counts.sa_flags = SA_RESTART;
+            ::sigaction(SIGUSR1, &counts, &m_user_before);
+            ::sigaction(SIGPROF, &counts, &m_timer_before);
+
+            const auto every = ::timeval{.tv_sec = 0, .tv_usec = 1000};
+            const auto rings = ::itimerval{.it_interval = every, .it_value = every};
+            ::setitimer(ITIMER_PROF, &rings, nullptr);
+            m_sender = std::jthread{[interrupted = ::pthread_self()](const std::stop_token& ends) -> void {
+                while (!ends.stop_requested()) {
+                    ::pthread_kill(interrupted, SIGUSR1);
+                    std::this_thread::sleep_for(std::chrono::microseconds{50});
+                }
+            }};
+        }
+
+        interruptions(const interruptions&) = delete;
+        auto operator=(const interruptions&) -> interruptions& = delete;
+
+        ~interruptions() {
+            const auto never = ::itimerval{};
+            ::setitimer(ITIMER_PROF, &never, nullptr);
+            m_sender.request_stop();
+            m_sender.join();
+            std::signal(SIGUSR1, SIG_IGN);
+            std::signal(SIGPROF, SIG_IGN);
+            ::sigaction(SIGUSR1, &m_user_before, nullptr);
+            ::sigaction(SIGPROF, &m_timer_before, nullptr);
+        }
+    };
+
+    TEST_F(ml_cpu_engine, a_signal_during_a_product_changes_no_number) {
+        auto random = std::mt19937{31};
+        const auto left = fractions(random, {96, 256});
+        const auto right = fractions(random, {256, 160});
+        const auto small = fractions(random, {400, 16, 16});
+        const auto square = fractions(random, {128, 128});
+        const auto picture = fractions(random, {2, 8, 12, 12});
+        const auto weight = fractions(random, {32, 8, 3, 3});
+        const auto units = ml::backend::cpu::matrix_units_here();
+        const auto large = units.accelerate ? fractions(random, {2048, 2048}) : square;
+
+        using results = std::map<std::string_view, ml::tensor>;
+        const auto computed_by = [&](const ml::cpu::engine& engine, bool with_a_large_one) -> results {
+            const auto wide = ml::convert(square, ml::dtype::float64);
+            const auto whole = ml::convert(square * 100.0F, ml::dtype::int8);
+            const auto painted = ml::convolve(picture, weight, std::nullopt, {.padding = {1, 1}});
+            const auto slopes = ml::gradients(ml::sum(painted * painted), {picture, weight});
+            auto arrays = std::map<std::string_view, ml::array>{
+                {"a product", ml::matmul(left, right)},
+                {"a stack of small products", ml::matmul(small, small)},
+                {"products added up", ml::matmul(left, right) + ml::matmul(left * 2.0F, right)},
+                {"a product in float64", ml::matmul(wide, wide)},
+                {"a product of bytes", ml::matmul(whole, whole)},
+                {"a convolution", painted},
+                {"the slope of its picture", slopes.front()},
+                {"the slope of its weight", slopes.back()},
+            };
+            if (with_a_large_one) {
+                arrays.emplace("a product that Accelerate would share out",
+                               ml::sum(ml::matmul(large, large), {0}));
+            }
+            EXPECT_TRUE(engine.evaluate(arrays | std::views::values | std::ranges::to<std::vector>()));
+
+            auto found = results{};
+            for (const auto& [name, array] : arrays) {
+                auto tensor = engine.read(array);
+                EXPECT_TRUE(tensor) << name;
+                if (tensor) {
+                    found.emplace(name, std::move(*tensor));
+                }
+            }
+            return found;
+        };
+        const auto are_same = [](std::span<const std::byte> one, std::span<const std::byte> other) -> bool {
+            return one.size() == other.size() && std::memcmp(one.data(), other.data(), one.size()) == 0;
+        };
+
+        const auto turns = units.sme2 || units.accelerate ? 40 : 5;
+        for (const auto threads : std::array{1uz, 4uz}) {
+            SCOPED_TRACE(threads);
+            const auto engine = *ml::cpu::engine::make({.threads = threads});
+            const auto quiet = computed_by(engine, true);
+
+            auto changed = std::map<std::string_view, std::int32_t>{};
+            const auto interrupted = interruptions{};
+            for (auto turn = 0; turn < turns; turn++) {
+                for (const auto& [name, tensor] : computed_by(engine, turn % 20 == 0)) {
+                    changed[name] += are_same(tensor.bytes(), quiet.at(name).bytes()) ? 0 : 1;
+                }
+            }
+            for (const auto& [name, times] : changed) {
+                EXPECT_EQ(times, 0) << name;
+            }
+
+            const auto taken = signals_taken.load();
+            EXPECT_GT(taken, 0);
+            ::raise(SIGUSR1);
+            EXPECT_GT(signals_taken, taken);
+        }
+    }
+#endif
 
     TEST_F(ml_cpu_engine, its_threads_sleep_between_evaluations) {
 #if defined(_WIN32)

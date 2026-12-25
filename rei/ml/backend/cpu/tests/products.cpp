@@ -4,6 +4,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <iostream>
 #include <limits>
@@ -13,6 +14,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(__APPLE__) && defined(__clang__)
+#include <Accelerate/Accelerate.h>
+#endif
 
 #include "gtest/gtest.h"
 
@@ -253,6 +258,79 @@ namespace {
                 }
             }
         }
+    }
+
+    TEST_F(ml_cpu_products, threads_that_share_a_product_by_rows_give_what_its_rows_give) {
+        const auto here = cpu::matrix_units_here();
+        if (!here.accelerate) {
+            GTEST_SKIP() << "only Accelerate's products are shared by rows";
+        }
+
+        constexpr auto rows = std::uint64_t{1001};
+        constexpr auto inner = std::uint64_t{299};
+        constexpr auto columns = std::uint64_t{900};
+        constexpr auto rows_of_a_part = std::uint64_t{507};
+        constexpr auto row_step = columns + 3;
+        auto random = std::mt19937{13};
+        for (const auto dtype : {float32, float64}) {
+            const auto whole_numbers = [&](std::uint64_t count) -> ml::tensor {
+                auto values = std::vector<double>(count);
+                std::ranges::generate(values,
+                                      [&] -> double { return static_cast<double>(random() % 17) - 8; });
+                return numbers(dtype, {count}, values);
+            };
+            const auto width = ml::bits(dtype) / 8;
+            const auto left = whole_numbers(rows * inner);
+            const auto right = whole_numbers(inner * columns);
+            for (const auto& steps :
+                 {std::array{inner, std::uint64_t{1}}, std::array{std::uint64_t{1}, rows}}) {
+                const auto product_of = [&](std::uint64_t first, std::uint64_t count) -> ml::tensor {
+                    const auto of_left = std::array{count, inner};
+                    const auto of_right = std::array{inner, columns};
+                    const auto of_result = std::array{count, columns};
+                    const auto right_steps = std::array{columns, std::uint64_t{1}};
+                    const auto result_steps = std::array{row_step, std::uint64_t{1}};
+                    auto result = *ml::tensor::make(dtype, {count, row_step});
+                    const auto pair = cpu::factors{
+                        .left =
+                            {
+                                .dtype = dtype,
+                                .extents = of_left,
+                                .strides = steps,
+                                .bytes = left.bytes().subspan(first * steps.front() * width),
+                            },
+                        .right =
+                            {
+                                .dtype = dtype,
+                                .extents = of_right,
+                                .strides = right_steps,
+                                .bytes = right.bytes(),
+                            },
+                    };
+                    cpu::multiply({&pair, 1},
+                                  {
+                                      .dtype = dtype,
+                                      .extents = of_result,
+                                      .strides = result_steps,
+                                      .bytes = result.bytes(),
+                                  },
+                                  {.units = {.accelerate = true}}, pool());
+                    return result;
+                };
+
+                const auto shared = product_of(0, rows);
+                for (auto first = std::uint64_t{}; first < rows; first += rows_of_a_part) {
+                    const auto part = product_of(first, std::min(rows - first, rows_of_a_part));
+                    const auto same = std::as_const(shared).bytes().subspan(first * row_step * width);
+                    EXPECT_EQ(
+                        std::memcmp(same.data(), std::as_const(part).bytes().data(), part.bytes().size()), 0)
+                        << std::format("{}, rows from {}, steps {}", dtype, first, steps.front());
+                }
+            }
+        }
+#if defined(__APPLE__) && defined(__clang__)
+        EXPECT_EQ(BLASGetThreading(), BLAS_THREADING_MULTI_THREADED);
+#endif
     }
 
     TEST_F(ml_cpu_products, pairs_add_up_as_one_longer_product_and_stacks_share_a_side) {

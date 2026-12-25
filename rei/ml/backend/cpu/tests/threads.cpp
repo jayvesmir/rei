@@ -16,6 +16,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <csignal>
+#endif
+
 #include "gtest/gtest.h"
 
 #include "rei/ml/backend/cpu/chains.hpp"
@@ -227,6 +231,48 @@ namespace {
         EXPECT_LT(runs_alone, runs_of_a_second);
     }
 
+#if defined(__APPLE__) && defined(__aarch64__)
+    TEST(ml_cpu_threads, helpers_and_products_take_only_the_signals_that_they_raise_themselves) {
+        const auto blocks = [](std::int32_t signal) -> bool {
+            auto blocked = sigset_t{};
+            pthread_sigmask(SIG_SETMASK, nullptr, &blocked);
+            return sigismember(&blocked, signal) == 1;
+        };
+        const auto blocks_those_from_outside = [&] -> bool {
+            constexpr auto own =
+                std::array{SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGSYS, SIGEMT};
+            return blocks(SIGINT) && blocks(SIGPROF) && std::ranges::none_of(own, blocks);
+        };
+
+        auto watched = watched_pool{};
+        EXPECT_FALSE(blocks(SIGINT) || blocks(SIGPROF));
+        ASSERT_TRUE(watched.helps_within(std::chrono::seconds{10}));
+        const auto caller = std::this_thread::get_id();
+        auto by_helpers = std::atomic<std::int32_t>{};
+        auto protected_ones = std::atomic<std::int32_t>{};
+        for (auto turn = 0; turn < 1000 && by_helpers == 0; turn++) {
+            watched.pool().run(64, [&](std::uint64_t /*part*/) -> void {
+                std::this_thread::sleep_for(std::chrono::microseconds{20});
+                if (std::this_thread::get_id() != caller) {
+                    by_helpers++;
+                    protected_ones += blocks_those_from_outside() ? 1 : 0;
+                }
+            });
+        }
+        EXPECT_GT(by_helpers, 0);
+        EXPECT_EQ(protected_ones, by_helpers);
+
+        {
+            const auto outer = cpu::blocking_signals{};
+            {
+                const auto inner = cpu::blocking_signals{};
+            }
+            EXPECT_TRUE(blocks_those_from_outside());
+        }
+        EXPECT_FALSE(blocks(SIGINT) || blocks(SIGPROF));
+    }
+#endif
+
     using cpu::tests::order;
     using cpu::tests::placed;
     using nodes::role;
@@ -294,6 +340,25 @@ namespace {
                                            return computed_by(pool, node, inputs, shape);
                                        };
                                    };
+        const auto large_ones = std::pair{
+            placed{normal_numbers({1000, 300}, 21)},
+            placed{normal_numbers({300, 900}, 22)},
+        };
+        const auto shared_product = [=](cpu::thread_pool& pool) -> ml::tensor {
+            constexpr auto extents = std::array{std::uint64_t{1000}, std::uint64_t{900}};
+            constexpr auto steps = std::array{std::uint64_t{900}, std::uint64_t{1}};
+            auto result = *ml::tensor::make(ml::dtype::float32, {1000, 900});
+            cpu::multiply(
+                std::array{cpu::factors{.left = large_ones.first.view(), .right = large_ones.second.view()}},
+                {
+                    .dtype = ml::dtype::float32,
+                    .extents = extents,
+                    .strides = steps,
+                    .bytes = result.bytes(),
+                },
+                {}, pool);
+            return result;
+        };
         const auto product_in =
             [=](const cpu::matrix_units& units)->std::function<auto(cpu::thread_pool&) -> ml::tensor> {
                 return [=](cpu::thread_pool& pool) -> ml::tensor {
@@ -341,7 +406,7 @@ namespace {
             nodes::max_pool{.target = role::first, .window = {3, 3}, .stride = {1, 1}, .padding = {0, 0}};
         const auto wide_window =
             nodes::max_pool{.target = role::first, .window = {30, 28}, .stride = {1, 1}, .padding = {9, 9}};
-        return {
+        auto all = std::vector<kernel>{
             {
                 .name = "random",
                 .run = computing(nodes::random{.distribution = nodes::distribution::normal, .key = {5, 6}},
@@ -413,6 +478,10 @@ namespace {
                 .run = computing(nodes::sample{.target = role::first}, {small, positions}, {4, 32, 5, 6}),
             },
         };
+        if (cpu::matrix_units_here().accelerate) {
+            all.push_back({.name = "product that Accelerate computes in parts", .run = shared_product});
+        }
+        return all;
     }
 
     TEST(ml_cpu_threads, every_kernel_gives_the_same_bits_with_any_number_of_threads) {
