@@ -6,7 +6,6 @@
 #include <format>
 #include <functional>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,12 +18,9 @@
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
-#include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/custom.hpp"
 #include "rei/ml/backend/gpu/dispatch.hpp"
-#include "rei/ml/backend/gpu/facts.hpp"
-#include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
-#include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/error_code.hpp"
@@ -122,53 +118,15 @@ namespace rei::ml::backend::vk {
 
     auto record(vk::recording& recording, const nodes::kernel& node, std::span<const backend::tensor> inputs,
                 std::span<const backend::tensor> results) -> backend::recorded {
-        auto& recorder = recording.recorder();
         auto& target = recording.target();
         const auto& kernel = *node.kernel;
-        const auto& most_groups = recorder.facts().most_groups;
-        if (!std::ranges::equal(kernel.groups, most_groups, std::ranges::less_equal{})) {
-            return std::unexpected(rei::error{
-                ml::error_code::invalid_argument,
-                std::format("it asks for {} work groups, and the device runs {} at most", kernel.groups,
-                            most_groups),
-            });
-        }
 
-        const auto pipeline = pipeline_of(target, kernel, inputs.size(), results.size());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
-
-        auto packed = std::vector<backend::tensor>{};
-        for (const auto& input : inputs) {
-            if (backend::contiguous(input) && recorder.bind(input).offset == 0) {
-                packed.push_back(input);
-                continue;
-            }
-
-            auto copy = backend::copied(recorder, input, input.extents);
-            if (!copy) {
-                return std::unexpected(std::move(copy).error());
-            }
-            packed.push_back(std::move(*copy));
-        }
-        for (const auto index : node.zeroed) {
-            if (auto cleared = backend::clear(recorder, results[index]); !cleared) {
-                return cleared;
-            }
-        }
-
-        auto bound = std::vector<backend::bound_memory>{};
-        for (const auto arrays : {std::span<const backend::tensor>{packed}, results}) {
-            bound.append_range(
-                arrays | std::views::transform([&](const backend::tensor& array) -> backend::bound_memory {
-                    return recorder.bind(array).range;
-                }));
-        }
-
-        recorder.touch(packed, results);
-        target.run(*pipeline, bound, kernel.constants, kernel.groups);
-
-        return {};
+        return backend::record(recording.recorder(), node, inputs, results,
+                               [&](std::span<const backend::bound_memory> arrays) -> backend::recorded {
+                                   return pipeline_of(target, kernel, inputs.size(), results.size())
+                                       .transform([&](const gpu::vk::compute_pipeline& pipeline) -> void {
+                                           target.run(pipeline, arrays, kernel.constants, kernel.groups);
+                                       });
+                               });
     }
 } // namespace rei::ml::backend::vk

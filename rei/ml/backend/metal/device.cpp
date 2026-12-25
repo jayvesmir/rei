@@ -10,6 +10,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -70,19 +71,25 @@ namespace rei::ml::backend::metal {
     }
 
     auto target::run(const backend::dispatch& dispatch) -> backend::recorded {
-        return m_device.pipeline_of(dispatch.program)
-            .transform([&](const gpu::metal::compute_pipeline& pipeline) -> void {
-                m_commands.bind(pipeline);
-                m_commands.push(buffer_of_pushed_words, dispatch.pushed);
-                for (const auto& [index, array] :
-                     std::views::zip(std::views::iota(buffer_of_the_first_array), dispatch.arrays)) {
-                    m_commands.bind(index, metal::buffer_of(array.memory), array.offset);
-                }
+        return m_device.pipeline_of(dispatch).transform([&](const metal::pipeline& pipeline) -> void {
+            run(pipeline, dispatch.arrays, dispatch.pushed, dispatch.groups);
+        });
+    }
 
-                const auto [width, height, depth] = dispatch.groups;
-                m_commands.dispatch(width, height, depth);
-                m_dispatches++;
-            });
+    auto target::run(const metal::pipeline& pipeline, std::span<const backend::bound_memory> arrays,
+                     std::span<const std::byte> pushed, std::array<std::uint32_t, 3> groups) -> void {
+        const auto& [native, buffers] = pipeline;
+        m_commands.bind(native);
+        if (buffers.pushed && !pushed.empty()) {
+            m_commands.push(*buffers.pushed, pushed);
+        }
+        for (const auto& [index, array] : std::views::zip(buffers.arrays, arrays)) {
+            if (index) {
+                m_commands.bind(*index, metal::buffer_of(array.memory), array.offset);
+            }
+        }
+        m_commands.dispatch(groups[0], groups[1], groups[2]);
+        m_dispatches++;
     }
 
     auto target::wait_for_writes() -> void {
@@ -99,7 +106,9 @@ namespace rei::ml::backend::metal {
     }
 
     auto recording::compute(const backend::work& work) -> backend::recorded {
-        return backend::record(m_recorder, work);
+        const auto* const own = std::get_if<nodes::kernel>(&work.node.get());
+        return own == nullptr ? backend::record(m_recorder, work)
+                              : metal::record(*this, *own, work.reads, work.results);
     }
 
     auto recording::copy(const backend::tensor& source, const backend::tensor& result) -> backend::recorded {
@@ -109,7 +118,7 @@ namespace rei::ml::backend::metal {
     device::device(const gpu::metal::device& native, const ml::metal::engine_options& options,
                    backend::facts facts)
         : m_native(native), m_name(options.name.empty() ? "array" : std::format("{} array", options.name)),
-          m_limits(limits_of(native)), m_facts(std::move(facts)) {}
+          m_limits(limits_of(native)), m_facts(std::move(facts)), m_compiler(options.compiler) {}
 
     auto device::make(const gpu::metal::device& native, const ml::metal::engine_options& options)
         -> std::expected<metal::device, rei::error> {
@@ -138,41 +147,48 @@ namespace rei::ml::backend::metal {
         return m_key;
     }
 
-    auto device::pipeline_of(const backend::program& program)
+    auto device::pipeline_of(const backend::dispatch& dispatch)
         -> std::expected<metal::known_pipeline, rei::error> {
-        const auto& [kernel, variant, constants, lanes] = program;
-        const auto& key = _key_of(program);
-        if (const auto found = m_pipelines.find(key); found != m_pipelines.end()) {
-            return found->second;
-        }
+        const auto& [kernel, variant, constants, lanes] = dispatch.program;
 
-        const auto text = metal::text_of(kernel, variant);
-        if (!text) {
-            return std::unexpected(text.error());
-        }
+        return pipeline(_key_of(dispatch.program), [&] -> std::expected<metal::pipeline, rei::error> {
+            const auto text = metal::text_of(kernel, variant);
+            if (!text) {
+                return std::unexpected(text.error());
+            }
 
-        auto name = std::format("{} {}", kernel, variant);
-        auto specialize = std::vector<gpu::metal::specialization>{};
-        for (const auto& [number, bits] : constants) {
-            std::format_to(std::back_inserter(name), " {}={}", number, bits);
-            specialize.emplace_back(number, bits);
-        }
-        auto options = gpu::metal::specialized(*text, specialize);
-        options.name = std::move(name);
+            auto name = std::format("{} {}", kernel, variant);
+            auto specialize = std::vector<gpu::metal::specialization>{};
+            for (const auto& [number, bits] : constants) {
+                std::format_to(std::back_inserter(name), " {}={}", number, bits);
+                specialize.emplace_back(number, bits);
+            }
+            auto options = gpu::metal::specialized(*text, specialize);
+            options.name = std::move(name);
 
-        auto made = gpu::metal::compute_pipeline::make(m_native, options);
-        if (!made) {
-            return std::unexpected(std::move(made).error());
-        }
-        if (lanes && made->lanes() != *lanes) {
-            return std::unexpected(rei::error{
-                ml::error_code::no_kernel,
-                std::format("the kernel {} takes {} lanes, and the device runs it in {}", options.name,
-                            *lanes, made->lanes()),
-            });
-        }
+            auto native = gpu::metal::compute_pipeline::make(m_native, options);
+            if (!native) {
+                return std::unexpected(std::move(native).error());
+            }
+            if (lanes && native->lanes() != *lanes) {
+                return std::unexpected(rei::error{
+                    ml::error_code::no_kernel,
+                    std::format("the kernel {} takes {} lanes, and the device runs it in {}", options.name,
+                                *lanes, native->lanes()),
+                });
+            }
 
-        return m_pipelines.emplace(key, std::move(*made)).first->second;
+            const auto first = buffer_of_the_first_array;
+            const auto last = first + static_cast<std::uint32_t>(dispatch.arrays.size());
+            return metal::pipeline{
+                .native = std::move(*native),
+                .buffers =
+                    {
+                        .arrays = {std::from_range, std::views::iota(first, last)},
+                        .pushed = buffer_of_pushed_words,
+                    },
+            };
+        });
     }
 
     auto device::memory_of(const device::allocation& allocation) noexcept -> backend::memory {
@@ -209,10 +225,11 @@ namespace rei::ml::backend::metal {
     }
 
     auto device::choose(const ml::array& array) const -> backend::chosen {
-        if (std::holds_alternative<nodes::kernel>(ml::detail::operation::of(array).node())) {
+        const auto* const own = std::get_if<nodes::kernel>(&ml::detail::operation::of(array).node());
+        if (own != nullptr && !std::holds_alternative<std::string>(own->kernel->source)) {
             return std::unexpected(rei::error{
                 ml::error_code::no_kernel,
-                "the Metal engine runs no shaders of a program yet",
+                "its shader is SPIR-V, and Metal takes text in Slang or in its own language",
             });
         }
 
@@ -230,7 +247,7 @@ namespace rei::ml::backend::metal {
 
     auto device::submit(metal::recording recording, std::span<const gpu::metal::ticket> after) const
         -> std::expected<gpu::metal::ticket, rei::error> {
-        return m_native.submit(std::move(recording.commands()), after);
+        return m_native.submit(std::move(recording.target().commands()), after);
     }
 
     auto device::wait(gpu::metal::ticket ticket) const -> std::expected<void, rei::error> {

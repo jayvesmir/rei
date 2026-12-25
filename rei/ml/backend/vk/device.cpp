@@ -44,6 +44,8 @@
 #include "rei/ml/backend/work.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/error_code.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -303,6 +305,14 @@ namespace rei::ml::backend::vk {
     }
 
     auto device::choose(const ml::array& array) const -> backend::chosen {
+        const auto* const own = std::get_if<nodes::kernel>(&ml::detail::operation::of(array).node());
+        if (own != nullptr && own->kernel->language == ml::shader_language::metal) {
+            return std::unexpected(rei::error{
+                ml::error_code::no_kernel,
+                "its shader is text in Metal's language, and Vulkan takes text in Slang or SPIR-V",
+            });
+        }
+
         return backend::choose(m_facts, array);
     }
 

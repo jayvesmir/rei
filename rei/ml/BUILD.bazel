@@ -193,6 +193,7 @@ cc_library(
         "backend/gpu/choices.cpp",
         "backend/gpu/conversion.cpp",
         "backend/gpu/convolution.cpp",
+        "backend/gpu/custom.cpp",
         "backend/gpu/elementwise.cpp",
         "backend/gpu/lookup.cpp",
         "backend/gpu/matmul.cpp",
@@ -211,6 +212,7 @@ cc_library(
     hdrs = [
         "backend/gpu/chain.hpp",
         "backend/gpu/choices.hpp",
+        "backend/gpu/custom.hpp",
         "backend/gpu/dispatch.hpp",
         "backend/gpu/facts.hpp",
         "backend/gpu/kernels.hpp",
@@ -283,6 +285,7 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
+        "backend/metal/custom.cpp",
         "backend/metal/device.cpp",
         "backend/metal/rules.cpp",
         "backend/metal/shaders.cpp",

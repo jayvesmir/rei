@@ -37,6 +37,11 @@ namespace rei::ml {
         if (std::visit([](const auto& source) -> bool { return source.empty(); }, kernel.source)) {
             return refuse("it has no shader");
         }
+        const auto is_in_metal = kernel.language == ml::shader_language::metal;
+        if (kernel.threads.has_value() != is_in_metal) {
+            return refuse(is_in_metal ? "text in Metal's language needs the threads of a group beside it"
+                                      : "its shader names the threads of a group itself");
+        }
         if (std::ranges::contains(kernel.groups, 0U)) {
             return refuse(std::format("{} work groups compute nothing", kernel.groups));
         }

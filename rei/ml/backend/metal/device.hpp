@@ -1,14 +1,18 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/metal/buffer.hpp"
@@ -16,6 +20,7 @@
 #include "rei/gpu/metal/device.hpp"
 #include "rei/gpu/metal/error_code.hpp"
 #include "rei/gpu/metal/pipeline.hpp"
+#include "rei/gpu/metal/shader.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
@@ -23,13 +28,24 @@
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/work.hpp"
+#include "rei/ml/detail/graph.hpp"
 
 namespace rei::ml::metal {
     struct engine_options;
 } // namespace rei::ml::metal
 
 namespace rei::ml::backend::metal {
-    using known_pipeline = std::reference_wrapper<const gpu::metal::compute_pipeline>;
+    struct buffer_table {
+        std::vector<std::optional<std::uint32_t>> arrays;
+        std::optional<std::uint32_t> pushed;
+    };
+
+    struct pipeline {
+        gpu::metal::compute_pipeline native;
+        metal::buffer_table buffers;
+    };
+
+    using known_pipeline = std::reference_wrapper<const metal::pipeline>;
 
     class device;
 
@@ -45,11 +61,14 @@ namespace rei::ml::backend::metal {
         target(const target&) = delete;
         auto operator=(const target&) -> target& = delete;
 
+        [[nodiscard]] auto device() const noexcept -> metal::device& { return m_device; }
         [[nodiscard]] auto commands() noexcept -> gpu::metal::commands& { return m_commands; }
         [[nodiscard]] auto dispatches() const noexcept -> std::size_t { return m_dispatches; }
 
         [[nodiscard]] auto lend(std::uint64_t bytes) const -> std::expected<backend::lent_memory, rei::error>;
         auto run(const backend::dispatch& dispatch) -> backend::recorded;
+        auto run(const metal::pipeline& pipeline, std::span<const backend::bound_memory> arrays,
+                 std::span<const std::byte> pushed, std::array<std::uint32_t, 3> groups) -> void;
         auto wait_for_writes() -> void;
     };
 
@@ -63,7 +82,8 @@ namespace rei::ml::backend::metal {
       public:
         recording(metal::device& device, gpu::metal::commands commands, backend::lender lender);
 
-        [[nodiscard]] auto commands() noexcept -> gpu::metal::commands& { return m_target->commands(); }
+        [[nodiscard]] auto target() noexcept -> metal::target& { return *m_target; }
+        [[nodiscard]] auto recorder() noexcept -> backend::recorder& { return m_recorder; }
 
         auto ready(std::span<const backend::tensor> operands) -> void;
         auto compute(const backend::work& work) -> backend::recorded;
@@ -77,7 +97,8 @@ namespace rei::ml::backend::metal {
         std::string m_name;
         backend::limits m_limits;
         backend::facts m_facts;
-        std::unordered_map<std::string, gpu::metal::compute_pipeline> m_pipelines{};
+        gpu::metal::shader_compiler m_compiler;
+        std::unordered_map<std::string, metal::pipeline> m_pipelines{};
         std::string m_key{};
 
         device(const gpu::metal::device& native, const ml::metal::engine_options& options,
@@ -97,8 +118,23 @@ namespace rei::ml::backend::metal {
 
         [[nodiscard]] auto native() const noexcept -> const gpu::metal::device& { return m_native; }
         [[nodiscard]] auto facts() const noexcept -> const backend::facts& { return m_facts; }
+        [[nodiscard]] auto compiler() const noexcept -> const gpu::metal::shader_compiler& {
+            return m_compiler;
+        }
 
-        auto pipeline_of(const backend::program& program) -> std::expected<metal::known_pipeline, rei::error>;
+        template <typename MakeType>
+        auto pipeline(const std::string& key, const MakeType& make)
+            -> std::expected<metal::known_pipeline, rei::error> {
+            if (const auto found = m_pipelines.find(key); found != m_pipelines.end()) {
+                return found->second;
+            }
+
+            return make().transform([&](metal::pipeline made) -> metal::known_pipeline {
+                return m_pipelines.emplace(key, std::move(made)).first->second;
+            });
+        }
+        auto pipeline_of(const backend::dispatch& dispatch)
+            -> std::expected<metal::known_pipeline, rei::error>;
 
         [[nodiscard]] static auto memory_of(const device::allocation& allocation) noexcept -> backend::memory;
         [[nodiscard]] static auto write(device::allocation& allocation, std::span<const std::byte> content)
@@ -124,4 +160,8 @@ namespace rei::ml::backend::metal {
 
     [[nodiscard]] auto facts_of(const gpu::metal::device& device) -> backend::facts;
     [[nodiscard]] auto buffer_of(const backend::memory& memory) noexcept -> const gpu::metal::buffer&;
+
+    auto record(metal::recording& recording, const nodes::kernel& node,
+                std::span<const backend::tensor> inputs, std::span<const backend::tensor> results)
+        -> backend::recorded;
 } // namespace rei::ml::backend::metal
