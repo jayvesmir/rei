@@ -159,6 +159,7 @@ cc_library(
         "backend/memory.cpp",
         "backend/places.cpp",
         "backend/plan.cpp",
+        "backend/sums.cpp",
         "backend/tails.cpp",
     ],
 
@@ -170,6 +171,7 @@ cc_library(
         "backend/plan.hpp",
         "backend/pool.hpp",
         "backend/small_vector.hpp",
+        "backend/sums.hpp",
         "backend/tails.hpp",
         "backend/work.hpp",
     ],

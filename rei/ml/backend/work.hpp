@@ -34,6 +34,7 @@ namespace rei::ml::backend {
         std::span<const backend::tensor> results;
         std::optional<backend::tail> tail{};
         std::span<const backend::link> chain{};
+        std::span<const backend::product> sum{};
     };
 
     template <typename DeviceType>

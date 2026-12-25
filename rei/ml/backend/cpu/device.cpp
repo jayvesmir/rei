@@ -37,6 +37,7 @@
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/places.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/sums.hpp"
 #include "rei/ml/backend/work.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -140,6 +141,43 @@ namespace rei::ml::backend::cpu {
             };
         }
 
+        auto turned(backend::tensor matrix) -> backend::tensor {
+            const auto last = matrix.extents.size() - 1;
+            std::swap(matrix.extents[last - 1], matrix.extents[last]);
+            std::swap(matrix.storage.strides[last - 1], matrix.storage.strides[last]);
+
+            return matrix;
+        }
+
+        auto add_products(const backend::work& work, const cpu::product_options& options,
+                          cpu::thread_pool& pool) -> void {
+            auto sides = std::vector<backend::tensor>{};
+            sides.reserve(work.reads.size());
+            for (auto i = 0uz; i < work.sum.size(); i++) {
+                const auto& left = work.reads[2 * i];
+                const auto& right = work.reads[(2 * i) + 1];
+                sides.push_back(work.sum[i].is_turned ? turned(right) : left);
+                sides.push_back(work.sum[i].is_turned ? turned(left) : right);
+            }
+
+            auto pairs = std::vector<cpu::factors>{};
+            for (auto i = 0uz; i < sides.size(); i += 2) {
+                pairs.push_back({.left = view_of(sides[i]), .right = view_of(sides[i + 1])});
+            }
+            cpu::multiply(pairs, writable_view_of(work.results.front()), options, pool);
+        }
+
+        auto products_in(const ml::array& product) -> std::uint64_t {
+            const auto inputs = operation::of(product).inputs();
+            const auto left = inputs[0].shape().extents().last<2>();
+
+            return left[0] * left[1] * inputs[1].shape().extents().back();
+        }
+
+        auto name_of(cpu::unit unit) -> std::string_view {
+            return unit == cpu::unit::vectors ? cpu::vector_unit() : cpu::to_string(unit);
+        }
+
         auto node_of(std::uint32_t word) -> cpu::loop_node {
             const auto chosen = (word >> 4U) & 0xFU;
             switch (static_cast<backend::step_kind>(word & 0xFU)) {
@@ -194,6 +232,11 @@ namespace rei::ml::backend::cpu {
             fold == nullptr ? cpu::compute(chain, reads, result, pool)
                             : cpu::compute(*fold, chain, reads, result, pool);
 
+            return {};
+        }
+
+        if (!work.sum.empty()) {
+            add_products(work, m_products, pool);
             return {};
         }
 
@@ -286,13 +329,10 @@ namespace rei::ml::backend::cpu {
                         .path = dtype == ml::dtype::float64 ? ml::path::converted : path_of(dtype),
                     };
                 } else if constexpr (std::same_as<NodeType, nodes::matmul>) {
-                    const auto left = inputs[0].shape().extents().last<2>();
-                    const auto columns = inputs[1].shape().extents().back();
-                    const auto unit =
-                        cpu::unit_for(inputs[0].dtype(), left[0] * left[1] * columns, 1, m_products);
+                    const auto given = inputs[0].dtype();
                     return backend::choice{
-                        .kernel = unit == cpu::unit::vectors ? cpu::vector_unit() : cpu::to_string(unit),
-                        .path = inputs[0].dtype() == dtype ? ml::path::generic : ml::path::converted,
+                        .kernel = name_of(cpu::unit_for(given, products_in(array), 1, m_products)),
+                        .path = given == dtype ? ml::path::generic : ml::path::converted,
                     };
                 } else if constexpr (std::same_as<NodeType, nodes::convolve>) {
                     const auto is_converted = node.options.multiply_in || inputs[0].dtype() != dtype;
@@ -336,7 +376,20 @@ namespace rei::ml::backend::cpu {
             source.node());
     }
 
-    auto device::join(backend::plan& plan) -> void {
+    auto device::join(backend::plan& plan) const -> void {
+        backend::join_sums(plan, [](const ml::array& product) -> bool {
+            return operation::of(product).inputs().front().dtype() == ml::dtype::float32;
+        });
+        for (auto& step : plan.steps) {
+            if (step.sum) {
+                auto products = std::uint64_t{};
+                for (const auto& [index, is_turned] : *step.sum) {
+                    products += products_in(plan.order[index]);
+                }
+                step.choice.kernel =
+                    name_of(cpu::unit_for(ml::dtype::float32, products, step.sum->size(), m_products));
+            }
+        }
         backend::join_chains(plan, limits_of_chains);
     }
 

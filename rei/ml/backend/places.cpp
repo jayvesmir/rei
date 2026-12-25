@@ -296,7 +296,7 @@ namespace rei::ml::backend {
                 const auto& step = m_plan.steps[index];
                 const auto first =
                     step.chain ? std::optional{0uz} : first_replaceable(operation::of(array).node());
-                if (!first || step.tail) {
+                if (!first || step.tail || step.sum) {
                     return std::nullopt;
                 }
 

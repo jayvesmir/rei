@@ -85,6 +85,9 @@ namespace rei::ml::backend {
                     names.push_back(name_of(plan.order[index]));
                 }
             }
+            for (const auto& [index, is_turned] : step.sum.value_or(backend::sum_of_products{})) {
+                names.push_back(name_of(plan.order[index]));
+            }
             names.push_back(name_of(array));
 
             steps.push_back({

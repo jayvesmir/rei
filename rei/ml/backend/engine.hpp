@@ -152,6 +152,7 @@ namespace rei::ml::backend {
                             .reads = reads,
                             .results = results,
                             .chain = step.chain ? std::span{*step.chain} : std::span<const backend::link>{},
+                            .sum = step.sum ? std::span{*step.sum} : std::span<const backend::product>{},
                         });
                     }
                 },

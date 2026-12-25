@@ -71,7 +71,7 @@ namespace rei::ml::backend::cpu {
         [[nodiscard]] static auto allocate(std::uint64_t size, backend::use use)
             -> std::expected<cpu::block, rei::error>;
         [[nodiscard]] auto choose(const ml::array& array) const -> backend::chosen;
-        static auto join(backend::plan& plan) -> void;
+        auto join(backend::plan& plan) const -> void;
 
         [[nodiscard]] auto record(std::string_view name, backend::lender lender) const -> cpu::recording;
         [[nodiscard]] static auto submit(cpu::recording recording, std::span<const device::ticket> after)

@@ -43,6 +43,13 @@ namespace rei::ml::backend {
 
     using chain = std::vector<backend::link>;
 
+    struct product {
+        std::size_t step;
+        bool is_turned;
+    };
+
+    using sum_of_products = std::vector<backend::product>;
+
     struct tail_steps {
         std::vector<ml::array> replaced;
         std::optional<ml::array> factor{};
@@ -59,6 +66,7 @@ namespace rei::ml::backend {
         backend::choice choice{};
         std::optional<backend::tail_steps> tail{};
         std::optional<backend::chain> chain{};
+        std::optional<backend::sum_of_products> sum{};
     };
 
     struct plan {
