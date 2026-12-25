@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -20,6 +21,7 @@
 #include "rei/ml/backend/cpu/conversions.hpp"
 #include "rei/ml/backend/cpu/convolutions.hpp"
 #include "rei/ml/backend/cpu/layouts.hpp"
+#include "rei/ml/backend/cpu/patches.hpp"
 #include "rei/ml/backend/cpu/products.hpp"
 #include "rei/ml/backend/cpu/rows.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
@@ -39,20 +41,6 @@ namespace rei::ml::backend::cpu {
         constexpr auto pixels_of_a_centre = std::uint64_t{512};
         constexpr auto digits_of_a_centre = 4;
 
-        struct tap {
-            std::uint64_t index;
-            std::int64_t offset;
-        };
-
-        struct axis {
-            std::uint64_t first;
-            std::uint64_t apart;
-            std::uint64_t count;
-            std::uint64_t step;
-            std::vector<tap> taps;
-        };
-
-        using phase = std::array<axis, 2>;
         using extents = std::array<std::uint64_t, 4>;
 
         auto extents_of(const auto& view) -> extents {
@@ -101,92 +89,6 @@ namespace rei::ml::backend::cpu {
             return made;
         }
 
-        template <typename ValueType> class patches {
-          private:
-            const cpu::operand<ValueType>& m_source;
-            extents m_extents;
-            const phase& m_phase;
-
-            static auto _first_inside(std::int64_t offset, std::uint64_t step) noexcept -> std::uint64_t {
-                return offset >= 0 ? 0 : parts(static_cast<std::uint64_t>(-offset), step);
-            }
-
-            auto _lay_out_line(std::uint64_t channel, const tap& down, const tap& across, ValueType centre,
-                               std::uint64_t first, std::span<ValueType> into) const -> void {
-                const auto& [rows, columns] = m_phase;
-                const auto [pictures, channels, height, width] = m_extents;
-                const auto& strides = m_source.strides;
-                const auto along = columns.step * strides[3];
-                const auto outside = static_cast<ValueType>(ValueType{} - centre);
-                const auto beyond = across.offset - static_cast<std::int64_t>(width);
-                const auto inside = std::min(_first_inside(across.offset, columns.step), columns.count);
-                const auto end = std::clamp(_first_inside(beyond, columns.step), inside, columns.count);
-                for (auto done = std::uint64_t{}; done < into.size();) {
-                    const auto position = first + done;
-                    const auto column = position % columns.count;
-                    const auto row = position / columns.count % rows.count;
-                    const auto picture = position / columns.count / rows.count;
-                    const auto length = std::min(columns.count - column, into.size() - done);
-                    const auto segment = into.subspan(done, length);
-                    done += length;
-
-                    const auto from_row = static_cast<std::int64_t>(row * rows.step) + down.offset;
-                    if (from_row < 0 || std::cmp_greater_equal(from_row, height)) {
-                        std::ranges::fill(segment, outside);
-                        continue;
-                    }
-
-                    const auto begins = std::clamp(inside, column, column + length) - column;
-                    const auto ends = std::clamp(end, column, column + length) - column;
-                    std::ranges::fill(segment.first(begins), outside);
-                    std::ranges::fill(segment.subspan(ends), outside);
-                    if (begins == ends) {
-                        continue;
-                    }
-                    const auto from_column = ((column + begins) * columns.step) + across.offset;
-                    const auto place = (picture * strides[0]) + (channel * strides[1]) +
-                                       (static_cast<std::uint64_t>(from_row) * strides[2]) +
-                                       (from_column * strides[3]);
-                    const auto from = m_source.values.subspan(place);
-                    if (along == 1 && centre == 0) {
-                        std::ranges::copy(from.first(ends - begins), segment.subspan(begins).begin());
-                        continue;
-                    }
-                    for (auto i = std::uint64_t{}; i < ends - begins; i++) {
-                        segment[begins + i] = static_cast<ValueType>(from[i * along] - centre);
-                    }
-                }
-            }
-
-          public:
-            patches(const cpu::operand<ValueType>& source, const extents& extents, const phase& phase)
-                : m_source(source), m_extents(extents), m_phase(phase) {}
-
-            [[nodiscard]] auto positions() const noexcept -> std::uint64_t {
-                return m_extents[0] * m_phase[0].count * m_phase[1].count;
-            }
-            [[nodiscard]] auto taps() const noexcept -> std::uint64_t {
-                return m_phase[0].taps.size() * m_phase[1].taps.size();
-            }
-
-            auto lay_out(std::uint64_t first_channel, std::uint64_t channels,
-                         std::span<const ValueType> centres, std::uint64_t first, std::uint64_t count,
-                         std::span<ValueType> into, cpu::thread_pool& pool) const -> void {
-                const auto& [rows, columns] = m_phase;
-                const auto together = std::max<std::uint64_t>(cpu::elements_of_a_part / count, 1);
-                cpu::in_parts(
-                    pool, channels * taps(), together, [&](std::uint64_t begin, std::uint64_t lines) -> void {
-                        for (auto line = begin; line < begin + lines; line++) {
-                            const auto channel = first_channel + (line / taps());
-                            _lay_out_line(channel, rows.taps[line / columns.taps.size() % rows.taps.size()],
-                                          columns.taps[line % columns.taps.size()],
-                                          centres.empty() ? ValueType{} : centres[channel], first,
-                                          into.subspan(line * count, count));
-                        }
-                    });
-            }
-        };
-
         auto positions_of_a_block(std::uint64_t terms, std::uint64_t positions, std::uint64_t row,
                                   std::uint64_t most) -> std::uint64_t {
             const auto wanted = std::min(std::max(elements_of_a_block / terms, fewest_positions), most);
@@ -227,6 +129,15 @@ namespace rei::ml::backend::cpu {
                 .bytes = std::as_writable_bytes(totals),
             };
             cpu::multiply({&pair, 1}, result, options, pool);
+        }
+
+        template <typename TotalType> auto are_finite(std::span<const TotalType> totals) -> bool {
+            auto others = std::uint32_t{};
+            for (const auto total : totals) {
+                others |= std::isfinite(total) ? 0U : 1U;
+            }
+
+            return others == 0;
         }
 
         template <typename ValueType, typename TotalType> class convolution {
@@ -408,6 +319,16 @@ namespace rei::ml::backend::cpu {
                 };
                 const auto laid_out = patches<ValueType>{large, extents_of(m_inputs[1]), phase};
                 const auto positions = laid_out.positions();
+                const auto inside_along = [&](std::size_t which) -> std::vector<cpu::range> {
+                    const auto pixels = extents_of(m_inputs[1])[which + 2];
+                    return phase[which].taps | std::views::transform([&](const cpu::tap& tap) -> cpu::range {
+                               return cpu::positions_inside(phase[which], tap, pixels);
+                           }) |
+                           std::ranges::to<std::vector>();
+                };
+                const auto rows_inside = inside_along(0);
+                const auto columns_inside = inside_along(1);
+                const auto across = columns_inside.size();
                 const auto terms = m_kernel[1] * m_kernel[2] * m_kernel[3];
                 const auto steps = std::array{
                     m_inputs[0].strides[1],
@@ -435,12 +356,51 @@ namespace rei::ml::backend::cpu {
                 const auto correlate_part = [&](std::uint64_t part) -> void {
                     const auto group = part / parts_of_a_group;
                     const auto own = sums.subspan(part * sums_of_a_part, sums_of_a_part);
-                    std::ranges::fill(own, 0.0);
                     const auto held = hwy::AllocateAligned<ValueType>((terms + made) * at_once);
                     const auto held_totals = hwy::AllocateAligned<TotalType>(sums_of_a_part);
                     const auto totals = std::span{held_totals.get(), sums_of_a_part};
-                    auto taken_out = std::vector<double>(made);
-                    auto of_a_block = std::vector<double>(made);
+                    auto taken_out = std::vector<double>(is_centred ? made * laid_out.taps() : 0);
+                    const auto take_out = [&](std::uint64_t output, std::uint64_t first,
+                                              std::span<const ValueType> line) -> void {
+                        auto before = std::vector<double>(small[3] + 1);
+                        auto of_a_row = std::vector<double>(across);
+                        for (auto done = std::uint64_t{}; done < line.size();) {
+                            const auto row = (first + done) / small[3] % small[2];
+                            const auto column = (first + done) % small[3];
+                            const auto length = std::min(small[3] - column, line.size() - done);
+                            for (auto i = std::uint64_t{}; i < small[3]; i++) {
+                                const auto is_here = i >= column && i < column + length;
+                                before[i + 1] = before[i];
+                                before[i + 1] += is_here ? static_cast<double>(line[done + i - column]) : 0.0;
+                            }
+                            for (auto tap = 0uz; tap < across; tap++) {
+                                const auto [begin, end] = columns_inside[tap];
+                                of_a_row[tap] = before[end] - before[begin];
+                            }
+                            for (auto down = 0uz; down < rows_inside.size(); down++) {
+                                if (row < rows_inside[down].begin || row >= rows_inside[down].end) {
+                                    continue;
+                                }
+                                const auto taps = std::span{taken_out}.subspan(
+                                    ((output * rows_inside.size()) + down) * across, across);
+                                std::ranges::transform(taps, of_a_row, taps.begin(), std::plus{});
+                            }
+                            done += length;
+                        }
+                    };
+                    const auto for_each_output = [&](const auto& walk) -> void {
+                        cpu::in_parts(
+                            m_pool, made, parts(cpu::elements_of_a_part, terms),
+                            [&](std::uint64_t from, std::uint64_t many) -> void {
+                                for (auto output = from; output < from + many; output++) {
+                                    walk(output, own.subspan(output * terms, terms),
+                                         std::span<const TotalType>{totals}.subspan(output * terms, terms));
+                                }
+                            });
+                    };
+                    for_each_output([](std::uint64_t, std::span<double> sums, auto) -> void {
+                        std::ranges::fill(sums, 0.0);
+                    });
                     const auto begin = part % parts_of_a_group * blocks_of_a_part;
                     for (auto block = begin; block < std::min(begin + blocks_of_a_part, blocks); block++) {
                         const auto first = block * at_once;
@@ -448,33 +408,59 @@ namespace rei::ml::backend::cpu {
                         const auto pixels = std::span{held.get(), terms * count};
                         const auto slopes = std::span{held.get() + (terms * at_once), made * count};
                         for (auto output = std::uint64_t{}; output < made; output++) {
-                            const auto line = slopes.subspan(output * count, count);
                             cpu::read<ValueType>(m_inputs[0], places, 0,
-                                                 (((group * made) + output) * positions) + first, line);
-                            of_a_block[output] =
-                                is_centred ? std::accumulate(line.begin(), line.end(), 0.0) : 0;
+                                                 (((group * made) + output) * positions) + first,
+                                                 slopes.subspan(output * count, count));
                         }
                         const auto multiply_block = [&](std::span<const ValueType> taken) -> bool {
                             laid_out.lay_out(group * m_kernel[1], m_kernel[1], taken, first, count, pixels,
                                              m_pool);
                             multiply<ValueType, TotalType>(slopes, count, pixels, {1, count}, totals,
                                                            {made, terms}, count, m_options, m_pool);
-                            return std::ranges::all_of(
-                                totals, [](TotalType total) -> bool { return std::isfinite(total); });
+                            auto are_right = std::atomic<bool>{true};
+                            for_each_output(
+                                [&](std::uint64_t, auto, std::span<const TotalType> found) -> void {
+                                    if (!are_finite(found)) {
+                                        are_right.store(false, std::memory_order_relaxed);
+                                    }
+                                });
+                            return are_right.load(std::memory_order_relaxed);
                         };
                         if (is_centred && multiply_block(centres)) {
-                            std::ranges::transform(taken_out, of_a_block, taken_out.begin(), std::plus{});
+                            for_each_output([&](std::uint64_t output, auto, auto) -> void {
+                                take_out(output, first, slopes.subspan(output * count, count));
+                            });
                         } else {
                             multiply_block({});
                         }
-                        std::ranges::transform(own, totals, own.begin(), std::plus{});
+                        for_each_output([](std::uint64_t, std::span<double> sums,
+                                           std::span<const TotalType> found) -> void {
+                            std::ranges::transform(sums, found, sums.begin(), std::plus{});
+                        });
                     }
-                    for (auto place = std::uint64_t{}; is_centred && place < sums_of_a_part; place++) {
-                        const auto channel = (group * m_kernel[1]) + (place % terms / laid_out.taps());
-                        own[place] += taken_out[place / terms] * static_cast<double>(centres[channel]);
+                    if (!is_centred) {
+                        return;
                     }
+                    for_each_output([&](std::uint64_t output, std::span<double> sums, auto) -> void {
+                        const auto of_taps =
+                            std::span{taken_out}.subspan(output * laid_out.taps(), laid_out.taps());
+                        for (auto channel = std::uint64_t{}; channel < m_kernel[1]; channel++) {
+                            const auto centre = static_cast<double>(centres[(group * m_kernel[1]) + channel]);
+                            const auto here = sums.subspan(channel * of_taps.size(), of_taps.size());
+                            for (auto tap = 0uz; tap < here.size(); tap++) {
+                                here[tap] += of_taps[tap] * centre;
+                            }
+                        }
+                    });
                 };
-                m_pool.run(groups * parts_of_a_group, correlate_part);
+                const auto all_parts = groups * parts_of_a_group;
+                if (all_parts >= m_pool.threads()) {
+                    m_pool.run(all_parts, correlate_part);
+                } else {
+                    for (auto part = std::uint64_t{}; part < all_parts; part++) {
+                        correlate_part(part);
+                    }
+                }
 
                 const auto onto = cpu::merged(m_result.extents, std::array{m_result.strides});
                 cpu::in_parts(

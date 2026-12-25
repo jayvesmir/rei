@@ -56,6 +56,7 @@ cc_library(
         "convolutions.hpp",
         "layouts.hpp",
         "loops.hpp",
+        "patches.hpp",
         "pictures.hpp",
         "products.hpp",
         "products_amx.hpp",
