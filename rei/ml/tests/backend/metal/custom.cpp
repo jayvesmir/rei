@@ -8,6 +8,7 @@
 #include <ios>
 #include <iterator>
 #include <numeric>
+#include <optional>
 #include <ranges>
 #include <source_location>
 #include <span>
@@ -257,6 +258,15 @@ namespace {
         auto with_too_many_groups = in_metal(fitting);
         with_too_many_groups.groups = {1U, 1U, 0xFFFFFFFFU};
         expect_refusal(with_too_many_groups, 1, 1, invalid, "work groups");
+
+        constexpr auto written_in_place = std::uint64_t{128 * 1024};
+        auto stored = std::optional{ml::full({written_in_place}, 2) + 1.0F};
+        ASSERT_TRUE(engine().evaluate({*stored}));
+        const auto doubled = *stored * 2.0F;
+        stored.reset();
+        ASSERT_FALSE(engine().evaluate({doubled, run(in_metal(fitting, "missing = 2;"), 1, 1).front()}));
+        EXPECT_FALSE(doubled.evaluated());
+        EXPECT_EQ(values_of<float>(doubled), std::vector<float>(written_in_place, 6.0F));
 
         open_metal({.compiler = {.library = "/nowhere/libslang-compiler.dylib"}});
         EXPECT_TRUE(engine().evaluate(run(in_metal(fitting), 1, 1)));
