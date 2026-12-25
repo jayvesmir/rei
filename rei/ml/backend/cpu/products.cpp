@@ -34,44 +34,10 @@ namespace rei::ml::backend::cpu {
         constexpr auto fewest_products_of_a_matrix_unit = std::uint64_t{4096};
         constexpr auto fewest_products_of_a_large_one = std::uint64_t{1} << 26U;
         constexpr auto products_of_a_part = std::uint64_t{128} * 1024;
-        constexpr auto elements_of_a_part = std::uint64_t{16} * cpu::most_at_once;
-
-        template <typename ValueType> struct factor {
-            cpu::scratch<ValueType> held{};
-            std::span<const ValueType> values{};
-            std::vector<std::uint64_t> strides{};
-        };
 
         auto is_floating(ml::dtype dtype) noexcept -> bool {
             return std::ranges::contains(ml::detail::floating_dtypes, dtype) ||
                    dtype == ml::dtype::float8_e4m3 || dtype == ml::dtype::float8_e5m2;
-        }
-
-        template <typename ValueType>
-        auto factor_of(const cpu::view& view, cpu::thread_pool& pool) -> factor<ValueType> {
-            auto strides = std::ranges::to<std::vector>(view.strides);
-            if (ml::holds<ValueType>(view.dtype)) {
-                return {.values = cpu::elements_in<ValueType>(view.bytes), .strides = std::move(strides)};
-            }
-
-            auto extents = std::ranges::to<std::vector>(view.extents);
-            auto count = std::uint64_t{1};
-            for (auto axis = extents.size(); axis > 0; axis--) {
-                auto& extent = extents[axis - 1];
-                auto& stride = strides[axis - 1];
-                extent = stride == 0 ? 1 : extent;
-                stride = extent == 1 ? 0 : count;
-                count *= extent;
-            }
-
-            auto held = hwy::AllocateAligned<ValueType>(count);
-            const auto layout = cpu::merged(extents, std::array{view.strides});
-            cpu::in_parts(pool, count, elements_of_a_part,
-                          [&](std::uint64_t first, std::uint64_t many) -> void {
-                              cpu::read<ValueType>(view, layout, 0, first, {&held[first], many});
-                          });
-            const auto values = std::span<const ValueType>{held.get(), count};
-            return {.held = std::move(held), .values = values, .strides = std::move(strides)};
         }
 
         template <typename FactorType, typename TotalType>
@@ -108,11 +74,12 @@ namespace rei::ml::backend::cpu {
             const auto rows = result.extents[of_rows];
             const auto columns = result.extents[of_columns];
 
-            auto held = std::vector<std::array<factor<FactorType>, 2>>{};
+            auto held = std::vector<std::array<cpu::operand<FactorType>, 2>>{};
             auto strides = std::vector{result.strides.first(front)};
             auto products = std::uint64_t{};
             for (const auto& [left, right] : pairs) {
-                held.push_back({factor_of<FactorType>(left, pool), factor_of<FactorType>(right, pool)});
+                held.push_back(
+                    {cpu::operand_of<FactorType>(left, pool), cpu::operand_of<FactorType>(right, pool)});
                 products += rows * columns * left.extents[front + 1];
             }
             for (const auto& sides : held) {
@@ -172,7 +139,7 @@ namespace rei::ml::backend::cpu {
                 multiply_sides<FactorType, TotalType>(
                     unit, sides, {.values = values, .rows = rows, .columns = columns, .row_step = columns},
                     pool);
-                cpu::in_parts(pool, rows * columns, elements_of_a_part,
+                cpu::in_parts(pool, rows * columns, cpu::elements_of_a_part,
                               [&](std::uint64_t first, std::uint64_t many) -> void {
                                   cpu::store<TotalType>(values.subspan(first, many), target, matrix, 0,
                                                         first);

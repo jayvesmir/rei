@@ -5,18 +5,32 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <ranges>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include "hwy/aligned_allocator.h"
 
 #include "rei/ml/backend/cpu/blocks.hpp"
 #include "rei/ml/backend/cpu/conversions.hpp"
 #include "rei/ml/backend/cpu/layouts.hpp"
+#include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/types.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend::cpu {
+    inline constexpr auto elements_of_a_part = std::uint64_t{16} * cpu::most_at_once;
+
     template <typename ValueType> using scratch = decltype(hwy::AllocateAligned<ValueType>(0));
+
+    template <typename ValueType> struct operand {
+        cpu::scratch<ValueType> held{};
+        std::span<const ValueType> values{};
+        std::vector<std::uint64_t> strides{};
+    };
 
     template <typename WorkType> auto in_blocks(std::size_t count, const WorkType& work) -> void {
         for (auto done = 0uz; done < count; done += cpu::most_at_once) {
@@ -82,5 +96,32 @@ namespace rei::ml::backend::cpu {
                 cpu::scatter(std::span<const WordType>{words}, layout, operand, first + done, into);
             });
         });
+    }
+
+    template <typename ValueType>
+    auto operand_of(const cpu::view& view, cpu::thread_pool& pool) -> cpu::operand<ValueType> {
+        auto strides = std::ranges::to<std::vector>(view.strides);
+        if (ml::holds<ValueType>(view.dtype)) {
+            return {.values = cpu::elements_in<ValueType>(view.bytes), .strides = std::move(strides)};
+        }
+
+        auto extents = std::ranges::to<std::vector>(view.extents);
+        auto count = std::uint64_t{1};
+        for (auto axis = extents.size(); axis > 0; axis--) {
+            auto& extent = extents[axis - 1];
+            auto& stride = strides[axis - 1];
+            extent = stride == 0 ? 1 : extent;
+            stride = extent == 1 ? 0 : count;
+            count *= extent;
+        }
+
+        auto held = hwy::AllocateAligned<ValueType>(count);
+        const auto layout = cpu::merged(extents, std::array{view.strides});
+        cpu::in_parts(pool, count, cpu::elements_of_a_part,
+                      [&](std::uint64_t first, std::uint64_t many) -> void {
+                          cpu::read<ValueType>(view, layout, 0, first, {&held[first], many});
+                      });
+        const auto values = std::span<const ValueType>{held.get(), count};
+        return {.held = std::move(held), .values = values, .strides = std::move(strides)};
     }
 } // namespace rei::ml::backend::cpu

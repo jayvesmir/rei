@@ -21,7 +21,6 @@
 
 namespace rei::ml::backend::cpu {
     namespace {
-        constexpr auto elements_of_a_part = std::uint64_t{16} * cpu::most_at_once;
         constexpr auto numbers_of_a_draw = 2uz;
 
         constexpr auto logarithm = std::array{
@@ -64,7 +63,7 @@ namespace rei::ml::backend::cpu {
         }
 
         auto rows_of_a_part(std::uint64_t width) noexcept -> std::uint64_t {
-            return std::max(elements_of_a_part / width, std::uint64_t{1});
+            return std::max(cpu::elements_of_a_part / width, std::uint64_t{1});
         }
 
         auto look_up(const cpu::view& table, const cpu::view& indices, const cpu::writable_view& result,
@@ -205,7 +204,7 @@ namespace rei::ml::backend::cpu {
         cpu::in_words_of(result.dtype, [&]<typename WordType> -> void {
             const auto from = cpu::elements_in<WordType>(source.bytes);
             const auto into = cpu::elements_in<WordType>(result.bytes);
-            cpu::in_parts(pool, cpu::elements(result.extents), elements_of_a_part,
+            cpu::in_parts(pool, cpu::elements(result.extents), cpu::elements_of_a_part,
                           [&](std::uint64_t first, std::uint64_t count) -> void {
                               copy_range(from, into, layout, first, count);
                           });
@@ -231,7 +230,7 @@ namespace rei::ml::backend::cpu {
                     cpu::scatter(std::span<const TargetType>{converted}, layout, 0, first + done, into);
                 });
             };
-            cpu::in_parts(pool, cpu::elements(result.extents), elements_of_a_part, convert_part);
+            cpu::in_parts(pool, cpu::elements(result.extents), cpu::elements_of_a_part, convert_part);
         };
         cpu::in_words_of(source.dtype, [&]<typename SourceType> -> void {
             cpu::in_words_of(result.dtype, [&]<typename TargetType> -> void {
@@ -278,6 +277,6 @@ namespace rei::ml::backend::cpu {
                 cpu::store<float>(numbers, result, layout, 0, first + done);
             });
         };
-        cpu::in_parts(pool, cpu::elements(result.extents), elements_of_a_part, draw_part);
+        cpu::in_parts(pool, cpu::elements(result.extents), cpu::elements_of_a_part, draw_part);
     }
 } // namespace rei::ml::backend::cpu
