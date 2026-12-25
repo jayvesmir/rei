@@ -458,6 +458,7 @@ cc_library(
     hdrs = ["engine.hpp"],
 
     deps = [
+        ":backend_core",
         ":ml",
         "//rei/core:error",
     ] + select(
