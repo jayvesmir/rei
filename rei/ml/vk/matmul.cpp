@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -248,12 +247,6 @@ namespace rei::ml::vk::detail {
                 .right_dense = std::to_underlying(dense_right),
                 .adds_in_parts = choice.adds_in_parts,
             };
-            const auto pipeline = detail::pipeline_of<matmul::set_0, matmul::constants>(
-                recorder, "matmul", variant, constants.values(),
-                strips.pinned ? std::optional{strips.lanes} : std::nullopt);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto left = recorder.bind(operands[0]);
             const auto right = recorder.bind(operands[1]);
@@ -291,17 +284,19 @@ namespace rei::ml::vk::detail {
                 sizes.right_layers = {.offset = right.offset, .strides = detail::words(layers.strides[1])};
             }
 
-            auto& pass = recorder.pass(operands, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(matmul::set_0{
-                .left = left.range,
-                .right = right.range,
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(sizes);
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "matmul",
+                    .variant = choice.variant,
+                    .constants = constants.values(),
+                    .lanes = strips.pinned ? std::optional{strips.lanes} : std::nullopt,
+                },
+                matmul::arrays{
+                    .left = left.range,
+                    .right = right.range,
+                    .result = recorder.bind(result).range,
+                },
+                sizes, grid.groups, operands, result);
         }
 
         auto with_sides(detail::extents extents, std::uint64_t rows, std::uint64_t columns)
@@ -376,11 +371,6 @@ namespace rei::ml::vk::detail {
                 .right_by_columns = tiled[1].storage.strides.back() != 1,
                 .stacked = layers.result > 1,
             };
-            const auto pipeline = detail::pipeline_of<matrices::set_0, matrices::constants>(
-                recorder, "matrices", variant, constants.values(), choice.lanes);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto extents = with_sides(result.extents, rows, columns);
             const auto whole = result.extents == extents;
@@ -400,28 +390,32 @@ namespace rei::ml::vk::detail {
                                          : static_cast<std::uint32_t>(sides[sides.size() - 2] * sides.back());
             };
             const auto grid = detail::grid_over(recorder.facts(), layers.result * down, across);
-            auto& pass = recorder.pass(tiled, product);
-            pass.bind(*pipeline);
-            pass.push_descriptors(matrices::set_0{
-                .left = recorder.bind(tiled[0]).range,
-                .right = recorder.bind(tiled[1]).range,
-                .result = recorder.bind(product).range,
-            });
-            pass.push_constants(matrices::constants{
-                .inner = static_cast<std::uint32_t>(inner),
-                .columns = static_cast<std::uint32_t>(columns),
-                .row = grid.row,
-                .across = static_cast<std::uint32_t>(across),
-                .down = static_cast<std::uint32_t>(down),
-                .layers = static_cast<std::uint32_t>(layers.result),
-                .left_step = step_of(tiled[0]),
-                .right_step = step_of(tiled[1]),
-                .result_step = static_cast<std::uint32_t>(rows * columns),
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            if (whole) {
-                return {};
+            const auto recorded = recorder.run(
+                {
+                    .kernel = "matrices",
+                    .variant = choice.variant,
+                    .constants = constants.values(),
+                    .lanes = choice.lanes,
+                },
+                matrices::arrays{
+                    .left = recorder.bind(tiled[0]).range,
+                    .right = recorder.bind(tiled[1]).range,
+                    .result = recorder.bind(product).range,
+                },
+                matrices::constants{
+                    .inner = static_cast<std::uint32_t>(inner),
+                    .columns = static_cast<std::uint32_t>(columns),
+                    .row = grid.row,
+                    .across = static_cast<std::uint32_t>(across),
+                    .down = static_cast<std::uint32_t>(down),
+                    .layers = static_cast<std::uint32_t>(layers.result),
+                    .left_step = step_of(tiled[0]),
+                    .right_step = step_of(tiled[1]),
+                    .result_step = static_cast<std::uint32_t>(rows * columns),
+                },
+                grid.groups, tiled, product);
+            if (!recorded || whole) {
+                return recorded;
             }
 
             return detail::copy(

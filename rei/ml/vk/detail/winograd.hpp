@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -9,9 +10,10 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 
 namespace rei::ml::vk::detail {
+    inline constexpr auto sides_of_winograd = std::array{2U, 4U};
+
     enum class standing : std::uint8_t { first, before_plain, last };
 
-    [[nodiscard]] auto hash_of_winograd(std::uint32_t side) noexcept -> std::optional<std::uint64_t>;
     [[nodiscard]] auto winograd_candidate(const detail::facts& facts, const nodes::convolve& node,
                                           const ml::array& array) -> std::optional<detail::candidate>;
     [[nodiscard]] auto standing_of_winograd(const nodes::convolve& node, const ml::array& array)

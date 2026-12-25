@@ -19,6 +19,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
+#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/small_vector.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -26,6 +27,7 @@ namespace rei::ml::vk::detail {
     namespace nodes = ml::detail::nodes;
 
     class recorder;
+    class recording;
 
     using extents = detail::small_vector<std::uint64_t, ml::detail::max_rank>;
 
@@ -47,6 +49,7 @@ namespace rei::ml::vk::detail {
         std::vector<gpu::vk::cooperative_matrix_properties> matrices{};
         gpu::vk::subgroup_sizes subgroups{};
         std::uint64_t largest_buffer{};
+        std::uint64_t offset_alignment{1};
         std::uint64_t shared_memory{};
         std::uint32_t threads_of_a_group{};
         std::uint32_t subgroups_of_a_group{};
@@ -82,7 +85,6 @@ namespace rei::ml::vk::detail {
     };
 
     using chosen = std::expected<detail::choice, rei::error>;
-    using recorded = std::expected<void, rei::error>;
 
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::random& node, const ml::array& array)
         -> detail::chosen;
@@ -156,6 +158,7 @@ namespace rei::ml::vk::detail {
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
     auto record(detail::recorder& recorder, const nodes::concatenate& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
-    auto record(detail::recorder& recorder, const nodes::kernel& node, std::span<const detail::tensor> inputs,
-                std::span<const detail::tensor> results) -> detail::recorded;
+    auto record(detail::recording& recording, const nodes::kernel& node,
+                std::span<const detail::tensor> inputs, std::span<const detail::tensor> results)
+        -> detail::recorded;
 } // namespace rei::ml::vk::detail

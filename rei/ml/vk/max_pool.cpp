@@ -4,7 +4,6 @@
 #include <span>
 #include <utility>
 
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -28,11 +27,6 @@ namespace rei::ml::vk::detail {
                 .stride_down = node.stride[0],
                 .stride_across = node.stride[1],
             };
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "max_pool", static_cast<kernel::variant>(choice.variant), constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto over_pixels = wanted != sweep::slopes;
             const auto picture_of = [](const detail::tensor& tensor) -> kernel::extents {
@@ -47,28 +41,26 @@ namespace rei::ml::vk::detail {
             const auto count = detail::elements(std::span{target.extents}.first<4>());
             const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-            auto& pass = recorder.pass(std::array{value, other}, target);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{
-                .value = from_value.range,
-                .slope = from_other.range,
-                .shares = over_pixels ? onto.range : from_other.range,
-                .result = onto.range,
-            });
-            pass.push_constants(kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
-                .channels = static_cast<std::uint32_t>(value.extents[1]),
-                .from = picture_of(over_pixels ? value : other),
-                .to = picture_of(target),
-                .padding_down = node.padding[0],
-                .padding_across = node.padding[1],
-                .value = detail::operand_of<kernel::operand>(value, from_value),
-                .slope = detail::operand_of<kernel::operand>(other, from_other),
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {.kernel = "max_pool", .variant = choice.variant, .constants = constants.values()},
+                kernel::arrays{
+                    .value = from_value.range,
+                    .slope = from_other.range,
+                    .shares = over_pixels ? onto.range : from_other.range,
+                    .result = onto.range,
+                },
+                kernel::constants{
+                    .count = static_cast<std::uint32_t>(count),
+                    .row = grid.row,
+                    .channels = static_cast<std::uint32_t>(value.extents[1]),
+                    .from = picture_of(over_pixels ? value : other),
+                    .to = picture_of(target),
+                    .padding_down = node.padding[0],
+                    .padding_across = node.padding[1],
+                    .value = detail::operand_of<kernel::operand>(value, from_value),
+                    .slope = detail::operand_of<kernel::operand>(other, from_other),
+                },
+                grid.groups, std::array{value, other}, target);
         }
     } // namespace
 

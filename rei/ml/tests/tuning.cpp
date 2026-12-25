@@ -33,6 +33,7 @@
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/shaders.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
@@ -147,29 +148,30 @@ namespace {
             return ml::full(shape, 0, dtype);
         }
 
-        static auto entry(const ml::array& array, std::string kernel, std::uint32_t variant,
-                          std::optional<std::uint32_t> lanes, std::span<const std::uint32_t> words)
-            -> ml::vk::tuned_operation {
+        template <typename VariantType>
+        static auto words_of(std::string_view kernel, VariantType variant) -> std::span<const std::uint32_t> {
+            const auto words = detail::module_of(kernel, std::to_underlying(variant));
+            EXPECT_TRUE(words) << words.error();
+
+            return words.value_or(std::span<const std::uint32_t>{});
+        }
+
+        template <typename VariantType>
+        static auto entry(std::string operation, std::string_view kernel, VariantType variant,
+                          std::optional<std::uint32_t> lanes = {}) -> ml::vk::tuned_operation {
             return {
-                .operation = detail::operation_of(array),
-                .kernel = std::move(kernel),
-                .variant = variant,
+                .operation = std::move(operation),
+                .kernel = std::string{kernel},
+                .variant = std::to_underlying(variant),
                 .lanes = lanes,
-                .shader = detail::hash_of(words),
+                .shader = detail::hash_of(words_of(kernel, variant)),
             };
         }
 
         template <typename VariantType>
-        static auto shader_entry(std::string_view kernel, VariantType variant,
-                                 std::span<const std::uint32_t> words,
-                                 std::optional<std::uint32_t> lanes = {}) -> ml::vk::tuned_operation {
-            return {
-                .operation = std::string{kernel},
-                .kernel = std::string{kernel},
-                .variant = std::to_underlying(variant),
-                .lanes = lanes,
-                .shader = detail::hash_of(words),
-            };
+        static auto entry(const ml::array& array, std::string_view kernel, VariantType variant,
+                          std::optional<std::uint32_t> lanes = {}) -> ml::vk::tuned_operation {
+            return entry(detail::operation_of(array), kernel, variant, lanes);
         }
 
         static auto operations_apart_in_one_thing() -> std::vector<ml::array> {
@@ -256,10 +258,8 @@ namespace {
             .device = "a \"card\" \\ of 2026\u2122",
             .operations =
                 {
-                    entry(large(), "matmul", std::to_underlying(plain::float16_generic), {},
-                          kernels::matmul::float16_generic_spirv),
-                    entry(small(), "matrices", std::to_underlying(tiled::float16_16_narrow), 64,
-                          kernels::matrices::float16_16_narrow_spirv),
+                    entry(large(), "matmul", plain::float16_generic),
+                    entry(small(), "matrices", tiled::float16_16_narrow, 64),
                     {
                         .operation = "another",
                         .kernel = "",
@@ -389,8 +389,7 @@ namespace {
         constexpr auto built_in = "tiles of 16 in 1 lines, 32 lanes";
         constexpr auto tall = "tiles of 16 in 4 lines, 32 lanes";
 
-        const auto good = entry(convolution(1), "convolve_tiles", std::to_underlying(tiled::float16_16_tall),
-                                32, kernels::convolve_tiles::float16_16_tall_spirv);
+        const auto good = entry(convolution(1), "convolve_tiles", tiled::float16_16_tall, 32);
         const auto given = ml::vk::tuning{.device = "this card", .operations = {good}};
         const auto facts_after = [](const detail::table& table) -> detail::facts {
             auto facts = rdna4();
@@ -450,9 +449,7 @@ namespace {
             SCOPED_TRACE(name);
             auto changed = given;
             change(changed.operations[0]);
-            changed.operations.push_back(entry(convolution(2), "convolve_tiles",
-                                               std::to_underlying(tiled::float16_16_tall), 32,
-                                               kernels::convolve_tiles::float16_16_tall_spirv));
+            changed.operations.push_back(entry(convolution(2), "convolve_tiles", tiled::float16_16_tall, 32));
 
             const auto table = detail::table_of(rdna4(), changed, "this card");
             ASSERT_EQ(table.unused.size(), 1U);
@@ -469,32 +466,30 @@ namespace {
             .device = "this card",
             .operations =
                 {
-                    shader_entry("matmul", kernels::matmul::variant::int32, kernels::matmul::int32_spirv),
-                    shader_entry("matrices", kernels::matrices::variant::uint8_8,
-                                 kernels::matrices::uint8_8_spirv, 32),
-                    shader_entry("convolve", kernels::convolve::variant::bfloat16,
-                                 kernels::convolve::bfloat16_spirv),
-                    shader_entry("convolve_tiles", tiled::int8_8, kernels::convolve_tiles::int8_8_spirv, 32),
-                    shader_entry("correlate", kernels::correlate::variant::float16_generic,
-                                 kernels::correlate::float16_generic_spirv),
-                    shader_entry("correlate_tiles", kernels::correlate_tiles::variant::int8_16,
-                                 kernels::correlate_tiles::int8_16_spirv, 64),
+                    entry("a product", "matmul", kernels::matmul::variant::int32),
+                    entry("a product on tiles", "matrices", kernels::matrices::variant::uint8_8, 32),
+                    entry("a convolution", "convolve", kernels::convolve::variant::bfloat16),
+                    entry("a convolution on tiles", "convolve_tiles", tiled::int8_8, 32),
+                    entry("a slope", "correlate", kernels::correlate::variant::float16_generic),
+                    entry("a slope on tiles", "correlate_tiles", kernels::correlate_tiles::variant::int8_16,
+                          64),
                 },
         };
         const auto all_used = detail::table_of(rdna4(), one_of_each, "this card");
         EXPECT_TRUE(all_used.unused.empty()) << testing::PrintToString(all_used.unused);
         EXPECT_EQ(all_used.choices.size(), one_of_each.operations.size());
 
-        const auto hash_with = [](std::span<const std::uint32_t> product) -> std::uint64_t {
-            return detail::hash_of(product,
-                                   detail::hash_of(kernels::winograd_together::float32_spirv,
-                                                   detail::hash_of(kernels::winograd_apart::float32_spirv)));
+        const auto hash_with = [](kernels::matmul::variant product) -> std::uint64_t {
+            const auto apart = words_of("winograd_apart", kernels::winograd_apart::variant::float32);
+            const auto together = words_of("winograd_together", kernels::winograd_together::variant::float32);
+            return detail::hash_of(words_of("matmul", product),
+                                   detail::hash_of(together, detail::hash_of(apart)));
         };
         auto by_winograd = ml::vk::tuned_operation{
             .operation = "winograd",
             .kernel = "winograd",
             .variant = 4,
-            .shader = hash_with(kernels::matmul::float32_spirv),
+            .shader = hash_with(kernels::matmul::variant::float32),
         };
         const auto unused_of = [&] -> std::size_t {
             const auto table = ml::vk::tuning{.device = "this card", .operations = {by_winograd}};
@@ -505,7 +500,7 @@ namespace {
         EXPECT_EQ(unused_of(), 1U);
         by_winograd.variant = 2;
         EXPECT_EQ(unused_of(), 0U);
-        by_winograd.shader = hash_with(kernels::matmul::float16_generic_spirv);
+        by_winograd.shader = hash_with(kernels::matmul::variant::float16_generic);
         EXPECT_EQ(unused_of(), 1U);
 
         make_engine();
@@ -515,9 +510,7 @@ namespace {
 
         const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
         EXPECT_EQ(path_of(product), ml::path::hardware);
-        auto on_plain =
-            entry(product, "matmul", std::to_underlying(kernels::matmul::variant::float16_generic), {},
-                  kernels::matmul::float16_generic_spirv);
+        auto on_plain = entry(product, "matmul", kernels::matmul::variant::float16_generic);
         make_engine({},
                     {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
         EXPECT_EQ(path_of(product), ml::path::generic);
@@ -565,9 +558,10 @@ namespace {
             EXPECT_EQ(chosen(facts, array), expected);
 
             auto tuned = facts;
-            tuned.tuned.emplace("another operation", entry(array, "matmul", 0, {}, {}));
+            tuned.tuned.emplace("another operation",
+                                entry(array, "matmul", kernels::matmul::variant::float32));
             EXPECT_EQ(chosen(tuned, array), expected);
-            tuned.tuned.emplace(name, entry(array, "matrices", 0, 128, {}));
+            tuned.tuned.emplace(name, entry(array, "matrices", kernels::matrices::variant::float16_8, 128));
             EXPECT_EQ(chosen(tuned, array), expected);
         }
 

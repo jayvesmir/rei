@@ -39,6 +39,7 @@
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
@@ -175,7 +176,8 @@ namespace rei::ml::vk {
 
         auto problem_of(session& session, const ml::array& array) -> std::expected<problem, rei::error> {
             session.resources.pool->trim();
-            auto recorder = detail::recorder{session.resources, "tune"};
+            auto recording = detail::recording{session.resources, "tune"};
+            auto& recorder = recording.recorder();
             auto operands = std::vector<detail::tensor>{};
             for (const auto& [input, shape] :
                  std::views::zip(operation::of(array).inputs(), detail::operands_of(array))) {
@@ -196,7 +198,8 @@ namespace rei::ml::vk {
         auto fill_with_whole_numbers(session& session, const problem& given, std::uint32_t seed)
             -> std::expected<void, rei::error> {
             auto random = std::mt19937{seed};
-            auto recorder = detail::recorder{session.resources, "tune"};
+            auto recording = detail::recording{session.resources, "tune"};
+            auto& recorder = recording.recorder();
             for (const auto& operand : given.operands) {
                 const auto is_unsigned = operand.dtype == ml::dtype::uint8;
                 const auto values = is_unsigned ? std::array<std::int8_t, 4>{1, 2, 3, 4}
@@ -213,13 +216,13 @@ namespace rei::ml::vk {
                 if (!held) {
                     return std::unexpected(held.error());
                 }
-                recorder.commands().upload(*held->storage.buffer, numbers);
+                recording.commands().upload(*held->storage.buffer, numbers);
                 if (auto converted = detail::convert(recorder, *held, operand); !converted) {
                     return converted;
                 }
             }
 
-            return run(session, std::move(recorder.commands()));
+            return run(session, std::move(recording.commands()));
         }
 
         auto record(detail::recorder& recorder, const problem& given, const detail::choice& choice)
@@ -235,7 +238,7 @@ namespace rei::ml::vk {
                     return spread;
                 }) |
                 std::ranges::to<std::vector>();
-            recorder.commands();
+            recorder.wait_for_writes();
 
             return with_node(given.array, [&](const auto& node) -> detail::recorded {
                 return detail::record(recorder, node, choice, operands, given.result);
@@ -257,17 +260,18 @@ namespace rei::ml::vk {
                 return std::unexpected(target.error());
             }
 
-            auto recorder = detail::recorder{session.resources, "tune"};
+            auto recording = detail::recording{session.resources, "tune"};
+            auto& recorder = recording.recorder();
             auto recorded = detail::clear(recorder, result).and_then([&] -> detail::recorded {
                 return record(recorder, given, choice);
             });
             if (!recorded) {
                 return std::unexpected(std::move(recorded).error());
             }
-            recorder.commands().copy(*result.storage.buffer, *target, {.size = size});
+            recording.commands().copy(*result.storage.buffer, *target, {.size = size});
 
             auto bytes = std::vector<std::byte>(size);
-            return run(session, std::move(recorder.commands()))
+            return run(session, std::move(recording.commands()))
                 .and_then([&] -> std::expected<void, rei::error> { return target->read(bytes); })
                 .transform([&] -> std::vector<std::byte> { return std::move(bytes); });
         }
@@ -292,9 +296,10 @@ namespace rei::ml::vk {
             for (auto i = 0uz; i < count; i++) {
                 const auto& each = contenders[i % contenders.size()];
                 const auto begun = clock::now();
-                auto recorder = detail::recorder{session.resources, "tune"};
+                auto recording = detail::recording{session.resources, "tune"};
                 for (auto j = 0U; j < each.repeats; j++) {
-                    if (auto recorded = record(recorder, given, each.candidate.choice); !recorded) {
+                    if (auto recorded = record(recording.recorder(), given, each.candidate.choice);
+                        !recorded) {
                         return std::unexpected(std::move(recorded).error());
                     }
                 }
@@ -304,7 +309,7 @@ namespace rei::ml::vk {
                 const auto finished =
                     mark(2 * i)
                         .and_then([&](gpu::vk::ticket) -> std::expected<gpu::vk::ticket, rei::error> {
-                            return submit(session, std::move(recorder.commands()));
+                            return submit(session, std::move(recording.commands()));
                         })
                         .and_then([&](gpu::vk::ticket) -> std::expected<gpu::vk::ticket, rei::error> {
                             return mark((2 * i) + 1);

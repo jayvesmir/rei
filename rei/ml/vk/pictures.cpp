@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -60,11 +59,6 @@ namespace rei::ml::vk::detail {
                 .pack = down ? 8U : 1U,
                 .reach = most_for_one_lane,
             };
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "resize_slope", variant, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto strides = detail::strides_of(source);
             const auto from = recorder.bind(source);
@@ -73,34 +67,39 @@ namespace rei::ml::vk::detail {
             const auto count = turns * planes * result.extents[2] * pieces;
             const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-            auto& pass = recorder.pass({&source, 1}, *target);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{
-                .source = from.range,
-                .result = recorder.bind(*target).range,
-            });
-            pass.push_constants(kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
-                .planes = static_cast<std::uint32_t>(planes),
-                .channels = static_cast<std::uint32_t>(result.extents[1]),
-                .height = static_cast<std::uint32_t>(result.extents[2]),
-                .width = static_cast<std::uint32_t>(result.extents[3]),
-                .pieces = static_cast<std::uint32_t>(pieces),
-                .offset = from.offset,
-                .batch = strides[0],
-                .channel = strides[1],
-                .rows = down ? 0U : strides[2],
-                .columns = down ? strides[3] : 0U,
-                .stride = strides[axis],
-                .readers = static_cast<std::uint32_t>(readers),
-                .size = static_cast<std::uint32_t>(size),
-                .ratio = static_cast<float>(static_cast<double>(size) / static_cast<double>(readers)),
-                .inverse = static_cast<float>(static_cast<double>(readers) / static_cast<double>(size)),
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
+            const auto recorded = recorder.run(
+                {
+                    .kernel = "resize_slope",
+                    .variant = std::to_underlying(variant),
+                    .constants = constants.values(),
+                },
+                kernel::arrays{
+                    .source = from.range,
+                    .result = recorder.bind(*target).range,
+                },
+                kernel::constants{
+                    .count = static_cast<std::uint32_t>(count),
+                    .row = grid.row,
+                    .planes = static_cast<std::uint32_t>(planes),
+                    .channels = static_cast<std::uint32_t>(result.extents[1]),
+                    .height = static_cast<std::uint32_t>(result.extents[2]),
+                    .width = static_cast<std::uint32_t>(result.extents[3]),
+                    .pieces = static_cast<std::uint32_t>(pieces),
+                    .offset = from.offset,
+                    .batch = strides[0],
+                    .channel = strides[1],
+                    .rows = down ? 0U : strides[2],
+                    .columns = down ? strides[3] : 0U,
+                    .stride = strides[axis],
+                    .readers = static_cast<std::uint32_t>(readers),
+                    .size = static_cast<std::uint32_t>(size),
+                    .ratio = static_cast<float>(static_cast<double>(size) / static_cast<double>(readers)),
+                    .inverse = static_cast<float>(static_cast<double>(readers) / static_cast<double>(size)),
+                },
+                grid.groups, {&source, 1}, *target);
 
-            return detail::add_up(recorder, *target, result);
+            return recorded.and_then(
+                [&] -> detail::recorded { return detail::add_up(recorder, *target, result); });
         }
 
         auto sample(detail::recorder& recorder, kernels::sample::variant variant,
@@ -117,11 +116,6 @@ namespace rei::ml::vk::detail {
             const auto constants = kernel::specializations{
                 .depth = static_cast<std::uint32_t>(std::min(channels, most_channels)),
             };
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "sample", variant, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto from_source = recorder.bind(source);
             const auto from_positions = recorder.bind(positions);
@@ -130,30 +124,32 @@ namespace rei::ml::vk::detail {
             const auto layers = batches * detail::parts(channels, constants.depth);
             const auto grid = detail::grid_over(recorder.facts(), layers * down, across);
 
-            auto& pass = recorder.pass(std::array{source, positions}, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{
-                .source = from_source.range,
-                .positions = from_positions.range,
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(kernel::constants{
-                .batches = static_cast<std::uint32_t>(batches),
-                .channels = static_cast<std::uint32_t>(channels),
-                .height = static_cast<std::uint32_t>(height),
-                .width = static_cast<std::uint32_t>(width),
-                .row = grid.row,
-                .across = static_cast<std::uint32_t>(across),
-                .down = static_cast<std::uint32_t>(down),
-                .source_height = static_cast<std::uint32_t>(picture.extents[2]),
-                .source_width = static_cast<std::uint32_t>(picture.extents[3]),
-                .source = detail::operand_of<kernel::operand>(source, from_source),
-                .positions = detail::operand_of<kernel::operand>(positions, from_positions),
-                .unit = unit,
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "sample",
+                    .variant = std::to_underlying(variant),
+                    .constants = constants.values(),
+                },
+                kernel::arrays{
+                    .source = from_source.range,
+                    .positions = from_positions.range,
+                    .result = recorder.bind(result).range,
+                },
+                kernel::constants{
+                    .batches = static_cast<std::uint32_t>(batches),
+                    .channels = static_cast<std::uint32_t>(channels),
+                    .height = static_cast<std::uint32_t>(height),
+                    .width = static_cast<std::uint32_t>(width),
+                    .row = grid.row,
+                    .across = static_cast<std::uint32_t>(across),
+                    .down = static_cast<std::uint32_t>(down),
+                    .source_height = static_cast<std::uint32_t>(picture.extents[2]),
+                    .source_width = static_cast<std::uint32_t>(picture.extents[3]),
+                    .source = detail::operand_of<kernel::operand>(source, from_source),
+                    .positions = detail::operand_of<kernel::operand>(positions, from_positions),
+                    .unit = unit,
+                },
+                grid.groups, std::array{source, positions}, result);
         }
     } // namespace
 
@@ -211,11 +207,6 @@ namespace rei::ml::vk::detail {
             .whole = width % pack == 0,
             .adjacent = strides[3] == 1,
         };
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "resize", static_cast<kernel::variant>(choice.variant), constants.values());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
 
         const auto axis_of = [&](std::size_t axis) -> kernel::axis {
             const auto size = source.extents[axis];
@@ -231,28 +222,30 @@ namespace rei::ml::vk::detail {
         const auto lines = planes * result.extents[2];
         const auto row = std::min<std::uint64_t>(lines, recorder.facts().most_groups[1]);
 
-        auto& pass = recorder.pass(inputs, result);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .source = from.range,
-            .result = recorder.bind(result).range,
-        });
-        pass.push_constants(kernel::constants{
-            .planes = static_cast<std::uint32_t>(planes),
-            .channels = static_cast<std::uint32_t>(result.extents[1]),
-            .height = static_cast<std::uint32_t>(result.extents[2]),
-            .width = static_cast<std::uint32_t>(width),
-            .row = static_cast<std::uint32_t>(row),
-            .offset = from.offset,
-            .batch = strides[0],
-            .channel = strides[1],
-            .rows = axis_of(2),
-            .columns = axis_of(3),
-        });
-        pass.dispatch(static_cast<std::uint32_t>(detail::parts(width, kernel::local_size.width * pack)),
-                      static_cast<std::uint32_t>(row), static_cast<std::uint32_t>(detail::parts(lines, row)));
-
-        return {};
+        return recorder.run(
+            {.kernel = "resize", .variant = choice.variant, .constants = constants.values()},
+            kernel::arrays{
+                .source = from.range,
+                .result = recorder.bind(result).range,
+            },
+            kernel::constants{
+                .planes = static_cast<std::uint32_t>(planes),
+                .channels = static_cast<std::uint32_t>(result.extents[1]),
+                .height = static_cast<std::uint32_t>(result.extents[2]),
+                .width = static_cast<std::uint32_t>(width),
+                .row = static_cast<std::uint32_t>(row),
+                .offset = from.offset,
+                .batch = strides[0],
+                .channel = strides[1],
+                .rows = axis_of(2),
+                .columns = axis_of(3),
+            },
+            {
+                static_cast<std::uint32_t>(detail::parts(width, kernel::local_size.width * pack)),
+                static_cast<std::uint32_t>(row),
+                static_cast<std::uint32_t>(detail::parts(lines, row)),
+            },
+            inputs, result);
     }
 
     auto choose(const detail::facts& facts, const nodes::sample& node, const ml::array& array)
@@ -326,13 +319,6 @@ namespace rei::ml::vk::detail {
             return std::unexpected(target.error());
         }
 
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "sample_positions", static_cast<kernel::variant>(choice.variant),
-            kernel::specializations{.reach = most_for_one_lane}.values());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
-
         const auto from_slopes = recorder.bind(slopes);
         const auto from_source = recorder.bind(source);
         const auto from_positions = recorder.bind(positions);
@@ -340,30 +326,35 @@ namespace rei::ml::vk::detail {
         const auto down = detail::parts(result.extents[2], kernel::local_size.height);
         const auto grid = detail::grid_over(recorder.facts(), turns * batches * down, across);
 
-        auto& pass = recorder.pass(inputs, *target);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .slopes = from_slopes.range,
-            .source = from_source.range,
-            .positions = from_positions.range,
-            .result = recorder.bind(*target).range,
-        });
-        pass.push_constants(kernel::constants{
-            .batches = static_cast<std::uint32_t>(batches),
-            .channels = static_cast<std::uint32_t>(channels),
-            .height = static_cast<std::uint32_t>(result.extents[2]),
-            .width = static_cast<std::uint32_t>(result.extents[3]),
-            .row = grid.row,
-            .across = static_cast<std::uint32_t>(across),
-            .down = static_cast<std::uint32_t>(down),
-            .source_height = static_cast<std::uint32_t>(source.extents[2]),
-            .source_width = static_cast<std::uint32_t>(source.extents[3]),
-            .slopes = detail::operand_of<kernel::operand>(slopes, from_slopes),
-            .source = detail::operand_of<kernel::operand>(source, from_source),
-            .positions = detail::operand_of<kernel::operand>(positions, from_positions),
-        });
-        pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
+        const auto recorded = recorder.run(
+            {
+                .kernel = "sample_positions",
+                .variant = choice.variant,
+                .constants = kernel::specializations{.reach = most_for_one_lane}.values(),
+            },
+            kernel::arrays{
+                .slopes = from_slopes.range,
+                .source = from_source.range,
+                .positions = from_positions.range,
+                .result = recorder.bind(*target).range,
+            },
+            kernel::constants{
+                .batches = static_cast<std::uint32_t>(batches),
+                .channels = static_cast<std::uint32_t>(channels),
+                .height = static_cast<std::uint32_t>(result.extents[2]),
+                .width = static_cast<std::uint32_t>(result.extents[3]),
+                .row = grid.row,
+                .across = static_cast<std::uint32_t>(across),
+                .down = static_cast<std::uint32_t>(down),
+                .source_height = static_cast<std::uint32_t>(source.extents[2]),
+                .source_width = static_cast<std::uint32_t>(source.extents[3]),
+                .slopes = detail::operand_of<kernel::operand>(slopes, from_slopes),
+                .source = detail::operand_of<kernel::operand>(source, from_source),
+                .positions = detail::operand_of<kernel::operand>(positions, from_positions),
+            },
+            grid.groups, inputs, *target);
 
-        return detail::add_up(recorder, *target, result);
+        return recorded.and_then(
+            [&] -> detail::recorded { return detail::add_up(recorder, *target, result); });
     }
 } // namespace rei::ml::vk::detail

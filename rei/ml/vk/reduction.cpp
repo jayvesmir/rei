@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -78,35 +77,32 @@ namespace rei::ml::vk::detail {
                 .chosen = std::to_underlying(kind),
                 .rank = static_cast<std::uint32_t>(layout.extents.size()),
             };
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "reduce", variant, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto from = recorder.bind(source);
             const auto count = detail::elements(starts.extents);
             const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-            auto& pass = recorder.pass({&source, 1}, target);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{
-                .source = from.range,
-                .result = recorder.bind(target).range,
-            });
-            pass.push_constants(kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
-                .extents = detail::words(layout.extents),
-                .source = {.offset = from.offset, .strides = detail::words(layout.strides[0])},
-                .piece = {.offset = 0, .strides = detail::words(layout.strides[1])},
-                .folded = static_cast<std::uint32_t>(source.extents[axis]),
-                .pieces = static_cast<std::uint32_t>(pieces),
-                .stride = static_cast<std::uint32_t>(source.storage.strides[axis]),
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "reduce",
+                    .variant = std::to_underlying(variant),
+                    .constants = constants.values(),
+                },
+                kernel::arrays{
+                    .source = from.range,
+                    .result = recorder.bind(target).range,
+                },
+                kernel::constants{
+                    .count = static_cast<std::uint32_t>(count),
+                    .row = grid.row,
+                    .extents = detail::words(layout.extents),
+                    .source = {.offset = from.offset, .strides = detail::words(layout.strides[0])},
+                    .piece = {.offset = 0, .strides = detail::words(layout.strides[1])},
+                    .folded = static_cast<std::uint32_t>(source.extents[axis]),
+                    .pieces = static_cast<std::uint32_t>(pieces),
+                    .stride = static_cast<std::uint32_t>(source.storage.strides[axis]),
+                },
+                grid.groups, {&source, 1}, target);
         }
 
         auto search(detail::recorder& recorder, const detail::tensor& source, bool holds_exponents)
@@ -127,28 +123,26 @@ namespace rei::ml::vk::detail {
                 .rank = static_cast<std::uint32_t>(layout.extents.size()),
                 .holds_exponents = holds_exponents,
             };
-            const auto pipeline = detail::pipeline_of<exponent::set_0, exponent::constants>(
-                recorder, "largest_exponent", exponent::variant::float32, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
-
             const auto from = recorder.bind(source);
-            auto& pass = recorder.pass({&source, 1}, *target);
-            pass.bind(*pipeline);
-            pass.push_descriptors(exponent::set_0{
-                .source = from.range,
-                .result = recorder.bind(*target).range,
-            });
-            pass.push_constants(exponent::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .turns = static_cast<std::uint32_t>(turns),
-                .extents = detail::words(layout.extents),
-                .source = {.offset = from.offset, .strides = detail::words(layout.strides.front())},
-            });
-            pass.dispatch(static_cast<std::uint32_t>(groups), 1, 1);
+            const auto recorded = recorder.run(
+                {
+                    .kernel = "largest_exponent",
+                    .variant = std::to_underlying(exponent::variant::float32),
+                    .constants = constants.values(),
+                },
+                exponent::arrays{
+                    .source = from.range,
+                    .result = recorder.bind(*target).range,
+                },
+                exponent::constants{
+                    .count = static_cast<std::uint32_t>(count),
+                    .turns = static_cast<std::uint32_t>(turns),
+                    .extents = detail::words(layout.extents),
+                    .source = {.offset = from.offset, .strides = detail::words(layout.strides.front())},
+                },
+                {static_cast<std::uint32_t>(groups), 1, 1}, {&source, 1}, *target);
 
-            return target;
+            return recorded.transform([&] -> detail::tensor { return std::move(*target); });
         }
 
         auto spread_over(const nodes::reduce& node, const detail::extents& extents, detail::tensor result)

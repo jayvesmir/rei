@@ -4,7 +4,6 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -32,34 +31,27 @@ namespace rei::ml::vk::detail {
             .chosen = std::to_underlying(node),
             .rank = static_cast<std::uint32_t>(layout.extents.size()),
         };
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "comparison", static_cast<kernel::variant>(choice.variant), constants.values());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
 
         const auto left = recorder.bind(inputs[0]);
         const auto right = recorder.bind(inputs[1]);
         const auto count = detail::elements(result.extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-        auto& pass = recorder.pass(inputs, result);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .left = left.range,
-            .right = right.range,
-            .result = recorder.bind(result).range,
-        });
-        pass.push_constants(kernel::constants{
-            .count = static_cast<std::uint32_t>(count),
-            .row = grid.row,
-            .extents = detail::words(layout.extents),
-            .left = {.offset = left.offset, .strides = detail::words(layout.strides[0])},
-            .right = {.offset = right.offset, .strides = detail::words(layout.strides[1])},
-        });
-        pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-        return {};
+        return recorder.run(
+            {.kernel = "comparison", .variant = choice.variant, .constants = constants.values()},
+            kernel::arrays{
+                .left = left.range,
+                .right = right.range,
+                .result = recorder.bind(result).range,
+            },
+            kernel::constants{
+                .count = static_cast<std::uint32_t>(count),
+                .row = grid.row,
+                .extents = detail::words(layout.extents),
+                .left = {.offset = left.offset, .strides = detail::words(layout.strides[0])},
+                .right = {.offset = right.offset, .strides = detail::words(layout.strides[1])},
+            },
+            grid.groups, inputs, result);
     }
 
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::select& node,
@@ -85,11 +77,6 @@ namespace rei::ml::vk::detail {
             .true_in_place = detail::is_in_place(inputs[1], result),
             .false_in_place = detail::is_in_place(inputs[2], result),
         };
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "select", static_cast<kernel::variant>(choice.variant), constants.values());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
 
         const auto condition = recorder.bind(inputs[0]);
         const auto if_true = recorder.bind(inputs[1]);
@@ -97,24 +84,22 @@ namespace rei::ml::vk::detail {
         const auto count = detail::elements(result.extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-        auto& pass = recorder.pass(inputs, result);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .condition = condition.range,
-            .if_true = if_true.range,
-            .if_false = if_false.range,
-            .result = recorder.bind(result).range,
-        });
-        pass.push_constants(kernel::constants{
-            .count = static_cast<std::uint32_t>(count),
-            .row = grid.row,
-            .extents = detail::words(layout.extents),
-            .condition = {.offset = condition.offset, .strides = detail::words(layout.strides[0])},
-            .if_true = {.offset = if_true.offset, .strides = detail::words(layout.strides[1])},
-            .if_false = {.offset = if_false.offset, .strides = detail::words(layout.strides[2])},
-        });
-        pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-        return {};
+        return recorder.run(
+            {.kernel = "select", .variant = choice.variant, .constants = constants.values()},
+            kernel::arrays{
+                .condition = condition.range,
+                .if_true = if_true.range,
+                .if_false = if_false.range,
+                .result = recorder.bind(result).range,
+            },
+            kernel::constants{
+                .count = static_cast<std::uint32_t>(count),
+                .row = grid.row,
+                .extents = detail::words(layout.extents),
+                .condition = {.offset = condition.offset, .strides = detail::words(layout.strides[0])},
+                .if_true = {.offset = if_true.offset, .strides = detail::words(layout.strides[1])},
+                .if_false = {.offset = if_false.offset, .strides = detail::words(layout.strides[2])},
+            },
+            grid.groups, inputs, result);
     }
 } // namespace rei::ml::vk::detail

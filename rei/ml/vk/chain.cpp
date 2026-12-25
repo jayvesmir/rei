@@ -11,12 +11,11 @@
 #include <variant>
 #include <vector>
 
-#include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/descriptor.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
+#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
@@ -241,18 +240,13 @@ namespace rei::ml::vk::detail {
             for (const auto& [value, link] : std::views::zip(std::span{values}.last<most_steps>(), chain)) {
                 value.bits = link.word;
             }
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "chain", kernel::variant::float32, values);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto bound = inputs |
                                std::views::transform([&](const detail::tensor& input) -> detail::binding {
                                    return recorder.bind(input);
                                }) |
                                std::ranges::to<std::vector>();
-            const auto range_of = [&](std::size_t input) -> const gpu::vk::buffer_range& {
+            const auto range_of = [&](std::size_t input) -> const detail::bound_memory& {
                 return bound[std::min(input, bound.size() - 1)].range;
             };
             auto extents = layout.extents;
@@ -275,23 +269,24 @@ namespace rei::ml::vk::detail {
                 std::ranges::copy_n(detail::words(strides).begin(), most_axes, source.strides.begin());
             }
 
-            auto& pass = recorder.pass(inputs, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{
-                .input_0 = range_of(0),
-                .input_1 = range_of(1),
-                .input_2 = range_of(2),
-                .input_3 = range_of(3),
-                .input_4 = range_of(4),
-                .input_5 = range_of(5),
-                .input_6 = range_of(6),
-                .input_7 = range_of(7),
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(pushed);
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "chain",
+                    .variant = std::to_underlying(kernel::variant::float32),
+                    .constants = values,
+                },
+                kernel::arrays{
+                    .input_0 = range_of(0),
+                    .input_1 = range_of(1),
+                    .input_2 = range_of(2),
+                    .input_3 = range_of(3),
+                    .input_4 = range_of(4),
+                    .input_5 = range_of(5),
+                    .input_6 = range_of(6),
+                    .input_7 = range_of(7),
+                    .result = recorder.bind(result).range,
+                },
+                pushed, grid.groups, inputs, result);
         }
     } // namespace
 

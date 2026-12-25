@@ -10,7 +10,6 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -40,34 +39,27 @@ namespace rei::ml::vk::detail {
             .left_in_place = detail::is_in_place(inputs[0], result),
             .right_in_place = detail::is_in_place(inputs[1], result),
         };
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "binary", static_cast<kernel::variant>(choice.variant), constants.values());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
 
         const auto left = recorder.bind(inputs[0]);
         const auto right = recorder.bind(inputs[1]);
         const auto count = detail::elements(result.extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-        auto& pass = recorder.pass(inputs, result);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .left = left.range,
-            .right = right.range,
-            .result = recorder.bind(result).range,
-        });
-        pass.push_constants(kernel::constants{
-            .count = static_cast<std::uint32_t>(count),
-            .row = grid.row,
-            .extents = detail::words(layout.extents),
-            .left = {.offset = left.offset, .strides = detail::words(layout.strides[0])},
-            .right = {.offset = right.offset, .strides = detail::words(layout.strides[1])},
-        });
-        pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-        return {};
+        return recorder.run(
+            {.kernel = "binary", .variant = choice.variant, .constants = constants.values()},
+            kernel::arrays{
+                .left = left.range,
+                .right = right.range,
+                .result = recorder.bind(result).range,
+            },
+            kernel::constants{
+                .count = static_cast<std::uint32_t>(count),
+                .row = grid.row,
+                .extents = detail::words(layout.extents),
+                .left = {.offset = left.offset, .strides = detail::words(layout.strides[0])},
+                .right = {.offset = right.offset, .strides = detail::words(layout.strides[1])},
+            },
+            grid.groups, inputs, result);
     }
 
     auto choose(const detail::facts& facts, const nodes::unary& node, const ml::array& array)
@@ -120,11 +112,6 @@ namespace rei::ml::vk::detail {
             .rank = static_cast<std::uint32_t>(layout.extents.size()),
             .in_place = detail::is_in_place(inputs[0], result),
         };
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "unary", static_cast<kernel::variant>(choice.variant), constants.values());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
 
         const auto slope = detail::rounded_to(result.dtype, node.parameter);
         if (!slope) {
@@ -135,22 +122,20 @@ namespace rei::ml::vk::detail {
         const auto count = detail::elements(result.extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-        auto& pass = recorder.pass(inputs, result);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .source = source.range,
-            .result = recorder.bind(result).range,
-        });
-        pass.push_constants(kernel::constants{
-            .count = static_cast<std::uint32_t>(count),
-            .row = grid.row,
-            .extents = detail::words(layout.extents),
-            .source = {.offset = source.offset, .strides = detail::words(layout.strides[0])},
-            .slope = std::bit_cast<std::array<std::uint32_t, 2>>(*slope),
-        });
-        pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-        return {};
+        return recorder.run(
+            {.kernel = "unary", .variant = choice.variant, .constants = constants.values()},
+            kernel::arrays{
+                .source = source.range,
+                .result = recorder.bind(result).range,
+            },
+            kernel::constants{
+                .count = static_cast<std::uint32_t>(count),
+                .row = grid.row,
+                .extents = detail::words(layout.extents),
+                .source = {.offset = source.offset, .strides = detail::words(layout.strides[0])},
+                .slope = std::bit_cast<std::array<std::uint32_t, 2>>(*slope),
+            },
+            grid.groups, inputs, result);
     }
 
     auto clear(detail::recorder& recorder, const detail::tensor& result) -> detail::recorded {
@@ -241,43 +226,35 @@ namespace rei::ml::vk::detail {
             }
         }
 
-        const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "copy", *variant, constants.values());
-        if (!pipeline) {
-            return std::unexpected(pipeline.error());
-        }
-
         const auto bound_source = recorder.bind(source);
         const auto bound_result = recorder.bind(result);
         const auto count = detail::elements(padded ? result.extents : extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-        auto& pass = recorder.pass({&source, 1}, result);
-        pass.bind(*pipeline);
-        pass.push_descriptors(kernel::set_0{
-            .source = bound_source.range,
-            .result = bound_result.range,
-        });
-        pass.push_constants(kernel::constants{
-            .count = static_cast<std::uint32_t>(count),
-            .row = grid.row,
-            .extents = detail::words(extents),
-            .source =
-                {
-                    .offset = static_cast<std::uint32_t>(bound_source.offset / word),
-                    .strides = detail::words(from),
-                },
-            .result =
-                {
-                    .offset = static_cast<std::uint32_t>(bound_result.offset / word),
-                    .strides = detail::words(onto),
-                },
-            .source_step = static_cast<std::uint32_t>(source_step),
-            .result_step = static_cast<std::uint32_t>(result_step),
-        });
-        pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-        return {};
+        return recorder.run(
+            {.kernel = "copy", .variant = std::to_underlying(*variant), .constants = constants.values()},
+            kernel::arrays{
+                .source = bound_source.range,
+                .result = bound_result.range,
+            },
+            kernel::constants{
+                .count = static_cast<std::uint32_t>(count),
+                .row = grid.row,
+                .extents = detail::words(extents),
+                .source =
+                    {
+                        .offset = static_cast<std::uint32_t>(bound_source.offset / word),
+                        .strides = detail::words(from),
+                    },
+                .result =
+                    {
+                        .offset = static_cast<std::uint32_t>(bound_result.offset / word),
+                        .strides = detail::words(onto),
+                    },
+                .source_step = static_cast<std::uint32_t>(source_step),
+                .result_step = static_cast<std::uint32_t>(result_step),
+            },
+            grid.groups, {&source, 1}, result);
     }
 
     auto copied(detail::recorder& recorder, const detail::tensor& source, detail::extents extents)

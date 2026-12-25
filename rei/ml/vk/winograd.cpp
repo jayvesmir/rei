@@ -9,7 +9,6 @@
 #include <span>
 #include <utility>
 
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -30,8 +29,8 @@ namespace rei::ml::vk::detail {
         namespace apart = kernels::winograd_apart;
         namespace together = kernels::winograd_together;
 
-        constexpr auto small_tile = 2U;
-        constexpr auto large_tile = 4U;
+        constexpr auto small_tile = detail::sides_of_winograd.front();
+        constexpr auto large_tile = detail::sides_of_winograd.back();
         constexpr auto widest_padding = 2U;
         constexpr auto widest_stride_of_a_slope = 2U;
         constexpr auto bytes_of_a_slice = std::uint64_t{16} << 20U;
@@ -183,39 +182,40 @@ namespace rei::ml::vk::detail {
                 .stride_down = slice.stride[0],
                 .stride_across = slice.stride[1],
             };
-            const auto pipeline = detail::pipeline_of<apart::set_0, apart::constants>(
-                recorder, "winograd_apart", apart::variant::float32, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto channels = source.extents[1];
             const auto from = recorder.bind(source);
             const auto written = std::array{target, seen.value_or(target)};
-            auto& pass = recorder.pass({&source, 1}, written);
-            pass.bind(*pipeline);
-            pass.push_descriptors(apart::set_0{
-                .source = from.range,
-                .result = recorder.bind(target).range,
-                .seen = recorder.bind(written.back()).range,
-            });
-            pass.push_constants(apart::constants{
-                .channels = static_cast<std::uint32_t>(channels),
-                .tiles = static_cast<std::uint32_t>(slice.count),
-                .first = static_cast<std::uint32_t>(slice.first),
-                .down = static_cast<std::uint32_t>(slice.down),
-                .across = static_cast<std::uint32_t>(slice.across),
-                .height = static_cast<std::uint32_t>(source.extents[2]),
-                .width = static_cast<std::uint32_t>(source.extents[3]),
-                .padding_down = slice.padding[0],
-                .padding_across = slice.padding[1],
-                .source = detail::operand_of<apart::operand>(source, from),
-            });
-            pass.dispatch(static_cast<std::uint32_t>(detail::parts(channels, apart::local_size.width)),
-                          static_cast<std::uint32_t>(detail::parts(slice.count, apart::local_size.height)),
-                          1);
 
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "winograd_apart",
+                    .variant = std::to_underlying(apart::variant::float32),
+                    .constants = constants.values(),
+                },
+                apart::arrays{
+                    .source = from.range,
+                    .result = recorder.bind(target).range,
+                    .seen = recorder.bind(written.back()).range,
+                },
+                apart::constants{
+                    .channels = static_cast<std::uint32_t>(channels),
+                    .tiles = static_cast<std::uint32_t>(slice.count),
+                    .first = static_cast<std::uint32_t>(slice.first),
+                    .down = static_cast<std::uint32_t>(slice.down),
+                    .across = static_cast<std::uint32_t>(slice.across),
+                    .height = static_cast<std::uint32_t>(source.extents[2]),
+                    .width = static_cast<std::uint32_t>(source.extents[3]),
+                    .padding_down = slice.padding[0],
+                    .padding_across = slice.padding[1],
+                    .source = detail::operand_of<apart::operand>(source, from),
+                },
+                {
+                    static_cast<std::uint32_t>(detail::parts(channels, apart::local_size.width)),
+                    static_cast<std::uint32_t>(detail::parts(slice.count, apart::local_size.height)),
+                    1,
+                },
+                {&source, 1}, written);
         }
 
         auto put_together(detail::recorder& recorder, const detail::tensor& source,
@@ -232,11 +232,6 @@ namespace rei::ml::vk::detail {
                 .function = std::to_underlying(detail::function_of(tail)),
                 .keeps_zeros = seen.has_value(),
             };
-            const auto pipeline = detail::pipeline_of<together::set_0, together::constants>(
-                recorder, "winograd_together", together::variant::float32, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
             const auto leak = detail::leak_of(tail, result.dtype);
             if (!leak) {
                 return std::unexpected(leak.error());
@@ -254,38 +249,45 @@ namespace rei::ml::vk::detail {
             const auto bound_bias = recorder.bind(shift);
             const auto bound_factor = recorder.bind(factor);
             const auto bound_addend = recorder.bind(addend);
-            auto& pass = recorder.pass(read, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(together::set_0{
-                .source = recorder.bind(sums).range,
-                .bias = bound_bias.range,
-                .scales = bound_factor.range,
-                .addend = bound_addend.range,
-                .seen = recorder.bind(marked).range,
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(together::constants{
-                .planes = static_cast<std::uint32_t>(result.storage.strides[0] / result.storage.strides[1]),
-                .channels = static_cast<std::uint32_t>(channels),
-                .words = seen ? static_cast<std::uint32_t>(seen->extents[1]) : 0U,
-                .tiles = static_cast<std::uint32_t>(slice.count),
-                .first = static_cast<std::uint32_t>(slice.first),
-                .down = static_cast<std::uint32_t>(slice.down),
-                .across = static_cast<std::uint32_t>(slice.across),
-                .height = static_cast<std::uint32_t>(result.extents[2]),
-                .width = static_cast<std::uint32_t>(result.extents[3]),
-                .bias = bound_bias.offset,
-                .bias_stride = static_cast<std::uint32_t>(shift.storage.strides[0]),
-                .factor = bound_factor.offset,
-                .factor_stride = detail::strides_of(factor)[1],
-                .addend = detail::operand_of<together::operand>(addend, bound_addend),
-                .leak = static_cast<float>(*leak),
-            });
-            pass.dispatch(static_cast<std::uint32_t>(detail::parts(channels, together::local_size.width)),
-                          static_cast<std::uint32_t>(detail::parts(slice.count, together::local_size.height)),
-                          1);
 
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "winograd_together",
+                    .variant = std::to_underlying(together::variant::float32),
+                    .constants = constants.values(),
+                },
+                together::arrays{
+                    .source = recorder.bind(sums).range,
+                    .bias = bound_bias.range,
+                    .scales = bound_factor.range,
+                    .addend = bound_addend.range,
+                    .seen = recorder.bind(marked).range,
+                    .result = recorder.bind(result).range,
+                },
+                together::constants{
+                    .planes =
+                        static_cast<std::uint32_t>(result.storage.strides[0] / result.storage.strides[1]),
+                    .channels = static_cast<std::uint32_t>(channels),
+                    .words = seen ? static_cast<std::uint32_t>(seen->extents[1]) : 0U,
+                    .tiles = static_cast<std::uint32_t>(slice.count),
+                    .first = static_cast<std::uint32_t>(slice.first),
+                    .down = static_cast<std::uint32_t>(slice.down),
+                    .across = static_cast<std::uint32_t>(slice.across),
+                    .height = static_cast<std::uint32_t>(result.extents[2]),
+                    .width = static_cast<std::uint32_t>(result.extents[3]),
+                    .bias = bound_bias.offset,
+                    .bias_stride = static_cast<std::uint32_t>(shift.storage.strides[0]),
+                    .factor = bound_factor.offset,
+                    .factor_stride = detail::strides_of(factor)[1],
+                    .addend = detail::operand_of<together::operand>(addend, bound_addend),
+                    .leak = static_cast<float>(*leak),
+                },
+                {
+                    static_cast<std::uint32_t>(detail::parts(channels, together::local_size.width)),
+                    static_cast<std::uint32_t>(detail::parts(slice.count, together::local_size.height)),
+                    1,
+                },
+                read, result);
         }
 
         auto multiply(detail::recorder& recorder, const detail::tensor& left, const detail::tensor& right,
@@ -481,16 +483,6 @@ namespace rei::ml::vk::detail {
                                                       : pictures{.read = first, .made = second};
         }
     } // namespace
-
-    auto hash_of_winograd(std::uint32_t side) noexcept -> std::optional<std::uint64_t> {
-        if (side != small_tile && side != large_tile) {
-            return std::nullopt;
-        }
-
-        return detail::hash_of(
-            kernels::matmul::float32_spirv,
-            detail::hash_of(together::float32_spirv, detail::hash_of(apart::float32_spirv)));
-    }
 
     auto winograd_candidate(const detail::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> std::optional<detail::candidate> {

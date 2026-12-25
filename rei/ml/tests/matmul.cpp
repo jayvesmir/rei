@@ -34,6 +34,8 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
+#include "rei/ml/vk/detail/shaders.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
@@ -279,13 +281,14 @@ namespace {
             -> std::vector<std::byte> {
             auto resources = *detail::resources_of(device(), {});
             resources.facts = facts;
-            auto recorder = detail::recorder{resources, "another device"};
+            auto recording = detail::recording{resources, "another device"};
+            auto& recorder = recording.recorder();
 
             auto operands = std::vector<detail::tensor>{};
             for (const auto& tensor : {left, right}) {
                 operands.push_back(*recorder.scratch(
                     tensor.dtype(), std::ranges::to<detail::extents>(tensor.shape().extents())));
-                recorder.commands().upload(*operands.back().storage.buffer, tensor.bytes());
+                recording.commands().upload(*operands.back().storage.buffer, tensor.bytes());
             }
             if (turns_right) {
                 std::ranges::reverse(operands[1].extents);
@@ -311,8 +314,8 @@ namespace {
                                                      .usage = gpu::vk::buffer_usage::transfer_dst,
                                                      .host = gpu::vk::host_access::read_write,
                                                  });
-            recorder.commands().copy(*product.storage.buffer, target, {.size = bytes.size()});
-            const auto ticket = resources.queue.submit(std::move(recorder.commands()));
+            recording.commands().copy(*product.storage.buffer, target, {.size = bytes.size()});
+            const auto ticket = resources.queue.submit(std::move(recording.commands()));
             EXPECT_TRUE(ticket) << ticket.error();
             EXPECT_TRUE(device().wait(*ticket));
             EXPECT_TRUE(target.read(bytes));
@@ -954,7 +957,9 @@ namespace {
             }
         }
 
-        EXPECT_GE(kernels::matmul::float32_spirv[1], first_with_full_subgroups);
+        const auto plain = detail::module_of("matmul", std::to_underlying(kernels::matmul::variant::float32));
+        ASSERT_TRUE(plain) << plain.error();
+        EXPECT_GE((*plain)[1], first_with_full_subgroups);
         for (const auto& subgroups : {
                  gpu::vk::subgroup_sizes{.min = 1, .max = 1, .selectable = false},
                  gpu::vk::subgroup_sizes{.min = 4, .max = 4, .selectable = true},

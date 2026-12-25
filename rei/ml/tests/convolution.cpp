@@ -29,8 +29,10 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
@@ -1304,7 +1306,6 @@ namespace {
 
     TEST_F(ml_convolution, a_group_has_no_more_subgroups_than_the_device_runs) {
         namespace detail = ml::vk::detail;
-        namespace kernels = ml::vk::kernels;
 
         make_engine();
         if (!ready()) {
@@ -1314,10 +1315,31 @@ namespace {
             GTEST_SKIP() << "the device lists no matrices of float16 in a shape that was built";
         }
 
-        const auto expect_subgroups = [&](const ml::array& array, auto constants) -> void {
+        struct noting_target {
+            detail::target& target;
+            std::string_view kernel;
+            std::vector<std::uint32_t> noted{};
+
+            auto lend(std::uint64_t bytes) -> std::expected<detail::lent_memory, rei::error> {
+                return target.lend(bytes);
+            }
+            auto run(const detail::dispatch& dispatch) -> detail::recorded {
+                if (dispatch.program.kernel == kernel) {
+                    noted.append_range(dispatch.program.constants |
+                                       std::views::transform(&detail::constant::bits));
+                }
+                return target.run(dispatch);
+            }
+            auto wait_for_writes() -> void { target.wait_for_writes(); }
+        };
+
+        const auto expect_subgroups = [&](const ml::array& array, std::string_view kernel,
+                                          std::uint32_t subgroups) -> void {
             auto resources = *detail::resources_of(device(), {});
-            resources.facts.subgroups_of_a_group = constants.subgroups;
-            auto recorder = detail::recorder{resources, "another device"};
+            resources.facts.subgroups_of_a_group = subgroups;
+            auto recording = detail::recording{resources, "another device"};
+            auto noting = noting_target{.target = recording.target(), .kernel = kernel};
+            auto recorder = detail::recorder{resources.facts, noting};
             const auto scratch = [&](const ml::array& each) -> detail::tensor {
                 return *recorder.scratch(each.dtype(),
                                          std::ranges::to<detail::extents>(each.shape().extents()));
@@ -1332,22 +1354,15 @@ namespace {
             const auto recorded = detail::record(recorder, node, *choice, operands, scratch(array));
             ASSERT_TRUE(recorded) << recorded.error();
 
-            const auto kernel = choice->kernel.value_or("no kernel");
-            constants.lanes = choice->lanes.value_or(0);
-            const auto given = constants.values();
-            const auto& key =
-                recorder.key_of(kernel, choice->variant, std::span{given}.first(2), std::nullopt);
-            EXPECT_TRUE(
-                std::ranges::any_of(resources.pipelines | std::views::keys,
-                                    [&](const std::string& made) -> bool { return made.starts_with(key); }))
-                << kernel;
+            ASSERT_GE(noting.noted.size(), 2U) << kernel;
+            EXPECT_EQ(noting.noted[0], choice->lanes);
+            EXPECT_EQ(noting.noted[1], subgroups);
         };
 
         const auto weight = ml::full({1024, 16, 1, 1}, 1, ml::dtype::float16);
         const auto made = ml::convolve(ml::full({1, 16, 32, 32}, 1, ml::dtype::float16), weight, {}, {});
-        expect_subgroups(made, kernels::convolve_tiles::specializations{.subgroups = 16});
-        expect_subgroups(ml::gradients(ml::sum(made), {weight})[0],
-                         kernels::correlate_tiles::specializations{.subgroups = 1});
+        expect_subgroups(made, "convolve_tiles", 16);
+        expect_subgroups(ml::gradients(ml::sum(made), {weight})[0], "correlate_tiles", 1);
     }
 
     TEST_F(ml_convolution, an_infinity_stays_where_its_taps_are) {

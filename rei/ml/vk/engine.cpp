@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -44,9 +45,11 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
+#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 #include "rei/ml/vk/detail/tail.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/kernels/chain.hpp"
@@ -147,7 +150,7 @@ namespace rei::ml::vk {
             std::vector<detail::shared_buffer> m_workspace;
             std::uint32_t m_pass{};
             bool m_writes_over_given{false};
-            detail::recorder m_recorder;
+            detail::recording m_recording;
 
             auto _write_numbers() -> detail::recorded {
                 auto& numbers = m_memory.numbers;
@@ -180,7 +183,7 @@ namespace rei::ml::vk {
                         return std::unexpected(ml::detail::error_of(array, buffer.error()));
                     }
                     region.buffer = std::move(*buffer);
-                    m_recorder.commands().upload(*region.buffer, tensor->bytes());
+                    m_recording.commands().upload(*region.buffer, tensor->bytes());
                 }
 
                 return {};
@@ -190,7 +193,8 @@ namespace rei::ml::vk {
                 const auto& step = m_plan.steps[index];
                 const auto& source = operation::of(m_plan.order[index]);
                 const auto reads = _tensors(step.reads);
-                m_recorder.ready(reads);
+                auto& recorder = m_recording.recorder();
+                recorder.ready(reads);
 
                 const auto made = std::views::iota(index, index + step.results);
                 for (const auto result : made) {
@@ -206,26 +210,26 @@ namespace rei::ml::vk {
                 }
                 if (step.chain) {
                     const auto* const reduce = std::get_if<nodes::reduce>(&source.node());
-                    return reduce == nullptr ? detail::record(m_recorder, *step.chain, reads, results.front())
-                                             : detail::record(m_recorder, *step.chain, *reduce, step.choice,
+                    return reduce == nullptr ? detail::record(recorder, *step.chain, reads, results.front())
+                                             : detail::record(recorder, *step.chain, *reduce, step.choice,
                                                               reads, results.front());
                 }
 
                 return std::visit(
                     [&]<typename NodeType>(const NodeType& node) -> detail::recorded {
                         if constexpr (std::same_as<NodeType, nodes::kernel>) {
-                            return detail::record(m_recorder, node, reads, results);
+                            return detail::record(m_recording, node, reads, results);
                         } else if constexpr (detail::view_node<NodeType>) {
                             auto copy = results.front();
                             copy.extents = reads.front().extents;
                             copy.storage.strides = detail::dense_strides(copy.extents);
 
-                            return detail::copy(m_recorder, reads.front(), copy);
+                            return detail::copy(recorder, reads.front(), copy);
                         } else if constexpr (detail::value_node<NodeType>) {
                             return std::unexpected(
                                 rei::error{ml::error_code::invalid_argument, "it has no value"});
                         } else {
-                            return detail::record(m_recorder, node, step.choice, reads, results.front());
+                            return detail::record(recorder, node, step.choice, reads, results.front());
                         }
                     },
                     source.node());
@@ -241,8 +245,8 @@ namespace rei::ml::vk {
                 const auto inputs =
                     source.inputs() | std::views::transform(tensor_of) | std::ranges::to<std::vector>();
 
-                return detail::record(m_recorder, std::get<nodes::convolve>(source.node()), step.choice,
-                                      inputs,
+                return detail::record(m_recording.recorder(), std::get<nodes::convolve>(source.node()),
+                                      step.choice, inputs,
                                       detail::tail{
                                           .factor = factor.transform(tensor_of),
                                           .addend = addend.transform(tensor_of),
@@ -251,7 +255,7 @@ namespace rei::ml::vk {
                                       result);
             }
 
-            auto _hole_of(std::uint64_t bytes) -> std::optional<detail::hole> {
+            auto _hole_of(std::uint64_t bytes) -> std::optional<detail::lent_memory> {
                 if (bytes < detail::smallest_planned) {
                     return std::nullopt;
                 }
@@ -268,7 +272,7 @@ namespace rei::ml::vk {
                 }
                 detail::take(m_memory.taken, {.begin = begin, .claim = claim});
 
-                return detail::hole{.buffer = m_workspace[begin / block], .begin = begin % block};
+                return detail::lent_memory{.memory = m_workspace[begin / block], .begin = begin % block};
             }
 
             auto _lend(detail::region& region) -> detail::recorded {
@@ -326,7 +330,7 @@ namespace rei::ml::vk {
                     .storage = {.buffer = buffer, .offset = begin / 4, .strides = {1}},
                 };
 
-                return detail::copy(m_recorder, pattern, freed);
+                return detail::copy(m_recording.recorder(), pattern, freed);
             }
 
             [[nodiscard]] auto _tensor(std::size_t index) const -> detail::tensor {
@@ -365,12 +369,12 @@ namespace rei::ml::vk {
                        std::vector<detail::shared_buffer> workspace)
                 : m_resources(resources), m_plan(plan), m_memory(std::move(memory)),
                   m_workspace(std::move(workspace)),
-                  m_recorder(resources, "evaluate",
-                             [this](std::uint64_t bytes) -> std::optional<detail::hole> {
-                                 return _hole_of(bytes);
-                             }) {}
+                  m_recording(resources, "evaluate",
+                              [this](std::uint64_t bytes) -> std::optional<detail::lent_memory> {
+                                  return _hole_of(bytes);
+                              }) {}
 
-            [[nodiscard]] auto recorder() -> detail::recorder& { return m_recorder; }
+            [[nodiscard]] auto recording() -> detail::recording& { return m_recording; }
 
             template <typename SubmitType> auto record(const SubmitType& submit) -> detail::recorded {
                 if (auto written = _write_numbers(); !written) {
@@ -382,8 +386,8 @@ namespace rei::ml::vk {
 
                 auto most = dispatches_of_the_first_part;
                 for (const auto& [index, pass] : std::views::zip(m_memory.computed, m_memory.passes)) {
-                    if (!m_writes_over_given && m_recorder.dispatches() >= most) {
-                        if (auto submitted = submit(m_recorder.take_part()); !submitted) {
+                    if (!m_writes_over_given && m_recording.target().dispatches() >= most) {
+                        if (auto submitted = submit(m_recording.take_part()); !submitted) {
                             return std::unexpected(std::move(submitted).error());
                         }
                         most *= 2;
@@ -510,9 +514,9 @@ namespace rei::ml::vk {
             return ticket;
         }
 
-        auto submit(detail::recorder& recorder, std::span<const gpu::vk::ticket> after)
+        auto submit(detail::recording& recording, std::span<const gpu::vk::ticket> after)
             -> std::expected<gpu::vk::ticket, rei::error> {
-            auto ticket = submit_part(std::move(recorder.commands()), after);
+            auto ticket = submit_part(std::move(recording.commands()), after);
             if (ticket) {
                 running.push_back(*ticket);
             }
@@ -578,17 +582,17 @@ namespace rei::ml::vk {
             }
 
             const auto before = last;
-            auto recording = evaluation{resources, *planned, std::move(*memory), std::move(*workspace)};
-            auto recorded = recording.record(
+            auto evaluating = evaluation{resources, *planned, std::move(*memory), std::move(*workspace)};
+            auto recorded = evaluating.record(
                 [&](gpu::vk::commands commands) -> std::expected<gpu::vk::ticket, rei::error> {
                     return submit_part(std::move(commands), std::exchange(waits, {}));
                 });
             auto ticket = std::move(recorded).and_then([&] -> std::expected<gpu::vk::ticket, rei::error> {
-                return submit(recording.recorder(), waits);
+                return submit(evaluating.recording(), waits);
             });
             if (ticket) {
                 awaited = filled;
-                recording.settle();
+                evaluating.settle();
                 while (!planned->order.empty()) {
                     planned->order.pop_back();
                 }
@@ -630,12 +634,12 @@ namespace rei::ml::vk {
             }
             const auto target = std::make_shared<const gpu::vk::buffer>(std::move(*buffer));
 
-            auto recorder = detail::recorder{resources, "read"};
+            auto recording = detail::recording{resources, "read"};
             if (transferred) {
-                recorder.commands().copy(*source.storage.buffer, *target,
-                                         {.source_offset = source.storage.offset * width, .size = size});
+                recording.commands().copy(*source.storage.buffer, *target,
+                                          {.source_offset = source.storage.offset * width, .size = size});
             } else {
-                auto copied = detail::copy(recorder, source,
+                auto copied = detail::copy(recording.recorder(), source,
                                            {
                                                .dtype = source.dtype,
                                                .extents = source.extents,
@@ -650,7 +654,7 @@ namespace rei::ml::vk {
                 }
             }
 
-            return submit(recorder, {}).transform([&](gpu::vk::ticket ticket) -> readback {
+            return submit(recording, {}).transform([&](gpu::vk::ticket ticket) -> readback {
                 return {.buffer = target, .ticket = ticket};
             });
         }
@@ -710,12 +714,12 @@ namespace rei::ml::vk {
                     return std::unexpected(std::move(caught).error());
                 }
 
-                auto recorder = detail::recorder{resources, "to an image"};
-                auto packed = detail::copied(recorder, source, source.extents);
+                auto recording = detail::recording{resources, "to an image"};
+                auto packed = detail::copied(recording.recorder(), source, source.extents);
                 if (!packed) {
                     return std::unexpected(refuse(packed.error()));
                 }
-                computed = submit(recorder, {});
+                computed = submit(recording, {});
                 if (!computed) {
                     return computed;
                 }
@@ -774,6 +778,7 @@ namespace rei::ml::vk {
             .matrices = std::move(*matrices),
             .subgroups = device.subgroups(),
             .largest_buffer = detail::limits_of(device).bound,
+            .offset_alignment = device.limits().minStorageBufferOffsetAlignment,
             .shared_memory = device.limits().maxComputeSharedMemorySize,
             .threads_of_a_group = std::min({
                 device.limits().maxComputeWorkGroupInvocations,
@@ -782,8 +787,8 @@ namespace rei::ml::vk {
             }),
             .subgroups_of_a_group = most_subgroups(device),
             .most_groups = std::to_array(device.limits().maxComputeWorkGroupCount),
-            .joins_steps = device.limits().maxPerStageDescriptorStorageBuffers >=
-                           kernels::chain::set_0::bindings().size(),
+            .joins_steps = device.limits().maxPerStageDescriptorStorageBuffers >
+                           std::tuple_size_v<decltype(kernels::chain::constants::sources)>,
             .narrow_float64 = options.narrow_float64,
             .prefer = options.prefer,
         };

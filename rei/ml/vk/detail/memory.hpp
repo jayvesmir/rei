@@ -25,6 +25,7 @@
 #include "rei/ml/detail/places.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/chain.hpp"
+#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/tail.hpp"
 
@@ -48,12 +49,7 @@ namespace rei::ml::vk::detail {
 
     using shared_buffer = std::shared_ptr<const gpu::vk::buffer>;
 
-    struct hole {
-        detail::shared_buffer buffer;
-        std::uint64_t begin{};
-    };
-
-    using hole_source = std::function<auto(std::uint64_t size)->std::optional<detail::hole>>;
+    using hole_source = std::function<auto(std::uint64_t size)->std::optional<detail::lent_memory>>;
 
     class buffer_pool : public std::enable_shared_from_this<detail::buffer_pool> {
       private:

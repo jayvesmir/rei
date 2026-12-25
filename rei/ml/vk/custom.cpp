@@ -15,8 +15,6 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/shader.hpp"
@@ -25,8 +23,10 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
+#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/recording.hpp"
 
 namespace rei::ml::vk::detail {
     namespace {
@@ -84,7 +84,7 @@ namespace rei::ml::vk::detail {
             return std::nullopt;
         }
 
-        auto pipeline_of(detail::recorder& recorder, const ml::kernel& kernel, std::size_t inputs,
+        auto pipeline_of(detail::target& target, const ml::kernel& kernel, std::size_t inputs,
                          std::size_t outputs) -> std::expected<detail::known_pipeline, rei::error> {
             const auto source = std::visit(
                 [](const auto& held) -> std::span<const std::byte> { return std::as_bytes(std::span{held}); },
@@ -93,39 +93,28 @@ namespace rei::ml::vk::detail {
                                     kernel.entry_point.size(), kernel.entry_point);
             name += std::string_view{reinterpret_cast<const char*>(source.data()), source.size()};
 
-            return recorder.pipeline(
-                name, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
-                    auto shader = recorder.compiler().load(source, kernel.entry_point);
-                    if (!shader) {
-                        return std::unexpected(std::move(shader).error());
-                    }
-                    if (auto misfit = misfit_of(recorder.device(), *shader, inputs, outputs)) {
-                        return std::unexpected(
-                            rei::error{ml::error_code::invalid_argument, std::move(*misfit)});
-                    }
+            const auto& resources = target.resources();
+            return target.pipeline(name, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
+                auto shader = resources.compiler.load(source, kernel.entry_point);
+                if (!shader) {
+                    return std::unexpected(std::move(shader).error());
+                }
+                if (auto misfit = misfit_of(resources.device, *shader, inputs, outputs)) {
+                    return std::unexpected(rei::error{ml::error_code::invalid_argument, std::move(*misfit)});
+                }
 
-                    auto bindings = std::views::iota(0U, static_cast<std::uint32_t>(inputs + outputs)) |
-                                    std::views::transform([](std::uint32_t binding) -> gpu::vk::set_binding {
-                                        return {
-                                            .binding = binding,
-                                            .type = gpu::vk::descriptor_type::storage_buffer,
-                                            .stages = gpu::vk::shader_stage::compute,
-                                        };
-                                    }) |
-                                    std::ranges::to<std::vector>();
-                    auto set = gpu::vk::set_layout::make(recorder.device(),
-                                                         {.bindings = std::move(bindings), .pushed = true});
-                    if (!set) {
-                        return std::unexpected(std::move(set).error());
-                    }
+                auto set = detail::layout_of(resources.device, inputs + outputs);
+                if (!set) {
+                    return std::unexpected(std::move(set).error());
+                }
 
-                    return gpu::vk::compute_pipeline_options{
-                        .shader = std::move(*shader),
-                        .sets = {std::move(*set)},
-                        .push_constant_size = static_cast<std::uint32_t>(kernel.constants.size()),
-                        .name = kernel.name,
-                    };
-                });
+                return gpu::vk::compute_pipeline_options{
+                    .shader = std::move(*shader),
+                    .sets = {std::move(*set)},
+                    .push_constant_size = static_cast<std::uint32_t>(kernel.constants.size()),
+                    .name = kernel.name,
+                };
+            });
         }
     } // namespace
 
@@ -134,8 +123,11 @@ namespace rei::ml::vk::detail {
         return detail::choice{};
     }
 
-    auto record(detail::recorder& recorder, const nodes::kernel& node, std::span<const detail::tensor> inputs,
-                std::span<const detail::tensor> results) -> detail::recorded {
+    auto record(detail::recording& recording, const nodes::kernel& node,
+                std::span<const detail::tensor> inputs, std::span<const detail::tensor> results)
+        -> detail::recorded {
+        auto& recorder = recording.recorder();
+        auto& target = recording.target();
         const auto& kernel = *node.kernel;
         const auto& most_groups = recorder.facts().most_groups;
         if (!std::ranges::equal(kernel.groups, most_groups, std::ranges::less_equal{})) {
@@ -146,7 +138,7 @@ namespace rei::ml::vk::detail {
             });
         }
 
-        const auto pipeline = pipeline_of(recorder, kernel, inputs.size(), results.size());
+        const auto pipeline = pipeline_of(target, kernel, inputs.size(), results.size());
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
@@ -170,21 +162,16 @@ namespace rei::ml::vk::detail {
             }
         }
 
-        auto descriptors = std::vector<gpu::vk::descriptor>{};
+        auto bound = std::vector<detail::bound_memory>{};
         for (const auto arrays : {std::span<const detail::tensor>{packed}, results}) {
-            for (const auto& array : arrays) {
-                descriptors.emplace_back(static_cast<std::uint32_t>(descriptors.size()),
-                                         recorder.bind(array).range);
-            }
+            bound.append_range(
+                arrays | std::views::transform([&](const detail::tensor& array) -> detail::bound_memory {
+                    return recorder.bind(array).range;
+                }));
         }
 
-        auto& pass = recorder.pass(packed, results);
-        pass.bind(*pipeline);
-        pass.push_descriptors(0, descriptors);
-        if (!kernel.constants.empty()) {
-            pass.push_constants(std::span<const std::byte>{kernel.constants});
-        }
-        pass.dispatch(kernel.groups[0], kernel.groups[1], kernel.groups[2]);
+        recorder.touch(packed, results);
+        target.run(*pipeline, bound, kernel.constants, kernel.groups);
 
         return {};
     }

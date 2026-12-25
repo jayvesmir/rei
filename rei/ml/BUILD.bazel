@@ -1,6 +1,6 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
-load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
+load("//rei/gpu:vk/shaders.bzl", "kernel_interface", "slang_spirv", "spirv_table")
 load("//rei/ml:vk/kernels.bzl", "KERNELS")
 
 cc_library(
@@ -106,8 +106,8 @@ cc_library(
 ]
 
 [
-    vk_shaders(
-        name = kernel + "_kernels",
+    kernel_interface(
+        name = kernel + "_interface",
 
         variants = {
             variant: ":" + "_".join([kernel, variant, "spirv"])
@@ -115,10 +115,26 @@ cc_library(
         },
 
         namespace = "rei::ml::vk::kernels::" + kernel,
+        words = "rei::ml::vk::detail",
+        include = "rei/ml/vk/detail/dispatch.hpp",
         out = "vk/kernels/" + kernel + ".hpp",
     )
     for kernel, variants in KERNELS.items()
 ]
+
+spirv_table(
+    name = "kernels_spirv",
+
+    modules = {
+        kernel + "/" + variant: ":" + "_".join([kernel, variant, "spirv"])
+        for kernel, variants in KERNELS.items()
+        for variant in variants
+    },
+
+    namespace = "rei::ml::vk::detail",
+    include = "rei/ml/vk/detail/shaders.hpp",
+    out = "vk/kernels/modules.cpp",
+)
 
 cc_library(
     name = "vk",
@@ -141,26 +157,33 @@ cc_library(
         "vk/pictures.cpp",
         "vk/random.cpp",
         "vk/recorder.cpp",
+        "vk/recording.cpp",
         "vk/reduction.cpp",
         "vk/scatter.cpp",
         "vk/selection.cpp",
+        "vk/shaders.cpp",
         "vk/support.cpp",
         "vk/tail.cpp",
         "vk/tensor.cpp",
         "vk/tuner.cpp",
         "vk/winograd.cpp",
+
+        ":kernels_spirv",
     ],
 
     hdrs = [
         "vk.hpp",
         "vk/detail/chain.hpp",
         "vk/detail/choices.hpp",
+        "vk/detail/dispatch.hpp",
         "vk/detail/kernels.hpp",
         "vk/detail/matrices.hpp",
         "vk/detail/memory.hpp",
         "vk/detail/recorder.hpp",
+        "vk/detail/recording.hpp",
         "vk/detail/scaling.hpp",
         "vk/detail/scatter.hpp",
+        "vk/detail/shaders.hpp",
         "vk/detail/small_vector.hpp",
         "vk/detail/tail.hpp",
         "vk/detail/winograd.hpp",
@@ -169,14 +192,14 @@ cc_library(
         "vk/support.hpp",
         "vk/tensor.hpp",
         "vk/tuning.hpp",
-    ],
+    ] + [":" + kernel + "_interface" for kernel in KERNELS],
 
     deps = [
         ":error",
         ":ml",
         "//rei/core:error",
         "//rei/gpu:vk",
-    ] + [":" + kernel + "_kernels" for kernel in KERNELS],
+    ],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

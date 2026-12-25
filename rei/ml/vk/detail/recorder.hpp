@@ -4,39 +4,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <format>
 #include <functional>
-#include <iterator>
-#include <map>
 #include <memory>
 #include <optional>
 #include <span>
-#include <string>
-#include <string_view>
-#include <unordered_map>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
-#include <vulkan/vulkan_core.h>
-
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/buffer.hpp"
-#include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/descriptor.hpp"
-#include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/pipeline.hpp"
-#include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
+#include "rei/ml/vk/detail/dispatch.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/support.hpp"
-
-namespace rei::ml::vk {
-    struct engine_options;
-} // namespace rei::ml::vk
 
 namespace rei::ml::vk::detail {
     struct layout {
@@ -45,7 +28,7 @@ namespace rei::ml::vk::detail {
     };
 
     struct binding {
-        gpu::vk::buffer_range range;
+        detail::bound_memory range;
         std::uint32_t offset;
     };
 
@@ -58,74 +41,70 @@ namespace rei::ml::vk::detail {
         return (whole + part - 1) / part;
     }
 
-    using shader_source = std::function<auto()->std::expected<gpu::vk::shader, rei::error>>;
-    using known_pipeline = std::reference_wrapper<const gpu::vk::compute_pipeline>;
-
-    struct resources {
-        gpu::vk::device device;
-        gpu::vk::queue queue;
-        detail::facts facts;
-        std::uint64_t engine;
-        std::shared_ptr<detail::buffer_pool> pool;
-        gpu::vk::shader_compiler compiler;
-        bool fuse{true};
-        bool overwrite_freed{false};
-        std::vector<std::string> unused_tuning{};
-        std::map<std::string, gpu::vk::shader> shaders{};
-        std::unordered_map<std::string, gpu::vk::compute_pipeline> pipelines{};
-    };
-
-    [[nodiscard]] auto resources_of(const gpu::vk::device& device, const vk::engine_options& options)
-        -> std::expected<detail::resources, rei::error>;
-
     class recorder {
       private:
+        using lender =
+            std::function<auto(std::uint64_t bytes)->std::expected<detail::lent_memory, rei::error>>;
+        using runner = std::function<auto(const detail::dispatch& dispatch)->detail::recorded>;
+        using waiter = std::function<auto()->void>;
+
         struct state;
 
         std::unique_ptr<recorder::state> m_state;
 
-        [[nodiscard]] auto _finished(const std::string& key) const -> std::optional<detail::known_pipeline>;
-        auto _finish(const std::string& key, const gpu::vk::compute_pipeline_options& options)
-            -> std::expected<detail::known_pipeline, rei::error>;
+        recorder(const detail::facts& facts, recorder::lender lend, recorder::runner run,
+                 recorder::waiter wait);
+
+        auto _run(const detail::dispatch& dispatch, std::span<const detail::tensor> reads,
+                  std::span<const detail::tensor> writes) -> detail::recorded;
 
       public:
-        recorder(detail::resources& resources, std::string_view name, detail::hole_source holes = {});
-        recorder(const recorder&) = delete;
-        auto operator=(const recorder&) -> recorder& = delete;
+        template <detail::runs_kernels TargetType>
+        recorder(const detail::facts& facts, TargetType& target)
+            : recorder(
+                  facts,
+                  [&target](std::uint64_t bytes) -> std::expected<detail::lent_memory, rei::error> {
+                      return target.lend(bytes);
+                  },
+                  [&target](const detail::dispatch& dispatch) -> detail::recorded {
+                      return target.run(dispatch);
+                  },
+                  [&target] -> void { target.wait_for_writes(); }) {}
+        recorder(recorder&& other) noexcept;
+        auto operator=(recorder&& other) noexcept -> recorder&;
         ~recorder();
 
-        [[nodiscard]] auto device() const noexcept -> const gpu::vk::device&;
         [[nodiscard]] auto facts() const noexcept -> const detail::facts&;
-        [[nodiscard]] auto compiler() const noexcept -> const gpu::vk::shader_compiler&;
-
-        auto shader(const std::string& name, const detail::shader_source& make)
-            -> std::expected<gpu::vk::shader, rei::error>;
-        [[nodiscard]] auto key_of(std::string_view kernel, std::uint32_t variant,
-                                  std::span<const gpu::vk::specialization> constants,
-                                  std::optional<std::uint32_t> subgroup_size) -> const std::string&;
-
-        template <typename MakeType>
-        auto pipeline(const std::string& key, const MakeType& make)
-            -> std::expected<detail::known_pipeline, rei::error> {
-            if (const auto finished = _finished(key)) {
-                return *finished;
-            }
-
-            return make().and_then(
-                [&](const gpu::vk::compute_pipeline_options& options)
-                    -> std::expected<detail::known_pipeline, rei::error> { return _finish(key, options); });
-        }
+        [[nodiscard]] auto bind(const detail::tensor& tensor) const -> detail::binding;
 
         auto scratch(ml::dtype dtype, detail::extents extents) -> std::expected<detail::tensor, rei::error>;
         auto ready(std::span<const detail::tensor> operands) -> void;
-        auto pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
-            -> gpu::vk::compute_pass&;
-        auto pass(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes)
-            -> gpu::vk::compute_pass&;
-        auto commands() -> gpu::vk::commands&;
-        auto take_part() -> gpu::vk::commands;
-        [[nodiscard]] auto dispatches() const noexcept -> std::size_t;
-        [[nodiscard]] auto bind(const detail::tensor& tensor) const -> detail::binding;
+        auto touch(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes) -> void;
+        auto wait_for_writes() -> void;
+
+        template <typename ArraysType, typename ConstantsType>
+            requires(std::is_trivially_copyable_v<ConstantsType>)
+        auto run(const detail::program& program, const ArraysType& arrays, const ConstantsType& pushed,
+                 std::array<std::uint32_t, 3> groups, std::span<const detail::tensor> reads,
+                 std::span<const detail::tensor> writes) -> detail::recorded {
+            const auto listed = arrays.listed();
+
+            return _run(
+                {
+                    .program = program,
+                    .arrays = listed,
+                    .pushed = std::as_bytes(std::span{&pushed, 1}),
+                    .groups = groups,
+                },
+                reads, writes);
+        }
+
+        template <typename ArraysType, typename ConstantsType>
+        auto run(const detail::program& program, const ArraysType& arrays, const ConstantsType& pushed,
+                 std::array<std::uint32_t, 3> groups, std::span<const detail::tensor> reads,
+                 const detail::tensor& result) -> detail::recorded {
+            return run(program, arrays, pushed, groups, reads, std::span{&result, 1});
+        }
     };
 
     [[nodiscard]] auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
@@ -237,45 +216,6 @@ namespace rei::ml::vk::detail {
             default:
                 return VariantType::bits64;
             }
-        });
-    }
-
-    template <typename SetType, typename ConstantsType, typename VariantType>
-    auto pipeline_of(detail::recorder& recorder, std::string_view kernel, VariantType variant,
-                     const std::vector<gpu::vk::specialization>& constants,
-                     std::optional<std::uint32_t> subgroup_size = {})
-        -> std::expected<detail::known_pipeline, rei::error> {
-        const auto& key = recorder.key_of(kernel, std::to_underlying(variant), constants, subgroup_size);
-
-        return recorder.pipeline(key, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
-            const auto module = std::format("{} {}", kernel, std::to_underlying(variant));
-            auto name = module;
-            for (const auto& constant : constants) {
-                std::format_to(std::back_inserter(name), " {}={}", constant.id, constant.bits);
-            }
-            if (subgroup_size) {
-                std::format_to(std::back_inserter(name), " lanes={}", *subgroup_size);
-            }
-
-            auto shader = recorder.shader(
-                module, [&] -> std::expected<gpu::vk::shader, rei::error> { return compute(variant); });
-            if (!shader) {
-                return std::unexpected(std::move(shader).error());
-            }
-            auto set = gpu::vk::set_layout::make(recorder.device(),
-                                                 {.bindings = SetType::bindings(), .pushed = true});
-            if (!set) {
-                return std::unexpected(std::move(set).error());
-            }
-
-            return gpu::vk::compute_pipeline_options{
-                .shader = std::move(*shader),
-                .specialize = constants,
-                .subgroup_size = subgroup_size,
-                .sets = {std::move(*set)},
-                .push_constant_size = sizeof(ConstantsType),
-                .name = std::move(name),
-            };
         });
     }
 

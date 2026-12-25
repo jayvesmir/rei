@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/error_code.hpp"
@@ -44,36 +43,33 @@ namespace rei::ml::vk::detail {
             const auto layout = detail::merged(std::array{along_rows(indices, result.extents), row});
             const auto constants =
                 kernel::specializations{.rank = static_cast<std::uint32_t>(layout.extents.size())};
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "take", variant, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto from_table = recorder.bind(table);
             const auto from_indices = recorder.bind(indices);
             const auto count = detail::elements(result.extents);
             const auto grid = detail::grid_of(count, kernel::local_size.width);
 
-            auto& pass = recorder.pass(inputs, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{
-                .table = from_table.range,
-                .indices = from_indices.range,
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
-                .rows = static_cast<std::uint32_t>(table.extents[0]),
-                .stride = static_cast<std::uint32_t>(table.storage.strides[0]),
-                .extents = detail::words(layout.extents),
-                .indices = {.offset = from_indices.offset, .strides = detail::words(layout.strides[0])},
-                .table = {.offset = from_table.offset, .strides = detail::words(layout.strides[1])},
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "take",
+                    .variant = std::to_underlying(variant),
+                    .constants = constants.values(),
+                },
+                kernel::arrays{
+                    .table = from_table.range,
+                    .indices = from_indices.range,
+                    .result = recorder.bind(result).range,
+                },
+                kernel::constants{
+                    .count = static_cast<std::uint32_t>(count),
+                    .row = grid.row,
+                    .rows = static_cast<std::uint32_t>(table.extents[0]),
+                    .stride = static_cast<std::uint32_t>(table.storage.strides[0]),
+                    .extents = detail::words(layout.extents),
+                    .indices = {.offset = from_indices.offset, .strides = detail::words(layout.strides[0])},
+                    .table = {.offset = from_table.offset, .strides = detail::words(layout.strides[1])},
+                },
+                grid.groups, inputs, result);
         }
 
         auto add_rows(detail::recorder& recorder, kernels::take_slope::variant variant,
@@ -85,11 +81,6 @@ namespace rei::ml::vk::detail {
             const auto layout = detail::merged(std::array{slopes, along_rows(indices, slopes.extents)});
             const auto constants =
                 kernel::specializations{.rank = static_cast<std::uint32_t>(layout.extents.size())};
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "take_slope", variant, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto from_slopes = recorder.bind(slopes);
             const auto from_indices = recorder.bind(indices);
@@ -97,26 +88,28 @@ namespace rei::ml::vk::detail {
             const auto grid = detail::grid_of(count, kernel::local_size.width);
             const auto rows = totals.extents[0];
 
-            auto& pass = recorder.pass(std::array{slopes, indices}, totals);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{
-                .slopes = from_slopes.range,
-                .indices = from_indices.range,
-                .result = recorder.bind(totals).range,
-            });
-            pass.push_constants(kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
-                .rows = static_cast<std::uint32_t>(rows),
-                .width = static_cast<std::uint32_t>(detail::elements(totals.extents) / rows),
-                .unit = sums.unit,
-                .extents = detail::words(layout.extents),
-                .slopes = {.offset = from_slopes.offset, .strides = detail::words(layout.strides[0])},
-                .indices = {.offset = from_indices.offset, .strides = detail::words(layout.strides[1])},
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "take_slope",
+                    .variant = std::to_underlying(variant),
+                    .constants = constants.values(),
+                },
+                kernel::arrays{
+                    .slopes = from_slopes.range,
+                    .indices = from_indices.range,
+                    .result = recorder.bind(totals).range,
+                },
+                kernel::constants{
+                    .count = static_cast<std::uint32_t>(count),
+                    .row = grid.row,
+                    .rows = static_cast<std::uint32_t>(rows),
+                    .width = static_cast<std::uint32_t>(detail::elements(totals.extents) / rows),
+                    .unit = sums.unit,
+                    .extents = detail::words(layout.extents),
+                    .slopes = {.offset = from_slopes.offset, .strides = detail::words(layout.strides[0])},
+                    .indices = {.offset = from_indices.offset, .strides = detail::words(layout.strides[1])},
+                },
+                grid.groups, std::array{slopes, indices}, totals);
         }
     } // namespace
 

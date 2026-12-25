@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/shader.hpp"
+#include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/engine.hpp"
@@ -25,13 +25,8 @@
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
+#include "rei/ml/vk/detail/shaders.hpp"
 #include "rei/ml/vk/detail/winograd.hpp"
-#include "rei/ml/vk/kernels/convolve.hpp"
-#include "rei/ml/vk/kernels/convolve_tiles.hpp"
-#include "rei/ml/vk/kernels/correlate.hpp"
-#include "rei/ml/vk/kernels/correlate_tiles.hpp"
-#include "rei/ml/vk/kernels/matmul.hpp"
-#include "rei/ml/vk/kernels/matrices.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk::detail {
@@ -49,51 +44,36 @@ namespace rei::ml::vk::detail {
             "matrices",
             "plain compute",
         });
+        constexpr auto kernels_of_winograd = std::to_array<std::string_view>({
+            "winograd_apart",
+            "winograd_together",
+            "matmul",
+        });
 
         static_assert(names_of_roles.size() == std::to_underlying(nodes::role::second) + 1uz);
         static_assert(names_of_preferences.size() == std::to_underlying(vk::preference::plain) + 1uz);
 
-        auto shader_of(std::string_view kernel, std::uint32_t variant)
-            -> std::expected<gpu::vk::shader, rei::error> {
-            if (kernel == "matmul") {
-                return compute(static_cast<kernels::matmul::variant>(variant));
-            }
-            if (kernel == "matrices") {
-                return compute(static_cast<kernels::matrices::variant>(variant));
-            }
-            if (kernel == "convolve") {
-                return compute(static_cast<kernels::convolve::variant>(variant));
-            }
-            if (kernel == "convolve_tiles") {
-                return compute(static_cast<kernels::convolve_tiles::variant>(variant));
-            }
-            if (kernel == "correlate") {
-                return compute(static_cast<kernels::correlate::variant>(variant));
-            }
-            if (kernel == "correlate_tiles") {
-                return compute(static_cast<kernels::correlate_tiles::variant>(variant));
-            }
-
-            return std::unexpected(
-                rei::error{ml::error_code::no_kernel, std::format("there is no kernel {}", kernel)});
-        }
-
         auto hash_of_shaders(std::string_view kernel, std::uint32_t variant)
             -> std::expected<std::uint64_t, rei::error> {
-            if (kernel == "winograd") {
-                if (const auto hash = detail::hash_of_winograd(variant)) {
-                    return *hash;
-                }
-
+            if (kernel != "winograd") {
+                return detail::module_of(kernel, variant)
+                    .transform([](std::span<const std::uint32_t> words) -> std::uint64_t {
+                        return detail::hash_of(words);
+                    });
+            }
+            if (!std::ranges::contains(detail::sides_of_winograd, variant)) {
                 return std::unexpected(rei::error{
                     ml::error_code::no_kernel,
                     std::format("there are no tiles of {} by Winograd", variant),
                 });
             }
 
-            return shader_of(kernel, variant).transform([](const gpu::vk::shader& shader) -> std::uint64_t {
-                return detail::hash_of(shader.spirv());
-            });
+            auto hash = detail::hash_of_nothing;
+            for (const auto each : kernels_of_winograd) {
+                hash = detail::hash_of(detail::modules_of(each).front(), hash);
+            }
+
+            return hash;
         }
 
         auto runs(const detail::facts& facts, const vk::tuned_operation& entry) -> bool {

@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -483,11 +482,6 @@ namespace rei::ml::vk::detail {
                 .has_addend = tail.addend.has_value(),
                 .function = std::to_underlying(detail::function_of(tail)),
             };
-            const auto pipeline = detail::pipeline_of<tiled::set_0, tiled::constants>(
-                recorder, "convolve_tiles", tiling.variant, constants.values(), lanes);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
             const auto has_tail = tail.factor || tail.addend || tail.function;
             const auto leak = detail::leak_of(tail, result.dtype);
             if (!leak) {
@@ -511,39 +505,43 @@ namespace rei::ml::vk::detail {
 
             auto read = std::ranges::to<std::vector>(operands);
             read.append_range(std::array{factor, addend});
-            auto& pass = recorder.pass(read, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(tiled::set_0{
-                .value = value.range,
-                .weight = recorder.bind(operands[1]).range,
-                .value_exponent = recorder.bind(exponents.front()).range,
-                .weight_exponent = recorder.bind(exponents.back()).range,
-                .bias = bias.range,
-                .factor = bound_factor.range,
-                .addend = bound_addend.range,
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(tiled::constants{
-                .row = grid.row,
-                .pictures = static_cast<std::uint32_t>(result.extents[0]),
-                .from = extents_of<tiled::extents>(operands[0].extents[1], operands[0]),
-                .to = extents_of<tiled::extents>(result.extents[1], result),
-                .padding_down = down.padding,
-                .padding_across = across.padding,
-                .low_down = static_cast<std::uint32_t>(work.down.low),
-                .low_across = static_cast<std::uint32_t>(work.across.low),
-                .value = detail::operand_of<tiled::operand>(operands[0], value),
-                .bias = bias.offset,
-                .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
-                .factor = bound_factor.offset,
-                .factor_stride = detail::strides_of(factor)[1],
-                .addend = detail::operand_of<tiled::operand>(addend, bound_addend),
-                .leak = static_cast<float>(*leak),
-                .stores_tiles = has_tail ? 0U : 1U,
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "convolve_tiles",
+                    .variant = std::to_underlying(tiling.variant),
+                    .constants = constants.values(),
+                    .lanes = lanes,
+                },
+                tiled::arrays{
+                    .value = value.range,
+                    .weight = recorder.bind(operands[1]).range,
+                    .value_exponent = recorder.bind(exponents.front()).range,
+                    .weight_exponent = recorder.bind(exponents.back()).range,
+                    .bias = bias.range,
+                    .factor = bound_factor.range,
+                    .addend = bound_addend.range,
+                    .result = recorder.bind(result).range,
+                },
+                tiled::constants{
+                    .row = grid.row,
+                    .pictures = static_cast<std::uint32_t>(result.extents[0]),
+                    .from = extents_of<tiled::extents>(operands[0].extents[1], operands[0]),
+                    .to = extents_of<tiled::extents>(result.extents[1], result),
+                    .padding_down = down.padding,
+                    .padding_across = across.padding,
+                    .low_down = static_cast<std::uint32_t>(work.down.low),
+                    .low_across = static_cast<std::uint32_t>(work.across.low),
+                    .value = detail::operand_of<tiled::operand>(operands[0], value),
+                    .bias = bias.offset,
+                    .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
+                    .factor = bound_factor.offset,
+                    .factor_stride = detail::strides_of(factor)[1],
+                    .addend = detail::operand_of<tiled::operand>(addend, bound_addend),
+                    .leak = static_cast<float>(*leak),
+                    .stores_tiles = has_tail ? 0U : 1U,
+                },
+                grid.groups, read, result);
         }
 
         auto may_run_on_tiles(const detail::facts& facts, const nodes::convolve& node) -> bool {
@@ -641,11 +639,6 @@ namespace rei::ml::vk::detail {
                 .function = std::to_underlying(detail::function_of(tail)),
                 .adds_in_parts = choice.adds_in_parts,
             };
-            const auto pipeline = detail::pipeline_of<plain::set_0, plain::constants>(
-                recorder, "convolve", static_cast<plain::variant>(choice.variant), constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
             const auto leak = detail::leak_of(tail, result.dtype);
             if (!leak) {
                 return std::unexpected(leak.error());
@@ -665,36 +658,35 @@ namespace rei::ml::vk::detail {
 
             auto read = operands;
             read.append_range(std::array{factor, addend});
-            auto& pass = recorder.pass(read, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(plain::set_0{
-                .value = value.range,
-                .weight = weights.range,
-                .bias = bias.range,
-                .factor = bound_factor.range,
-                .addend = bound_addend.range,
-                .result = recorder.bind(result).range,
-            });
-            pass.push_constants(plain::constants{
-                .row = grid.row,
-                .pictures = static_cast<std::uint32_t>(result.extents[0]),
-                .groups = groups,
-                .from = extents_of<plain::extents>(taken, operands[0]),
-                .to = extents_of<plain::extents>(made, result),
-                .padding_down = down.padding,
-                .padding_across = across.padding,
-                .value = detail::operand_of<plain::operand>(operands[0], value),
-                .weight = weights.offset,
-                .bias = bias.offset,
-                .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
-                .factor = bound_factor.offset,
-                .factor_stride = detail::strides_of(factor)[1],
-                .addend = detail::operand_of<plain::operand>(addend, bound_addend),
-                .leak = std::bit_cast<std::array<std::uint32_t, 2>>(*leak),
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
-            return {};
+            return recorder.run(
+                {.kernel = "convolve", .variant = choice.variant, .constants = constants.values()},
+                plain::arrays{
+                    .value = value.range,
+                    .weight = weights.range,
+                    .bias = bias.range,
+                    .factor = bound_factor.range,
+                    .addend = bound_addend.range,
+                    .result = recorder.bind(result).range,
+                },
+                plain::constants{
+                    .row = grid.row,
+                    .pictures = static_cast<std::uint32_t>(result.extents[0]),
+                    .groups = groups,
+                    .from = extents_of<plain::extents>(taken, operands[0]),
+                    .to = extents_of<plain::extents>(made, result),
+                    .padding_down = down.padding,
+                    .padding_across = across.padding,
+                    .value = detail::operand_of<plain::operand>(operands[0], value),
+                    .weight = weights.offset,
+                    .bias = bias.offset,
+                    .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
+                    .factor = bound_factor.offset,
+                    .factor_stride = detail::strides_of(factor)[1],
+                    .addend = detail::operand_of<plain::operand>(addend, bound_addend),
+                    .leak = std::bit_cast<std::array<std::uint32_t, 2>>(*leak),
+                },
+                grid.groups, read, result);
         }
 
         auto correlate(detail::recorder& recorder, const nodes::convolve& node, const detail::choice& choice,
@@ -730,49 +722,45 @@ namespace rei::ml::vk::detail {
                 .inputs = static_cast<std::uint32_t>(inputs),
                 .adds_in_parts = choice.adds_in_parts,
             };
-            const auto pipeline = detail::pipeline_of<summed::set_0, summed::constants>(
-                recorder, "correlate", static_cast<summed::variant>(choice.variant), constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto grid = detail::grid_over(recorder.facts(), shares, chunks);
             const auto from_small = recorder.bind(small);
             const auto from_large = recorder.bind(large);
 
-            auto& pass = recorder.pass(pictures, *sums);
-            pass.bind(*pipeline);
-            pass.push_descriptors(summed::set_0{
-                .small = from_small.range,
-                .large = from_large.range,
-                .result = recorder.bind(*sums).range,
-            });
-            pass.push_constants(summed::constants{
-                .row = grid.row,
-                .chunks = static_cast<std::uint32_t>(chunks),
-                .positions = static_cast<std::uint32_t>(runs_of_a_chunk * summed::local_size.width),
-                .groups = options.groups,
-                .outputs = static_cast<std::uint32_t>(made),
-                .inputs = static_cast<std::uint32_t>(taken),
-                .rows = static_cast<std::uint32_t>(result.extents[2]),
-                .columns = static_cast<std::uint32_t>(result.extents[3]),
-                .pictures = static_cast<std::uint32_t>(small.extents[0]),
-                .small_height = static_cast<std::uint32_t>(small.extents[2]),
-                .small_width = static_cast<std::uint32_t>(small.extents[3]),
-                .large_height = static_cast<std::uint32_t>(large.extents[2]),
-                .large_width = static_cast<std::uint32_t>(large.extents[3]),
-                .stride_down = options.stride[0],
-                .stride_across = options.stride[1],
-                .padding_down = options.padding[0],
-                .padding_across = options.padding[1],
-                .dilation_down = options.dilation[0],
-                .dilation_across = options.dilation[1],
-                .small = detail::operand_of<summed::operand>(small, from_small),
-                .large = detail::operand_of<summed::operand>(large, from_large),
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
+            const auto recorded = recorder.run(
+                {.kernel = "correlate", .variant = choice.variant, .constants = constants.values()},
+                summed::arrays{
+                    .small = from_small.range,
+                    .large = from_large.range,
+                    .result = recorder.bind(*sums).range,
+                },
+                summed::constants{
+                    .row = grid.row,
+                    .chunks = static_cast<std::uint32_t>(chunks),
+                    .positions = static_cast<std::uint32_t>(runs_of_a_chunk * summed::local_size.width),
+                    .groups = options.groups,
+                    .outputs = static_cast<std::uint32_t>(made),
+                    .inputs = static_cast<std::uint32_t>(taken),
+                    .rows = static_cast<std::uint32_t>(result.extents[2]),
+                    .columns = static_cast<std::uint32_t>(result.extents[3]),
+                    .pictures = static_cast<std::uint32_t>(small.extents[0]),
+                    .small_height = static_cast<std::uint32_t>(small.extents[2]),
+                    .small_width = static_cast<std::uint32_t>(small.extents[3]),
+                    .large_height = static_cast<std::uint32_t>(large.extents[2]),
+                    .large_width = static_cast<std::uint32_t>(large.extents[3]),
+                    .stride_down = options.stride[0],
+                    .stride_across = options.stride[1],
+                    .padding_down = options.padding[0],
+                    .padding_across = options.padding[1],
+                    .dilation_down = options.dilation[0],
+                    .dilation_across = options.dilation[1],
+                    .small = detail::operand_of<summed::operand>(small, from_small),
+                    .large = detail::operand_of<summed::operand>(large, from_large),
+                },
+                grid.groups, pictures, *sums);
 
-            return detail::add_up(recorder, *sums, result);
+            return recorded.and_then(
+                [&] -> detail::recorded { return detail::add_up(recorder, *sums, result); });
         }
 
         auto share_of(std::span<const std::uint64_t> weight, std::uint32_t side, std::uint32_t lanes)
@@ -915,43 +903,46 @@ namespace rei::ml::vk::detail {
                                            : share.rows),
                 .stride_across = options.stride[1],
             };
-            const auto pipeline = detail::pipeline_of<summed_tiles::set_0, summed_tiles::constants>(
-                recorder, "correlate_tiles", tiling.variant, constants.values(), lanes);
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
 
             const auto grid = detail::grid_over(recorder.facts(), shares, chunks);
             const auto from_small = recorder.bind(small);
             const auto from_large = recorder.bind(large);
 
-            auto& pass = recorder.pass(operands, *sums);
-            pass.bind(*pipeline);
-            pass.push_descriptors(summed_tiles::set_0{
-                .small = from_small.range,
-                .large = from_large.range,
-                .result = recorder.bind(*sums).range,
-            });
-            pass.push_constants(summed_tiles::constants{
-                .row = grid.row,
-                .chunks = static_cast<std::uint32_t>(chunks),
-                .lines = static_cast<std::uint32_t>(lines),
-                .walks = static_cast<std::uint32_t>(walks),
-                .parts_out = static_cast<std::uint32_t>(pieces_out),
-                .parts_in = static_cast<std::uint32_t>(pieces_in),
-                .bands_down = static_cast<std::uint32_t>(bands_down),
-                .bands_across = static_cast<std::uint32_t>(bands_across),
-                .small = extents_of<summed_tiles::extents>(small.extents[1], small),
-                .large = extents_of<summed_tiles::extents>(large.extents[1], large),
-                .stride_down = stride,
-                .padding_down = options.padding[0],
-                .padding_across = options.padding[1],
-                .dilation_down = dilation,
-                .dilation_across = options.dilation[1],
-                .from_small = view_of(small, from_small),
-                .from_large = view_of(large, from_large),
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
+            const auto recorded = recorder.run(
+                {
+                    .kernel = "correlate_tiles",
+                    .variant = std::to_underlying(tiling.variant),
+                    .constants = constants.values(),
+                    .lanes = lanes,
+                },
+                summed_tiles::arrays{
+                    .small = from_small.range,
+                    .large = from_large.range,
+                    .result = recorder.bind(*sums).range,
+                },
+                summed_tiles::constants{
+                    .row = grid.row,
+                    .chunks = static_cast<std::uint32_t>(chunks),
+                    .lines = static_cast<std::uint32_t>(lines),
+                    .walks = static_cast<std::uint32_t>(walks),
+                    .parts_out = static_cast<std::uint32_t>(pieces_out),
+                    .parts_in = static_cast<std::uint32_t>(pieces_in),
+                    .bands_down = static_cast<std::uint32_t>(bands_down),
+                    .bands_across = static_cast<std::uint32_t>(bands_across),
+                    .small = extents_of<summed_tiles::extents>(small.extents[1], small),
+                    .large = extents_of<summed_tiles::extents>(large.extents[1], large),
+                    .stride_down = stride,
+                    .padding_down = options.padding[0],
+                    .padding_across = options.padding[1],
+                    .dilation_down = dilation,
+                    .dilation_across = options.dilation[1],
+                    .from_small = view_of(small, from_small),
+                    .from_large = view_of(large, from_large),
+                },
+                grid.groups, operands, *sums);
+            if (!recorded) {
+                return recorded;
+            }
 
             if (chunks > 1) {
                 auto added = recorder.scratch(ml::dtype::float32, whole);

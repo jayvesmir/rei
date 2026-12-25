@@ -3,7 +3,6 @@
 #include <span>
 #include <utility>
 
-#include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -46,27 +45,23 @@ namespace rei::ml::vk::detail {
                 .chosen = std::to_underlying(node.distribution),
                 .digits = digits,
             };
-            const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "random", kernel::variant::float32, constants.values());
-            if (!pipeline) {
-                return std::unexpected(pipeline.error());
-            }
-
             const auto count = detail::elements(result.extents);
             const auto grid =
                 detail::grid_of(detail::parts(count, numbers_of_a_block), kernel::local_size.width);
 
-            auto& pass = recorder.pass({}, result);
-            pass.bind(*pipeline);
-            pass.push_descriptors(kernel::set_0{.result = recorder.bind(result).range});
-            pass.push_constants(kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
-                .key = node.key,
-            });
-            pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
-
-            return {};
+            return recorder.run(
+                {
+                    .kernel = "random",
+                    .variant = std::to_underlying(kernel::variant::float32),
+                    .constants = constants.values(),
+                },
+                kernel::arrays{.result = recorder.bind(result).range},
+                kernel::constants{
+                    .count = static_cast<std::uint32_t>(count),
+                    .row = grid.row,
+                    .key = node.key,
+                },
+                grid.groups, {}, result);
         }
     } // namespace
 
