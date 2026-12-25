@@ -205,6 +205,16 @@ http_archive(
     patch_strip = 1,
 )
 
+# SPIR-V to Metal's language for the shaders of gpu::metal, a tool of the build. Only a build of them on a Mac
+# fetches it.
+http_archive(
+    name = "spirv_cross",
+    url = "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz",
+    sha256 = "b18cbcbc564ba21853e2d77956de949157cf70cf50928a7f97a5287e70494093",
+    strip_prefix = "SPIRV-Cross-vulkan-sdk-1.4.370.0",
+    build_file = "//third_party:spirv_cross.bzl",
+)
+
 # Slang's compiler for the shaders the libraries ship, in the version of slang_headers. Only a build of such a
 # shader fetches an archive, and only the one for the machine that runs it.
 http_archive(
