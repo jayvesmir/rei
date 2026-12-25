@@ -185,6 +185,10 @@ jobs:
         if: ${{ matrix.os == 'macos' }}
         run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} --//rei/ml:backend=vk //rei/ml/tests:portable
 
+      - name: Check that Linux does not fetch SPIRV-Cross
+        if: ${{ matrix.os == 'linux' }}
+        run: test ! -e "$(bazel info output_base)/external/+http_archive+spirv_cross"
+
       - name: Install GTK 4
         if: ${{ matrix.os == 'linux' && !env.ACT }}
         run: |
