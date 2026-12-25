@@ -20,12 +20,16 @@
 #include "rei/ml/backend/cpu/types.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
+#include "rei/ml/backend/small_vector.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 
 namespace rei::ml::backend::cpu {
     namespace {
         constexpr auto elements_of_a_part = std::uint64_t{16} * 1024;
+        constexpr auto fewest_elements_of_a_part = std::uint64_t{8} * 1024;
+        constexpr auto fewest_columns = std::uint64_t{256};
+        constexpr auto most_elements_by_columns = std::uint64_t{256} * 1024;
         constexpr auto rows_at_once = 8uz;
 
         template <typename ValueType> struct sums {
@@ -114,9 +118,10 @@ namespace rei::ml::backend::cpu {
             }
 
             auto shape = shape_of_a_fold{};
-            auto outer = std::vector<std::size_t>{};
-            auto folded = std::vector<std::size_t>{};
-            auto inner = std::vector<std::size_t>{};
+            using axes = backend::small_vector<std::size_t, ml::detail::max_rank>;
+            auto outer = axes{};
+            auto folded = axes{};
+            auto inner = axes{};
             for (auto axis = 0uz; axis < extents.size(); axis++) {
                 if (is_folded(axis)) {
                     folded.push_back(axis);
@@ -130,21 +135,24 @@ namespace rei::ml::backend::cpu {
                 }
             }
 
-            const auto layout_of = [&](const std::vector<std::size_t>& axes,
-                                       const auto& operands) -> cpu::layout {
-                const auto along = [&](std::span<const std::uint64_t> values) -> std::vector<std::uint64_t> {
-                    auto chosen = std::vector<std::uint64_t>{};
-                    for (const auto axis : axes) {
-                        chosen.push_back(values[axis]);
+            const auto layout_of = [&](const axes& chosen, const auto& operands) -> cpu::layout {
+                const auto along = [&](std::span<const std::uint64_t> values) -> cpu::per_axis {
+                    auto found = cpu::per_axis{};
+                    for (auto i = 0uz; i < chosen.size(); i++) {
+                        found[i] = values[chosen[i]];
                     }
-                    return chosen;
+                    return found;
                 };
-                auto strides = std::vector<std::vector<std::uint64_t>>{};
+                const auto lengths = along(extents);
+                auto steps = cpu::per_operand<cpu::per_axis>{};
                 for (const auto& operand : operands) {
-                    strides.push_back(along(operand.strides));
+                    steps.push_back(along(operand.strides));
                 }
-                return cpu::merged(along(extents), std::vector<std::span<const std::uint64_t>>{
-                                                       strides.begin(), strides.end()});
+                auto strides = cpu::per_operand<std::span<const std::uint64_t>>{};
+                for (const auto& each : steps) {
+                    strides.push_back(std::span{each}.first(chosen.size()));
+                }
+                return cpu::merged(std::span{lengths}.first(chosen.size()), strides);
             };
             auto kept = outer;
             kept.append_range(inner);
@@ -218,6 +226,19 @@ namespace rei::ml::backend::cpu {
                 }
             }
 
+            [[nodiscard]] auto _columns_at_once(std::uint64_t most, const cpu::thread_pool& pool) const
+                -> std::uint64_t {
+                constexpr auto columns_of_a_piece = std::uint64_t{64};
+                const auto parts = std::min<std::uint64_t>(m_shape.folded * most / fewest_elements_of_a_part,
+                                                           pool.threads());
+                if (m_shape.inner == 1 || parts < 2) {
+                    return most;
+                }
+
+                const auto together = parts * columns_of_a_piece;
+                return (most + together - 1) / together * columns_of_a_piece;
+            }
+
             auto _store(std::span<const total> totals, std::uint64_t first) const -> void {
                 if constexpr (std::same_as<total, std::uint64_t> && !std::same_as<ValueType, std::uint64_t>) {
                     auto wrapped = std::array<ValueType, cpu::most_at_once>{};
@@ -243,7 +264,12 @@ namespace rei::ml::backend::cpu {
             auto compute(cpu::thread_pool& pool) const -> void {
                 const auto results = m_shape.outer * m_shape.inner;
                 const auto row = m_shape.inner == 1 ? results : m_shape.inner;
-                const auto at_once = std::min(m_results_at_once, row);
+                const auto most = std::min(m_results_at_once, row);
+                const auto turns_of_a_part = std::max<std::uint64_t>(elements_of_a_part / most, 1);
+                const auto folds_whole_columns =
+                    m_shape.folded <= turns_of_a_part ||
+                    (m_shape.inner >= fewest_columns && m_shape.folded * most <= most_elements_by_columns);
+                const auto at_once = folds_whole_columns ? _columns_at_once(most, pool) : most;
                 const auto parts_of_a_row = (row + at_once - 1) / at_once;
                 const auto cells = results / row * parts_of_a_row;
                 const auto results_of = [&](std::uint64_t cell) -> std::array<std::uint64_t, 2> {
@@ -256,10 +282,9 @@ namespace rei::ml::backend::cpu {
                     return {m_chain, m_inputs, m_shape.source, m_dtype};
                 };
 
-                const auto turns_of_a_part = std::max<std::uint64_t>(elements_of_a_part / at_once, 1);
-                if (m_shape.folded <= turns_of_a_part) {
+                if (folds_whole_columns) {
                     const auto together =
-                        std::max<std::uint64_t>(elements_of_a_part / (m_shape.folded * at_once), 1);
+                        std::max<std::uint64_t>(fewest_elements_of_a_part / (m_shape.folded * at_once), 1);
                     cpu::in_parts(
                         pool, cells, together, [&](std::uint64_t first, std::uint64_t count) -> void {
                             auto reader = reader_here();

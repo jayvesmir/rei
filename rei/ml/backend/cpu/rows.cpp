@@ -47,7 +47,8 @@ namespace rei::ml::backend::cpu {
                                       cpu::gather(from, layout, 1, first + done, into.subspan(place, length));
                                       return;
                                   }
-                                  const auto source = cpu::place_of(layout, 1, first + done);
+                                  const auto source =
+                                      cpu::place_of(layout, 1, cpu::index_of(layout, first + done));
                                   for (auto i = std::uint64_t{}; i < length; i++) {
                                       into[place + (i * onto)] = from[source + (i * along)];
                                   }

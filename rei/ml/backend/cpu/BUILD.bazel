@@ -73,6 +73,7 @@ cc_library(
 
     deps = [
         "//rei/ml",
+        "//rei/ml:backend_core",
         "@highway//:hwy",
         "@highway//:math",
     ],

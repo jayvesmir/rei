@@ -263,14 +263,14 @@ namespace rei::ml::backend::cpu {
 
     auto recording::compute(const backend::work& work) -> backend::recorded {
         auto& pool = m_pool.get();
-        const auto reads = work.reads | std::views::transform(&view_of) | std::ranges::to<std::vector>();
+        const auto reads = cpu::per_operand<cpu::view>{work.reads | std::views::transform(&view_of)};
         const auto result = writable_view_of(work.results.front());
         if (!work.chain.empty()) {
-            const auto chain = work.chain |
-                               std::views::transform([&](const backend::link& link) -> cpu::link {
-                                   return link_of(link.word, reads.size());
-                               }) |
-                               std::ranges::to<std::vector>();
+            const auto chain = cpu::per_link<cpu::link>{
+                work.chain | std::views::transform([&](const backend::link& link) -> cpu::link {
+                    return link_of(link.word, reads.size());
+                }),
+            };
             const auto* const fold = std::get_if<nodes::reduce>(&work.node.get());
             fold == nullptr ? cpu::compute(chain, reads, result, pool)
                             : cpu::compute(*fold, chain, reads, result, pool);

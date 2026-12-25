@@ -9,7 +9,6 @@
 #include <span>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include "hwy/aligned_allocator.h"
 
@@ -200,7 +199,7 @@ namespace rei::ml::backend::cpu {
     template <typename ValueType>
     chain_reader<ValueType>::chain_reader(std::span<const cpu::link> chain, std::span<const cpu::view> inputs,
                                           const cpu::layout& layout, ml::dtype dtype)
-        : m_chain(chain.begin(), chain.end()), m_inputs(inputs), m_layout(layout), m_dtype(dtype) {
+        : m_chain(chain), m_inputs(inputs), m_layout(layout), m_dtype(dtype) {
         m_blocks = _blocks_of_links();
         const auto of_links = m_blocks.empty() ? 0 : std::ranges::max(m_blocks) + 1;
         m_held = hwy::AllocateAligned<ValueType>((inputs.size() + of_links) * cpu::most_at_once);
@@ -213,13 +212,15 @@ namespace rei::ml::backend::cpu {
             }
         }
         for (auto input = 0uz; input < inputs.size(); input++) {
-            m_is_constant.push_back(cpu::is_constant(layout, input));
-            if (m_is_constant.back()) {
-                const auto block = _block(input);
-                cpu::read(inputs[input], layout, input, 0, block.first(1));
-                std::ranges::fill(block, block.front());
-                m_values[input] = block;
+            if (!cpu::is_constant(layout, input)) {
+                m_varying.push_back(input);
+                continue;
             }
+
+            const auto block = _block(input);
+            cpu::read(inputs[input], layout, input, 0, block.first(1));
+            std::ranges::fill(block, block.front());
+            m_values[input] = block;
         }
     }
 
@@ -229,8 +230,13 @@ namespace rei::ml::backend::cpu {
     }
 
     template <typename ValueType>
-    auto chain_reader<ValueType>::_blocks_of_links() const -> std::vector<std::size_t> {
-        auto last_readers = std::vector<std::size_t>(m_chain.size());
+    auto chain_reader<ValueType>::block_of_the_last_link() const -> std::span<ValueType> {
+        return _block(m_inputs.size() + m_blocks.back());
+    }
+
+    template <typename ValueType>
+    auto chain_reader<ValueType>::_blocks_of_links() const -> cpu::per_link<std::size_t> {
+        auto last_readers = cpu::per_link<std::size_t>(m_chain.size());
         for (auto reader = 0uz; reader < m_chain.size(); reader++) {
             for (const auto read : reads_of(m_chain[reader])) {
                 if (read >= m_inputs.size()) {
@@ -239,7 +245,7 @@ namespace rei::ml::backend::cpu {
             }
         }
 
-        auto blocks = std::vector<std::size_t>{};
+        auto blocks = cpu::per_link<std::size_t>{};
         for (auto link = 0uz; link < m_chain.size(); link++) {
             const auto is_taken = [&](std::size_t block) -> bool {
                 return std::ranges::any_of(std::views::iota(0uz, link), [&](std::size_t earlier) -> bool {
@@ -258,9 +264,9 @@ namespace rei::ml::backend::cpu {
 
     template <typename ValueType>
     auto chain_reader<ValueType>::_read_input(std::size_t input, std::uint64_t first,
-                                              std::span<ValueType> held) -> void {
+                                              const cpu::per_axis& index, std::span<ValueType> held) -> void {
         const auto& view = m_inputs[input];
-        const auto place = cpu::place_of_run(m_layout, input, first, held.size());
+        const auto place = cpu::place_of_run(m_layout, input, index, held.size());
         if (view.dtype == cpu::dtype_of<ValueType> && place) {
             m_values[input] = cpu::elements_in<ValueType>(view.bytes).subspan(*place, held.size());
             return;
@@ -291,10 +297,9 @@ namespace rei::ml::backend::cpu {
     template <typename ValueType>
     auto chain_reader<ValueType>::read(std::uint64_t first, std::span<ValueType> held)
         -> std::span<const ValueType> {
-        for (auto input = 0uz; input < m_inputs.size(); input++) {
-            if (!m_is_constant[input]) {
-                _read_input(input, first, m_chain.empty() ? held : _block(input).first(held.size()));
-            }
+        const auto index = cpu::index_of(m_layout, first);
+        for (const auto input : m_varying) {
+            _read_input(input, first, index, m_chain.empty() ? held : _block(input).first(held.size()));
         }
         for (auto link = 0uz; link < m_chain.size(); link++) {
             const auto is_last = link + 1 == m_chain.size();

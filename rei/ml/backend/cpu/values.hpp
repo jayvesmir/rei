@@ -41,7 +41,7 @@ namespace rei::ml::backend::cpu {
     template <typename WorkType>
     auto for_each_block(const cpu::layout& layout, std::uint64_t first, std::uint64_t count,
                         const WorkType& work) -> void {
-        constexpr auto fewest_of_a_row = cpu::most_at_once / 2;
+        constexpr auto fewest_of_a_row = cpu::most_at_once / 4;
         const auto row = layout.extents[layout.rank - 1];
         for (auto done = std::uint64_t{}; done < count;) {
             const auto element = first + done;

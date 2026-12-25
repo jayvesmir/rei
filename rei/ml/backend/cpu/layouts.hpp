@@ -6,26 +6,31 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <vector>
 
+#include "rei/ml/backend/small_vector.hpp"
 #include "rei/ml/detail/graph.hpp"
 
 namespace rei::ml::backend::cpu {
+    inline constexpr auto usual_operands = 9uz;
+
+    template <typename ValueType> using per_operand = backend::small_vector<ValueType, cpu::usual_operands>;
     using per_axis = std::array<std::uint64_t, ml::detail::max_rank>;
 
     struct layout {
         std::size_t rank{};
         cpu::per_axis extents{};
-        std::vector<cpu::per_axis> strides{};
+        cpu::per_operand<cpu::per_axis> strides{};
     };
 
     [[nodiscard]] auto merged(std::span<const std::uint64_t> extents,
                               std::span<const std::span<const std::uint64_t>> strides) -> cpu::layout;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
+    [[nodiscard]] auto index_of(const cpu::layout& layout, std::uint64_t element) noexcept -> cpu::per_axis;
     [[nodiscard]] auto place_of(const cpu::layout& layout, std::size_t operand,
-                                std::uint64_t element) noexcept -> std::uint64_t;
-    [[nodiscard]] auto place_of_run(const cpu::layout& layout, std::size_t operand, std::uint64_t first,
-                                    std::uint64_t count) noexcept -> std::optional<std::uint64_t>;
+                                const cpu::per_axis& index) noexcept -> std::uint64_t;
+    [[nodiscard]] auto place_of_run(const cpu::layout& layout, std::size_t operand,
+                                    const cpu::per_axis& first, std::uint64_t count) noexcept
+        -> std::optional<std::uint64_t>;
     [[nodiscard]] auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
     [[nodiscard]] auto is_constant(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
 
@@ -36,14 +41,8 @@ namespace rei::ml::backend::cpu {
         const auto& strides = layout.strides[operand];
         const auto last = layout.rank - 1;
 
-        auto index = cpu::per_axis{};
-        auto place = std::uint64_t{};
-        auto rest = first;
-        for (auto axis = layout.rank; axis > 0; axis--) {
-            index[axis - 1] = rest % extents[axis - 1];
-            rest /= extents[axis - 1];
-            place += index[axis - 1] * strides[axis - 1];
-        }
+        auto index = cpu::index_of(layout, first);
+        auto place = cpu::place_of(layout, operand, index);
 
         for (auto done = std::uint64_t{}; done < count;) {
             const auto length = std::min(extents[last] - index[last], count - done);

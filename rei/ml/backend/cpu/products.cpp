@@ -192,19 +192,20 @@ namespace rei::ml::backend::cpu {
                 cpu::merged(std::array{rows, columns}, std::array{std::span<const std::uint64_t>{steps}});
             const auto is_direct = ml::holds<TotalType>(result.dtype) && (columns == 1 || steps.back() == 1);
             const auto multiply_layer = [&](std::uint64_t layer) -> void {
+                const auto index = cpu::index_of(stack, layer);
                 auto sides = std::vector<cpu::sides<FactorType>>{};
                 for (auto pair = 0uz; pair < pairs.size(); pair++) {
                     const auto& [left, right] = held[pair];
                     sides.push_back({
                         .left =
                             {
-                                .values = left.values.subspan(cpu::place_of(stack, (2 * pair) + 1, layer)),
+                                .values = left.values.subspan(cpu::place_of(stack, (2 * pair) + 1, index)),
                                 .line_step = left.strides[front],
                                 .inner_step = left.strides[front + 1],
                             },
                         .right =
                             {
-                                .values = right.values.subspan(cpu::place_of(stack, (2 * pair) + 2, layer)),
+                                .values = right.values.subspan(cpu::place_of(stack, (2 * pair) + 2, index)),
                                 .line_step = right.strides[front + 1],
                                 .inner_step = right.strides[front],
                             },
@@ -216,7 +217,7 @@ namespace rei::ml::backend::cpu {
                 }
 
                 auto target = result;
-                target.bytes = result.bytes.subspan(cpu::place_of(stack, 0, layer) * width);
+                target.bytes = result.bytes.subspan(cpu::place_of(stack, 0, index) * width);
                 if (is_direct) {
                     multiply_sides<FactorType, TotalType>(
                         unit, sides,

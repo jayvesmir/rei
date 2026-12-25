@@ -5,14 +5,13 @@
 #include <numeric>
 #include <optional>
 #include <span>
-#include <vector>
 
 #include "rei/ml/backend/cpu/layouts.hpp"
 
 namespace rei::ml::backend::cpu {
     auto merged(std::span<const std::uint64_t> extents,
                 std::span<const std::span<const std::uint64_t>> strides) -> cpu::layout {
-        auto result = cpu::layout{.strides = std::vector<cpu::per_axis>(strides.size())};
+        auto result = cpu::layout{.strides = cpu::per_operand<cpu::per_axis>(strides.size())};
         for (auto axis = 0uz; axis < extents.size(); axis++) {
             if (extents[axis] == 1) {
                 continue;
@@ -44,21 +43,27 @@ namespace rei::ml::backend::cpu {
         return std::accumulate(extents.begin(), extents.end(), std::uint64_t{1}, std::multiplies{});
     }
 
-    auto place_of(const cpu::layout& layout, std::size_t operand, std::uint64_t element) noexcept
-        -> std::uint64_t {
-        auto place = std::uint64_t{};
+    auto index_of(const cpu::layout& layout, std::uint64_t element) noexcept -> cpu::per_axis {
+        auto index = cpu::per_axis{};
         for (auto axis = layout.rank; axis > 0; axis--) {
-            place += element % layout.extents[axis - 1] * layout.strides[operand][axis - 1];
+            index[axis - 1] = element % layout.extents[axis - 1];
             element /= layout.extents[axis - 1];
         }
 
-        return place;
+        return index;
     }
 
-    auto place_of_run(const cpu::layout& layout, std::size_t operand, std::uint64_t first,
+    auto place_of(const cpu::layout& layout, std::size_t operand, const cpu::per_axis& index) noexcept
+        -> std::uint64_t {
+        const auto along = std::span{index}.first(layout.rank);
+        return std::inner_product(along.begin(), along.end(), layout.strides[operand].begin(),
+                                  std::uint64_t{});
+    }
+
+    auto place_of_run(const cpu::layout& layout, std::size_t operand, const cpu::per_axis& first,
                       std::uint64_t count) noexcept -> std::optional<std::uint64_t> {
         const auto last = layout.rank - 1;
-        const auto lies_in_a_row = (first % layout.extents[last]) + count <= layout.extents[last];
+        const auto lies_in_a_row = first[last] + count <= layout.extents[last];
         return lies_in_a_row && layout.strides[operand][last] == 1
                    ? std::optional{cpu::place_of(layout, operand, first)}
                    : std::nullopt;
