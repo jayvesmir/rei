@@ -328,6 +328,45 @@ namespace {
             }
         }
 
+        auto check_windows_beside_the_picture() -> void {
+            auto random = std::mt19937{11};
+            auto spread = std::uniform_real_distribution<float>{10.0F, 11.0F};
+            const auto near_ten = [&] -> double { return spread(random); };
+            const auto beside = drawn(
+                {
+                    .name = "no window over the picture",
+                    .large = {2, 5, 2, 2},
+                    .weight = {3, 5, 1, 1},
+                    .options = {.stride = {3, 3}, .padding = {0, 1}},
+                },
+                near_ten);
+            const auto nothing = convolved(beside, role::second, float32, {}, order::dense);
+            EXPECT_TRUE(std::ranges::all_of(*nothing.values<float>(),
+                                            [](float slope) -> bool { return slope == 0.0F; }));
+
+            const auto over_some = std::vector<outline>{
+                {
+                    .name = "one window of 49 over the picture",
+                    .large = {2, 5, 1, 1},
+                    .weight = {3, 5, 1, 1},
+                    .options = {.padding = {3, 3}},
+                },
+                {
+                    .name = "rows of 1,502 windows",
+                    .large = {1, 2, 3, 1500},
+                    .weight = {2, 2, 1, 3},
+                    .options = {.padding = {1, 2}},
+                },
+            };
+            for (const auto& outline : over_some) {
+                SCOPED_TRACE(outline.name);
+                const auto problem = drawn(outline, near_ten);
+                const auto exact = solved(problem, role::second, {}).values;
+                const auto slopes = convolved(problem, role::second, float32, {}, order::dense);
+                EXPECT_LE(error_of(slopes, exact), 1.5e-7);
+            }
+        }
+
         auto check_overflow() -> void {
             auto random = std::mt19937{5};
             const auto one_tap = outline{.name = "one", .large = {1, 1, 4, 8}, .weight = {1, 1, 1, 1}};
@@ -408,6 +447,7 @@ namespace {
             }
             check_normal_numbers(outline);
         }
+        check_windows_beside_the_picture();
         check_overflow();
         check_narrow_factors();
     }

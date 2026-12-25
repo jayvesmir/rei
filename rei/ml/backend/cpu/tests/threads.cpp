@@ -237,6 +237,19 @@ namespace {
         const auto pooled = normal_numbers({4, 16, 38, 38}, 9);
         const auto few = normal_numbers({60, 100}, 10);
         const auto tall = normal_numbers({3000, 40}, 11);
+        const auto short_rows = normal_numbers({400, 200}, 12);
+        const auto one_row = normal_numbers({1, 200}, 13);
+        const auto deep = normal_numbers({2, 64, 5, 6}, 14);
+        const auto deep_weight = normal_numbers({128, 64, 3, 3}, 15);
+        const auto deep_slope = normal_numbers({2, 128, 5, 6}, 16);
+        const auto under_wide_windows = std::pair{
+            normal_numbers({1, 3, 29, 31}, 17),
+            normal_numbers({1, 3, 40, 40}, 20),
+        };
+        const auto small_stack = std::pair{
+            normal_numbers({60, 20, 16}, 18),
+            normal_numbers({60, 16, 30}, 19),
+        };
         auto rows = std::vector<std::uint32_t>(300);
         std::ranges::generate(rows, [row = 0U] mutable -> std::uint32_t { return (row += 17) % 90; });
         const auto places = cpu::tests::tensor_of(ml::dtype::uint32, {300}, rows);
@@ -274,8 +287,27 @@ namespace {
             return computed_by(pool, nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, {products},
                                {1, 40}, ml::dtype::float64);
         };
+        const auto over_short_rows = [=](cpu::thread_pool& pool) -> ml::tensor {
+            const auto rows = placed{short_rows};
+            const auto same = placed{one_row}.spread(0, 400);
+            auto result = placed{ml::dtype::float32, {400, 200}, order::dense};
+            cpu::compute(chain, std::array{rows.view(), same.view()}, result.writable(), pool);
+            return result.values();
+        };
+        const auto of_a_stack = [=](cpu::thread_pool& pool) -> ml::tensor {
+            const auto given = std::pair{placed{small_stack.first}, placed{small_stack.second}};
+            auto result = placed{ml::dtype::float32, {60, 20, 30}, order::dense};
+            cpu::multiply(std::array{cpu::factors{.left = given.first.view(), .right = given.second.view()}},
+                          result.writable(), {.units = {}}, pool);
+            return result.values();
+        };
+        const auto padded = [](role target) -> nodes::convolve {
+            return {.target = target, .options = {.padding = {1, 1}}};
+        };
         const auto window =
             nodes::max_pool{.target = role::first, .window = {3, 3}, .stride = {1, 1}, .padding = {0, 0}};
+        const auto wide_window =
+            nodes::max_pool{.target = role::first, .window = {30, 28}, .stride = {1, 1}, .padding = {9, 9}};
         return {
             {
                 .name = "random",
@@ -290,6 +322,7 @@ namespace {
                 .name = "chain of few elements",
                 .run = computing(std::span<const cpu::link>{chain}, {few, few}, {60, 100}),
             },
+            {.name = "chain over short rows", .run = over_short_rows},
             {
                 .name = "sum over rows",
                 .run = computing(nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, {one}, {1, 400}),
@@ -305,6 +338,7 @@ namespace {
             },
             {.name = "product", .run = product_in(cpu::matrix_units_here())},
             {.name = "product in vectors", .run = product_in({})},
+            {.name = "stack of small products", .run = of_a_stack},
             {
                 .name = "convolution",
                 .run = computing(nodes::convolve{.target = role::result, .options = {}}, {large, weight},
@@ -321,8 +355,21 @@ namespace {
                                  {32, 16, 3, 3}),
             },
             {
+                .name = "convolution of few pixels",
+                .run = computing(padded(role::result), {deep, deep_weight}, {2, 128, 5, 6}),
+            },
+            {
+                .name = "slope of a weight with few pixels",
+                .run = computing(padded(role::second), {deep_slope, deep}, {128, 64, 3, 3}),
+            },
+            {
                 .name = "slope of a pool",
                 .run = computing(window, {pooled, large}, {4, 16, 40, 40}),
+            },
+            {
+                .name = "slope of a pool with wide windows",
+                .run = computing(wide_window, {under_wide_windows.first, under_wide_windows.second},
+                                 {1, 3, 40, 40}),
             },
             {
                 .name = "slope of a resize",

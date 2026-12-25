@@ -99,17 +99,17 @@ namespace {
             }
         }
 
-        auto check_pools(std::mt19937& random, ml::dtype dtype) -> void {
-            constexpr auto given = size{7, 6};
-            constexpr auto made = size{4, 7};
-            constexpr auto pixels = given[0] * given[1];
-            constexpr auto windows = made[0] * made[1];
-            auto node = nodes::max_pool{
-                .target = role::result,
-                .window = {3, 2},
-                .stride = {2, 1},
-                .padding = {1, 1},
+        auto check_pools(std::mt19937& random, ml::dtype dtype, nodes::max_pool node, const size& given)
+            -> void {
+            SCOPED_TRACE(std::format("windows of {}, {} apart, over {}", node.window, node.stride, given));
+            const auto along = [&](std::size_t axis) -> std::uint64_t {
+                return ((given[axis] + (2 * std::uint64_t{node.padding[axis]}) - node.window[axis]) /
+                        node.stride[axis]) +
+                       1;
             };
+            const auto made = size{along(0), along(1)};
+            const auto pixels = given[0] * given[1];
+            const auto windows = made[0] * made[1];
             auto values = whole_numbers(random, planes * pixels, 4);
             std::ranges::fill_n(values.begin(), 3 * given[1], no_number);
             values[(2 * pixels) + 9] = no_number;
@@ -122,9 +122,11 @@ namespace {
             for (auto window = 0uz; window < largest.size(); window++) {
                 auto inside = std::vector<std::size_t>{};
                 for (auto pixel = 0uz; pixel < pixels; pixel++) {
-                    const auto down = (pixel / given[1]) + 1 - (window % windows / made[1] * 2);
-                    const auto across = (pixel % given[1]) + 1 - (window % made[1]);
-                    if (down < 3 && across < 2) {
+                    const auto down =
+                        (pixel / given[1]) + node.padding[0] - (window % windows / made[1] * node.stride[0]);
+                    const auto across =
+                        (pixel % given[1]) + node.padding[1] - (window % made[1] * node.stride[1]);
+                    if (down < node.window[0] && across < node.window[1]) {
                         inside.push_back((window / windows * pixels) + pixel);
                     }
                 }
@@ -244,7 +246,22 @@ namespace {
         auto random = std::mt19937{9};
         for (const auto dtype : {float32, float64, float16, bfloat16}) {
             SCOPED_TRACE(ml::to_string(dtype));
-            check_pools(random, dtype);
+            using pair = std::array<std::uint32_t, 2>;
+            const auto check = [&](const pair& window, const pair& stride, const pair& padding,
+                                   const size& given) -> void {
+                check_pools(random, dtype,
+                            {
+                                .target = role::result,
+                                .window = window,
+                                .stride = stride,
+                                .padding = padding,
+                            },
+                            given);
+            };
+            check({3, 2}, {2, 1}, {1, 1}, {7, 6});
+            check({2, 3}, {1, 2}, {0, 1}, {7, 6});
+            check({2, 2}, {2, 2}, {0, 0}, {56, 50});
+            check({48, 56}, {1, 1}, {1, 2}, {52, 62});
             check_resizing(random, dtype, {6, 8}, {12, 32});
             check_resizing(random, dtype, {16, 8}, {4, 8});
             check_resizing(random, dtype, {1, 1}, {3, 2});

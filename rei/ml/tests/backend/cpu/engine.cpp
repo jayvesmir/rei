@@ -3,9 +3,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -94,6 +96,9 @@ namespace {
         EXPECT_TRUE(refused.error().detail().contains("the CPU engine runs no shaders"))
             << refused.error().detail();
 
+        const auto too_wide = ml::full({1, 1, 1, (std::uint64_t{1} << 23U) + 1}, 1.0F);
+        EXPECT_TRUE(has_error(engine().evaluate({ml::resize(too_wide, {1, 4})}), ml::error_code::too_large));
+
         EXPECT_TRUE(has_error(ml::cpu::engine::make({.threads = 0}), ml::error_code::invalid_argument));
         EXPECT_TRUE(
             has_error(ml::backend::cpu::device::allocate(std::uint64_t{1} << 60U, ml::backend::use::arrays),
@@ -145,6 +150,40 @@ namespace {
             EXPECT_EQ(steps->front().kernel != ml::backend::cpu::vector_unit(), has_matrices && rows > 5);
             EXPECT_EQ(values_of<float>(joined), values_of<float>(apart, made()));
         }
+    }
+
+    TEST_F(ml_cpu_engine, a_sum_takes_a_product_that_was_computed_before_as_it_is) {
+        make_engine();
+        auto random = std::mt19937{6};
+        const auto sum = [&] -> ml::array {
+            const auto before = ml::matmul(fractions(random, {40, 50}), fractions(random, {50, 60}));
+            EXPECT_TRUE(engine().evaluate({before}));
+            return before + ml::matmul(fractions(random, {40, 50}), fractions(random, {50, 60}));
+        }();
+
+        random.seed(6);
+        const auto product = [&] -> ml::array {
+            return ml::matmul(fractions(random, {40, 50}), fractions(random, {50, 60}));
+        };
+        const auto first = values_of<float>(product());
+        const auto second = values_of<float>(product());
+        const auto found = values_of<float>(sum);
+        for (auto i = 0uz; i < found.size(); i++) {
+            EXPECT_EQ(found[i], first[i] + second[i]) << i;
+        }
+    }
+
+    TEST_F(ml_cpu_engine, plain_multiplies_in_vectors_only) {
+        const auto unit_with = [&](ml::preference prefer) -> std::optional<std::string_view> {
+            const auto numbers = ml::full({64, 64}, 1.0F);
+            const auto steps = another_engine({.prefer = prefer}).explain({ml::matmul(numbers, numbers)});
+            EXPECT_TRUE(steps);
+            return steps ? steps->front().kernel : std::nullopt;
+        };
+        const auto units = ml::backend::cpu::matrix_units_here();
+        const auto vectors = ml::backend::cpu::vector_unit();
+        EXPECT_EQ(unit_with(ml::preference::plain), vectors);
+        EXPECT_EQ(unit_with(ml::preference::speed) != vectors, units.sme2 || units.accelerate);
     }
 
     TEST_F(ml_cpu_engine, products_that_read_a_matrix_turned_never_take_another_for_it) {
