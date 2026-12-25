@@ -23,6 +23,7 @@ namespace rei::gpu::metal {
         std::uint64_t shared_memory;
         std::uint32_t threads_of_a_group;
         std::uint32_t lanes;
+        std::optional<std::uint64_t> working_set;
     };
 
     class device {

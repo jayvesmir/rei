@@ -106,12 +106,14 @@ namespace rei::gpu::metal {
                 return std::unexpected(finish.error());
             }
 
+            const auto working_set = std::uint64_t{device.recommendedMaxWorkingSetSize};
             state->finish = (__bridge id<MTLComputePipelineState>)finish->handle();
             state->limits = {
                 .largest_buffer = device.maxBufferLength,
                 .shared_memory = device.maxThreadgroupMemoryLength,
                 .threads_of_a_group = static_cast<std::uint32_t>(device.maxThreadsPerThreadgroup.width),
                 .lanes = finish->lanes(),
+                .working_set = working_set == 0 ? std::nullopt : std::optional{working_set},
             };
 
             return adopted;
