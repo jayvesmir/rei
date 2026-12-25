@@ -25,7 +25,7 @@
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/backend/vk/recording.hpp"
+#include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
@@ -95,17 +95,17 @@ namespace rei::ml::backend::vk {
                                     kernel.entry_point.size(), kernel.entry_point);
             name += std::string_view{reinterpret_cast<const char*>(source.data()), source.size()};
 
-            const auto& resources = target.resources();
-            return target.pipeline(name, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
-                auto shader = resources.compiler.load(source, kernel.entry_point);
+            auto& device = target.device();
+            return device.pipeline(name, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
+                auto shader = device.compiler().load(source, kernel.entry_point);
                 if (!shader) {
                     return std::unexpected(std::move(shader).error());
                 }
-                if (auto misfit = misfit_of(resources.device, *shader, inputs, outputs)) {
+                if (auto misfit = misfit_of(device.native(), *shader, inputs, outputs)) {
                     return std::unexpected(rei::error{ml::error_code::invalid_argument, std::move(*misfit)});
                 }
 
-                auto set = vk::layout_of(resources.device, inputs + outputs);
+                auto set = vk::layout_of(device.native(), inputs + outputs);
                 if (!set) {
                     return std::unexpected(std::move(set).error());
                 }

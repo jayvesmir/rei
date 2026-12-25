@@ -10,6 +10,8 @@
 #include <format>
 #include <functional>
 #include <initializer_list>
+#include <memory>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <ratio>
@@ -38,7 +40,8 @@
 #include "rei/ml/backend/gpu/winograd.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/backend/vk/recording.hpp"
+#include "rei/ml/backend/pool.hpp"
+#include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/backend/vk/tuned.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -68,14 +71,23 @@ namespace rei::ml::backend::vk {
         constexpr auto most_times_slower = 2.0;
 
         struct session {
-            vk::resources resources;
+            vk::device device;
             vk::tuning_rules rules;
             clock::time_point begun;
             duration limit;
+            std::shared_ptr<backend::memory_pool<vk::device>> pool{
+                std::make_shared<backend::memory_pool<vk::device>>(device, std::nullopt)};
 
             [[nodiscard]] auto is_over(double share = 1) const -> bool {
                 return clock::now() - begun >= limit * share;
             }
+
+            [[nodiscard]] auto record() -> vk::recording { return device.record("tune", pool->lender()); }
+        };
+
+        struct submission {
+            gpu::vk::ticket ticket;
+            std::uint64_t number;
         };
 
         struct problem {
@@ -149,39 +161,37 @@ namespace rei::ml::backend::vk {
         auto describe(const session& session, const ml::array& array, const backend::candidate& candidate)
             -> std::string {
             return with_node(array, [&](const auto& node) -> std::string {
-                return backend::describe(session.resources.facts, node, candidate.choice);
+                return backend::describe(session.device.facts(), node, candidate.choice);
             });
         }
 
-        auto submit(session& session, gpu::vk::commands commands)
-            -> std::expected<gpu::vk::ticket, rei::error> {
+        auto submit(session& session, vk::recording recording) -> std::expected<submission, rei::error> {
             if (session.is_over()) {
                 return std::unexpected(rei::error{std::make_error_code(std::errc::timed_out)});
             }
 
-            auto ticket = session.resources.queue.submit(std::move(commands));
-            if (ticket) {
-                session.resources.pool->submitted(*ticket);
-            }
-
-            return ticket;
+            return session.device.submit(std::move(recording), {})
+                .transform([&](gpu::vk::ticket ticket) -> submission {
+                    return {.ticket = ticket, .number = session.pool->submitted()};
+                });
         }
 
-        auto wait(session& session, gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
-            return session.resources.device.wait(ticket).transform(
-                [&] -> void { session.resources.pool->finished(ticket); });
+        auto wait(session& session, const submission& submitted) -> std::expected<void, rei::error> {
+            return session.device.wait(submitted.ticket).transform([&] -> void {
+                session.pool->finished(submitted.number);
+            });
         }
 
-        auto run(session& session, gpu::vk::commands commands) -> std::expected<void, rei::error> {
-            return submit(session, std::move(commands))
-                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
-                    return wait(session, ticket);
+        auto run(session& session, vk::recording recording) -> std::expected<void, rei::error> {
+            return submit(session, std::move(recording))
+                .and_then([&](const submission& submitted) -> std::expected<void, rei::error> {
+                    return wait(session, submitted);
                 });
         }
 
         auto problem_of(session& session, const ml::array& array) -> std::expected<problem, rei::error> {
-            session.resources.pool->trim();
-            auto recording = vk::recording{session.resources, "tune"};
+            session.pool->trim();
+            auto recording = session.record();
             auto& recorder = recording.recorder();
             auto operands = std::vector<backend::tensor>{};
             for (const auto& [input, shape] :
@@ -203,7 +213,7 @@ namespace rei::ml::backend::vk {
         auto fill_with_whole_numbers(session& session, const problem& given, std::uint32_t seed)
             -> std::expected<void, rei::error> {
             auto random = std::mt19937{seed};
-            auto recording = vk::recording{session.resources, "tune"};
+            auto recording = session.record();
             auto& recorder = recording.recorder();
             for (const auto& operand : given.operands) {
                 const auto is_unsigned = operand.dtype == ml::dtype::uint8;
@@ -227,7 +237,7 @@ namespace rei::ml::backend::vk {
                 }
             }
 
-            return run(session, std::move(recording.commands()));
+            return run(session, std::move(recording));
         }
 
         auto record(backend::recorder& recorder, const problem& given, const backend::choice& choice)
@@ -254,7 +264,7 @@ namespace rei::ml::backend::vk {
             -> std::expected<std::vector<std::byte>, rei::error> {
             const auto& result = given.result;
             const auto size = backend::elements(result.extents) * ml::bits(result.dtype) / 8;
-            const auto target = gpu::vk::buffer::make(session.resources.device,
+            const auto target = gpu::vk::buffer::make(session.device.native(),
                                                       {
                                                           .size = size,
                                                           .usage = gpu::vk::buffer_usage::transfer_dst,
@@ -265,7 +275,7 @@ namespace rei::ml::backend::vk {
                 return std::unexpected(target.error());
             }
 
-            auto recording = vk::recording{session.resources, "tune"};
+            auto recording = session.record();
             auto& recorder = recording.recorder();
             auto recorded = backend::clear(recorder, result).and_then([&] -> backend::recorded {
                 return record(recorder, given, choice);
@@ -276,7 +286,7 @@ namespace rei::ml::backend::vk {
             recording.commands().copy(vk::buffer_of(result.storage.memory), *target, {.size = size});
 
             auto bytes = std::vector<std::byte>(size);
-            return run(session, std::move(recording.commands()))
+            return run(session, std::move(recording))
                 .and_then([&] -> std::expected<void, rei::error> { return target->read(bytes); })
                 .transform([&] -> std::vector<std::byte> { return std::move(bytes); });
         }
@@ -285,23 +295,24 @@ namespace rei::ml::backend::vk {
                   std::size_t rounds) -> std::expected<std::vector<timings>, rei::error> {
             const auto count = rounds * contenders.size();
             auto timer = gpu::vk::timer::make(
-                session.resources.device, {.marks = static_cast<std::uint32_t>(2 * count), .name = "tune"});
+                session.device.native(), {.marks = static_cast<std::uint32_t>(2 * count), .name = "tune"});
             if (!timer) {
                 return std::unexpected(std::move(timer).error());
             }
             const auto mark = [&](std::size_t index) -> std::expected<gpu::vk::ticket, rei::error> {
-                auto commands = session.resources.queue.record("mark");
+                const auto& queue = session.device.queue();
+                auto commands = queue.record("mark");
                 commands.mark(*timer, static_cast<std::uint32_t>(index));
 
-                return session.resources.queue.submit(std::move(commands));
+                return queue.submit(std::move(commands));
             };
 
             auto times = std::vector<timings>(rounds, timings(contenders.size()));
-            auto waiting = std::deque<gpu::vk::ticket>{};
+            auto waiting = std::deque<submission>{};
             for (auto i = 0uz; i < count; i++) {
                 const auto& each = contenders[i % contenders.size()];
                 const auto begun = clock::now();
-                auto recording = vk::recording{session.resources, "tune"};
+                auto recording = session.record();
                 for (auto j = 0U; j < each.repeats; j++) {
                     if (auto recorded = record(recording.recorder(), given, each.candidate.choice);
                         !recorded) {
@@ -313,11 +324,13 @@ namespace rei::ml::backend::vk {
 
                 const auto finished =
                     mark(2 * i)
-                        .and_then([&](gpu::vk::ticket) -> std::expected<gpu::vk::ticket, rei::error> {
-                            return submit(session, std::move(recording.commands()));
+                        .and_then([&](gpu::vk::ticket) -> std::expected<submission, rei::error> {
+                            return submit(session, std::move(recording));
                         })
-                        .and_then([&](gpu::vk::ticket) -> std::expected<gpu::vk::ticket, rei::error> {
-                            return mark((2 * i) + 1);
+                        .and_then([&](const submission& submitted) -> std::expected<submission, rei::error> {
+                            return mark((2 * i) + 1).transform([&](gpu::vk::ticket ticket) -> submission {
+                                return {.ticket = ticket, .number = submitted.number};
+                            });
                         });
                 if (!finished) {
                     return std::unexpected(finished.error());
@@ -510,13 +523,13 @@ namespace rei::ml::backend::vk {
             return std::unexpected(*failed->error());
         }
 
-        auto resources = vk::resources_of(device, {});
-        if (!resources) {
-            return std::unexpected(std::move(resources).error());
+        auto made = vk::device::make(device, {});
+        if (!made) {
+            return std::unexpected(std::move(made).error());
         }
 
         auto session = vk::session{
-            .resources = std::move(*resources),
+            .device = std::move(*made),
             .rules = rules,
             .begun = begun,
             .limit = options.limit,
@@ -541,7 +554,7 @@ namespace rei::ml::backend::vk {
                 continue;
             }
 
-            auto found = candidates(session.resources.facts, array);
+            auto found = candidates(session.device.facts(), array);
             if (found.size() < 2) {
                 continue;
             }

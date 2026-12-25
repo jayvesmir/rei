@@ -153,8 +153,10 @@ cc_library(
         "backend/memory.hpp",
         "backend/places.hpp",
         "backend/plan.hpp",
+        "backend/pool.hpp",
         "backend/small_vector.hpp",
         "backend/tails.hpp",
+        "backend/work.hpp",
     ],
 
     deps = [
@@ -221,8 +223,7 @@ cc_library(
 
     srcs = [
         "backend/vk/custom.cpp",
-        "backend/vk/pool.cpp",
-        "backend/vk/recording.cpp",
+        "backend/vk/device.cpp",
         "backend/vk/rules.cpp",
         "backend/vk/shaders.cpp",
         "backend/vk/tuned.cpp",
@@ -236,8 +237,7 @@ cc_library(
     ],
 
     hdrs = [
-        "backend/vk/pool.hpp",
-        "backend/vk/recording.hpp",
+        "backend/vk/device.hpp",
         "backend/vk/shaders.hpp",
         "backend/vk/tuned.hpp",
         "vk.hpp",

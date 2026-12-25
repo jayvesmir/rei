@@ -18,10 +18,17 @@ namespace rei::ml::backend {
     using extents = backend::small_vector<std::uint64_t, ml::detail::max_rank>;
     using recorded = std::expected<void, rei::error>;
 
+    struct limits {
+        std::uint64_t bound;
+        std::uint64_t allocated;
+        std::size_t under_way{1};
+    };
+
     struct memory {
         std::shared_ptr<const void> owner{};
         std::uintptr_t handle{};
         std::uint64_t size{};
+        std::span<std::byte> bytes{};
     };
 
     struct lent_memory {

@@ -407,7 +407,7 @@ namespace {
                 .in_place = false,
             },
         };
-        constexpr auto limits = backend::buffer_limits{.bound = 1U << 24U, .allocated = 1U << 24U};
+        constexpr auto limits = backend::limits{.bound = 1U << 24U, .allocated = 1U << 24U};
         for (const auto& [name, made, in_place] : cases) {
             SCOPED_TRACE(name);
             const auto result = made(drawn({64, 64}));

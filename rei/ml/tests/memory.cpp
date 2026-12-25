@@ -43,7 +43,7 @@ namespace {
 
     constexpr auto mebibyte = std::uint64_t{1024 * 1024};
     constexpr auto never_issued = gpu::vk::ticket{.queue = 0, .value = 1'000'000};
-    constexpr auto limits = backend::buffer_limits{.bound = 64 * mebibyte, .allocated = 64 * mebibyte};
+    constexpr auto limits = backend::limits{.bound = 64 * mebibyte, .allocated = 64 * mebibyte};
 
     struct in_place_case {
         std::string_view name;

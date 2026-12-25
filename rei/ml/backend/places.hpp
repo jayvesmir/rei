@@ -57,16 +57,11 @@ namespace rei::ml::backend {
         std::uint64_t workspace{};
     };
 
-    struct buffer_limits {
-        std::uint64_t bound;
-        std::uint64_t allocated;
-    };
-
     [[nodiscard]] auto lowest_free(std::span<const backend::taken> places, const backend::claim& claim,
                                    std::uint64_t block) -> std::uint64_t;
     auto take(std::vector<backend::taken>& places, const backend::taken& place) -> void;
     [[nodiscard]] auto placed(std::span<const backend::claim> claims, std::uint64_t block)
         -> backend::placement;
-    [[nodiscard]] auto plan_memory(const backend::plan& plan, const backend::buffer_limits& limits)
+    [[nodiscard]] auto plan_memory(const backend::plan& plan, const backend::limits& limits)
         -> std::expected<backend::memory_plan, rei::error>;
 } // namespace rei::ml::backend

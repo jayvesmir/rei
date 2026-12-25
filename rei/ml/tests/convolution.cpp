@@ -8,6 +8,7 @@
 #include <format>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -34,7 +35,8 @@
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/backend/vk/recording.hpp"
+#include "rei/ml/backend/pool.hpp"
+#include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -1333,11 +1335,14 @@ namespace {
 
         const auto expect_subgroups = [&](const ml::array& array, std::string_view kernel,
                                           std::uint32_t subgroups) -> void {
-            auto resources = *backend::vk::resources_of(device(), {});
-            resources.facts.subgroups_of_a_group = subgroups;
-            auto recording = backend::vk::recording{resources, "another device"};
+            auto another = *backend::vk::device::make(device(), {});
+            const auto pool =
+                std::make_shared<backend::memory_pool<backend::vk::device>>(another, std::nullopt);
+            auto facts = another.facts();
+            facts.subgroups_of_a_group = subgroups;
+            auto recording = another.record("another device", pool->lender());
             auto noting = noting_target{.target = recording.target(), .kernel = kernel};
-            auto recorder = backend::recorder{resources.facts, noting};
+            auto recorder = backend::recorder{facts, noting};
             const auto scratch = [&](const ml::array& each) -> backend::tensor {
                 return *recorder.scratch(each.dtype(),
                                          std::ranges::to<backend::extents>(each.shape().extents()));
@@ -1345,7 +1350,7 @@ namespace {
 
             const auto& source = ml::detail::operation::of(array);
             const auto& node = std::get<ml::detail::nodes::convolve>(source.node());
-            const auto choice = backend::choose(resources.facts, node, array);
+            const auto choice = backend::choose(facts, node, array);
             ASSERT_TRUE(choice) << choice.error();
             const auto operands =
                 source.inputs() | std::views::transform(scratch) | std::ranges::to<std::vector>();

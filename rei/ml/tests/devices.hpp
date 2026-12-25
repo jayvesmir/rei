@@ -15,7 +15,7 @@
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/backend/vk/recording.hpp"
+#include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/vk/engine.hpp"

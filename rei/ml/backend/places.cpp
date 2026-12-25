@@ -109,7 +109,7 @@ namespace rei::ml::backend {
         class planner {
           private:
             const backend::plan& m_plan;
-            backend::buffer_limits m_limits;
+            backend::limits m_limits;
             backend::memory_plan m_made{};
             std::vector<usage> m_usage{};
             std::unordered_map<std::uintptr_t, std::size_t> m_stored{};
@@ -347,7 +347,7 @@ namespace rei::ml::backend {
             }
 
           public:
-            planner(const backend::plan& plan, const backend::buffer_limits& limits)
+            planner(const backend::plan& plan, const backend::limits& limits)
                 : m_plan(plan), m_limits(limits) {
                 m_made.places.resize(plan.order.size());
                 _add({}, {.lasts = true});
@@ -425,7 +425,7 @@ namespace rei::ml::backend {
         return result;
     }
 
-    auto plan_memory(const backend::plan& plan, const backend::buffer_limits& limits)
+    auto plan_memory(const backend::plan& plan, const backend::limits& limits)
         -> std::expected<backend::memory_plan, rei::error> {
         return planner{plan, limits}.make();
     }

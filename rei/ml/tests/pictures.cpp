@@ -24,7 +24,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/scatter.hpp"
-#include "rei/ml/backend/vk/recording.hpp"
+#include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"

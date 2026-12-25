@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -29,7 +30,8 @@
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/backend/vk/recording.hpp"
+#include "rei/ml/backend/pool.hpp"
+#include "rei/ml/backend/vk/device.hpp"
 #include "rei/ml/backend/vk/shaders.hpp"
 #include "rei/ml/backend/vk/tuned.hpp"
 #include "rei/ml/convert.hpp"
@@ -176,7 +178,7 @@ namespace {
       protected:
         [[nodiscard]] auto wide_blocks(std::span<const ml::dtype> dtypes,
                                        std::span<const extents> sizes) const -> ml::vk::tuning {
-            const auto facts = backend::vk::resources_of(device(), {})->facts;
+            const auto facts = backend::vk::device::make(device(), {})->facts();
             auto table = ml::vk::tuning{.device = device().physical().name};
             const auto ask_for = [&](const ml::array& product) -> void {
                 const auto given = backend::candidates(facts, product);
@@ -283,10 +285,11 @@ namespace {
         [[nodiscard]] auto product_with(const backend::facts& facts, const ml::tensor& left,
                                         const ml::tensor& right, bool turns_right) const
             -> std::vector<std::byte> {
-            auto resources = *backend::vk::resources_of(device(), {});
-            resources.facts = facts;
-            auto recording = backend::vk::recording{resources, "another device"};
-            auto& recorder = recording.recorder();
+            auto another = *backend::vk::device::make(device(), {});
+            const auto pool =
+                std::make_shared<backend::memory_pool<backend::vk::device>>(another, std::nullopt);
+            auto recording = another.record("another device", pool->lender());
+            auto recorder = backend::recorder{facts, recording.target()};
 
             auto operands = std::vector<backend::tensor>{};
             for (const auto& tensor : {left, right}) {
@@ -310,6 +313,7 @@ namespace {
             const auto recorded =
                 backend::record(recorder, ml::detail::nodes::matmul{}, choice, operands, product);
             EXPECT_TRUE(recorded) << recorded.error();
+            recorder.wait_for_writes();
 
             auto bytes =
                 std::vector<std::byte>(backend::elements(product.extents) * ml::bits(left.dtype()) / 8);
@@ -321,7 +325,7 @@ namespace {
                                                  });
             recording.commands().copy(backend::vk::buffer_of(product.storage.memory), target,
                                       {.size = bytes.size()});
-            const auto ticket = resources.queue.submit(std::move(recording.commands()));
+            const auto ticket = another.submit(std::move(recording), {});
             EXPECT_TRUE(ticket) << ticket.error();
             EXPECT_TRUE(device().wait(*ticket));
             EXPECT_TRUE(target.read(bytes));
@@ -1053,7 +1057,7 @@ namespace {
             return;
         }
 
-        const auto whole = backend::vk::resources_of(device(), {})->facts;
+        const auto whole = backend::vk::device::make(device(), {})->facts();
         auto least = whole;
         least.shared_memory = 16384;
         least.threads_of_a_group = 128;
