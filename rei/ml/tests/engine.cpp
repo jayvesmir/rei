@@ -381,7 +381,7 @@ namespace {
 
         EXPECT_FALSE(held.evaluated());
         EXPECT_FALSE(result.evaluated());
-        EXPECT_NE(std::any_cast<ml::tensor>(&operation::output_of(start).value), nullptr);
+        EXPECT_NE(std::any_cast<ml::detail::given_tensor>(&operation::output_of(start).value), nullptr);
         EXPECT_EQ(engine().memory().used, 0U);
 
         const auto larger = ml::broadcast(held, {1U << 30U, 1000}) + 1.0F;

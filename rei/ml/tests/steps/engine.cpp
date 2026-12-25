@@ -94,8 +94,9 @@ namespace {
         }
 
         static auto tensor_in(const ml::array& array) -> std::optional<std::span<const std::byte>> {
-            const auto* const tensor = std::any_cast<ml::tensor>(&operation::output_of(array).value);
-            return tensor == nullptr ? std::nullopt : std::optional{tensor->bytes()};
+            const auto* const tensor =
+                std::any_cast<ml::detail::given_tensor>(&operation::output_of(array).value);
+            return tensor == nullptr ? std::nullopt : std::optional{(*tensor)->bytes()};
         }
 
         [[nodiscard]] auto evaluate(std::span<const ml::array> arrays,
@@ -125,11 +126,18 @@ namespace {
         EXPECT_EQ(engine().memory().peak, backend::rounded_up(1000 * sizeof(float), 256));
         EXPECT_EQ(values_of(sum)[999], 1998.0F);
 
-        auto rows = std::optional{floats({2, 3}, counted(6, 0.0F))};
-        const auto turned = ml::transpose(*rows, {1, 0});
+        const auto rows = floats({2, 3}, counted(6, 0.0F));
+        const auto turned = ml::transpose(rows, {1, 0});
         ASSERT_TRUE(evaluate({&turned, 1}));
-        EXPECT_EQ(operation::references_to(*rows), 2U);
-        rows.reset();
+        const auto in_rows =
+            std::weak_ptr{std::any_cast<ml::detail::given_tensor>(operation::output_of(rows).value)};
+        auto other = shared_engine{
+            host_device{std::make_shared<ml::tests::host>(), in_turn},
+            ml::tests::engine_options{},
+        };
+        ASSERT_TRUE(other.evaluate(std::array{rows + rows}, {}));
+        EXPECT_FALSE(tensor_in(rows));
+        EXPECT_FALSE(in_rows.expired());
         EXPECT_EQ(values_of(turned), (std::vector<float>{0, 3, 1, 4, 2, 5}));
 
         make_engine(in_turn);

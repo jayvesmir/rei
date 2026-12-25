@@ -75,14 +75,14 @@ namespace rei::ml::backend {
 
         auto _upload() -> backend::recorded {
             for (const auto& [array, place] : std::views::zip(m_plan.order, m_memory.places)) {
-                auto* const tensor =
-                    std::any_cast<ml::tensor>(&ml::detail::operation::output_of(array).value);
+                const auto* const tensor =
+                    std::any_cast<ml::detail::given_tensor>(&ml::detail::operation::output_of(array).value);
                 if (tensor == nullptr || !place) {
                     continue;
                 }
 
                 auto& region = m_memory.regions[place->region];
-                auto memory = _memory_with(array, *tensor, region.size);
+                auto memory = _memory_with(*tensor, region.size);
                 if (!memory) {
                     return std::unexpected(ml::detail::error_of(array, memory.error()));
                 }
@@ -92,12 +92,12 @@ namespace rei::ml::backend {
             return {};
         }
 
-        auto _memory_with(const ml::array& array, ml::tensor& tensor, std::uint64_t size)
+        auto _memory_with(const ml::detail::given_tensor& tensor, std::uint64_t size)
             -> std::expected<backend::memory, rei::error> {
-            const auto bytes = tensor.bytes();
+            const auto bytes = tensor->bytes();
             if (m_device.limits().computes_at_once) {
                 return backend::memory{
-                    .owner = {std::make_shared<const ml::array>(array), nullptr},
+                    .owner = {tensor, nullptr},
                     .handle = reinterpret_cast<std::uintptr_t>(bytes.data()),
                     .size = bytes.size(),
                     .bytes = bytes,
@@ -363,7 +363,7 @@ namespace rei::ml::backend {
                 const auto& value = ml::detail::operation::output_of(array).value;
                 if (!m_plan.steps[index].held || !m_memory.places[index] ||
                     value.type() == typeid(backend::storage) ||
-                    (leaves_tensors && value.type() == typeid(ml::tensor))) {
+                    (leaves_tensors && value.type() == typeid(ml::detail::given_tensor))) {
                     continue;
                 }
 
@@ -413,7 +413,7 @@ namespace rei::ml::backend {
             if (value.has_value()) {
                 const auto* const stored = std::any_cast<backend::storage>(&value);
                 const auto ours = stored != nullptr && stored->engine == m_number;
-                if (!ours && value.type() != typeid(ml::tensor)) {
+                if (!ours && value.type() != typeid(ml::detail::given_tensor)) {
                     return std::unexpected(ml::detail::error_of(array, ml::error_code::invalid_argument,
                                                                 "another engine holds its value"));
                 }
@@ -669,8 +669,8 @@ namespace rei::ml::backend {
         [[nodiscard]] auto read(const ml::array& array) -> std::expected<ml::tensor, rei::error> {
             auto lock = std::unique_lock{m_mutex};
             if (const auto* const host =
-                    std::any_cast<ml::tensor>(&ml::detail::operation::output_of(array).value)) {
-                return *host;
+                    std::any_cast<ml::detail::given_tensor>(&ml::detail::operation::output_of(array).value)) {
+                return **host;
             }
             const auto copied = _with_room(
                 [&] -> std::expected<engine_state::readback, rei::error> { return _copy_out(array); });
