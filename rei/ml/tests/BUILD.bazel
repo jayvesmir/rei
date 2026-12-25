@@ -170,6 +170,7 @@ cc_test(
 
     srcs = [
         "steps/engine.cpp",
+        "steps/groups.cpp",
         "steps/host.hpp",
         "steps/plans.cpp",
         "steps/recorder.cpp",
