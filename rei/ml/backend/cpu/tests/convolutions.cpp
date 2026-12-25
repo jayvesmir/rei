@@ -276,7 +276,8 @@ namespace {
             const auto& other = target == role::second ? given.large : given.weight;
             const auto& made = given.made(target);
             const auto total = product_of(dtype);
-            auto held = std::vector{placed_as(one, lie), placed_as(other, order::dense)};
+            const auto next_lie = every_order[(std::to_underlying(lie) + 1) % every_order.size()];
+            auto held = std::vector{placed_as(one, lie), placed_as(other, next_lie)};
             if (!bias.empty()) {
                 held.emplace_back(tensor_in(total, {bias.size()}, bias), order::apart);
             }
@@ -324,6 +325,20 @@ namespace {
                 EXPECT_LE(error_of(convolved(problem, target, float32, {}, order::dense), exact), 2.5e-6);
                 EXPECT_LE(error_of(convolved(problem, target, float32, {}, order::dense, accurate), exact),
                           0x1p-23);
+            }
+        }
+
+        auto check_overflow() -> void {
+            auto random = std::mt19937{5};
+            const auto one_tap = outline{.name = "one", .large = {1, 1, 4, 8}, .weight = {1, 1, 1, 1}};
+            auto problem = drawn(one_tap, [&] -> double { return static_cast<double>(1 + (random() % 7)); });
+            std::ranges::for_each(problem.small.values, [](double& value) -> void { value = 1e30; });
+            std::ranges::for_each(problem.large.values, [](double& value) -> void { value *= 1e30; });
+            for (const auto sign : {1.0, -1.0}) {
+                std::ranges::for_each(problem.small.values, [&](double& value) -> void { value *= sign; });
+                expect_equal(
+                    convolved(problem, role::second, float32, {}, order::dense),
+                    numbers(float32, {1, 1, 1, 1}, {sign * std::numeric_limits<double>::infinity()}));
             }
         }
 
@@ -393,6 +408,7 @@ namespace {
             }
             check_normal_numbers(outline);
         }
+        check_overflow();
         check_narrow_factors();
     }
 } // namespace

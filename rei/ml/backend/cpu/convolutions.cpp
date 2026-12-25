@@ -447,19 +447,19 @@ namespace rei::ml::backend::cpu {
                             of_a_block[output] =
                                 is_centred ? std::accumulate(line.begin(), line.end(), 0.0) : 0;
                         }
-                        const auto takes_out =
-                            is_centred && std::ranges::all_of(of_a_block, [](double sum) -> bool {
-                                return std::isfinite(sum);
-                            });
-                        if (takes_out) {
+                        const auto multiply_block = [&](std::span<const ValueType> taken) -> bool {
+                            laid_out.lay_out(group * m_kernel[1], m_kernel[1], taken, first, count, pixels,
+                                             m_pool);
+                            multiply<ValueType, TotalType>(slopes, count, pixels, {1, count}, totals,
+                                                           {made, terms}, count, m_options, m_pool);
+                            return std::ranges::all_of(
+                                totals, [](TotalType total) -> bool { return std::isfinite(total); });
+                        };
+                        if (is_centred && multiply_block(centres)) {
                             std::ranges::transform(taken_out, of_a_block, taken_out.begin(), std::plus{});
+                        } else {
+                            multiply_block({});
                         }
-
-                        laid_out.lay_out(group * m_kernel[1], m_kernel[1],
-                                         takes_out ? std::span{centres} : std::span<const ValueType>{}, first,
-                                         count, pixels, m_pool);
-                        multiply<ValueType, TotalType>(slopes, count, pixels, {1, count}, totals,
-                                                       {made, terms}, count, m_options, m_pool);
                         std::ranges::transform(own, totals, own.begin(), std::plus{});
                     }
                     for (auto place = std::uint64_t{}; is_centred && place < sums_of_a_part; place++) {
