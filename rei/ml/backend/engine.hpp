@@ -328,10 +328,10 @@ namespace rei::ml::backend {
             auto most = dispatches_of_the_first_part;
             for (const auto& [index, pass] : std::views::zip(m_memory.computed, m_memory.passes)) {
                 if (!m_writes_over_given && m_recording.dispatches() >= most) {
-                    auto part = std::exchange(m_recording, m_device.record("evaluate", _lender()));
-                    if (auto submitted = submit(std::move(part)); !submitted) {
+                    if (auto submitted = submit(std::move(m_recording)); !submitted) {
                         return std::unexpected(std::move(submitted).error());
                     }
+                    m_recording = m_device.record("evaluate", _lender());
                     most *= 2;
                 }
 

@@ -153,17 +153,21 @@ namespace {
     }
 
     TEST_F(ml_steps, what_the_host_writes_goes_where_no_submission_reads) {
-        make_engine(in_turn);
-        auto results = std::vector<ml::array>{};
-        for (const auto first : {1.0F, 2.0F, 3.0F, 4.0F, 5.0F}) {
-            results.push_back(floats({1000}, counted(1000, first)) * (10.0F * first));
-            ASSERT_TRUE(evaluate({&results.back(), 1}));
-            EXPECT_LE(host().submissions.size() - host().finished, in_turn.under_way);
-        }
-        EXPECT_EQ(host().finished, 2U);
-        for (const auto& [result, first] :
-             std::views::zip(results, std::array{1.0F, 2.0F, 3.0F, 4.0F, 5.0F})) {
-            EXPECT_EQ(values_of(result)[7], 10.0F * first * (first + 7.0F));
+        constexpr auto firsts = std::array{1.0F, 2.0F, 3.0F, 4.0F, 5.0F};
+        for (const auto rows : {std::uint64_t{1}, std::uint64_t{2}}) {
+            SCOPED_TRACE(rows == 1 ? "written over at once" : "free after its last reader");
+            make_engine(in_turn);
+            auto results = std::vector<ml::array>{};
+            for (const auto first : firsts) {
+                results.push_back(floats({1000}, counted(1000, first)) *
+                                  ml::full({rows, 1000}, 10.0F * first));
+                ASSERT_TRUE(evaluate({&results.back(), 1}));
+                EXPECT_LE(host().submissions.size() - host().finished, in_turn.under_way);
+            }
+            EXPECT_EQ(host().finished, 2U);
+            for (const auto& [result, first] : std::views::zip(results, firsts)) {
+                EXPECT_EQ(values_of(result)[7], 10.0F * first * (first + 7.0F));
+            }
         }
     }
 

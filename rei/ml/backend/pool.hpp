@@ -75,6 +75,7 @@ namespace rei::ml::backend {
         std::uint64_t m_evaluation{};
         std::uint64_t m_arrivals{};
         std::uint64_t m_submitted{};
+        std::uint64_t m_newest_user{};
         std::uint64_t m_finished{};
 
         auto _lend(std::uint64_t size, backend::use use)
@@ -175,7 +176,7 @@ namespace rei::ml::backend {
         m_returned.push_back({
             .allocation = std::move(lease.allocation),
             .use = lease.use,
-            .submission = m_submitted,
+            .submission = m_newest_user,
             .evaluation = lease.use == backend::use::workspaces ? lease.needed_in : m_evaluation,
             .held_until = held ? std::optional{held.mapped().until} : std::nullopt,
         });
@@ -227,6 +228,11 @@ namespace rei::ml::backend {
 
     template <backend::allocates_memory DeviceType>
     auto memory_pool<DeviceType>::lender() -> backend::lender {
+        {
+            const auto lock = std::scoped_lock{m_mutex};
+            m_newest_user = m_submitted + 1;
+        }
+
         return {
             .lend = [this](std::uint64_t bytes) -> std::expected<backend::lent_memory, rei::error> {
                 return lend(bytes).transform([](backend::memory memory) -> backend::lent_memory {
