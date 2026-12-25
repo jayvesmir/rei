@@ -413,6 +413,12 @@ namespace rei::gpu::tests {
                               "the text has 4 functions (copy, count, fill_slowly, stir), name one"));
         EXPECT_TRUE(has_error(made(steps_text, "stirred"), metal::error_code::invalid_argument,
                               "the text has no function 'stirred', it has copy, count, fill_slowly, stir"));
+        EXPECT_TRUE(has_error(made("constant int number [[function_constant(0)]];\n"
+                                   "kernel void run(device int* result) { *result = number; }"),
+                              metal::error_code::invalid_argument,
+                              "'run' has to be a kernel, without function constants"));
+        EXPECT_TRUE(has_error(made("vertex float4 corner() { return float4(0); }"),
+                              metal::error_code::invalid_argument, "'corner' has to be a kernel"));
         EXPECT_TRUE(has_error(made(steps_text, "copy", 4096), metal::error_code::invalid_argument,
                               "a group has 4096 x 1 x 1 threads, and it runs 1 to "));
         EXPECT_TRUE(
