@@ -5,11 +5,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "hwy/aligned_allocator.h"
+
 #include "rei/ml/backend/cpu/layouts.hpp"
+#include "rei/ml/backend/cpu/patches.hpp"
 #include "rei/ml/backend/cpu/pictures.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
@@ -20,6 +24,7 @@
 namespace rei::ml::backend::cpu {
     namespace {
         constexpr auto pixels_of_a_part = std::uint64_t{4096};
+        constexpr auto elements_laid_out_at_once = std::uint64_t{128} * 1024;
 
         template <typename ValueType> struct plane {
             std::span<const ValueType> values;
@@ -79,23 +84,8 @@ namespace rei::ml::backend::cpu {
             cpu::in_parts(pool, count, (pixels_of_a_part / (pixels + 1)) + 1, work);
         }
 
-        struct range {
-            std::uint64_t begin;
-            std::uint64_t end;
-        };
-
-        auto window_of(const nodes::max_pool& node, std::size_t axis, std::uint64_t index, std::uint64_t size)
-            -> range {
-            const auto begin = index * node.stride[axis];
-            const auto padding = std::uint64_t{node.padding[axis]};
-            return {
-                .begin = begin > padding ? begin - padding : 0,
-                .end = std::min(begin + node.window[axis] - padding, size),
-            };
-        }
-
         template <typename CallType>
-        auto for_each_pixel(const range& rows, const range& columns, const CallType& call) -> void {
+        auto for_each_pixel(const cpu::range& rows, const cpu::range& columns, const CallType& call) -> void {
             for (auto row = rows.begin; row < rows.end; row++) {
                 for (auto column = columns.begin; column < columns.end; column++) {
                     call(row, column);
@@ -103,54 +93,118 @@ namespace rei::ml::backend::cpu {
             }
         }
 
-        template <typename ValueType>
-        auto largest_in(const plane<ValueType>& pixels, const range& rows, const range& columns)
-            -> ValueType {
-            auto largest = std::numeric_limits<ValueType>::quiet_NaN();
-            for_each_pixel(rows, columns, [&](std::uint64_t row, std::uint64_t column) -> void {
-                const auto value = pixels.at(row, column);
-                largest = std::isnan(largest) || value > largest ? value : largest;
-            });
+        template <typename ValueType> class windows {
+          private:
+            cpu::phase m_phase;
+            cpu::operand<ValueType> m_values;
+            std::array<std::uint64_t, 4> m_extents;
+            cpu::patches<ValueType> m_patches;
 
-            return largest;
+            static auto _phase_of(const nodes::max_pool& node, const std::array<std::uint64_t, 2>& windows)
+                -> cpu::phase {
+                auto phase = cpu::phase{};
+                for (auto which = 0uz; which < phase.size(); which++) {
+                    phase[which] = {
+                        .first = 0,
+                        .apart = 1,
+                        .count = windows[which],
+                        .step = node.stride[which],
+                        .taps = {},
+                    };
+                    for (auto index = std::uint64_t{}; index < node.window[which]; index++) {
+                        const auto offset = static_cast<std::int64_t>(index) - node.padding[which];
+                        phase[which].taps.push_back({.index = index, .offset = offset});
+                    }
+                }
+                return phase;
+            }
+
+          public:
+            windows(const nodes::max_pool& node, const cpu::view& values,
+                    const std::array<std::uint64_t, 2>& windows, cpu::thread_pool& pool)
+                : m_phase(_phase_of(node, windows)), m_values(cpu::operand_of<ValueType>(values, pool)),
+                  m_extents({values.extents[0], values.extents[1], values.extents[2], values.extents[3]}),
+                  m_patches(m_values, m_extents, m_phase, std::numeric_limits<ValueType>::quiet_NaN()) {}
+
+            windows(const windows&) = delete;
+            auto operator=(const windows&) -> windows& = delete;
+
+            [[nodiscard]] auto phase() const noexcept -> const cpu::phase& { return m_phase; }
+            [[nodiscard]] auto taps() const noexcept -> std::uint64_t { return m_patches.taps(); }
+            [[nodiscard]] auto at_once() const noexcept -> std::uint64_t {
+                return std::max<std::uint64_t>(elements_laid_out_at_once / m_patches.taps(), 1);
+            }
+
+            auto lay_out(std::uint64_t channel, std::uint64_t first, std::uint64_t count,
+                         std::span<ValueType> into, cpu::thread_pool& pool) const -> void {
+                m_patches.lay_out(channel, 1, {}, first, count, into, pool);
+            }
+        };
+
+        template <typename ValueType>
+        auto largest_of(std::span<const ValueType> taps, std::span<ValueType> largest) -> void {
+            std::ranges::fill(largest, std::numeric_limits<ValueType>::quiet_NaN());
+            for (auto tap = taps; !tap.empty(); tap = tap.subspan(largest.size())) {
+                for (auto i = 0uz; i < largest.size(); i++) {
+                    largest[i] = std::isnan(largest[i]) || tap[i] > largest[i] ? tap[i] : largest[i];
+                }
+            }
         }
 
         template <typename ValueType>
         auto pool_pixels(const nodes::max_pool& node, std::span<const cpu::view> inputs,
                          const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-            const auto value = pictures<ValueType>{inputs.back(), pool};
-            const auto other = pictures<ValueType>{inputs.front(), pool};
-            const auto height = result.extents[2];
-            const auto width = result.extents[3];
-            const auto onto = lines{result};
-            const auto pixels = width * node.window[0] * node.window[1];
-            for_each_line(pool, result.extents[0] * result.extents[1] * height, pixels,
+            const auto [pictures, channels, height, width] =
+                std::array{result.extents[0], result.extents[1], result.extents[2], result.extents[3]};
+            const auto value = windows<ValueType>{node, inputs.back(), {height, width}, pool};
+            const auto other = windows<ValueType>{node, inputs.front(), {height, width}, pool};
+            const auto positions = pictures * height * width;
+            const auto steps =
+                std::array{result.strides[1], result.strides[0], result.strides[2], result.strides[3]};
+            const auto places = cpu::merged(std::array{channels, pictures, height, width},
+                                            std::array{std::span<const std::uint64_t>{steps}});
+
+            const auto at_once = std::min<std::uint64_t>(value.at_once(), cpu::most_at_once);
+            const auto blocks = (positions + at_once - 1) / at_once;
+            const auto pool_block = [&](std::uint64_t block, std::span<ValueType> held) -> void {
+                const auto channel = block / blocks;
+                const auto first = block % blocks * at_once;
+                const auto count = std::min(at_once, positions - first);
+                const auto size = value.taps() * count;
+                const auto taps = held.first(size);
+                const auto largest = held.subspan(size, count);
+                value.lay_out(channel, first, count, taps, pool);
+                largest_of<ValueType>(taps, largest);
+                if (node.target == nodes::role::result) {
+                    cpu::store<ValueType>(largest, result, places, 0, (channel * positions) + first);
+                    return;
+                }
+
+                const auto taken = held.subspan(size + count, size);
+                other.lay_out(channel, first, count, taken, pool);
+                auto totals = std::array<double, cpu::most_at_once>{};
+                auto ties = std::array<double, cpu::most_at_once>{};
+                for (auto tap = std::uint64_t{}; tap < size; tap += count) {
+                    for (auto i = 0uz; i < count; i++) {
+                        const auto is_largest = taps[tap + i] == largest[i];
+                        const auto here = static_cast<double>(taken[tap + i]);
+                        totals[i] += is_largest ? here : 0.0;
+                        ties[i] += is_largest ? 1.0 : 0.0;
+                    }
+                }
+                for (auto i = 0uz; i < count; i++) {
+                    totals[i] /= ties[i];
+                }
+                cpu::store<double>(std::span{totals}.first(count), result, places, 0,
+                                   (channel * positions) + first);
+            };
+            for_each_line(pool, channels * blocks, at_once * value.taps(),
                           [&](std::uint64_t first, std::uint64_t count) -> void {
-                              auto made = std::vector<double>(width);
-                              for (auto line = first; line < first + count; line++) {
-                                  const auto from = value.plane_of(line / height);
-                                  const auto taken = other.plane_of(line / height);
-                                  const auto rows = window_of(node, 0, line % height, value.height);
-                                  for (auto column = std::uint64_t{}; column < width; column++) {
-                                      const auto columns = window_of(node, 1, column, value.width);
-                                      const auto largest = largest_in(from, rows, columns);
-                                      made[column] = static_cast<double>(largest);
-                                      if (node.target == nodes::role::result) {
-                                          continue;
-                                      }
-                                      auto total = 0.0;
-                                      auto ties = 0.0;
-                                      for_each_pixel(rows, columns,
-                                                     [&](std::uint64_t down, std::uint64_t across) -> void {
-                                                         if (from.at(down, across) == largest) {
-                                                             total +=
-                                                                 static_cast<double>(taken.at(down, across));
-                                                             ties++;
-                                                         }
-                                                     });
-                                      made[column] = total / ties;
-                                  }
-                                  onto.store<double>(made, line * width);
+                              const auto sides = node.target == nodes::role::result ? 1U : 2U;
+                              const auto size = ((sides * value.taps()) + 1) * at_once;
+                              const auto held = hwy::AllocateAligned<ValueType>(size);
+                              for (auto block = first; block < first + count; block++) {
+                                  pool_block(block, {held.get(), size});
                               }
                           });
         }
@@ -159,39 +213,91 @@ namespace rei::ml::backend::cpu {
         auto share_slopes(const nodes::max_pool& node, std::span<const cpu::view> inputs,
                           const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
             const auto slope = pictures<ValueType>{inputs.front(), pool};
-            const auto value = pictures<ValueType>{inputs.back(), pool};
-            const auto pixels = value.height * value.width;
+            const auto value = windows<ValueType>{node, inputs.back(), {slope.height, slope.width}, pool};
+            const auto [pictures, channels, height, width] =
+                std::array{result.extents[0], result.extents[1], result.extents[2], result.extents[3]};
+            const auto windows_of_a_plane = slope.height * slope.width;
+            const auto at_once = std::min(value.at_once(), windows_of_a_plane);
+            const auto& [rows, columns] = value.phase();
+            const auto inside = columns.taps | std::views::transform([&](const cpu::tap& tap) -> cpu::range {
+                                    return cpu::positions_inside(columns, tap, width);
+                                }) |
+                                std::ranges::to<std::vector>();
             const auto onto = lines{result};
-            for_each_line(
-                pool, result.extents[0] * result.extents[1], pixels,
-                [&](std::uint64_t first, std::uint64_t count) -> void {
-                    auto totals = std::vector<double>(pixels);
-                    for (auto index = first; index < first + count; index++) {
-                        const auto from = value.plane_of(index);
-                        const auto slopes = slope.plane_of(index);
-                        std::ranges::fill(totals, 0.0);
-                        for_each_pixel(
-                            {.begin = 0, .end = slope.height}, {.begin = 0, .end = slope.width},
-                            [&](std::uint64_t row, std::uint64_t column) -> void {
-                                const auto rows = window_of(node, 0, row, value.height);
-                                const auto columns = window_of(node, 1, column, value.width);
-                                const auto largest = largest_in(from, rows, columns);
-                                auto ties = 0.0;
-                                for_each_pixel(rows, columns,
-                                               [&](std::uint64_t down, std::uint64_t across) -> void {
-                                                   ties += from.at(down, across) == largest ? 1 : 0;
-                                               });
-                                const auto share = static_cast<double>(slopes.at(row, column)) / ties;
-                                for_each_pixel(rows, columns,
-                                               [&](std::uint64_t down, std::uint64_t across) -> void {
-                                                   if (from.at(down, across) == largest) {
-                                                       totals[(down * value.width) + across] += share;
-                                                   }
-                                               });
-                            });
-                        onto.store<double>(totals, index * pixels);
+
+            const auto share_row = [&](std::uint64_t first, std::uint64_t place,
+                                       std::span<const ValueType> taps, std::span<const ValueType> largest,
+                                       std::span<const double> shares, std::span<double> totals) -> void {
+                const auto window = first / slope.width;
+                const auto before = first % slope.width;
+                const auto here = std::min(slope.width - before, largest.size() - place);
+                for (auto tap = value.taps(); tap > 0; tap--) {
+                    const auto& down = rows.taps[(tap - 1) / columns.taps.size()];
+                    const auto across = (tap - 1) % columns.taps.size();
+                    const auto row = static_cast<std::int64_t>(window * rows.step) + down.offset;
+                    const auto begin = std::clamp(inside[across].begin, before, before + here);
+                    const auto end = std::clamp(inside[across].end, before, before + here);
+                    if (row < 0 || std::cmp_greater_equal(row, height) || begin == end) {
+                        continue;
                     }
-                });
+
+                    const auto column =
+                        static_cast<std::int64_t>(begin * columns.step) + columns.taps[across].offset;
+                    const auto onto_pixels = totals.subspan((static_cast<std::uint64_t>(row) * width) +
+                                                            static_cast<std::uint64_t>(column));
+                    const auto from = taps.subspan(((tap - 1) * largest.size()) + place + begin - before);
+                    const auto of_windows = largest.subspan(place + begin - before, end - begin);
+                    const auto shares_here = shares.subspan(place + begin - before, end - begin);
+                    for (auto i = 0uz; i < of_windows.size(); i++) {
+                        const auto share = shares_here[i];
+                        onto_pixels[i * columns.step] += from[i] == of_windows[i] ? share : 0.0;
+                    }
+                }
+            };
+            const auto share_block = [&](std::uint64_t plane, std::uint64_t first, std::uint64_t count,
+                                         std::span<ValueType> held, std::span<double> shares,
+                                         std::span<double> totals) -> void {
+                const auto taps = held.first(value.taps() * count);
+                const auto largest = held.subspan(taps.size(), count);
+                value.lay_out(plane % channels, (plane / channels * windows_of_a_plane) + first, count, taps,
+                              pool);
+                largest_of<ValueType>(taps, largest);
+
+                std::ranges::fill(shares, 0.0);
+                for (auto tap = std::span<const ValueType>{taps}; !tap.empty(); tap = tap.subspan(count)) {
+                    for (auto i = 0uz; i < count; i++) {
+                        shares[i] += tap[i] == largest[i] ? 1.0 : 0.0;
+                    }
+                }
+                const auto slopes = slope.plane_of(plane);
+                for (auto done = std::uint64_t{}; done < count;) {
+                    const auto row = (first + done) / slope.width;
+                    const auto column = (first + done) % slope.width;
+                    const auto length = std::min(slope.width - column, count - done);
+                    for (auto i = std::uint64_t{}; i < length; i++) {
+                        shares[done + i] = static_cast<double>(slopes.at(row, column + i)) / shares[done + i];
+                    }
+                    share_row(first + done, done, taps, largest, shares, totals);
+                    done += length;
+                }
+            };
+            for_each_line(pool, pictures * channels, height * width,
+                          [&](std::uint64_t begin, std::uint64_t many) -> void {
+                              const auto size = (value.taps() + 1) * at_once;
+                              const auto held = hwy::AllocateAligned<ValueType>(size);
+                              auto shares = std::vector<double>(at_once);
+                              auto totals = std::vector<double>(height * width);
+                              for (auto plane = begin; plane < begin + many; plane++) {
+                                  std::ranges::fill(totals, 0.0);
+                                  for (auto first = std::uint64_t{}; first < windows_of_a_plane;
+                                       first += at_once) {
+                                      const auto count = std::min(at_once, windows_of_a_plane - first);
+                                      share_block(plane, first, count, {held.get(), size},
+                                                  std::span{shares}.first(count), totals);
+                                  }
+                                  onto.store<double>(totals, plane * height * width);
+                              }
+                          });
         }
 
         struct place {
