@@ -34,7 +34,6 @@ namespace rei::ml::backend::cpu {
         cpu::per_link<cpu::link> m_chain;
         std::span<const cpu::view> m_inputs;
         const cpu::layout& m_layout;
-        ml::dtype m_dtype;
         cpu::scratch<ValueType> m_held{};
         cpu::per_link<std::size_t> m_blocks{};
         cpu::per_operand<std::size_t> m_varying{};

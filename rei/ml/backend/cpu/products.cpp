@@ -162,13 +162,8 @@ namespace rei::ml::backend::cpu {
         auto multiply_stacks(cpu::unit unit, std::span<const cpu::factors> pairs,
                              const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
             const auto front = result.extents.size() - 2;
-            const auto is_a_vector = std::ranges::contains(result.extents.last(2), 1U);
-            const auto lies_turned =
-                !is_a_vector && result.strides[front] == 1 && result.strides[front + 1] != 1;
-            const auto of_rows = lies_turned ? front + 1 : front;
-            const auto of_columns = lies_turned ? front : front + 1;
-            const auto rows = result.extents[of_rows];
-            const auto columns = result.extents[of_columns];
+            const auto rows = result.extents[front];
+            const auto columns = result.extents[front + 1];
 
             auto held = std::vector<std::array<cpu::operand<FactorType>, 2>>{};
             auto strides = std::vector{result.strides.first(front)};
@@ -187,7 +182,7 @@ namespace rei::ml::backend::cpu {
             const auto layers = cpu::elements(result.extents.first(front));
 
             const auto width = ml::bits(result.dtype) / 8;
-            const auto steps = std::array{result.strides[of_rows], result.strides[of_columns]};
+            const auto steps = std::array{result.strides[front], result.strides[front + 1]};
             const auto matrix =
                 cpu::merged(std::array{rows, columns}, std::array{std::span<const std::uint64_t>{steps}});
             const auto is_direct = ml::holds<TotalType>(result.dtype) && (columns == 1 || steps.back() == 1);
@@ -211,9 +206,6 @@ namespace rei::ml::backend::cpu {
                             },
                         .inner = pairs[pair].left.extents[front + 1],
                     });
-                    if (lies_turned) {
-                        std::swap(sides.back().left, sides.back().right);
-                    }
                 }
 
                 auto target = result;
@@ -323,10 +315,5 @@ namespace rei::ml::backend::cpu {
         } else {
             multiply_stacks<std::uint32_t, std::uint32_t>(unit, pairs, result, pool);
         }
-    }
-
-    auto compute([[maybe_unused]] const nodes::matmul& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::multiply(std::array{cpu::factors{.left = inputs[0], .right = inputs[1]}}, result, {}, pool);
     }
 } // namespace rei::ml::backend::cpu

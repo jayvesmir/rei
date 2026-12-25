@@ -7,12 +7,9 @@
 
 #include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
-#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 
 namespace rei::ml::backend::cpu {
-    namespace nodes = ml::detail::nodes;
-
     struct factors {
         cpu::view left;
         cpu::view right;
@@ -40,7 +37,4 @@ namespace rei::ml::backend::cpu {
 
     auto multiply(std::span<const cpu::factors> pairs, const cpu::writable_view& result,
                   const cpu::product_options& options, cpu::thread_pool& pool) -> void;
-
-    auto compute(const nodes::matmul& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
 } // namespace rei::ml::backend::cpu

@@ -31,7 +31,6 @@ namespace rei::ml::backend::cpu {
     [[nodiscard]] auto place_of_run(const cpu::layout& layout, std::size_t operand,
                                     const cpu::per_axis& first, std::uint64_t count) noexcept
         -> std::optional<std::uint64_t>;
-    [[nodiscard]] auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
     [[nodiscard]] auto is_constant(const cpu::layout& layout, std::size_t operand) noexcept -> bool;
 
     template <typename RunType>

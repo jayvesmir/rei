@@ -199,7 +199,7 @@ namespace rei::ml::backend::cpu {
     template <typename ValueType>
     chain_reader<ValueType>::chain_reader(std::span<const cpu::link> chain, std::span<const cpu::view> inputs,
                                           const cpu::layout& layout, ml::dtype dtype)
-        : m_chain(chain), m_inputs(inputs), m_layout(layout), m_dtype(dtype) {
+        : m_chain(chain), m_inputs(inputs), m_layout(layout) {
         m_blocks = _blocks_of_links();
         const auto of_links = m_blocks.empty() ? 0 : std::ranges::max(m_blocks) + 1;
         m_held = hwy::AllocateAligned<ValueType>((inputs.size() + of_links) * cpu::most_at_once);
@@ -306,13 +306,6 @@ namespace rei::ml::backend::cpu {
             const auto block = _block(m_inputs.size() + m_blocks[link]).first(held.size());
             const auto into = is_last ? held : block;
             _compute(m_chain[link], into);
-            if constexpr (std::same_as<ValueType, float>) {
-                if (!is_last && ml::bits(m_dtype) == 16) {
-                    auto words = std::array<std::uint16_t, cpu::most_at_once>{};
-                    cpu::narrow(m_dtype, into, std::span{words}.first(into.size()));
-                    cpu::widen(m_dtype, std::span{words}.first(into.size()), into);
-                }
-            }
             m_values[m_inputs.size() + link] = into;
         }
 

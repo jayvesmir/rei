@@ -69,18 +69,6 @@ namespace rei::ml::backend::cpu {
                    : std::nullopt;
     }
 
-    auto is_dense(const cpu::layout& layout, std::size_t operand) noexcept -> bool {
-        auto dense = std::uint64_t{1};
-        for (auto axis = layout.rank; axis > 0; axis--) {
-            if (layout.extents[axis - 1] > 1 && layout.strides[operand][axis - 1] != dense) {
-                return false;
-            }
-            dense *= layout.extents[axis - 1];
-        }
-
-        return true;
-    }
-
     auto is_constant(const cpu::layout& layout, std::size_t operand) noexcept -> bool {
         const auto strides = std::span{layout.strides[operand]}.first(layout.rank);
         return std::ranges::all_of(strides, [](std::uint64_t stride) -> bool { return stride == 0; });

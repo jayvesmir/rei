@@ -691,9 +691,4 @@ namespace rei::ml::backend::cpu {
             convolve_floats(node, inputs, result, options, pool);
         }
     }
-
-    auto compute(const nodes::convolve& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(node, inputs, result, cpu::product_options{}, pool);
-    }
 } // namespace rei::ml::backend::cpu
