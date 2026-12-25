@@ -498,7 +498,7 @@ namespace rei::ml::backend {
             const auto& stored = source.storage;
             if (!stored.memory.bytes.empty() && backend::contiguous(source)) {
                 auto awaited = m_last;
-                if (stored.submission) {
+                if (stored.submission && !stored.wrapped) {
                     const auto running =
                         std::ranges::find(m_running, *stored.submission, &engine_state::submission::number);
                     awaited = running == m_running.end() ? engine_state::submission{} : *running;
