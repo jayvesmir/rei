@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -16,8 +17,10 @@ namespace rei::ml::backend::cpu {
         friend class spinning;
 
         using work = std::function<auto(std::uint64_t part)->void>;
+        using clock = std::chrono::steady_clock;
 
         static constexpr auto m_cache_line = 128uz;
+        static constexpr auto m_most_credit = std::chrono::microseconds{100};
 
         alignas(m_cache_line) std::atomic<std::uint64_t> m_tickets{};
         alignas(m_cache_line) std::atomic<std::uint64_t> m_done{};
@@ -25,12 +28,15 @@ namespace rei::ml::backend::cpu {
         thread_pool::work m_work{};
         std::atomic<std::uint32_t> m_guards{};
         std::atomic<bool> m_ends{false};
+        std::atomic<bool> m_stays_awake{false};
         std::atomic_flag m_is_taken{};
+        clock::duration m_credit{m_most_credit};
+        clock::duration m_alone_for{};
         std::vector<std::thread> m_helpers{};
 
         auto _help() -> void;
-        auto _take_parts() -> void;
-        auto _wake() -> void;
+        auto _take_parts() -> std::uint64_t;
+        auto _share(std::uint64_t parts, const thread_pool::work& work) -> void;
         auto _run(std::uint64_t parts, const thread_pool::work& work) -> void;
 
       public:
