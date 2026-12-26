@@ -223,8 +223,7 @@ namespace rei::ml::backend {
         const auto lanes = *choice.lanes;
         const auto is_transposed = node.target == nodes::role::first;
         const auto& tiles = operands[1].extents;
-        const auto down = backend::axis_of(node, 0, tiles[2], result.extents[2]);
-        const auto across = backend::axis_of(node, 1, tiles[3], result.extents[3]);
+        const auto [down, across] = backend::axes_of(node, tiles, result.extents);
         const auto work = work_of(node, down, across, tiles);
         const auto portions = portions_of(recorder.facts(), tiling, lanes, work);
         const auto unrolled = tiling.side == 16 ? tiled_taps_of_a_burst : 1U;
@@ -333,8 +332,7 @@ namespace rei::ml::backend {
         const auto result = options.multiply_in ? ml::dtype::float32 : array.dtype();
         const auto weight = inputs[1].shape().extents();
         const auto extents = array.shape().extents();
-        const auto down = backend::axis_of(node, 0, weight[2], extents[2]);
-        const auto across = backend::axis_of(node, 1, weight[3], extents[3]);
+        const auto [down, across] = backend::axes_of(node, weight, extents);
         const auto pixels = extents[0] * down.pixels * across.pixels;
         const auto is_transposed = node.target == nodes::role::first;
         const auto taps = backend::parts(down.taps, down.apart) * backend::parts(across.taps, across.apart);
@@ -381,8 +379,7 @@ namespace rei::ml::backend {
                        const ml::array& array) -> bool {
         const auto weight = ml::detail::operation::of(array).inputs()[1].shape().extents();
         const auto extents = array.shape().extents();
-        const auto down = backend::axis_of(node, 0, weight[2], extents[2]);
-        const auto across = backend::axis_of(node, 1, weight[3], extents[3]);
+        const auto [down, across] = backend::axes_of(node, weight, extents);
         const auto tiles = tiles_of(node, weight, tiling.side)[0] * down.phases * across.phases;
         const auto places =
             backend::rounded_up(down.pixels, tiling.lines) * backend::rounded_up(across.pixels, tiling.side);

@@ -99,21 +99,26 @@ namespace rei::ml::backend {
         }
     } // namespace
 
-    auto axis_of(const nodes::convolve& node, std::size_t place, std::uint64_t taps, std::uint64_t extent)
-        -> backend::convolved_axis {
-        const auto stride = node.options.stride[place];
-        const auto dilation = node.options.dilation[place];
+    auto axes_of(const nodes::convolve& node, std::span<const std::uint64_t> weight,
+                 std::span<const std::uint64_t> made) -> std::array<backend::convolved_axis, 2> {
+        const auto& [stride, padding, dilation, groups, narrow] = node.options;
         const auto is_transposed = node.target == nodes::role::first;
-
-        return {
-            .stride = stride,
-            .padding = node.options.padding[place],
-            .dilation = dilation,
-            .taps = static_cast<std::uint32_t>(taps),
-            .apart = is_transposed ? stride / std::gcd(stride, dilation) : 1,
-            .phases = is_transposed ? static_cast<std::uint32_t>(std::min<std::uint64_t>(stride, extent)) : 1,
-            .pixels = is_transposed ? backend::parts(extent, stride) : extent,
+        const auto axis_of = [&](std::size_t place) -> backend::convolved_axis {
+            const auto extent = made[place + 2];
+            return {
+                .stride = stride[place],
+                .padding = padding[place],
+                .dilation = dilation[place],
+                .taps = static_cast<std::uint32_t>(weight[place + 2]),
+                .apart = is_transposed ? stride[place] / std::gcd(stride[place], dilation[place]) : 1,
+                .phases = is_transposed
+                              ? static_cast<std::uint32_t>(std::min<std::uint64_t>(stride[place], extent))
+                              : 1,
+                .pixels = is_transposed ? backend::parts(extent, stride[place]) : extent,
+            };
         };
+
+        return {axis_of(0), axis_of(1)};
     }
 
     auto largest_part(std::uint64_t whole, std::uint32_t most) noexcept -> std::uint32_t {

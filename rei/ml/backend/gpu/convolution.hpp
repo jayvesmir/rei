@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -33,8 +34,8 @@ namespace rei::ml::backend {
         std::uint64_t pixels;
     };
 
-    [[nodiscard]] auto axis_of(const nodes::convolve& node, std::size_t place, std::uint64_t taps,
-                               std::uint64_t extent) -> backend::convolved_axis;
+    [[nodiscard]] auto axes_of(const nodes::convolve& node, std::span<const std::uint64_t> weight,
+                               std::span<const std::uint64_t> made) -> std::array<backend::convolved_axis, 2>;
     [[nodiscard]] auto largest_part(std::uint64_t whole, std::uint32_t most) noexcept -> std::uint32_t;
     [[nodiscard]] auto evenly(std::uint64_t whole, std::uint64_t most) noexcept -> std::uint64_t;
     [[nodiscard]] auto packed(backend::recorder& recorder, const backend::tensor& source)

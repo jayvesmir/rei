@@ -60,8 +60,7 @@ namespace rei::ml::backend {
         const auto groups = node.options.groups;
         const auto taken = operands[0].extents[1] / groups;
         const auto made = result.extents[1] / groups;
-        const auto down = backend::axis_of(node, 0, operands[1].extents[2], result.extents[2]);
-        const auto across = backend::axis_of(node, 1, operands[1].extents[3], result.extents[3]);
+        const auto [down, across] = backend::axes_of(node, operands[1].extents, result.extents);
         const auto row_of_taps = backend::parts(across.taps, across.apart);
         const auto taps = backend::parts(down.taps, down.apart) * row_of_taps;
         const auto outputs = backend::largest_part(made, outputs_of_a_lane);
