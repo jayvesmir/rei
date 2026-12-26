@@ -431,7 +431,10 @@ ENGINE_TESTS = {
         "reductions.cpp",
     ],
     "layers": ["layers.cpp"],
-    "lookups": ["lookups.cpp"],
+    "lookups": [
+        "lookups.cpp",
+        "sorting.cpp",
+    ],
     "matmul": ["matmul.cpp"],
     "memory": ["memory.cpp"],
     "optimizer": ["optimizer.cpp"],

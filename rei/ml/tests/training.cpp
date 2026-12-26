@@ -230,6 +230,10 @@ namespace {
                     .output = [=](operand input) -> ml::array { return squared(ml::min(input, {0, 2})); },
                 },
                 {
+                    .name = "sort",
+                    .output = [=](operand input) -> ml::array { return squared(ml::sort(input, 1)) * other; },
+                },
+                {
                     .name = "matmul from the left",
                     .output = [=](operand input) -> ml::array { return squared(ml::matmul(input, matrix)); },
                 },

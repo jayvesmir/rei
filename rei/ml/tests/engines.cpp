@@ -248,6 +248,9 @@ namespace {
                 });
             return value - ml::detach(smallest);
         },
+        [](random_graph& graph, const ml::array& value) -> ml::array {
+            return ml::sort(value, graph.axis());
+        },
         [](random_graph&, const ml::array& value) -> ml::array {
             return ml::convert(ml::convert(value, ml::dtype::float16) + 1, value.dtype());
         },

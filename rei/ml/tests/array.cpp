@@ -192,6 +192,10 @@ namespace rei::ml::tests {
         expect(ml::min(wide, {0, -2}), ml::error_code::invalid_argument, "min of float32 [64, 2]");
         expect(ml::argmin(wide, 2), ml::error_code::invalid_argument, "argmin of float32 [64, 2]");
         expect(ml::argmax(mask, 0), ml::error_code::no_kernel, "argmax of boolean [2]");
+        expect(ml::sort(wide, -3), ml::error_code::invalid_argument, "sort of float32 [64, 2]");
+        expect(ml::argsort(mask, 0), ml::error_code::no_kernel, "argsort of boolean [2]");
+        expect(ml::sort(ml::array{*ml::tensor::make(ml::dtype::float32, {0, 3})}, 1),
+               ml::error_code::invalid_argument, "array of float32 [0, 3]");
         expect(ml::power(counts, 2), ml::error_code::no_kernel, "power of uint8 [2] and 2");
         expect(ml::transpose(wide, {0, 0}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
         expect(ml::transpose(wide, {1}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
@@ -418,6 +422,7 @@ namespace rei::ml::tests {
             ml::silu(value),
             ml::argmax(value, 1),
             ml::argmin(value, 0),
+            ml::sort(value, 1),
             ml::min(value),
             ml::softmax(value, 1),
             ml::log_softmax(value, 1),
@@ -538,6 +543,8 @@ namespace rei::ml::tests {
             ml::min(broken, {5}),
             ml::argmax(broken, 5),
             ml::argmin(broken, 5),
+            ml::sort(broken, 5),
+            ml::argsort(broken, 5),
             ml::matmul(broken, other),
             ml::matmul(half, broken),
             ml::convolve(broken, other, {}),
