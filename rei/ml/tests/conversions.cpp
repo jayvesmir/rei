@@ -9,7 +9,6 @@
 #include <format>
 #include <functional>
 #include <limits>
-#include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -21,7 +20,6 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/core/error.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
@@ -31,7 +29,6 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -50,12 +47,6 @@ namespace {
         ml::dtype::uint16,
         ml::dtype::uint32,
         ml::dtype::uint64,
-    };
-    constexpr auto floats = std::array{
-        ml::dtype::float16,
-        ml::dtype::bfloat16,
-        ml::dtype::float32,
-        ml::dtype::float64,
     };
     constexpr auto only_sources = std::array{
         ml::dtype::boolean,         ml::dtype::float8_e5m2,     ml::dtype::float8_e4m3,
@@ -204,20 +195,8 @@ namespace {
         [[nodiscard]] auto wrapped_from_the_second_element(const ml::tensor& values,
                                                            std::size_t behind = 0) const -> ml::array {
             const auto width = ml::bits(values.dtype()) / 8;
-            auto bytes = std::vector(width, std::byte{0xA5});
-            bytes.append_range(values.bytes());
-            bytes.resize(bytes.size() + (behind * width), std::byte{0xA5});
 
-            auto buffer = gpu::vk::buffer::make(device(), {
-                                                              .size = bytes.size(),
-                                                              .usage = gpu::vk::buffer_usage::storage_buffer,
-                                                              .host = gpu::vk::host_access::write,
-                                                          });
-            EXPECT_TRUE(buffer) << buffer.error();
-            EXPECT_TRUE(buffer->write(bytes));
-
-            return engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*buffer)), values.dtype(),
-                                 values.shape(), width);
+            return wrapped(values, width, behind * width);
         }
     };
 
@@ -258,7 +237,7 @@ namespace {
 
         auto targets = std::ranges::to<std::vector>(signed_integers);
         targets.append_range(unsigned_integers);
-        targets.append_range(floats);
+        targets.append_range(ml::detail::floating_dtypes);
         auto sources = targets;
         sources.append_range(only_sources);
 
@@ -289,9 +268,7 @@ namespace {
         expect_the_hosts_bits(ml::array{bytes}, bytes, std::array{ml::dtype::float32});
         const auto to_bytes = ml::convert(ml::array{bytes}, ml::dtype::uint8);
         EXPECT_EQ(engine().path(to_bytes), std::nullopt);
-        const auto refused = engine().evaluate({to_bytes});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+        EXPECT_TRUE(has_error(engine().evaluate({to_bytes}), ml::error_code::no_kernel));
     }
 
     TEST_F(ml_conversions, numbers_outside_an_integer_are_clamped_and_nan_is_zero) {
@@ -324,7 +301,7 @@ namespace {
 
             const auto view = ml::tensor_view::make(ml::dtype::float64, {numbers.size()},
                                                     std::as_bytes(std::span{numbers}));
-            for (const auto from : floats) {
+            for (const auto from : ml::detail::floating_dtypes) {
                 SCOPED_TRACE(std::format("{} to {}", from, target));
                 const auto array = ml::array{*ml::convert(*view, from)};
                 EXPECT_EQ(values_of<IntegerType>(ml::convert(array, target)), expected);
@@ -389,11 +366,10 @@ namespace {
     class ml_selection : public wrapping {
       protected:
         template <typename HostType>
-        auto check_comparisons(ml::dtype dtype, ml::path otherwise = ml::path::generic) const -> void {
-            const auto levels = ml::vk::support(device(), dtype);
-            const auto computes = levels.storage && levels.arithmetic;
-            if (!computes && otherwise == ml::path::generic && dtype != ml::dtype::float16 &&
-                dtype != ml::dtype::bfloat16) {
+        auto check_comparisons(ml::dtype dtype, std::optional<ml::path> otherwise = {}) const -> void {
+            const auto path =
+                arithmetic_path(dtype).or_else([&] -> std::optional<ml::path> { return otherwise; });
+            if (!path) {
                 return;
             }
 
@@ -444,7 +420,7 @@ namespace {
 
                 const auto holds = each.on_arrays(left, right);
                 EXPECT_EQ(holds.dtype(), ml::dtype::boolean);
-                EXPECT_EQ(engine().path(holds), computes ? ml::path::hardware : otherwise);
+                EXPECT_EQ(engine().path(holds), path);
 
                 auto expected = std::vector<std::uint8_t>(high.size());
                 for (auto i = 0uz; i < expected.size(); i++) {
@@ -461,17 +437,8 @@ namespace {
             return;
         }
 
-        for (const auto dtype : floats) {
-            check_comparisons<double>(dtype);
-        }
-        check_comparisons<std::int8_t>(ml::dtype::int8);
-        check_comparisons<std::uint8_t>(ml::dtype::uint8);
-        check_comparisons<std::int16_t>(ml::dtype::int16);
-        check_comparisons<std::uint16_t>(ml::dtype::uint16);
-        check_comparisons<std::int32_t>(ml::dtype::int32);
-        check_comparisons<std::uint32_t>(ml::dtype::uint32);
-        check_comparisons<std::int64_t>(ml::dtype::int64);
-        check_comparisons<std::uint64_t>(ml::dtype::uint64);
+        in_every_dtype(
+            [&]<typename HostType>(ml::dtype dtype) -> void { check_comparisons<HostType>(dtype); });
 
         constexpr auto fragile_bits = std::uint64_t{0x7FF0'0001'7F81'0001};
         const auto asked = tensor_of(ml::dtype::boolean, {3, 1}, {1, 0, 2});
@@ -513,9 +480,7 @@ namespace {
         const auto numbers = ml::full({3, 1}, 1.0F);
         for (const auto& needs_bytes :
              {ml::equal(numbers, numbers), ml::select(ml::array{asked}, numbers, numbers)}) {
-            const auto refused = engine().evaluate({needs_bytes});
-            ASSERT_FALSE(refused);
-            EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+            EXPECT_TRUE(has_error(engine().evaluate({needs_bytes}), ml::error_code::no_kernel));
         }
     }
 } // namespace

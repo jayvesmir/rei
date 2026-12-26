@@ -7,12 +7,12 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <ranges>
 #include <source_location>
 #include <span>
-#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -124,8 +124,8 @@ namespace {
         }
 
         static auto left_in_memory(std::uint64_t count) -> ml::array {
-            const auto freed = ml::full({count}, 3.0F) + 1.0F;
-            const auto numbers = ml::convert(ml::broadcast(ml::sum(freed), {4}), ml::dtype::uint32);
+            const auto freed = ml::reshape(ml::full({count}, 3.0F) + 1.0F, {1, count});
+            const auto numbers = ml::convert(ml::broadcast(ml::sum(freed), {1, 4}), ml::dtype::uint32);
             const auto constants = shaders::divide::constants{.count = 4, .divisor = 1};
             const auto results = ml::run(
                 {
@@ -180,7 +180,7 @@ namespace {
                 }
             }
             for (auto index = 0uz; index < plan.order.size(); index++) {
-                if (plan.steps[index].kept && memory.places[index]) {
+                if (plan.steps[index].held && memory.places[index]) {
                     expect_there(index);
                 }
             }
@@ -260,7 +260,7 @@ namespace {
             EXPECT_EQ(values_of<float>(array), std::vector{expected});
         }
 
-        const auto beside_a_folded_step = [] -> std::vector<ml::array> {
+        const auto beside_a_step_with_a_tail = [] -> std::vector<ml::array> {
             const auto pictures = ml::shape{1, 16, 64, 64};
             const auto source = ml::absolute(ml::full(pictures, -2.0F));
             const auto addend = ml::absolute(ml::full(pictures, -1.0F));
@@ -271,16 +271,16 @@ namespace {
 
             return {ml::relu(scaled), ml::max(between)};
         }();
-        const auto steps = engine().explain(beside_a_folded_step);
+        const auto steps = engine().explain(beside_a_step_with_a_tail);
         ASSERT_TRUE(steps) << steps.error();
         EXPECT_EQ(
             std::ranges::max(*steps | std::views::transform([](const ml::engine_step& step) -> std::size_t {
                 return step.fused.size();
             })),
             3U);
-        ASSERT_TRUE(engine().evaluate(beside_a_folded_step));
-        EXPECT_EQ(values_of<float>(beside_a_folded_step.front()), std::vector<float>(65536, 2.0F));
-        EXPECT_EQ(values_of<float>(beside_a_folded_step.back()), std::vector{0.5F});
+        ASSERT_TRUE(engine().evaluate(beside_a_step_with_a_tail));
+        EXPECT_EQ(values_of<float>(beside_a_step_with_a_tail.front()), std::vector<float>(65536, 2.0F));
+        EXPECT_EQ(values_of<float>(beside_a_step_with_a_tail.back()), std::vector{0.5F});
     }
 
     TEST_F(ml_memory, the_largest_lie_lowest_and_never_across_a_block) {
@@ -325,6 +325,42 @@ namespace {
         EXPECT_TRUE(std::ranges::all_of(memory->regions, [](const detail::region& region) -> bool {
             return region.planned_at.value_or(0) % detail::memory_unit == 0;
         }));
+    }
+
+    TEST_F(ml_memory, extents_grow_past_their_own_room) {
+        auto extents = detail::extents{2, 3, 4, 5, 6};
+        extents.insert(extents.begin(), 1);
+        extents.append_range(std::array<std::uint64_t, 2>{7, 8});
+        const auto full = extents;
+        EXPECT_EQ(full, (detail::extents{1, 2, 3, 4, 5, 6, 7, 8}));
+
+        extents.insert(extents.begin() + 4, 2, 0);
+        extents.push_back(9);
+        const auto grown = detail::extents{1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 9};
+        EXPECT_EQ(extents, grown);
+        EXPECT_NE(extents, full);
+        EXPECT_EQ(detail::extents(9), (detail::extents{0, 0, 0, 0, 0, 0, 0, 0, 0}));
+
+        auto moved = std::move(extents);
+        EXPECT_EQ(moved, grown);
+        extents = full;
+        EXPECT_EQ(extents, full);
+
+        const auto assign = [](detail::extents& onto, const detail::extents& from) -> void { onto = from; };
+        assign(moved, moved);
+        EXPECT_EQ(moved, grown);
+        assign(extents, extents);
+        EXPECT_EQ(extents, full);
+
+        moved.erase(moved.begin() + 4, moved.begin() + 6);
+        moved.pop_back();
+        EXPECT_EQ(moved, full);
+        moved.assign(2, 7);
+        EXPECT_EQ(moved, (detail::extents{7, 7}));
+        moved.resize(0);
+        EXPECT_TRUE(moved.empty());
+        moved = full;
+        EXPECT_EQ(moved, full);
     }
 
     TEST_F(ml_memory, ranges_join_and_meet) {
@@ -564,6 +600,19 @@ namespace {
             }
         }
 
+        for (const auto& [shape, in_place] :
+             {std::pair{ml::shape{255, 256}, false}, std::pair{ml::shape{256, 256}, true}}) {
+            auto value = std::optional{ml::full(shape, 1.0F) + 0.0F};
+            ASSERT_TRUE(engine().evaluate({*value}));
+            const auto result = *value + 1.0F;
+            value.reset();
+            const auto plan = detail::plan_of({&result, 1});
+            const auto memory = detail::plan_memory(plan, limits);
+            ASSERT_TRUE(memory) << memory.error();
+            EXPECT_EQ(memory->places.back()->region == memory->places.front()->region, in_place)
+                << std::format("{}", shape);
+        }
+
         for (const auto broken :
              {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
             const auto difference = [&] -> ml::array {
@@ -609,7 +658,7 @@ namespace {
     }
 
     TEST_F(ml_memory, a_limit_is_named_and_spare_memory_goes_first) {
-        make_engine({}, {.memory_limit = 12 * mebibyte});
+        make_engine({}, {.fuse = false, .memory_limit = 12 * mebibyte});
         if (!ready()) {
             return;
         }
@@ -622,8 +671,7 @@ namespace {
 
         const auto over = together(16, 1);
         const auto refused = engine().evaluate({next, over});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), gpu::vk::error_code::out_of_memory);
+        ASSERT_TRUE(has_error(refused, gpu::vk::error_code::out_of_memory));
         for (const auto named : std::to_array<std::string_view>({
                  "15728640 bytes",
                  "holds 2097152, 0 of them spare",
@@ -650,8 +698,55 @@ namespace {
         EXPECT_EQ(values_of<float>(held), sum_of(2, 1));
     }
 
-    TEST_F(ml_memory, one_workspace_serves_evaluation_after_evaluation) {
+    TEST_F(ml_memory, a_kernels_own_memory_lies_in_a_hole_of_the_workspace) {
         make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        constexpr auto side = std::uint64_t{508};
+        constexpr auto divisor = std::uint32_t{3};
+        auto given = *ml::tensor::make(ml::dtype::uint32, {side, side});
+        std::ranges::iota(*given.values<std::uint32_t>(), 0U);
+
+        const auto constants = shaders::divide::constants{.count = side * side, .divisor = divisor};
+        const auto joined = [&](const ml::array& numbers) -> ml::array {
+            const auto moved = numbers + 5;
+            const auto results = ml::run(
+                {
+                    .source = std::ranges::to<std::vector>(shaders::divide::spirv),
+                    .groups = {side * side / 4, 1, 1},
+                    .constants = std::ranges::to<std::vector>(std::as_bytes(std::span{&constants, 1})),
+                },
+                {ml::transpose(numbers, {1, 0})},
+                {
+                    {.dtype = ml::dtype::uint32, .shape = {side, side}},
+                    {.dtype = ml::dtype::uint32, .shape = {side, side}},
+                    {.dtype = ml::dtype::uint32, .shape = {divisor}, .zeroed = true},
+                });
+
+            const auto total = ml::sum(results[0], {0}) + ml::sum(results[1], {0}) + ml::sum(moved, {0});
+            const auto large = ml::broadcast(total, {5 * side, side}) + 1;
+            return ml::max(large, {0});
+        }(ml::array{given} * 1);
+
+        auto expected = std::vector<std::uint32_t>(side, 1);
+        for (auto column = std::uint32_t{}; column < side; column++) {
+            for (auto row = std::uint32_t{}; row < side; row++) {
+                const auto turned = (column * std::uint32_t{side}) + row;
+                expected[column] +=
+                    (turned / divisor) + (turned % divisor) + (row * std::uint32_t{side}) + column + 5;
+            }
+        }
+
+        const auto found = engine().read(joined);
+        ASSERT_TRUE(found) << found.error();
+        EXPECT_TRUE(std::ranges::equal(*found->values<std::uint32_t>(), expected));
+        EXPECT_LT(engine().memory().peak, (6 * mebibyte) + (mebibyte / 2));
+    }
+
+    TEST_F(ml_memory, one_workspace_serves_evaluation_after_evaluation) {
+        make_engine({}, {.fuse = false});
         if (!ready()) {
             return;
         }

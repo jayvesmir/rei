@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <any>
 #include <array>
+#include <barrier>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -11,9 +12,11 @@
 #include <ranges>
 #include <set>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -25,6 +28,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/attention.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
@@ -655,6 +659,52 @@ namespace rei::ml::tests {
         EXPECT_EQ(operation::references_to(start), 2U);
     }
 
+    TEST(ml_array, a_graph_that_two_threads_share_goes_with_the_last_of_them) {
+        const auto start = ml::full({1}, 1);
+        for (auto round = 0; round < 200; round++) {
+            auto shares = std::array{start, start};
+            for (auto i = 0uz; i < 1000; i++) {
+                shares[i % 2] = shares[(i + 1) % 2] + start;
+            }
+
+            auto gate = std::barrier{2};
+            auto threads = std::array<std::jthread, 2>{};
+            for (const auto& [thread, share] : std::views::zip(threads, shares)) {
+                thread = std::jthread{[&gate, held = std::optional{std::move(share)}] mutable -> void {
+                    gate.arrive_and_wait();
+                    held.reset();
+                }};
+            }
+            std::ranges::for_each(threads, &std::jthread::join);
+            EXPECT_EQ(operation::references_to(start), 1U);
+        }
+    }
+
+    TEST(ml_array, a_place_follows_the_id_however_far_apart_the_ids_lie) {
+        auto given = std::vector<std::uint64_t>{};
+        for (auto i = std::uint64_t{}; i < 1000; i++) {
+            given.append_range(std::array{i, huge + i, (i + 2) * huge, ~i});
+        }
+        std::ranges::shuffle(given, std::mt19937{7});
+
+        auto places = detail::places{};
+        for (const auto serial : given) {
+            EXPECT_TRUE(places.add(serial)) << serial;
+            EXPECT_FALSE(places.add(serial)) << serial;
+        }
+
+        const auto former = places.sort();
+        auto sorted = given;
+        std::ranges::sort(sorted);
+        ASSERT_EQ(former.size(), sorted.size());
+        for (auto place = std::uint32_t{}; place < former.size(); place++) {
+            EXPECT_EQ(given[former[place]], sorted[place]);
+            EXPECT_EQ(places.find(sorted[place]), place);
+        }
+        EXPECT_EQ(places.find(1000), std::nullopt);
+        EXPECT_EQ(places.find(huge - 1), std::nullopt);
+    }
+
     TEST(ml_array, mixed_dtypes_are_refused_and_plain_numbers_take_the_arrays_dtype) {
         const auto half = ml::full({4}, 1, ml::dtype::float16);
         const auto single = ml::full({4}, 1, ml::dtype::float32);
@@ -689,6 +739,12 @@ namespace rei::ml::tests {
         EXPECT_EQ(bits_of(0.1, ml::dtype::float16), 0x2E66U);
         EXPECT_EQ(bits_of(0.1, ml::dtype::bfloat16), 0x3DCDU);
         EXPECT_EQ(bits_of(0.1, ml::dtype::float32), 0x3DCCCCCDU);
+        EXPECT_EQ(bits_of(-0.0, ml::dtype::float32), 0x80000000U);
+        EXPECT_EQ(bits_of(0x1.000001p0, ml::dtype::float32), 0x3F800000U);
+        EXPECT_EQ(bits_of(0x1.000003p0, ml::dtype::float32), 0x3F800002U);
+        EXPECT_EQ(bits_of(0x1.8p-149, ml::dtype::float32), 2U);
+        EXPECT_EQ(bits_of(0x1.fffffefp127, ml::dtype::float32), 0x7F7FFFFFU);
+        EXPECT_EQ(bits_of(0x1.ffffffp127, ml::dtype::float32), std::nullopt);
         EXPECT_EQ(bits_of(0.1, ml::dtype::float64), 0x3FB999999999999AU);
         EXPECT_EQ(bits_of(-2, ml::dtype::float16), 0xC000U);
         EXPECT_EQ(bits_of(255, ml::dtype::uint8), 0xFFU);

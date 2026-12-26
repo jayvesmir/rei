@@ -1,29 +1,21 @@
 #include <algorithm>
 #include <array>
 #include <concepts>
-#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <limits>
 #include <random>
-#include <ranges>
-#include <span>
-#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 
-#include "rei/core/error.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/support.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -73,9 +65,8 @@ namespace {
     class ml_reductions : public ml::tests::engines {
       protected:
         template <typename HostType> auto check_every_choice_of_axes(ml::dtype dtype) const -> void {
-            const auto levels = ml::vk::support(device(), dtype);
-            const auto computes = levels.storage && levels.arithmetic;
-            if (!computes && dtype != ml::dtype::float16 && dtype != ml::dtype::bfloat16) {
+            const auto best = arithmetic_path(dtype);
+            if (!best) {
                 return;
             }
 
@@ -95,8 +86,7 @@ namespace {
 
             const auto whole = numbers<HostType>(dtype, {4, 300, 5}, values);
             const auto strided = ml::transpose(whole, {2, 0, 1});
-            const auto best = computes ? ml::path::hardware : ml::path::generic;
-            const auto added = dtype == ml::dtype::float16 ? ml::path::generic : best;
+            const auto added = dtype == ml::dtype::float16 ? ml::path::generic : *best;
 
             for (const auto& axes : std::vector<ml::axes>{{0}, {1}, {2}, {0, 1}, {0, 2}, {1, 2}, {0, 1, 2}}) {
                 SCOPED_TRACE(std::format("{} over {}", dtype, axes));
@@ -128,18 +118,8 @@ namespace {
             return;
         }
 
-        for (const auto dtype :
-             {ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64}) {
-            check_every_choice_of_axes<double>(dtype);
-        }
-        check_every_choice_of_axes<std::int8_t>(ml::dtype::int8);
-        check_every_choice_of_axes<std::uint8_t>(ml::dtype::uint8);
-        check_every_choice_of_axes<std::int16_t>(ml::dtype::int16);
-        check_every_choice_of_axes<std::uint16_t>(ml::dtype::uint16);
-        check_every_choice_of_axes<std::int32_t>(ml::dtype::int32);
-        check_every_choice_of_axes<std::uint32_t>(ml::dtype::uint32);
-        check_every_choice_of_axes<std::int64_t>(ml::dtype::int64);
-        check_every_choice_of_axes<std::uint64_t>(ml::dtype::uint64);
+        in_every_dtype(
+            [&]<typename HostType>(ml::dtype dtype) -> void { check_every_choice_of_axes<HostType>(dtype); });
     }
 
     TEST_F(ml_reductions, small_dtypes_add_in_32_bits_and_round_once) {
@@ -199,9 +179,7 @@ namespace {
 
         make_engine({gpu::vk::feature::shader_int16});
         const auto in_half = ml::sum(numbers<double>(ml::dtype::float16, {2}, {2048.0, 1.0}));
-        const auto refused = engine().evaluate({in_half});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::no_kernel);
+        EXPECT_TRUE(has_error(engine().evaluate({in_half}), ml::error_code::no_kernel));
     }
 
     TEST_F(ml_reductions, a_mean_adds_in_32_bits_and_divides_by_the_elements_it_added) {
@@ -240,7 +218,7 @@ namespace {
         }
         values.back() = 7.0F;
 
-        const auto array = array_of<float>(ml::dtype::float32, {count}, values);
+        const auto array = floats({count}, values);
         EXPECT_EQ(values_of<float>(ml::sum(array)), std::vector{25'165'828.0F});
         EXPECT_EQ(values_of<float>(ml::max(array)), std::vector{7.0F});
 
@@ -257,8 +235,7 @@ namespace {
                   std::vector{8'388'608});
         EXPECT_EQ(values_of<float>(ml::sum(ml::select(below_two, array, 0.0F))), std::vector{4'194'304.0F});
 
-        const auto refused = engine().evaluate({ml::sum(ml::full({256, count}, 1.0F))});
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::too_large);
+        const auto too_large = ml::sum(ml::full({256, count}, 1.0F));
+        EXPECT_TRUE(has_error(engine().evaluate({too_large}), ml::error_code::too_large));
     }
 } // namespace

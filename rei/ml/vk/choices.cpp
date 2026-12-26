@@ -1,12 +1,12 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <iterator>
-#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -24,6 +24,8 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/matrices.hpp"
+#include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/kernels/convolve.hpp"
 #include "rei/ml/vk/kernels/convolve_tiles.hpp"
 #include "rei/ml/vk/kernels/correlate.hpp"
@@ -41,6 +43,15 @@ namespace rei::ml::vk::detail {
             "convolve_transposed",
             "convolve_weight_slope",
         });
+        constexpr auto names_of_preferences = std::to_array<std::string_view>({
+            "speed",
+            "accuracy",
+            "matrices",
+            "plain compute",
+        });
+
+        static_assert(names_of_roles.size() == std::to_underlying(nodes::role::second) + 1uz);
+        static_assert(names_of_preferences.size() == std::to_underlying(vk::preference::plain) + 1uz);
 
         auto shader_of(std::string_view kernel, std::uint32_t variant)
             -> std::expected<gpu::vk::shader, rei::error> {
@@ -67,6 +78,24 @@ namespace rei::ml::vk::detail {
                 rei::error{ml::error_code::no_kernel, std::format("there is no kernel {}", kernel)});
         }
 
+        auto hash_of_shaders(std::string_view kernel, std::uint32_t variant)
+            -> std::expected<std::uint64_t, rei::error> {
+            if (kernel == "winograd") {
+                if (const auto hash = detail::hash_of_winograd(variant)) {
+                    return *hash;
+                }
+
+                return std::unexpected(rei::error{
+                    ml::error_code::no_kernel,
+                    std::format("there are no tiles of {} by Winograd", variant),
+                });
+            }
+
+            return shader_of(kernel, variant).transform([](const gpu::vk::shader& shader) -> std::uint64_t {
+                return detail::hash_of(shader.spirv());
+            });
+        }
+
         auto runs(const detail::facts& facts, const vk::tuned_operation& entry) -> bool {
             static constexpr auto on_matrices =
                 std::to_array<std::string_view>({"matrices", "convolve_tiles", "correlate_tiles"});
@@ -75,12 +104,8 @@ namespace rei::ml::vk::detail {
             }
 
             return std::ranges::contains(facts.features, gpu::vk::feature::cooperative_matrix_khr) &&
-                   entry.lanes && *entry.lanes >= facts.subgroups.min && *entry.lanes <= facts.subgroups.max;
-        }
-
-        auto lanes_of(const detail::choice& choice) -> std::optional<std::uint32_t> {
-            return choice.path == ml::path::hardware ? std::optional{choice.constants.front().bits}
-                                                     : std::nullopt;
+                   entry.lanes && std::has_single_bit(*entry.lanes) && *entry.lanes >= facts.subgroups.min &&
+                   *entry.lanes <= facts.subgroups.max;
         }
     } // namespace
 
@@ -136,8 +161,10 @@ namespace rei::ml::vk::detail {
             operation::of(array).node());
     }
 
-    auto hash_of(std::span<const std::uint32_t> words) noexcept -> std::uint64_t {
-        auto hash = std::uint64_t{0xCBF29CE484222325};
+    // FNV-1a in 64 bits, by G. Fowler, L. C. Noll and K.-P. Vo ("The FNV Non-Cryptographic Hash
+    // Algorithm", 2026, RFC 9923, https://www.rfc-editor.org/rfc/rfc9923).
+    auto hash_of(std::span<const std::uint32_t> words, std::uint64_t before) noexcept -> std::uint64_t {
+        auto hash = before;
         for (const auto byte : std::as_bytes(words)) {
             hash = (hash ^ std::to_integer<std::uint64_t>(byte)) * 0x100000001B3;
         }
@@ -147,14 +174,14 @@ namespace rei::ml::vk::detail {
 
     auto entry_of(const ml::array& array, const detail::candidate& candidate)
         -> std::expected<vk::tuned_operation, rei::error> {
-        return shader_of(candidate.kernel, candidate.choice.variant)
-            .transform([&](const gpu::vk::shader& shader) -> vk::tuned_operation {
+        return hash_of_shaders(*candidate.choice.kernel, candidate.choice.variant)
+            .transform([&](std::uint64_t hash) -> vk::tuned_operation {
                 return {
                     .operation = detail::operation_of(array),
-                    .kernel = std::string{candidate.kernel},
+                    .kernel = std::string{*candidate.choice.kernel},
                     .variant = candidate.choice.variant,
-                    .lanes = lanes_of(candidate.choice),
-                    .shader = detail::hash_of(shader.spirv()),
+                    .lanes = candidate.choice.lanes,
+                    .shader = hash,
                 };
             });
     }
@@ -169,17 +196,17 @@ namespace rei::ml::vk::detail {
             return table;
         }
         if (count > 0 && facts.prefer != vk::preference::speed) {
-            table.unused.push_back(
-                std::format("all {} operations: the engine prefers {}, whatever is faster", count,
-                            facts.prefer == vk::preference::plain ? "plain compute" : "matrices"));
+            table.unused.push_back(std::format("all {} operations: the engine prefers {}, whatever is faster",
+                                               count,
+                                               names_of_preferences[std::to_underlying(facts.prefer)]));
             return table;
         }
 
         for (const auto& entry : tuning.operations) {
-            const auto shader = shader_of(entry.kernel, entry.variant);
-            if (!shader) {
-                table.unused.push_back(std::format("{}: {}", entry.operation, shader.error().detail()));
-            } else if (detail::hash_of(shader->spirv()) != entry.shader) {
+            const auto hash = hash_of_shaders(entry.kernel, entry.variant);
+            if (!hash) {
+                table.unused.push_back(std::format("{}: {}", entry.operation, hash.error().detail()));
+            } else if (*hash != entry.shader) {
                 table.unused.push_back(std::format("{}: the shader of {} has changed since it was measured",
                                                    entry.operation, entry.kernel));
             } else if (!runs(facts, entry)) {
@@ -202,8 +229,8 @@ namespace rei::ml::vk::detail {
             return found == candidates.end() ? candidates.front().choice : found->choice;
         };
 
-        if (facts.prefer != vk::preference::speed) {
-            const auto takes_matrices = facts.prefer == vk::preference::matrices;
+        const auto takes_matrices = facts.prefer == vk::preference::matrices;
+        if (takes_matrices || facts.prefer == vk::preference::plain) {
             return first_that([&](const detail::candidate& each) -> bool {
                 return (each.choice.path == ml::path::hardware) == takes_matrices;
             });
@@ -219,7 +246,8 @@ namespace rei::ml::vk::detail {
 
         const auto& [operation, kernel, variant, lanes, shader] = tuned->second;
         return first_that([&](const detail::candidate& each) -> bool {
-            return each.kernel == kernel && each.choice.variant == variant && lanes_of(each.choice) == lanes;
+            return each.choice.kernel == kernel && each.choice.variant == variant &&
+                   each.choice.lanes == lanes;
         });
     }
 } // namespace rei::ml::vk::detail

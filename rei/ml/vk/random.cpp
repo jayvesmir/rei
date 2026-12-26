@@ -3,16 +3,13 @@
 #include <span>
 #include <utility>
 
-#include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/kernels/convert.hpp"
 #include "rei/ml/vk/kernels/random.hpp"
 
 namespace rei::ml::vk::detail {
@@ -43,10 +40,14 @@ namespace rei::ml::vk::detail {
             }
         }
 
-        auto draw(detail::recorder& recorder, const nodes::random& node, const detail::choice& choice,
+        auto draw(detail::recorder& recorder, const nodes::random& node, std::uint32_t digits,
                   const detail::tensor& result) -> detail::recorded {
+            const auto constants = kernel::specializations{
+                .chosen = std::to_underlying(node.distribution),
+                .digits = digits,
+            };
             const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "random", kernel::variant::float32, choice.constants);
+                recorder, "random", kernel::variant::float32, constants.values());
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
@@ -69,25 +70,22 @@ namespace rei::ml::vk::detail {
         }
     } // namespace
 
-    auto choose(const detail::facts& facts, const nodes::random& node, const ml::array& array)
-        -> detail::chosen {
+    auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::random& node,
+                const ml::array& array) -> detail::chosen {
         const auto dtype = array.dtype();
 
-        return detail::word_variant_of<kernels::convert::variant>(facts, dtype)
-            .transform([&](auto) -> detail::choice {
-                const auto constants = kernel::specializations{
-                    .chosen = std::to_underlying(node.distribution),
-                    .digits = digits_of(dtype),
-                };
-                return {.path = path_of(dtype), .constants = constants.values()};
-            });
+        return detail::check_words(facts, dtype).transform([&] -> detail::choice {
+            return {.path = path_of(dtype)};
+        });
     }
 
-    auto record(detail::recorder& recorder, const nodes::random& node, const detail::choice& choice,
+    auto record(detail::recorder& recorder, const nodes::random& node,
+                [[maybe_unused]] const detail::choice& choice,
                 [[maybe_unused]] std::span<const detail::tensor> inputs, const detail::tensor& result)
         -> detail::recorded {
+        const auto digits = digits_of(result.dtype);
         if (result.dtype == ml::dtype::float32) {
-            return draw(recorder, node, choice, result);
+            return draw(recorder, node, digits, result);
         }
 
         const auto numbers = recorder.scratch(ml::dtype::float32, result.extents);
@@ -95,7 +93,7 @@ namespace rei::ml::vk::detail {
             return std::unexpected(numbers.error());
         }
 
-        return draw(recorder, node, choice, *numbers).and_then([&] -> detail::recorded {
+        return draw(recorder, node, digits, *numbers).and_then([&] -> detail::recorded {
             return detail::convert(recorder, *numbers, result);
         });
     }

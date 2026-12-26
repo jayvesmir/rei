@@ -1,19 +1,18 @@
 #include <algorithm>
-#include <cstdint>
 #include <format>
-#include <numeric>
 #include <ranges>
 #include <source_location>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "rei/ml/array.hpp"
-#include "rei/ml/detail/composition.hpp"
+#include "rei/ml/detail/arrays.hpp"
+#include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/loss.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 
 namespace rei::ml {
     auto cross_entropy(const ml::array& scores, const ml::array& targets, std::source_location location)
@@ -43,16 +42,10 @@ namespace rei::ml {
                           std::format("the target {} is outside the {} classes", *outside, classes));
         }
 
-        auto numbers = ml::tensor::make(targets.dtype(), {classes});
-        if (!numbers) {
-            return refuse(ml::error_code::too_large, numbers.error().detail());
-        }
-        std::ranges::iota(*numbers->values<std::uint32_t>(), 0U);
         extents.back() = 1;
-
         const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto rows = ml::reshape(targets, ml::shape{std::move(extents)}, location);
-        const auto wanted = ml::equal(here(rows), here(ml::array{std::move(*numbers), location}));
+        const auto wanted = ml::equal(here(rows), here(detail::counted(targets.dtype(), classes, location)));
         const auto shares = ml::log_softmax(detail::widened(scores, location), -1, location);
         const auto chosen = ml::sum(ml::select(wanted, here(shares), 0), {-1}, location);
 

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <limits>
 #include <ranges>
 #include <span>
@@ -12,17 +13,16 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/vk/detail/chain.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/detail/scaling.hpp"
-#include "rei/ml/vk/kernels/convert.hpp"
+#include "rei/ml/vk/kernels/chain.hpp"
 #include "rei/ml/vk/kernels/largest_exponent.hpp"
 #include "rei/ml/vk/kernels/reduce.hpp"
 
@@ -31,13 +31,14 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::reduce;
         namespace exponent = kernels::largest_exponent;
 
-        constexpr auto operation_id = 0U;
-        constexpr auto rank_id = 1U;
-        constexpr auto most_id = 2U;
-        constexpr auto most_for_one_lane = 128U;
-        constexpr auto exponents_of_a_burst = std::uint64_t{8};
+        constexpr auto most_for_one_lane = std::uint64_t{kernel::specializations{}.most};
+        static_assert(kernels::chain::specializations{}.most_joined == most_for_one_lane);
+        constexpr auto exponents_of_a_burst = std::uint64_t{exponent::specializations{}.burst};
         constexpr auto most_turns = std::uint64_t{16};
         constexpr auto most_elements = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
+
+        using first_fold = std::function<
+            auto(std::size_t axis, std::uint64_t pieces, const detail::tensor& target)->detail::recorded>;
 
         auto total_of(ml::dtype dtype, const detail::choice& choice) -> ml::dtype {
             if (choice.path != ml::path::hardware) {
@@ -56,20 +57,16 @@ namespace rei::ml::vk::detail {
             }
         }
 
-        auto choice_of(nodes::reduction kind, ml::dtype dtype, ml::path path) -> detail::choice {
+        auto choice_of(ml::dtype dtype, ml::path path) -> detail::choice {
             return {
                 .path = path,
                 .variant = std::to_underlying(detail::variant_of<kernel::variant>(dtype, path)),
-                .constants =
-                    {
-                        {operation_id, std::uint32_t{std::to_underlying(kind)}},
-                        {most_id, most_for_one_lane},
-                    },
             };
         }
 
-        auto fold(detail::recorder& recorder, const detail::choice& choice, const detail::tensor& source,
-                  std::size_t axis, std::uint64_t pieces, const detail::tensor& target) -> detail::recorded {
+        auto fold(detail::recorder& recorder, nodes::reduction kind, kernel::variant variant,
+                  const detail::tensor& source, std::size_t axis, std::uint64_t pieces,
+                  const detail::tensor& target) -> detail::recorded {
             auto starts = source;
             starts.extents[axis] = pieces;
             auto numbers = starts;
@@ -77,10 +74,12 @@ namespace rei::ml::vk::detail {
             numbers.storage.strides[axis] = 1;
 
             const auto layout = detail::merged(std::array{starts, numbers});
-            auto constants = choice.constants;
-            constants.emplace_back(rank_id, static_cast<std::uint32_t>(layout.extents.size()));
+            const auto constants = kernel::specializations{
+                .chosen = std::to_underlying(kind),
+                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            };
             const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-                recorder, "reduce", static_cast<kernel::variant>(choice.variant), constants);
+                recorder, "reduce", variant, constants.values());
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
@@ -151,6 +150,56 @@ namespace rei::ml::vk::detail {
 
             return target;
         }
+
+        auto spread_over(const nodes::reduce& node, const detail::extents& extents, detail::tensor result)
+            -> detail::tensor {
+            result.extents = extents;
+            for (const auto axis : node.axes) {
+                result.storage.strides[axis] = 0;
+            }
+
+            return result;
+        }
+
+        auto fold_all(detail::recorder& recorder, const nodes::reduce& node, const detail::choice& choice,
+                      detail::tensor source, first_fold first, const detail::tensor& result)
+            -> detail::recorded {
+            auto layout = detail::merged(std::array{source, spread_over(node, source.extents, result)});
+            source.extents = std::move(layout.extents);
+            source.storage.strides = std::move(layout.strides[0]);
+            const auto axes =
+                std::views::iota(0uz, source.extents.size()) |
+                std::views::filter([&](std::size_t axis) -> bool { return layout.strides[1][axis] == 0; }) |
+                std::ranges::to<std::vector>();
+
+            const auto total = total_of(result.dtype, choice);
+            const auto count = detail::elements(result.extents);
+            auto variant = static_cast<kernel::variant>(choice.variant);
+            while (detail::elements(source.extents) > count) {
+                const auto axis = *std::ranges::max_element(
+                    axes, {}, [&](std::size_t each) -> std::uint64_t { return source.extents[each]; });
+                const auto pieces = detail::parts(source.extents[axis], most_for_one_lane);
+
+                auto extents = source.extents;
+                extents[axis] = pieces;
+                const auto target = total == result.dtype && detail::elements(extents) == count
+                                        ? std::expected<detail::tensor, rei::error>{result}
+                                        : recorder.scratch(total, std::move(extents));
+                if (!target) {
+                    return std::unexpected(target.error());
+                }
+                const auto folded = first ? std::exchange(first, {})(axis, pieces, *target)
+                                          : fold(recorder, node.kind, variant, source, axis, pieces, *target);
+                if (!folded) {
+                    return folded;
+                }
+
+                source = *target;
+                variant = detail::variant_of<kernel::variant>(total, ml::path::hardware);
+            }
+
+            return total == result.dtype ? detail::recorded{} : detail::convert(recorder, source, result);
+        }
     } // namespace
 
     auto choose(const detail::facts& facts, const nodes::reduce& node, const ml::array& array)
@@ -166,59 +215,49 @@ namespace rei::ml::vk::detail {
 
         auto path = detail::arithmetic(facts, dtype);
         if (dtype == ml::dtype::float16 && node.kind == nodes::reduction::sum) {
-            path = detail::word_variant_of<kernels::convert::variant>(facts, dtype)
-                       .transform([](auto) -> ml::path { return ml::path::generic; });
+            path = detail::check_words(facts, dtype).transform([] -> ml::path { return ml::path::generic; });
         }
 
-        return path.transform(
-            [&](ml::path chosen) -> detail::choice { return choice_of(node.kind, dtype, chosen); });
+        return path.transform([&](ml::path chosen) -> detail::choice { return choice_of(dtype, chosen); });
     }
 
     auto record(detail::recorder& recorder, const nodes::reduce& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
-        auto source = inputs.front();
-        auto spread = result;
-        spread.extents = source.extents;
-        for (const auto axis : node.axes) {
-            spread.storage.strides[axis] = 0;
-        }
+        return fold_all(recorder, node, choice, inputs.front(), {}, result);
+    }
 
-        auto layout = detail::merged(std::array{source, spread});
-        source.extents = std::move(layout.extents);
-        source.storage.strides = std::move(layout.strides[0]);
-        const auto axes =
-            std::views::iota(0uz, source.extents.size()) |
-            std::views::filter([&](std::size_t axis) -> bool { return layout.strides[1][axis] == 0; }) |
-            std::ranges::to<std::vector>();
-
-        const auto most =
-            std::uint64_t{std::ranges::find(choice.constants, most_id, &gpu::vk::specialization::id)->bits};
-        const auto total = total_of(result.dtype, choice);
-        const auto count = detail::elements(result.extents);
-        auto stage = choice;
-        while (detail::elements(source.extents) > count) {
-            const auto axis = *std::ranges::max_element(
-                axes, {}, [&](std::size_t each) -> std::uint64_t { return source.extents[each]; });
-            const auto pieces = (source.extents[axis] + most - 1) / most;
-
-            auto extents = source.extents;
-            extents[axis] = pieces;
-            const auto target = total == result.dtype && detail::elements(extents) == count
-                                    ? std::expected<detail::tensor, rei::error>{result}
-                                    : recorder.scratch(total, std::move(extents));
-            if (!target) {
-                return std::unexpected(target.error());
-            }
-            if (auto folded = fold(recorder, stage, source, axis, pieces, *target); !folded) {
-                return folded;
+    auto record(detail::recorder& recorder, const detail::chain& chain, const nodes::reduce& node,
+                const detail::choice& choice, std::span<const detail::tensor> inputs,
+                const detail::tensor& result) -> detail::recorded {
+        const auto& extents = inputs.front().extents;
+        const auto made = detail::tensor{
+            .dtype = result.dtype,
+            .extents = extents,
+            .storage = {.strides = detail::dense_strides(extents)},
+        };
+        auto operands = std::vector{made, spread_over(node, extents, result)};
+        const auto alone = detail::merged(operands);
+        operands.append_range(inputs);
+        auto layout = detail::merged(operands);
+        if (layout.extents != alone.extents) {
+            const auto between = recorder.scratch(result.dtype, extents);
+            if (!between) {
+                return std::unexpected(between.error());
             }
 
-            source = *target;
-            stage.variant =
-                std::to_underlying(detail::variant_of<kernel::variant>(total, ml::path::hardware));
+            return detail::record(recorder, chain, inputs, *between).and_then([&] -> detail::recorded {
+                return detail::record(recorder, node, choice, {&*between, 1}, result);
+            });
         }
 
-        return total == result.dtype ? detail::recorded{} : detail::convert(recorder, source, result);
+        layout.strides.erase(layout.strides.begin(), layout.strides.begin() + 2);
+        const auto first = [&](std::size_t axis, std::uint64_t pieces,
+                               const detail::tensor& target) -> detail::recorded {
+            return detail::fold(recorder, chain, inputs, layout,
+                                {.kind = node.kind, .axis = axis, .pieces = pieces}, target);
+        };
+
+        return fold_all(recorder, node, choice, made, first, result);
     }
 
     auto largest_exponents(detail::recorder& recorder, std::span<const detail::tensor> sources)
@@ -241,16 +280,31 @@ namespace rei::ml::vk::detail {
         return found;
     }
 
-    auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
+    auto pieces_of(detail::recorder& recorder, ml::dtype total, std::uint64_t count,
+                   const detail::tensor& result) -> std::expected<detail::tensor, rei::error> {
+        if (count == 1 && total == result.dtype) {
+            return result;
+        }
+
+        auto extents = result.extents;
+        extents.insert(extents.begin(), count);
+        return recorder.scratch(total, std::move(extents));
+    }
+
+    auto add_up(detail::recorder& recorder, const detail::tensor& pieces, detail::tensor result)
         -> detail::recorded {
-        auto choice = choice_of(nodes::reduction::sum, parts.dtype, ml::path::hardware);
-        if (parts.dtype != result.dtype) {
+        if (detail::is_in_place(pieces, result)) {
+            return {};
+        }
+
+        auto choice = choice_of(pieces.dtype, ml::path::hardware);
+        if (pieces.dtype != result.dtype) {
             choice.path = ml::path::converted;
         }
         result.extents.insert(result.extents.begin(), 1);
         result.storage.strides.insert(result.storage.strides.begin(), 0);
 
         return detail::record(recorder, nodes::reduce{.kind = nodes::reduction::sum, .axes = {0}}, choice,
-                              {&parts, 1}, result);
+                              {&pieces, 1}, result);
     }
 } // namespace rei::ml::vk::detail

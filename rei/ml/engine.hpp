@@ -21,8 +21,10 @@ namespace rei::ml {
         ml::dtype dtype;
         ml::shape shape;
         std::optional<ml::path> path;
+        std::optional<std::string_view> kernel{};
         std::source_location location;
         std::vector<std::string_view> fused{};
+        bool held{false};
     };
 
     struct engine_memory {

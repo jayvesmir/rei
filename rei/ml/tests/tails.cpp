@@ -1,13 +1,11 @@
 #include <algorithm>
 #include <array>
-#include <bit>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <functional>
-#include <initializer_list>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <random>
@@ -16,19 +14,19 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/folding.hpp"
+#include "rei/ml/vk/detail/tail.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
@@ -194,65 +192,40 @@ namespace {
         return steps | std::views::join_with(std::string_view{" "}) | std::ranges::to<std::string>();
     }
 
-    class ml_folding : public ml::tests::engines {
-      private:
-        std::optional<ml::vk::engine> m_apart;
+    auto behind_a_convolution(const names& steps, ml::dtype dtype) -> names {
+        return dtype == ml::dtype::float32
+                   ? names{steps[0], std::format("{} {}", steps[1], steps[2]), steps[3]}
+                   : steps;
+    }
 
+    class ml_tails : public ml::tests::engines_apart {
+      private:
         static auto _drawn(std::mt19937& random, ml::dtype dtype, const extents& shape, double scale,
-                           std::size_t between_edges) -> ml::array {
+                           std::optional<std::size_t> between_edges = {}) -> ml::array {
             const auto [pictures, channels, rows, columns] = shape;
             auto values = std::vector<double>(pictures * channels * rows * columns);
             for (auto i = 0uz; i < values.size(); i++) {
                 const auto drawn = scale * ((static_cast<double>(random()) * 0x1p-31) - 1);
-                values[i] = i % between_edges == 1 ? edges[i / between_edges % edges.size()] : drawn;
+                const auto is_an_edge = between_edges && i % *between_edges == 1;
+                values[i] = is_an_edge ? edges[i / *between_edges % edges.size()] : drawn;
             }
 
             return numbers<double>(dtype, {pictures, channels, rows, columns}, values);
         }
 
-        static auto _numbers_in(const ml::vk::engine& engine, const ml::array& array) -> std::vector<double> {
-            const auto tensor = engine.read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-            if (!tensor) {
-                return {};
-            }
-
-            const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
-            return std::ranges::to<std::vector>(*wide->values<double>());
-        }
-
       protected:
-        auto TearDown() -> void override {
-            m_apart.reset();
-            engines::TearDown();
-        }
-
-        auto make_engines(std::initializer_list<feature> withheld = {}, bool narrow_float64 = false) -> void {
-            m_apart.reset();
-            make_engine(withheld, {.narrow_float64 = narrow_float64});
-            if (!ready()) {
-                return;
-            }
-
-            auto apart = ml::vk::engine::make(device(), {.narrow_float64 = narrow_float64, .fuse = false});
-            ASSERT_TRUE(apart) << apart.error();
-            m_apart = std::move(*apart);
-        }
-
         static auto operands_of(outline given, const number_format& format) -> operands {
-            constexpr auto without_edges = std::numeric_limits<std::size_t>::max();
-
             auto random = std::mt19937{7};
             given.options.multiply_in = format.multiply_in;
-            const auto value = _drawn(random, format.dtype, given.value, 1, without_edges);
-            const auto weight = _drawn(random, format.dtype, given.weight, 0.5, without_edges);
+            const auto value = _drawn(random, format.dtype, given.value, 1);
+            const auto weight = _drawn(random, format.dtype, given.weight, 0.5);
             const auto result = given.is_transposed
                                     ? ml::convolve_transposed(value, weight, {}, given.options)
                                     : ml::convolve(value, weight, {}, given.options);
             auto shape = extents{};
             std::ranges::copy(result.shape().extents(), shape.begin());
             const auto one_a_channel = extents{1, shape[1], 1, 1};
-            const auto bias = _drawn(random, result.dtype(), one_a_channel, 0.5, without_edges);
+            const auto bias = _drawn(random, result.dtype(), one_a_channel, 0.5);
 
             return {
                 .given = given,
@@ -264,36 +237,6 @@ namespace {
             };
         }
 
-        [[nodiscard]] auto apart() const -> const ml::vk::engine& { return *m_apart; }
-
-        static auto steps_of(const ml::vk::engine& engine, const ml::array& array) -> names {
-            const auto steps = engine.explain({array});
-            EXPECT_TRUE(steps) << steps.error();
-
-            auto found = names{};
-            for (const auto& step : steps.value_or(std::vector<ml::engine_step>{})) {
-                auto& name = found.emplace_back(step.operation);
-                for (const auto fused : step.fused) {
-                    name += std::format(" {}", fused);
-                }
-            }
-
-            return found;
-        }
-
-        auto expect_as_apart(const ml::array& array, const ml::array& computed_apart) const -> void {
-            const auto found = _numbers_in(engine(), array);
-            const auto expected = _numbers_in(*m_apart, computed_apart);
-            ASSERT_EQ(found.size(), expected.size());
-
-            const auto wrong = std::ranges::mismatch(found, expected, [](double left, double right) -> bool {
-                return std::bit_cast<std::uint64_t>(left) == std::bit_cast<std::uint64_t>(right) ||
-                       (std::isnan(left) && std::isnan(right));
-            });
-            EXPECT_TRUE(wrong.in1 == found.end()) << std::format(
-                "element {} is {:a} and not {:a}", wrong.in1 - found.begin(), *wrong.in1, *wrong.in2);
-        }
-
         auto check(const outline& outline, const number_format& format, const graph& made,
                    std::string_view last_step) const -> void {
             const auto last = made(operands_of(outline, format));
@@ -302,7 +245,7 @@ namespace {
         }
     };
 
-    TEST_F(ml_folding, a_folded_convolution_has_the_bits_of_its_separate_steps) {
+    TEST_F(ml_tails, a_convolution_with_a_tail_has_the_bits_of_its_separate_steps) {
         using enum ml::dtype;
 
         const auto check_all = [&](const number_format& format) -> void {
@@ -315,7 +258,12 @@ namespace {
             const auto last_step = [&](const names& steps, const outline& outline) -> std::string {
                 const auto path = engine().path(operands_of(outline, format).convolved());
                 const auto is_scaled_afterwards = format.multiply_in == int8 && path != ml::path::hardware;
-                return is_scaled_afterwards ? steps.back() : in_one_step(steps);
+                if (!is_scaled_afterwards) {
+                    return in_one_step(steps);
+                }
+
+                return steps.back() == "leaky_relu" ? steps.back()
+                                                    : in_one_step({std::next(steps.begin()), steps.end()});
             };
             for (const auto& [steps, made] : chains) {
                 SCOPED_TRACE(std::format("{}, {}", name, in_one_step(steps)));
@@ -329,7 +277,7 @@ namespace {
 
             const auto path = engine().path(operands_of(outlines.front(), format).convolved());
             ASSERT_TRUE(path);
-            std::cout << std::format("folded {} on {}\n", name, *path);
+            std::cout << std::format("tails of {} on {}\n", name, *path);
         };
 
         make_engines();
@@ -362,15 +310,16 @@ namespace {
         check_all({.dtype = float16});
         check_all({.dtype = bfloat16});
         check_all({.dtype = float32, .multiply_in = float16});
+        check_all({.dtype = float32, .multiply_in = int8});
 
         make_engines({feature::shader_float16});
         check_all({.dtype = float16});
 
-        make_engines({feature::shader_float64}, true);
+        make_engines({feature::shader_float64}, {.narrow_float64 = true});
         check_all({.dtype = float64});
     }
 
-    TEST_F(ml_folding, what_is_read_twice_or_held_is_not_taken_up) {
+    TEST_F(ml_tails, what_is_read_twice_or_held_is_not_taken_up) {
         make_engines();
         if (!ready()) {
             return;
@@ -440,7 +389,7 @@ namespace {
         expect_as_apart(after, known(apart()));
     }
 
-    TEST_F(ml_folding, every_part_of_the_chain_may_be_missing) {
+    TEST_F(ml_tails, every_part_of_a_tail_may_be_missing) {
         const auto given = operands_of(residual, {.dtype = ml::dtype::float32});
         const auto everything = [](const ml::array&) -> bool { return true; };
         const auto id_of = [](const std::optional<ml::array>& array) -> std::optional<std::uint64_t> {
@@ -450,7 +399,7 @@ namespace {
         for (const auto& [steps, made] : chains) {
             SCOPED_TRACE(in_one_step(steps));
             const auto last = made(given);
-            const auto found = ml::vk::detail::fold(last, everything);
+            const auto found = ml::vk::detail::tail_ending_in(last, everything);
             ASSERT_TRUE(found);
 
             auto taken_up = found->replaced;
@@ -478,7 +427,7 @@ namespace {
                 const auto all_but_one = [&](const ml::array& other) -> bool {
                     return operation::id_of(other) != operation::id_of(array);
                 };
-                EXPECT_FALSE(ml::vk::detail::fold(last, all_but_one));
+                EXPECT_FALSE(ml::vk::detail::tail_ending_in(last, all_but_one));
             }
         }
 
@@ -499,11 +448,11 @@ namespace {
                  std::pair{"a factor for each row", convolved * ml::full({7, 1}, 1)},
                  std::pair{"a factor for each column", convolved * ml::full({24}, 1)},
              }) {
-            EXPECT_FALSE(ml::vk::detail::fold(last, everything)) << name;
+            EXPECT_FALSE(ml::vk::detail::tail_ending_in(last, everything)) << name;
         }
     }
 
-    TEST_F(ml_folding, factors_and_addends_may_be_views) {
+    TEST_F(ml_tails, factors_and_addends_may_be_views) {
         make_engines();
         if (!ready()) {
             return;
@@ -615,12 +564,12 @@ namespace {
             spread.factor = ml::broadcast(given.factor, given.addend.shape());
             ASSERT_TRUE(engine().evaluate({spread.factor}));
             const auto last = made(spread);
-            EXPECT_EQ(steps_of(engine(), last), steps);
+            EXPECT_EQ(steps_of(engine(), last), behind_a_convolution(steps, dtype));
             expect_as_apart(last, made(operands_of(residual, {.dtype = dtype})));
         }
     }
 
-    TEST_F(ml_folding, what_a_folded_step_reads_is_not_written_over) {
+    TEST_F(ml_tails, what_a_tail_reads_is_not_written_over) {
         make_engines();
         if (!ready()) {
             return;
@@ -642,11 +591,11 @@ namespace {
             const auto addend = ml::absolute(ml::full({1, 16, 256, 256}, -1, dtype));
             const auto source = ml::absolute(ml::full({1, 4, 256, 256}, -2, dtype));
             const auto small = ml::absolute(ml::full({1, 1, 1, 256}, -3, dtype)) + 1;
-            const auto folded =
+            const auto with_a_tail =
                 ml::convolve(source, ml::full({16, 4, 3, 3}, 0.25, dtype), {}, padded) + addend;
             const auto takes_its_place = ml::broadcast(small, addend.shape()) * 2;
 
-            return {folded, ml::max(takes_its_place)};
+            return {with_a_tail, ml::max(takes_its_place)};
         };
         for (const auto dtype : {ml::dtype::float16, ml::dtype::float32}) {
             SCOPED_TRACE(ml::to_string(dtype));
@@ -664,7 +613,7 @@ namespace {
         }
     }
 
-    TEST_F(ml_folding, explain_names_what_was_taken_up) {
+    TEST_F(ml_tails, explain_names_what_was_taken_up) {
         make_engines();
         if (!ready()) {
             return;
@@ -685,7 +634,20 @@ namespace {
         EXPECT_EQ(step.dtype, last.dtype());
         EXPECT_EQ(step.shape, last.shape());
         EXPECT_EQ(step.path, path);
+        EXPECT_EQ(step.kernel, path == ml::path::hardware ? "convolve_tiles" : "convolve");
         EXPECT_EQ(step.location.line(), here.line());
+        EXPECT_TRUE(step.held);
+
+        const auto named = given.convolved() * given.factor;
+        const auto total = ml::sum(named + given.addend);
+        const auto built_before = engine().explain({total});
+        const auto built_inside = engine().explain({ml::sum(named + given.addend)});
+        ASSERT_TRUE(built_before) << built_before.error();
+        ASSERT_TRUE(built_inside) << built_inside.error();
+        EXPECT_EQ(built_before->front().fused, (std::vector<std::string_view>{"multiply"}));
+        const auto held = std::views::transform(&ml::engine_step::held) | std::ranges::to<std::vector>();
+        EXPECT_EQ(*built_before | held, (std::vector{true, false, true}));
+        EXPECT_EQ(*built_inside | held, (std::vector{true, true, true}));
 
         ASSERT_TRUE(engine().evaluate({last}));
         EXPECT_EQ(engine().path(last), path);
@@ -702,7 +664,7 @@ namespace {
         const auto expect_apart = [&](const number_format& format) -> void {
             SCOPED_TRACE(std::format("{} in {}", format.dtype, *format.multiply_in));
             const auto scaled = made(operands_of(residual, format));
-            EXPECT_EQ(steps_of(engine(), scaled), names_apart);
+            EXPECT_EQ(steps_of(engine(), scaled), behind_a_convolution(names_apart, format.dtype));
             expect_as_apart(scaled, made(operands_of(residual, format)));
         };
         expect_apart({.dtype = ml::dtype::float16, .multiply_in = ml::dtype::int8});

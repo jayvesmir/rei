@@ -22,7 +22,6 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
@@ -43,8 +42,6 @@ namespace {
     namespace nodes = ml::detail::nodes;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
-    constexpr auto dtypes =
-        std::array{ml::dtype::float32, ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float64};
 
     const auto as_it_is = ml::axes{0, 1, 2, 3};
     const auto turned = ml::axes{1, 0, 3, 2};
@@ -78,53 +75,17 @@ namespace {
             }
         }
 
-        [[nodiscard]] auto path_of_sums() const -> std::optional<ml::path> {
-            if (device().has(feature::shader_buffer_int64_atomics)) {
-                return ml::path::hardware;
-            }
-            if (device().has(feature::shader_buffer_float32_atomic_add_ext)) {
-                return ml::path::generic;
-            }
-
-            return std::nullopt;
-        }
-
         static auto slope_of_picture(const ml::array& slope, const ml::array& positions,
                                      const ml::shape& shape) -> ml::array {
             return operation::make(nodes::sample{role::first}, {slope, positions}, slope.dtype(), shape,
                                    std::source_location::current());
         }
 
-        static auto reference_in(ml::dtype dtype, const std::string& name) -> ml::array {
-            const auto& tensor = reference().find(name)->get();
-            if (const auto whole = tensor.values<std::int8_t>()) {
-                return numbers<double>(dtype, tensor.shape(), std::ranges::to<std::vector<double>>(*whole));
-            }
-
-            return ml::array{*ml::convert(tensor, dtype)};
-        }
-
         auto expect_reference(const ml::array& result, const std::string& name, double error) const -> void {
             EXPECT_EQ(engine().path(result), path_of(result.dtype()));
 
-            const auto expected = *ml::convert(reference().find(name)->get(), ml::dtype::float64);
-            const auto rounded_beside = [&](double distance) -> std::vector<double> {
-                return rounded<double>(
-                    result.dtype(),
-                    *expected.values<double>() | std::views::transform([=](double number) -> double {
-                        return number + distance;
-                    }) | std::ranges::to<std::vector>());
-            };
-            const auto lowest = rounded_beside(-error);
-            const auto highest = rounded_beside(error);
-
-            const auto numbers = read<double>(result);
-            ASSERT_EQ(numbers.size(), lowest.size());
-            for (auto i = 0uz; i < numbers.size(); i++) {
-                EXPECT_TRUE(numbers[i] >= lowest[i] && numbers[i] <= highest[i])
-                    << "element " << i << " is " << numbers[i] << " and not from " << lowest[i] << " to "
-                    << highest[i];
-            }
+            const auto exact = doubles_of(reference().find(name)->get());
+            expect_within(result.dtype(), read<double>(result), exact, error);
         }
 
         auto expect_the_same_from_one_part(const ml::array& value, const auto& computed) const -> void {
@@ -137,9 +98,7 @@ namespace {
         }
 
         auto expect_refusal(const ml::array& array, ml::error_code code) const -> void {
-            const auto refused = engine().evaluate({array});
-            ASSERT_FALSE(refused);
-            EXPECT_EQ(refused.error().code(), code) << refused.error();
+            EXPECT_TRUE(has_error(engine().evaluate({array}), code));
             EXPECT_EQ(engine().path(array), std::nullopt);
         }
 
@@ -178,11 +137,11 @@ namespace {
                 return;
             }
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 for (auto index = 0; index < 6; index++) {
                     const auto name = std::format("resize.{}", index);
                     SCOPED_TRACE(std::format("{} in {}", name, dtype));
-                    const auto value = reference_in(dtype, name + ".value");
+                    const auto value = stored(dtype, name + ".value");
                     const auto extents = reference().find(name + ".result")->get().shape().extents();
                     const auto size = std::array{extents[2], extents[3]};
                     for (const auto& [view, given] : views_of(value)) {
@@ -238,12 +197,12 @@ namespace {
                 return;
             }
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 for (auto index = 0; index < 6; index++) {
                     const auto name = std::format("resize.{}", index);
                     SCOPED_TRACE(std::format("{} in {}", name, dtype));
-                    const auto value = reference_in(dtype, name + ".value");
-                    const auto slope = reference_in(dtype, name + ".slope");
+                    const auto value = stored(dtype, name + ".value");
+                    const auto slope = stored(dtype, name + ".slope");
                     const auto size = std::array{slope.shape().extents()[2], slope.shape().extents()[3]};
                     const auto expect_slope = [&](const ml::array& result) -> void {
                         expect_reference(result, name + ".value_slope", index < 4 ? 0.0 : 0x1p-16);
@@ -300,13 +259,13 @@ namespace {
                 return;
             }
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 for (auto index = 0; index < 2; index++) {
                     const auto name = std::format("sample.{}", index);
                     SCOPED_TRACE(std::format("{} in {}", name, dtype));
-                    const auto value = reference_in(dtype, name + ".value");
-                    const auto positions = reference_in(ml::dtype::float32, name + ".positions");
-                    const auto expected = reference_in(dtype, name + ".result");
+                    const auto value = stored(dtype, name + ".value");
+                    const auto positions = stored(ml::dtype::float32, name + ".positions");
+                    const auto expected = stored(dtype, name + ".result");
                     const auto with_negated = [](const ml::array& channels) -> ml::array {
                         return ml::concatenate({channels, -channels}, 1);
                     };
@@ -389,7 +348,7 @@ namespace {
             }
             const auto adds = path_of_sums();
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 const auto is_converted = dtype == ml::dtype::float64;
                 const auto scatters = adds && (!is_converted || path_of(dtype) == ml::path::converted);
                 const auto expect_slopes = [&](std::span<const ml::array> slopes, const ml::array& of_value,
@@ -407,11 +366,11 @@ namespace {
                 for (auto index = 0; index < 2; index++) {
                     const auto name = std::format("sample.{}", index);
                     SCOPED_TRACE(std::format("{} in {}", name, dtype));
-                    const auto value = reference_in(dtype, name + ".value");
-                    const auto positions = reference_in(ml::dtype::float32, name + ".positions");
-                    const auto slope = reference_in(dtype, name + ".slope");
-                    const auto of_value = reference_in(dtype, name + ".value_slope");
-                    const auto of_positions = reference_in(ml::dtype::float32, name + ".positions_slope");
+                    const auto value = stored(dtype, name + ".value");
+                    const auto positions = stored(ml::dtype::float32, name + ".positions");
+                    const auto slope = stored(dtype, name + ".slope");
+                    const auto of_value = stored(dtype, name + ".value_slope");
+                    const auto of_positions = stored(ml::dtype::float32, name + ".positions_slope");
 
                     expect_slopes(
                         ml::gradients(ml::sum(ml::sample(value, positions) * slope), {value, positions}),
@@ -663,8 +622,7 @@ namespace {
         EXPECT_EQ(chosen(100), ml::vk::detail::summing::whole);
         EXPECT_EQ(chosen(101), ml::vk::detail::summing::floating);
         const auto refused = ml::vk::detail::choose_summing(facts, "a sum", ml::dtype::float32, 1, 201);
-        ASSERT_FALSE(refused);
-        EXPECT_EQ(refused.error().code(), ml::error_code::too_large);
+        EXPECT_TRUE(has_error(refused, ml::error_code::too_large));
         EXPECT_TRUE(std::ranges::contains(ml::vk::engine::features(), whole));
         facts.features.pop_back();
         EXPECT_EQ(chosen(100), ml::vk::detail::summing::floating);
@@ -694,7 +652,7 @@ namespace {
 
         const auto pixels = std::vector<double>{11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34};
         const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 3, 4}, pixels);
-        const auto place = array_of<float>(ml::dtype::float32, {1, 2, 2, count}, positions);
+        const auto place = floats({1, 2, 2, count}, positions);
         const auto sampled = ml::sample(part_of_a_larger_one(picture, as_it_is), place);
         const auto slopes = ml::gradients(ml::sum(sampled), {picture, place});
         const auto result = read<double>(sampled);

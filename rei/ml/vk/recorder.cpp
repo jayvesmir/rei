@@ -1,12 +1,12 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <map>
+#include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -19,20 +19,17 @@
 #include <vulkan/vulkan_core.h>
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/descriptor.hpp"
 #include "rei/gpu/vk/device.hpp"
-#include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
-#include "rei/gpu/vk/raw.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/convert.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/memory.hpp"
@@ -41,64 +38,16 @@
 
 namespace rei::ml::vk::detail {
     namespace {
-        constexpr auto idle_evaluations = std::uint64_t{4};
         constexpr auto groups_per_axis = std::uint64_t{65535};
-
-        auto rounded_up(std::uint64_t value, std::uint64_t unit) noexcept -> std::uint64_t {
-            return ((value + unit - 1) / unit) * unit;
-        }
-
-        template <typename ValueType, typename MakeType>
-        auto made_once(std::map<std::string, ValueType>& known, const std::string& name, const MakeType& make)
-            -> std::expected<ValueType, rei::error> {
-            if (const auto found = known.find(name); found != known.end()) {
-                return found->second;
-            }
-
-            auto made = make();
-            if (made) {
-                known.emplace(name, *made);
-            }
-
-            return made;
-        }
     } // namespace
 
-    auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits {
-        auto maintenance = VkPhysicalDeviceMaintenance4Properties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES,
-        };
-        auto vulkan_11 = VkPhysicalDeviceVulkan11Properties{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
-            .pNext = &maintenance,
-        };
-        auto properties = VkPhysicalDeviceProperties2{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-            .pNext = &vulkan_11,
-        };
-        device.instance().raw().vkGetPhysicalDeviceProperties2(device.physical().handle, &properties);
-
-        const auto largest = std::min(vulkan_11.maxMemoryAllocationSize, maintenance.maxBufferSize);
-        const auto bound =
-            std::min(largest, VkDeviceSize{properties.properties.limits.maxStorageBufferRange});
-
-        return {
-            .bound = bound / memory_unit * memory_unit,
-            .allocated = largest / memory_unit * memory_unit,
-        };
-    }
-
-    auto buffer_limit(const gpu::vk::device& device) -> std::uint64_t {
-        return detail::limits_of(device).bound;
-    }
-
-    auto bytes_of(ml::dtype dtype, const ml::shape& shape, std::uint64_t most)
+    auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error> {
-        const auto bytes = *shape.elements() * ml::bits(dtype) / 8;
+        const auto bytes = detail::elements(extents) * ml::bits(dtype) / 8;
         if (bytes > most) {
             return std::unexpected(rei::error{
                 ml::error_code::too_large,
-                std::format("{} {} takes {} bytes, and the device binds {} at most", dtype, shape, bytes,
+                std::format("{} {} takes {} bytes, and the device binds {} at most", dtype, extents, bytes,
                             most),
             });
         }
@@ -106,219 +55,37 @@ namespace rei::ml::vk::detail {
         return bytes;
     }
 
-    struct pool::lease {
-        std::weak_ptr<detail::pool> home;
-        gpu::vk::buffer buffer;
-        pool::shelf shelf;
-        std::uint64_t needed_in;
-
-        ~lease() {
-            if (const auto owner = home.lock()) {
-                owner->_take_back(*this);
-            }
-        }
-    };
-
-    pool::pool(gpu::vk::device device, std::string_view name, std::optional<std::uint64_t> limit)
-        : m_device(std::move(device)), m_name(name.empty() ? "array" : std::format("{} array", name)),
-          m_block(detail::limits_of(m_device).allocated), m_limit(limit) {}
-
-    auto pool::_lend(std::uint64_t size, pool::shelf shelf)
-        -> std::expected<std::shared_ptr<pool::lease>, rei::error> {
-        const auto is_workspace = shelf == pool::shelf::workspaces;
-        const auto is_constant = shelf == pool::shelf::constants;
-        auto lock = std::unique_lock{m_mutex};
-
-        auto& spares = m_spare[shelf];
-        for (auto each = spares.lower_bound(size); each != spares.end(); each++) {
-            auto& [held, spare] = *each;
-            const auto is_half_empty = held > 2 * size;
-            if (is_half_empty && !is_workspace) {
-                break;
-            }
-            if ((is_constant && spare.submission > m_finished) ||
-                (spare.held_until && !m_device.done(*spare.held_until))) {
-                continue;
-            }
-
-            auto lease = std::make_shared<pool::lease>(weak_from_this(), std::move(spare.buffer), shelf,
-                                                       is_half_empty ? spare.evaluation : m_evaluation);
-            m_memory.spare -= held;
-            m_memory.used += held;
-            spares.erase(each);
-
-            return lease;
-        }
-        if (is_workspace) {
-            lock.unlock();
-            trim();
-            lock.lock();
-        }
-
-        const auto held = m_memory.used + m_memory.spare;
-        if (m_limit && held + size > *m_limit) {
-            return std::unexpected(rei::error{
-                gpu::vk::error_code::out_of_memory,
-                std::format("{} bytes more are needed, the engine holds {}, {} of them spare, and "
-                            "engine_options::memory_limit is {}",
-                            size, held, m_memory.spare, *m_limit),
-            });
-        }
-        lock.unlock();
-
-        auto buffer = gpu::vk::buffer::make(
-            m_device, {
-                          .size = size,
-                          .usage = gpu::vk::buffer_usage::storage_buffer |
-                                   gpu::vk::buffer_usage::transfer_dst | gpu::vk::buffer_usage::transfer_src,
-                          .host = is_constant ? gpu::vk::host_access::write : gpu::vk::host_access::none,
-                          .name = m_name,
-                      });
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
-        }
-
-        lock.lock();
-        m_memory.used += size;
-        m_memory.peak = std::max(m_memory.peak, m_memory.used + m_memory.spare);
-
-        return std::make_shared<pool::lease>(weak_from_this(), std::move(*buffer), shelf, m_evaluation);
-    }
-
-    auto pool::_take_back(pool::lease& lease) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        const auto held = m_held.extract(lease.buffer.handle());
-        const auto size = lease.buffer.size();
-
-        m_memory.used -= size;
-        m_memory.spare += size;
-        m_returned.push_back({
-            .buffer = std::move(lease.buffer),
-            .shelf = lease.shelf,
-            .submission = m_submitted,
-            .evaluation = lease.shelf == pool::shelf::workspaces ? lease.needed_in : m_evaluation,
-            .held_until = held ? std::optional{held.mapped()} : std::nullopt,
-        });
-    }
-
-    auto pool::lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error> {
-        return _lend(rounded_up(size, memory_unit), pool::shelf::arrays)
-            .transform([](const std::shared_ptr<pool::lease>& lease) -> detail::shared_buffer {
-                return {lease, &lease->buffer};
-            });
-    }
-
-    auto pool::lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error> {
-        const auto lease = _lend(rounded_up(content.size(), memory_unit), pool::shelf::constants);
-        if (!lease) {
-            return std::unexpected(lease.error());
-        }
-        if (const auto written = (*lease)->buffer.write(content); !written) {
-            return std::unexpected(written.error());
-        }
-
-        return detail::shared_buffer{*lease, &(*lease)->buffer};
-    }
-
-    auto pool::workspace(std::uint64_t size)
-        -> std::expected<std::vector<detail::shared_buffer>, rei::error> {
-        auto blocks = std::vector<detail::shared_buffer>{};
-        for (auto begin = std::uint64_t{}; begin < size; begin += m_block) {
-            const auto lease = _lend(std::min(size - begin, m_block), pool::shelf::workspaces);
-            if (!lease) {
-                return std::unexpected(lease.error());
-            }
-            blocks.emplace_back(*lease, &(*lease)->buffer);
-        }
-
-        return blocks;
-    }
-
-    auto pool::hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        m_held.insert_or_assign(buffer.handle(), until);
-    }
-
-    auto pool::next_evaluation() -> void {
-        next_pass();
-        const auto lock = std::scoped_lock{m_mutex};
-
-        m_evaluation++;
-        for (auto& spares : m_spare | std::views::values) {
-            std::erase_if(spares, [&](const auto& each) -> bool {
-                const auto& [size, spare] = each;
-                const auto idle = m_evaluation - spare.evaluation > idle_evaluations;
-                m_memory.spare -= idle ? size : 0;
-
-                return idle;
-            });
-        }
-    }
-
-    auto pool::next_pass() -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        for (auto& each : m_returned) {
-            const auto size = each.buffer.size();
-            auto& spares = m_spare[each.shelf];
-            spares.emplace_hint(spares.lower_bound(size), size, std::move(each));
-        }
-        m_returned.clear();
-    }
-
-    auto pool::submitted(gpu::vk::ticket ticket) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        m_submitted = ticket.value;
-    }
-
-    auto pool::finished(gpu::vk::ticket ticket) -> void {
-        const auto lock = std::scoped_lock{m_mutex};
-        m_finished = std::max(m_finished, ticket.value);
-    }
-
-    auto pool::block() const noexcept -> std::uint64_t {
-        return m_block;
-    }
-
-    auto pool::is_held(const gpu::vk::buffer& buffer) const -> bool {
-        const auto lock = std::scoped_lock{m_mutex};
-        const auto held = m_held.find(buffer.handle());
-
-        return held != m_held.end() && !m_device.done(held->second);
-    }
-
-    auto pool::memory() const -> ml::engine_memory {
-        const auto lock = std::scoped_lock{m_mutex};
-        return m_memory;
-    }
-
-    auto pool::trim() -> void {
-        {
-            const auto lock = std::scoped_lock{m_mutex};
-            m_spare.clear();
-            m_returned.clear();
-            m_memory.spare = 0;
-        }
-
-        m_device.collect();
-    }
-
     struct recorder::state {
         struct touched {
+            std::uint64_t pass{};
             detail::byte_ranges read{};
             detail::byte_ranges written{};
         };
 
-        struct open_pass {
-            gpu::vk::compute_pass pass;
-            std::unordered_map<VkBuffer, state::touched> buffers{};
+        struct operand {
+            std::reference_wrapper<state::touched> buffer;
+            detail::byte_range range;
+        };
 
-            explicit open_pass(gpu::vk::commands& commands)
-                : pass(commands.compute({.concurrent = true, .name = "kernels"})) {}
+        struct open_pass {
+            std::uint64_t number;
+            gpu::vk::compute_pass pass;
+
+            open_pass(std::uint64_t number, gpu::vk::commands& commands)
+                : number(number), pass(commands.compute({.concurrent = true, .name = "kernels"})) {}
         };
 
         detail::resources& resources;
+        std::string name;
         gpu::vk::commands commands;
+        detail::hole_source holes;
         std::optional<state::open_pass> open{};
+        std::uint64_t passes{};
+        std::size_t dispatches{};
+        std::unordered_map<VkBuffer, state::touched> buffers{};
+        std::vector<state::operand> reads{};
+        std::vector<state::operand> writes{};
+        std::string key{};
 
         auto close() -> void {
             if (open) {
@@ -339,7 +106,7 @@ namespace rei::ml::vk::detail {
 
             const auto first = storage.offset * width;
             const auto start = (first / unit) * unit;
-            const auto end = std::min(rounded_up((last + 1) * width, 4), storage.buffer->size());
+            const auto end = std::min(detail::rounded_up((last + 1) * width, 4), storage.buffer->size());
 
             return {
                 .range = {*storage.buffer, start, end - start},
@@ -347,34 +114,41 @@ namespace rei::ml::vk::detail {
             };
         }
 
-        auto wait_for(std::span<const detail::tensor> operands, detail::byte_ranges state::touched::* ranges)
-            -> void {
-            if (open && std::ranges::any_of(operands, [&](const detail::tensor& operand) -> bool {
-                    const auto range = bind(operand).range;
-                    const auto found = open->buffers.find(range.buffer.handle());
-
-                    return found != open->buffers.end() && (found->second.*ranges)
-                                                               .meets({
-                                                                   .begin = range.offset,
-                                                                   .end = range.offset + *range.size,
-                                                               });
-                })) {
-                close();
+        auto find(std::span<const detail::tensor> tensors, std::vector<state::operand>& operands) -> void {
+            operands.clear();
+            for (const auto& tensor : tensors) {
+                const auto range = bind(tensor).range;
+                operands.push_back({
+                    .buffer = buffers[range.buffer.handle()],
+                    .range = {.begin = range.offset, .end = range.offset + *range.size},
+                });
             }
         }
 
-        auto remember(std::span<const detail::tensor> operands, detail::byte_ranges state::touched::* ranges)
+        [[nodiscard]] auto meet(std::span<const state::operand> operands,
+                                detail::byte_ranges state::touched::* ranges) const -> bool {
+            return std::ranges::any_of(operands, [&](const state::operand& operand) -> bool {
+                const auto& buffer = operand.buffer.get();
+                return buffer.pass == open->number && (buffer.*ranges).meets(operand.range);
+            });
+        }
+
+        auto remember(std::span<const state::operand> operands, detail::byte_ranges state::touched::* ranges)
             -> void {
             for (const auto& operand : operands) {
-                const auto range = bind(operand).range;
-                (open->buffers[range.buffer.handle()].*ranges)
-                    .add({.begin = range.offset, .end = range.offset + *range.size});
+                auto& buffer = operand.buffer.get();
+                if (std::exchange(buffer.pass, open->number) != open->number) {
+                    buffer.read.clear();
+                    buffer.written.clear();
+                }
+                (buffer.*ranges).add(operand.range);
             }
         }
     };
 
-    recorder::recorder(detail::resources& resources, std::string_view name)
-        : m_state(std::make_unique<recorder::state>(resources, resources.queue.record(name))) {
+    recorder::recorder(detail::resources& resources, std::string_view name, detail::hole_source holes)
+        : m_state(std::make_unique<recorder::state>(resources, std::string{name},
+                                                    resources.queue.record(name), std::move(holes))) {
         resources.pool->next_pass();
     }
 
@@ -394,47 +168,95 @@ namespace rei::ml::vk::detail {
 
     auto recorder::shader(const std::string& name, const detail::shader_source& make)
         -> std::expected<gpu::vk::shader, rei::error> {
-        return made_once(m_state->resources.shaders, name, make);
+        auto& shaders = m_state->resources.shaders;
+        if (const auto found = shaders.find(name); found != shaders.end()) {
+            return found->second;
+        }
+
+        auto made = make();
+        if (made) {
+            shaders.emplace(name, *made);
+        }
+
+        return made;
     }
 
-    auto recorder::pipeline(const std::string& name, const detail::pipeline_source& make)
-        -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-        return made_once(
-            m_state->resources.pipelines, name, [&] -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-                return make().and_then([&](const gpu::vk::compute_pipeline_options& options)
-                                           -> std::expected<gpu::vk::compute_pipeline, rei::error> {
-                    return gpu::vk::compute_pipeline::make(device(), options);
-                });
+    auto recorder::key_of(std::string_view kernel, std::uint32_t variant,
+                          std::span<const gpu::vk::specialization> constants,
+                          std::optional<std::uint32_t> subgroup_size) -> const std::string& {
+        auto& key = m_state->key;
+        const auto add = [&](std::uint32_t word) -> void {
+            const auto bytes = std::bit_cast<std::array<char, sizeof(word)>>(word);
+            key.append(bytes.data(), bytes.size());
+        };
+
+        key.assign(kernel);
+        key.push_back('\0');
+        add(variant);
+        for (const auto& constant : constants) {
+            add(constant.id);
+            add(constant.bits);
+        }
+        if (subgroup_size) {
+            add(*subgroup_size);
+        }
+
+        return key;
+    }
+
+    auto recorder::_finished(const std::string& key) const -> std::optional<detail::known_pipeline> {
+        const auto& pipelines = m_state->resources.pipelines;
+        const auto found = pipelines.find(key);
+
+        return found == pipelines.end() ? std::nullopt : std::optional<detail::known_pipeline>{found->second};
+    }
+
+    auto recorder::_finish(const std::string& key, const gpu::vk::compute_pipeline_options& options)
+        -> std::expected<detail::known_pipeline, rei::error> {
+        return gpu::vk::compute_pipeline::make(device(), options)
+            .transform([&](gpu::vk::compute_pipeline made) -> detail::known_pipeline {
+                return m_state->resources.pipelines.emplace(key, std::move(made)).first->second;
             });
     }
 
-    auto recorder::scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
+    auto recorder::scratch(ml::dtype dtype, detail::extents extents)
         -> std::expected<detail::tensor, rei::error> {
-        const auto shape = ml::shape{extents};
+        const auto bytes = detail::bytes_of(dtype, extents, facts().largest_buffer);
+        if (!bytes) {
+            return std::unexpected(bytes.error());
+        }
 
-        auto buffer =
-            detail::bytes_of(dtype, shape, facts().largest_buffer)
-                .and_then([&](std::uint64_t bytes) -> std::expected<detail::shared_buffer, rei::error> {
-                    return m_state->resources.pool->lend(bytes);
-                });
-        if (!buffer) {
-            return std::unexpected(std::move(buffer).error());
+        auto place = m_state->holes ? m_state->holes(*bytes) : std::nullopt;
+        if (!place) {
+            auto lent = m_state->resources.pool->lend(*bytes);
+            if (!lent) {
+                return std::unexpected(std::move(lent).error());
+            }
+            place = detail::hole{.buffer = std::move(*lent)};
         }
 
         return detail::tensor{
             .dtype = dtype,
-            .extents = std::move(extents),
+            .extents = extents,
             .storage =
                 {
                     .engine = m_state->resources.engine,
-                    .buffer = std::move(*buffer),
-                    .strides = *shape.strides(),
+                    .buffer = std::move(place->buffer),
+                    .offset = place->begin * 8 / ml::bits(dtype),
+                    .strides = detail::dense_strides(extents),
                 },
         };
     }
 
     auto recorder::ready(std::span<const detail::tensor> operands) -> void {
-        m_state->wait_for(operands, &state::touched::written);
+        if (!m_state->open) {
+            return;
+        }
+
+        m_state->find(operands, m_state->reads);
+        if (m_state->meet(m_state->reads, &state::touched::written)) {
+            m_state->close();
+        }
     }
 
     auto recorder::pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
@@ -444,23 +266,39 @@ namespace rei::ml::vk::detail {
 
     auto recorder::pass(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes)
         -> gpu::vk::compute_pass& {
-        auto& open = m_state->open;
+        auto& self = *m_state;
 
-        m_state->wait_for(reads, &state::touched::written);
-        m_state->wait_for(writes, &state::touched::written);
-        m_state->wait_for(writes, &state::touched::read);
-        if (!open) {
-            open.emplace(m_state->commands);
+        self.find(reads, self.reads);
+        self.find(writes, self.writes);
+        if (self.open && (self.meet(self.reads, &state::touched::written) ||
+                          self.meet(self.writes, &state::touched::written) ||
+                          self.meet(self.writes, &state::touched::read))) {
+            self.close();
         }
-        m_state->remember(reads, &state::touched::read);
-        m_state->remember(writes, &state::touched::written);
+        if (!self.open) {
+            self.passes++;
+            self.open.emplace(self.passes, self.commands);
+        }
+        self.remember(self.reads, &state::touched::read);
+        self.remember(self.writes, &state::touched::written);
+        self.dispatches++;
 
-        return open->pass;
+        return self.open->pass;
     }
 
     auto recorder::commands() -> gpu::vk::commands& {
         m_state->close();
         return m_state->commands;
+    }
+
+    auto recorder::take_part() -> gpu::vk::commands {
+        m_state->close();
+        m_state->dispatches = 0;
+        return std::exchange(m_state->commands, m_state->resources.queue.record(m_state->name));
+    }
+
+    auto recorder::dispatches() const noexcept -> std::size_t {
+        return m_state->dispatches;
     }
 
     auto recorder::bind(const detail::tensor& tensor) const -> detail::binding {
@@ -481,8 +319,19 @@ namespace rei::ml::vk::detail {
         return product;
     }
 
-    auto words(std::span<const std::uint64_t> values) -> std::array<std::uint32_t, detail::max_axes> {
-        auto result = std::array<std::uint32_t, detail::max_axes>{};
+    auto dense_strides(std::span<const std::uint64_t> extents) -> detail::extents {
+        auto strides = detail::extents(extents.size());
+        auto stride = std::uint64_t{1};
+        for (auto axis = extents.size(); axis > 0; axis--) {
+            strides[axis - 1] = stride;
+            stride *= extents[axis - 1];
+        }
+
+        return strides;
+    }
+
+    auto words(std::span<const std::uint64_t> values) -> std::array<std::uint32_t, ml::detail::max_rank> {
+        auto result = std::array<std::uint32_t, ml::detail::max_rank>{};
         std::ranges::transform(values, result.begin(), [](std::uint64_t value) -> std::uint32_t {
             return static_cast<std::uint32_t>(value);
         });
@@ -490,7 +339,7 @@ namespace rei::ml::vk::detail {
         return result;
     }
 
-    auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes> {
+    auto strides_of(const detail::tensor& tensor) -> std::array<std::uint32_t, ml::detail::max_rank> {
         auto strides = tensor.storage.strides;
         for (auto i = 0uz; i < strides.size(); i++) {
             strides[i] = tensor.extents[i] == 1 ? 0 : strides[i];
@@ -500,6 +349,10 @@ namespace rei::ml::vk::detail {
     }
 
     auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error> {
+        if (number == 0) {
+            return number;
+        }
+
         const auto given =
             ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
 
@@ -512,7 +365,7 @@ namespace rei::ml::vk::detail {
 
     auto merged(std::span<const detail::tensor> operands) -> detail::layout {
         const auto& extents = operands.front().extents;
-        auto result = detail::layout{.strides = std::vector<std::vector<std::uint64_t>>(operands.size())};
+        auto result = detail::layout{.strides = std::vector<detail::extents>(operands.size())};
 
         for (auto axis = 0uz; axis < extents.size(); axis++) {
             if (extents[axis] == 1) {
@@ -556,9 +409,9 @@ namespace rei::ml::vk::detail {
     }
 
     auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid {
-        const auto groups = (count + local_size - 1) / local_size;
-        const auto rows = (groups + groups_per_axis - 1) / groups_per_axis;
-        const auto columns = (groups + rows - 1) / rows;
+        const auto groups = detail::parts(count, local_size);
+        const auto rows = detail::parts(groups, groups_per_axis);
+        const auto columns = detail::parts(groups, rows);
 
         return {
             .row = static_cast<std::uint32_t>(columns * local_size),
@@ -566,21 +419,46 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool {
-        const auto needed = vk::features(dtype, level);
+    auto grid_over(const detail::facts& facts, std::uint64_t down, std::uint64_t across) -> detail::grid {
+        if (across > facts.most_groups[0] || down > facts.most_groups[1]) {
+            return detail::grid_of(down * across, 1);
+        }
 
+        const auto row = static_cast<std::uint32_t>(across);
+        return {.row = row, .groups = {row, static_cast<std::uint32_t>(down), 1}};
+    }
+
+    auto offers(const detail::facts& facts, std::optional<std::span<const gpu::vk::feature>> needed) -> bool {
         return needed && std::ranges::all_of(*needed, [&](gpu::vk::feature feature) -> bool {
                    return std::ranges::contains(facts.features, feature);
                });
     }
 
+    auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool {
+        return detail::offers(facts, vk::features(dtype, level));
+    }
+
+    auto check_words(const detail::facts& facts, ml::dtype dtype) -> std::expected<void, rei::error> {
+        const auto width = ml::bits(dtype);
+        const auto whole = width == 8 ? ml::dtype::uint8 : ml::dtype::uint16;
+        if (width <= 16 && !detail::supports(facts, whole, vk::level::storage)) {
+            return std::unexpected(rei::error{
+                ml::error_code::no_kernel,
+                std::format("the device does not read and write {} bits by themselves", width),
+            });
+        }
+
+        return {};
+    }
+
     auto arithmetic(const detail::facts& facts, ml::dtype dtype) -> std::expected<ml::path, rei::error> {
         const auto has_generic = dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16;
 
-        if (supports(facts, dtype, vk::level::storage) && supports(facts, dtype, vk::level::arithmetic)) {
+        if (detail::supports(facts, dtype, vk::level::storage) &&
+            detail::supports(facts, dtype, vk::level::arithmetic)) {
             return ml::path::hardware;
         }
-        if (has_generic && supports(facts, ml::dtype::uint16, vk::level::storage)) {
+        if (has_generic && detail::supports(facts, ml::dtype::uint16, vk::level::storage)) {
             return ml::path::generic;
         }
         if (dtype == ml::dtype::float64 && facts.narrow_float64) {

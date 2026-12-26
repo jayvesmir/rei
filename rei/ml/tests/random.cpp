@@ -165,14 +165,11 @@ namespace {
         const auto value = numbers<double>(ml::dtype::float32, {3}, {-2, 0.5, 4});
         EXPECT_EQ(read<double>(ml::dropout(value, key, 0)), (std::vector{-2.0, 0.5, 4.0}));
         for (const auto wrong : {-0.5, 1.0, std::numeric_limits<double>::quiet_NaN()}) {
-            const auto refused = ml::dropout(value, key, wrong);
-            ASSERT_TRUE(refused.error()) << wrong;
-            EXPECT_EQ(refused.error()->code(), ml::error_code::invalid_argument);
+            EXPECT_TRUE(has_error(ml::dropout(value, key, wrong), ml::error_code::invalid_argument)) << wrong;
         }
 
         const auto whole = ml::uniform(key, {3}, ml::dtype::int8);
-        ASSERT_TRUE(whole.error());
-        EXPECT_EQ(whole.error()->code(), ml::error_code::no_kernel);
+        ASSERT_TRUE(has_error(whole, ml::error_code::no_kernel));
         EXPECT_TRUE(whole.error()->detail().contains("float16, bfloat16, float32 or float64"))
             << whole.error()->detail();
     }

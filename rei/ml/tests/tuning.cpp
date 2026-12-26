@@ -18,19 +18,18 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -41,6 +40,8 @@
 #include "rei/ml/vk/kernels/correlate_tiles.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
+#include "rei/ml/vk/kernels/winograd_apart.hpp"
+#include "rei/ml/vk/kernels/winograd_together.hpp"
 #include "rei/ml/vk/tuning.hpp"
 #include "rei/ml/vk/tuning_file.hpp"
 
@@ -50,7 +51,8 @@ namespace gpu = rei::gpu;
 namespace {
     namespace detail = ml::vk::detail;
     namespace kernels = ml::vk::kernels;
-    using gpu::vk::component_type;
+    using ml::tests::chosen;
+    using ml::tests::rdna4;
     using ml::vk::preference;
 
     struct operation {
@@ -141,56 +143,8 @@ namespace {
             return made;
         }
 
-        static auto facts_with(std::uint32_t side, const gpu::vk::subgroup_sizes& subgroups)
-            -> detail::facts {
-            const auto listed = [&](component_type element,
-                                    component_type total) -> gpu::vk::cooperative_matrix_properties {
-                return {
-                    .rows = side,
-                    .columns = side,
-                    .inner = side,
-                    .left = element,
-                    .right = element,
-                    .addend = total,
-                    .result = total,
-                    .saturating = false,
-                    .scope = gpu::vk::scope::subgroup,
-                };
-            };
-
-            return {
-                .features = ml::vk::engine::features(),
-                .matrices =
-                    {
-                        listed(component_type::float16, component_type::float16),
-                        listed(component_type::float16, component_type::float32),
-                        listed(component_type::sint8, component_type::sint32),
-                    },
-                .subgroups = subgroups,
-                .largest_buffer = std::uint64_t{1} << 32U,
-            };
-        }
-
-        static auto rdna4() -> detail::facts {
-            return facts_with(16, {.min = 32, .max = 64, .selectable = true});
-        }
-
         static auto zeros(const ml::shape& shape, ml::dtype dtype = ml::dtype::float16) -> ml::array {
             return ml::full(shape, 0, dtype);
-        }
-
-        static auto chosen(const detail::facts& facts, const ml::array& array) -> std::string {
-            return std::visit(
-                [&]<typename NodeType>(const NodeType& node) -> std::string {
-                    if constexpr (requires { detail::describe(node, detail::choice{}); }) {
-                        const auto choice = detail::choose(facts, node, array);
-                        EXPECT_TRUE(choice) << choice.error();
-                        return choice ? detail::describe(node, *choice) : "";
-                    } else {
-                        return "it is no product";
-                    }
-                },
-                ml::detail::operation::of(array).node());
         }
 
         static auto entry(const ml::array& array, std::string kernel, std::uint32_t variant,
@@ -263,7 +217,8 @@ namespace {
 
         static auto plain_first([[maybe_unused]] const detail::facts& facts,
                                 std::vector<detail::candidate>& given) -> void {
-            const auto plainly = std::ranges::find(given, "matmul", &detail::candidate::kernel);
+            const auto plainly = std::ranges::find_if(
+                given, [](const detail::candidate& each) -> bool { return each.choice.kernel == "matmul"; });
             std::ranges::rotate(given.begin(), plainly, std::next(plainly));
         }
 
@@ -287,13 +242,7 @@ namespace {
         }
 
         [[nodiscard]] auto path_of(const ml::array& array) const -> std::optional<ml::path> {
-            const auto steps = engine().explain({array});
-            EXPECT_TRUE(steps) << steps.error();
-            const auto found = std::ranges::find_if(*steps, [](const ml::engine_step& step) -> bool {
-                return step.operation == "matmul" || step.operation == "convolve";
-            });
-
-            return found == steps->end() ? std::nullopt : found->path;
+            return product_step_of(engine(), array).path;
         }
     };
 
@@ -307,8 +256,8 @@ namespace {
             .device = "a \"card\" \\ of 2026\u2122",
             .operations =
                 {
-                    entry(large(), "matmul", std::to_underlying(plain::float16), {},
-                          kernels::matmul::float16_spirv),
+                    entry(large(), "matmul", std::to_underlying(plain::float16_generic), {},
+                          kernels::matmul::float16_generic_spirv),
                     entry(small(), "matrices", std::to_underlying(tiled::float16_16_narrow), 64,
                           kernels::matrices::float16_16_narrow_spirv),
                     {
@@ -459,12 +408,17 @@ namespace {
         ASSERT_EQ(elsewhere.unused.size(), 1U);
         EXPECT_TRUE(elsewhere.unused[0].contains("this card"));
         EXPECT_TRUE(elsewhere.unused[0].contains("that card"));
-        for (const auto prefer : {preference::matrices, preference::plain}) {
+        for (const auto& [prefer, name] : {
+                 std::pair{preference::accuracy, "accuracy"},
+                 std::pair{preference::matrices, "matrices"},
+                 std::pair{preference::plain, "plain compute"},
+             }) {
             auto facts = rdna4();
             facts.prefer = prefer;
             const auto unwanted = detail::table_of(facts, given, "this card");
             EXPECT_TRUE(unwanted.choices.empty());
-            EXPECT_EQ(unwanted.unused.size(), 1U);
+            ASSERT_EQ(unwanted.unused.size(), 1U);
+            EXPECT_TRUE(unwanted.unused[0].contains(name)) << unwanted.unused[0];
         }
         EXPECT_TRUE(detail::table_of(rdna4(), {}, "that card").unused.empty());
 
@@ -484,6 +438,8 @@ namespace {
                            }}},
                  std::pair{"more lanes than there are",
                            std::function{[](ml::vk::tuned_operation& entry) -> void { entry.lanes = 128; }}},
+                 std::pair{"lanes that are no power of two",
+                           std::function{[](ml::vk::tuned_operation& entry) -> void { entry.lanes = 48; }}},
                  std::pair{"no lanes", std::function{[](ml::vk::tuned_operation& entry) -> void {
                                entry.lanes.reset();
                            }}},
@@ -519,8 +475,8 @@ namespace {
                     shader_entry("convolve", kernels::convolve::variant::bfloat16,
                                  kernels::convolve::bfloat16_spirv),
                     shader_entry("convolve_tiles", tiled::int8_8, kernels::convolve_tiles::int8_8_spirv, 32),
-                    shader_entry("correlate", kernels::correlate::variant::float16,
-                                 kernels::correlate::float16_spirv),
+                    shader_entry("correlate", kernels::correlate::variant::float16_generic,
+                                 kernels::correlate::float16_generic_spirv),
                     shader_entry("correlate_tiles", kernels::correlate_tiles::variant::int8_16,
                                  kernels::correlate_tiles::int8_16_spirv, 64),
                 },
@@ -529,6 +485,29 @@ namespace {
         EXPECT_TRUE(all_used.unused.empty()) << testing::PrintToString(all_used.unused);
         EXPECT_EQ(all_used.choices.size(), one_of_each.operations.size());
 
+        const auto hash_with = [](std::span<const std::uint32_t> product) -> std::uint64_t {
+            return detail::hash_of(product,
+                                   detail::hash_of(kernels::winograd_together::float32_spirv,
+                                                   detail::hash_of(kernels::winograd_apart::float32_spirv)));
+        };
+        auto by_winograd = ml::vk::tuned_operation{
+            .operation = "winograd",
+            .kernel = "winograd",
+            .variant = 4,
+            .shader = hash_with(kernels::matmul::float32_spirv),
+        };
+        const auto unused_of = [&] -> std::size_t {
+            const auto table = ml::vk::tuning{.device = "this card", .operations = {by_winograd}};
+            return detail::table_of(rdna4(), table, "this card").unused.size();
+        };
+        EXPECT_EQ(unused_of(), 0U);
+        by_winograd.variant = 3;
+        EXPECT_EQ(unused_of(), 1U);
+        by_winograd.variant = 2;
+        EXPECT_EQ(unused_of(), 0U);
+        by_winograd.shader = hash_with(kernels::matmul::float16_generic_spirv);
+        EXPECT_EQ(unused_of(), 1U);
+
         make_engine();
         if (!ready() || !std::ranges::contains(built_matrices(), ml::dtype::float16)) {
             return;
@@ -536,8 +515,9 @@ namespace {
 
         const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
         EXPECT_EQ(path_of(product), ml::path::hardware);
-        auto on_plain = entry(product, "matmul", std::to_underlying(kernels::matmul::variant::float16), {},
-                              kernels::matmul::float16_spirv);
+        auto on_plain =
+            entry(product, "matmul", std::to_underlying(kernels::matmul::variant::float16_generic), {},
+                  kernels::matmul::float16_generic_spirv);
         make_engine({},
                     {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
         EXPECT_EQ(path_of(product), ml::path::generic);
@@ -552,7 +532,7 @@ namespace {
     }
 
     TEST_F(ml_tuning, without_a_table_the_choice_is_the_built_in_one) {
-        const auto lavapipe = facts_with(8, {.min = 8, .max = 8, .selectable = true});
+        const auto lavapipe = ml::tests::lavapipe();
         const auto padded = ml::convolution_options{.padding = {1, 1}};
         const auto weight = zeros({32, 32, 3, 3});
         const auto slope = ml::gradients(
@@ -562,6 +542,8 @@ namespace {
                  std::tuple{rdna4(), ml::matmul(zeros({64, 64}), zeros({64, 64})),
                             "4x4 tiles of 16, 32 lanes"},
                  std::tuple{rdna4(), ml::matmul(zeros({64, 64}), zeros({64, 128})),
+                            "4x4 tiles of 16, 32 lanes"},
+                 std::tuple{rdna4(), ml::matmul(zeros({16384, 64}), zeros({64, 128})),
                             "4x8 tiles of 16, 64 lanes"},
                  std::tuple{rdna4(), ml::matmul(zeros({31, 64}), zeros({64, 64})), "plain"},
                  std::tuple{
@@ -615,13 +597,14 @@ namespace {
         for (const auto dtype : built_matrices()) {
             SCOPED_TRACE(ml::to_string(dtype));
             auto results = std::vector<std::vector<std::vector<std::byte>>>{};
-            for (const auto prefer : {preference::speed, preference::matrices, preference::plain}) {
+            for (const auto prefer :
+                 {preference::speed, preference::matrices, preference::plain, preference::accuracy}) {
                 make_engine({}, {.prefer = prefer});
                 auto& given = results.emplace_back();
                 for (const auto& [name, array, is_small] : operations_in(dtype)) {
                     SCOPED_TRACE(name);
                     const auto takes_matrices =
-                        prefer == preference::matrices || (prefer == preference::speed && !is_small);
+                        prefer == preference::matrices || (prefer != preference::plain && !is_small);
                     EXPECT_EQ(path_of(array) == ml::path::hardware, takes_matrices);
 
                     const auto read = engine().read(array);
@@ -631,6 +614,7 @@ namespace {
             }
             EXPECT_EQ(results[0], results[2]);
             EXPECT_EQ(results[1], results[2]);
+            EXPECT_EQ(results[3], results[2]);
         }
 
         make_engine({}, {.prefer = preference::matrices});
@@ -639,6 +623,20 @@ namespace {
                                        whole_numbers(ml::dtype::float16, {4, 2, 3, 3}), std::nullopt,
                                        {.groups = 2})),
                   ml::path::generic);
+
+        for (const auto& [prefer, kernel] : {
+                 std::pair{preference::speed, "winograd"},
+                 std::pair{preference::matrices, "winograd"},
+                 std::pair{preference::plain, "winograd"},
+                 std::pair{preference::accuracy, "convolve"},
+             }) {
+            make_engine({}, {.prefer = prefer});
+            EXPECT_EQ(
+                product_step_of(engine(), ml::convolve(zeros({1, 64, 9, 9}, ml::dtype::float32),
+                                                       zeros({64, 64, 3, 3}, ml::dtype::float32), {}, {}))
+                    .kernel,
+                kernel);
+        }
     }
 
     TEST_F(ml_tuning, a_wrong_candidate_is_refused_by_name_however_fast) {
@@ -652,8 +650,12 @@ namespace {
 
         const auto in_float16 = ml::matmul(zeros({70, 64}), zeros({64, 90}));
         const auto wrong_type = detail::candidate{
-            .kernel = "matmul",
-            .choice = {.path = ml::path::generic, .variant = std::to_underlying(plain::bfloat16)},
+            .choice =
+                {
+                    .kernel = "matmul",
+                    .path = ml::path::generic,
+                    .variant = std::to_underlying(plain::bfloat16),
+                },
         };
         const auto last =
             tuned_with({&in_float16, 1}, enough,
@@ -666,10 +668,47 @@ namespace {
         EXPECT_NE(last.tuning.operations[0].variant, std::to_underlying(plain::bfloat16));
         ASSERT_EQ(last.rows.size(), 1U);
 
+        const auto in_float32 = [](const ml::shape& shape) -> ml::array {
+            return zeros(shape, ml::dtype::float32);
+        };
+        const auto transformed = ml::convolve(in_float32({1, 48, 8, 8}), in_float32({48, 48, 3, 3}),
+                                              std::nullopt, {.padding = {1, 1}});
+        const auto by_tiles_of = [](std::uint32_t side) -> detail::candidate {
+            return {
+                .choice = {.kernel = "winograd", .path = ml::path::generic, .variant = side},
+                .is_exact = false,
+            };
+        };
+        const auto rounded =
+            tuned_with({&transformed, 1}, enough,
+                       [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
+                           EXPECT_EQ(given.front().choice.kernel, "winograd");
+                           given.push_back(by_tiles_of(1));
+                       });
+        ASSERT_EQ(rounded.wrong.size(), 1U) << testing::PrintToString(rounded.wrong);
+        EXPECT_TRUE(rounded.wrong[0].contains("tiles of 1 by Winograd")) << rounded.wrong[0];
+        ASSERT_EQ(rounded.rows.size(), 1U);
+        EXPECT_EQ(rounded.rows[0].built_in, "tiles of 4 by Winograd");
+
         const auto listed = built_matrices();
         if (!std::ranges::contains(listed, ml::dtype::float16)) {
             return;
         }
+
+        const auto weight = in_float32({1, 1, 3, 3});
+        const auto long_sums = ml::convolve(in_float32({1, 1, 6, 802'822}), weight, std::nullopt,
+                                            {.multiply_in = ml::dtype::float16});
+        const auto slope = ml::gradients(ml::sum(long_sums), {weight})[0];
+        const auto beside = tuned_with(
+            {&slope, 1}, enough, [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
+                if (given.size() > 1) {
+                    given.push_back(by_tiles_of(4));
+                }
+            });
+        EXPECT_TRUE(beside.wrong.empty()) << testing::PrintToString(beside.wrong);
+        ASSERT_EQ(beside.rows.size(), 1U);
+        ASSERT_EQ(beside.not_reached.size(), 1U) << testing::PrintToString(beside.not_reached);
+        EXPECT_TRUE(beside.not_reached[0].contains("tiles of 4 by Winograd")) << beside.not_reached[0];
 
         const auto square = ml::matmul(zeros({96, 96}), zeros({96, 96}));
         const auto slowest_first = tuned_with({&square, 1}, enough, &plain_first);

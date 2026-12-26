@@ -30,20 +30,19 @@ RWStructuredBuffer<int64_t> result;
 RWStructuredBuffer<kind.stored> result;
 #endif
 
-static const uint lanes_across = 16u;
-static const uint lanes_down = 4u;
-static const uint most = 4u;
+static const uint threads_across = 16u;
+static const uint threads_down = 4u;
 
 #if defined(SCATTER)
-static const uint lanes = lanes_across * lanes_down;
+static const uint threads = threads_across * threads_down;
 
-groupshared uint corners[lanes];
-groupshared float2 to_right[most][lanes];
-groupshared float2 to_lower[most][lanes];
+groupshared uint corners[threads];
+groupshared float2 to_right[depth][threads];
+groupshared float2 to_lower[depth][threads];
 #endif
 
 [shader("compute")]
-[numthreads(lanes_across, lanes_down, 1)]
+[numthreads(threads_across, threads_down, 1)]
 void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self : SV_GroupIndex) {
     const uint order = group.y * pushed.row + group.x;
     const uint band = order / pushed.across;
@@ -51,8 +50,8 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
     const uint blocks = (pushed.channels + depth - 1u) / depth;
     const uint batch = layer / blocks;
     const uint channel = (layer - batch * blocks) * depth;
-    const uint row = (band - layer * pushed.down) * lanes_down + thread.y;
-    const uint column = (order - band * pushed.across) * lanes_across + thread.x;
+    const uint row = (band - layer * pushed.down) * threads_down + thread.y;
+    const uint column = (order - band * pushed.across) * threads_across + thread.x;
     const bool is_outside = batch >= pushed.batches || row >= pushed.height || column >= pushed.width;
 #if !defined(SCATTER)
     if (is_outside) {
@@ -73,7 +72,7 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
     const uint side = pushed.source_width;
     const uint plane = pushed.source_height * side;
     const uint corner = (batch * pushed.channels + channel) * plane + high.corner * side + wide.corner;
-    float4 shares[most];
+    float4 shares[depth];
     corners[self] = corner;
     [unroll]
     for (uint i = 0u; i < depth; i++) {
@@ -90,7 +89,7 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
     GroupMemoryBarrierWithGroupSync();
 
     const bool takes_left = thread.x > 0u && corners[self - 1u] + 1u == corner;
-    const bool gives_right = thread.x + 1u < lanes_across && corners[self + 1u] == corner + 1u;
+    const bool gives_right = thread.x + 1u < threads_across && corners[self + 1u] == corner + 1u;
     [unroll]
     for (uint i = 0u; i < depth; i++) {
         if (takes_left) {
@@ -103,12 +102,12 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
     }
     GroupMemoryBarrierWithGroupSync();
 
-    const bool takes_upper = thread.y > 0u && corners[self - lanes_across] + side == corner;
-    const bool gives_lower = thread.y + 1u < lanes_down && corners[self + lanes_across] == corner + side;
+    const bool takes_upper = thread.y > 0u && corners[self - threads_across] + side == corner;
+    const bool gives_lower = thread.y + 1u < threads_down && corners[self + threads_across] == corner + side;
     [unroll]
     for (uint i = 0u; i < depth; i++) {
         if (takes_upper) {
-            shares[i].xy += to_lower[i][self - lanes_across];
+            shares[i].xy += to_lower[i][self - threads_across];
         }
         if (gives_lower) {
             shares[i].zw = float2(0.0);
@@ -132,7 +131,7 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
     const uint right = has_right ? from.column : 0u;
     const uint lower = has_lower ? from.row : 0u;
     const uint last = pushed.channels - 1u - channel;
-    kind.value values[most];
+    kind.value values[depth];
     [unroll]
     for (uint i = 0u; i < depth; i++) {
         const uint first = corner + min(i, last) * from.channel;

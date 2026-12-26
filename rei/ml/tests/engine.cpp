@@ -4,7 +4,6 @@
 #include <barrier>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <format>
 #include <functional>
 #include <memory>
@@ -14,7 +13,9 @@
 #include <source_location>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
@@ -71,10 +73,6 @@ namespace {
 
     class ml_engine : public ml::tests::engines {
       protected:
-        static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
-            return array_of<float>(ml::dtype::float32, std::move(shape), values);
-        }
-
         [[nodiscard]] auto image_of(gpu::vk::format format, gpu::vk::extent extent,
                                     std::span<const std::byte> texels) const -> gpu::vk::image {
             auto image = gpu::vk::image::make(device(), {
@@ -92,6 +90,25 @@ namespace {
             EXPECT_TRUE(uploaded) << uploaded.error();
 
             return std::move(*image);
+        }
+
+        [[nodiscard]] auto keep_graphics_busy(std::uint32_t copies = 32) const -> gpu::vk::ticket {
+            const auto block =
+                gpu::vk::buffer::make(device(), {
+                                                    .size = 128 * mebibyte,
+                                                    .usage = gpu::vk::buffer_usage::transfer_src |
+                                                             gpu::vk::buffer_usage::transfer_dst,
+                                                });
+            EXPECT_TRUE(block) << block.error();
+
+            auto commands = device().queue().record("busy");
+            for (auto i = 0U; i < copies; i++) {
+                commands.copy(*block, *block, {.destination_offset = 64 * mebibyte, .size = 64 * mebibyte});
+            }
+            const auto busy = device().queue().submit(std::move(commands));
+            EXPECT_TRUE(busy) << busy.error();
+
+            return *busy;
         }
 
         template <typename WordType> auto check_joined(ml::dtype dtype) const -> void {
@@ -367,6 +384,7 @@ namespace {
             EXPECT_EQ(step.dtype, array.dtype());
             EXPECT_EQ(step.shape, array.shape());
             EXPECT_EQ(step.path, engine().path(array));
+            EXPECT_EQ(step.kernel, name == "matmul" ? std::optional{std::string_view{name}} : std::nullopt);
         }
         EXPECT_EQ(steps->front().location.line(), here.line());
         EXPECT_TRUE(engine().explain({total})->empty());
@@ -391,8 +409,7 @@ namespace {
         const auto result = (held + start) * held;
 
         const auto failed = engine().evaluate({result}, {never_issued});
-        ASSERT_FALSE(failed);
-        EXPECT_EQ(failed.error().code(), gpu::vk::error_code::invalid_argument);
+        EXPECT_TRUE(has_error(failed, gpu::vk::error_code::invalid_argument));
 
         EXPECT_FALSE(held.evaluated());
         EXPECT_FALSE(result.evaluated());
@@ -402,14 +419,12 @@ namespace {
         const auto larger = ml::broadcast(held, {1U << 24U, 1000}) + 1.0F;
         const auto line = std::source_location::current().line() - 1;
         const auto unbound = engine().evaluate({result, larger});
-        ASSERT_FALSE(unbound);
-        EXPECT_EQ(unbound.error().code(), ml::error_code::too_large);
+        ASSERT_TRUE(has_error(unbound, ml::error_code::too_large));
         EXPECT_EQ(unbound.error().location().line(), line);
         EXPECT_FALSE(result.evaluated());
 
         const auto unread = engine().read(ml::broadcast(held, {1U << 24U, 1000}));
-        ASSERT_FALSE(unread);
-        EXPECT_EQ(unread.error().code(), ml::error_code::too_large);
+        EXPECT_TRUE(has_error(unread, ml::error_code::too_large));
 
         const auto wrong = (held + floats({3}, counted(3))) * 2.0F;
         ASSERT_TRUE(wrong.error());
@@ -427,6 +442,86 @@ namespace {
                   mapped(counted(1000), [](float value) -> float { return 6.0F * value * value; }));
     }
 
+    TEST_F(ml_engine, a_failure_after_a_part_leaves_every_array_as_it_was) {
+        constexpr auto size = std::uint64_t{128 * 1024};
+        constexpr auto most_before = 24;
+        constexpr auto steps_after = 20;
+        using reader = std::function<auto(const ml::array& given)->ml::array>;
+        const auto writes_over = reader{[](const ml::array& given) -> ml::array { return given * 2.0F; }};
+        const auto reads_last = reader{[](const ml::array& given) -> ml::array { return ml::max(given); }};
+        const auto numbers = counted(size);
+
+        for (const auto& [overwrites_freed, read, stride] : {
+                 std::tuple{false, writes_over, 1},
+                 std::tuple{true, writes_over, 8},
+                 std::tuple{true, reads_last, 8},
+             }) {
+            make_engine({}, {.fuse = false, .overwrite_freed = overwrites_freed});
+            if (!ready()) {
+                return;
+            }
+
+            for (auto before = 0; before <= most_before; before += stride) {
+                SCOPED_TRACE(std::format("{} steps before it, freed memory is {}written over", before,
+                                         overwrites_freed ? "" : "not "));
+                auto given = std::optional{floats({size}, numbers) + 0.0F};
+                const auto begun = engine().evaluate({*given});
+                ASSERT_TRUE(begun) << begun.error();
+
+                auto count = floats({1}, {0.0F});
+                const auto count_on = [&](std::int32_t steps) -> void {
+                    for (auto i = 0; i < steps; i++) {
+                        count = count + 1.0F;
+                    }
+                };
+                count_on(before);
+                const auto taken = read(*given);
+                given.reset();
+                count_on(steps_after);
+                const auto result = taken + count;
+                const auto broken = ml::run({.source = std::vector<std::uint32_t>{1, 2, 3}, .name = "broken"},
+                                            {count}, {{.dtype = ml::dtype::float32, .shape = {1}}});
+
+                const auto failed = engine().evaluate({result, broken.front()});
+                ASSERT_FALSE(failed);
+                EXPECT_TRUE(failed.error().detail().starts_with("broken of ")) << failed.error();
+                EXPECT_FALSE(result.evaluated());
+                const auto sent = engine().evaluate({floats({1}, {0.0F})});
+                ASSERT_TRUE(sent) << sent.error();
+                EXPECT_TRUE(before < most_before || sent->value > begun->value + 1);
+
+                const auto added = static_cast<float>(before + steps_after);
+                const auto expected = mapped(counted(*result.shape().elements()), [&](float value) -> float {
+                    return added +
+                           (result.shape() == ml::shape{size} ? value * 2.0F : static_cast<float>(size - 1));
+                });
+                EXPECT_EQ(values_of<float>(result), expected);
+            }
+        }
+    }
+
+    TEST_F(ml_engine, evaluations_that_failed_after_a_part_are_waited_for_too) {
+        make_engine({}, {.fuse = false});
+        if (!ready()) {
+            return;
+        }
+
+        auto count = floats({1}, {0.0F});
+        for (auto i = 0; i < 12; i++) {
+            count = count + 1.0F;
+        }
+        const auto broken = ml::run({.source = std::vector<std::uint32_t>{1, 2, 3}, .name = "broken"},
+                                    {count}, {{.dtype = ml::dtype::float32, .shape = {1}}});
+        ASSERT_FALSE(engine().evaluate({broken.front()}));
+
+        const auto busy = keep_graphics_busy(128);
+        EXPECT_FALSE(engine().evaluate({broken.front()}, {busy}));
+        EXPECT_FALSE(engine().evaluate({broken.front()}, {busy}));
+        ASSERT_TRUE(engine().evaluate({count}));
+        EXPECT_TRUE(device().done(busy));
+        EXPECT_EQ(values_of<float>(count), std::vector{12.0F});
+    }
+
     TEST_F(ml_engine, a_value_of_another_engine_is_refused) {
         make_engine();
         if (!ready()) {
@@ -441,9 +536,7 @@ namespace {
 
         const auto ours = floats({4}, counted(4, 1.0F));
         for (const auto& mixed : {ours + theirs, theirs}) {
-            const auto refused = engine().evaluate({mixed});
-            ASSERT_FALSE(refused);
-            EXPECT_EQ(refused.error().code(), ml::error_code::invalid_argument);
+            EXPECT_TRUE(has_error(engine().evaluate({mixed}), ml::error_code::invalid_argument));
             EXPECT_FALSE(engine().read(mixed));
         }
 
@@ -474,8 +567,7 @@ namespace {
              }) {
             const auto refused = engine().wrap(buffer, ml::dtype::float32, {4});
             const auto line = std::source_location::current().line() - 1;
-            ASSERT_TRUE(refused.error());
-            EXPECT_EQ(refused.error()->code(), ml::error_code::invalid_argument);
+            ASSERT_TRUE(has_error(refused, ml::error_code::invalid_argument));
             EXPECT_TRUE(refused.error()->detail().contains(reason)) << refused.error()->detail();
             EXPECT_EQ(refused.error()->location().line(), line);
             EXPECT_FALSE(engine().evaluate({refused + 1.0F}));
@@ -520,7 +612,9 @@ namespace {
         }
 
         numbers.resize(60);
-        const auto host = array_of<std::uint8_t>(ml::dtype::uint8, {3, 5, 4}, numbers);
+        const auto tensor = *ml::tensor::make(
+            ml::dtype::uint8, {3, 5, 4}, std::ranges::to<std::vector>(std::as_bytes(std::span{numbers})));
+        const auto host = ml::array{tensor};
         const auto values = ml::convert(host, ml::dtype::float32);
         const auto turned = ml::convert(ml::transpose(values, {1, 0, 2}), ml::dtype::uint8);
         const auto padded = ml::concatenate(
@@ -534,16 +628,6 @@ namespace {
         const auto part = [&](std::uint64_t begin) -> ml::array {
             return ml::reshape(ml::slice(padded, 0, {.begin = begin, .end = begin + 60}), {3, 5, 4});
         };
-        auto buffer = gpu::vk::buffer::make(device(), {
-                                                          .size = 60,
-                                                          .usage = gpu::vk::buffer_usage::storage_buffer,
-                                                          .host = gpu::vk::host_access::write,
-                                                      });
-        ASSERT_TRUE(buffer) << buffer.error();
-        ASSERT_TRUE(buffer->write(std::as_bytes(std::span{numbers})));
-        const auto wrapped = engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*buffer)),
-                                           ml::dtype::uint8, {3, 5, 4});
-
         const auto nothing = std::vector<std::uint8_t>(60);
         for (const auto& texels : {
                  host,
@@ -551,7 +635,7 @@ namespace {
                  ml::transpose(turned, {1, 0, 2}),
                  part(22),
                  part(84),
-                 wrapped,
+                 wrapped(tensor),
              }) {
             const auto image =
                 image_of(gpu::vk::format::r8g8b8a8_unorm, extent, std::as_bytes(std::span{nothing}));
@@ -605,47 +689,32 @@ namespace {
         const auto plus = [](float value) -> ml::array { return ml::full({side, side}, 1.0F) + value; };
         ASSERT_TRUE(engine().evaluate({plus(1.0F), ml::convert(plus(1.0F), ml::dtype::uint8)}));
 
-        auto blocks = std::vector<gpu::vk::buffer>{};
-        for (auto i = 0; i < 2; i++) {
-            auto block = gpu::vk::buffer::make(device(), {
-                                                             .size = 64 * mebibyte,
-                                                             .usage = gpu::vk::buffer_usage::transfer_src |
-                                                                      gpu::vk::buffer_usage::transfer_dst,
-                                                         });
-            ASSERT_TRUE(block) << block.error();
-            blocks.push_back(std::move(*block));
-        }
-        const auto keep_graphics_busy = [&] -> void {
+        const auto make_graphics_late = [&] -> void {
             engine().trim();
-            auto commands = device().queue().record("busy");
-            for (auto i = 0; i < 16; i++) {
-                commands.copy(blocks[0], blocks[1]);
-                commands.copy(blocks[1], blocks[0]);
-            }
-            EXPECT_TRUE(device().queue().submit(std::move(commands)));
+            static_cast<void>(keep_graphics_busy());
         };
 
-        keep_graphics_busy();
+        make_graphics_late();
         EXPECT_FALSE(engine().from_image(image).error());
         const auto after_dead_array = plus(2.0F);
         ASSERT_TRUE(engine().evaluate({after_dead_array}));
         ASSERT_TRUE(device().wait_idle());
         EXPECT_EQ(values_of<float>(after_dead_array), std::vector<float>(count, 3.0F));
 
-        keep_graphics_busy();
+        make_graphics_late();
         ASSERT_TRUE(engine().to_image(ml::convert(ml::full({side, side, 4}, 5.0F), ml::dtype::uint8), image));
         ASSERT_TRUE(engine().evaluate({plus(4.0F)}));
         EXPECT_EQ(values_of<std::uint8_t>(engine().from_image(image)),
                   std::vector<std::uint8_t>(4 * count, 5));
 
-        keep_graphics_busy();
+        make_graphics_late();
         EXPECT_EQ(values_of<float>(ml::convert(engine().from_image(image), ml::dtype::float32)),
                   std::vector<float>(4 * count, 5.0F));
 
         const auto other = image_of(gpu::vk::format::r8g8b8a8_unorm, {.width = side, .height = side},
                                     std::as_bytes(std::span{sevens}));
         const auto early = engine().from_image(image);
-        keep_graphics_busy();
+        make_graphics_late();
         const auto late = engine().from_image(other);
         EXPECT_EQ(values_of<std::uint8_t>((early * 10) + late), std::vector<std::uint8_t>(4 * count, 57));
 
@@ -663,6 +732,45 @@ namespace {
         const auto texels = engine().from_image(image);
         EXPECT_EQ(values_of<float>(result), std::vector<float>(count, 73.0F));
         EXPECT_EQ(values_of<std::uint8_t>(texels), std::vector<std::uint8_t>(4 * count, 5));
+    }
+
+    TEST_F(ml_engine, the_first_part_of_an_evaluation_waits_for_what_fills_its_buffers) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        constexpr auto side = 512U;
+        const auto fives = std::vector<float>(side * side, 5.0F);
+        const auto expected = std::vector<float>(side * side, 25.0F);
+        const auto count_on = [](ml::array value) -> ml::array {
+            for (auto i = 0; i < 20; i++) {
+                value = ml::transpose(value, {1, 0}) + 1.0F;
+            }
+            return value;
+        };
+
+        const auto image = image_of(gpu::vk::format::r32_sfloat, {.width = side, .height = side},
+                                    std::as_bytes(std::span{fives}));
+        static_cast<void>(keep_graphics_busy());
+        const auto of_image = count_on(ml::reshape(engine().from_image(image), {side, side}));
+        EXPECT_EQ(values_of<float>(of_image), expected);
+
+        auto made = gpu::vk::buffer::make(device(), {
+                                                        .size = std::span{fives}.size_bytes(),
+                                                        .usage = gpu::vk::buffer_usage::storage_buffer |
+                                                                 gpu::vk::buffer_usage::transfer_dst,
+                                                    });
+        ASSERT_TRUE(made) << made.error();
+        const auto buffer = std::make_shared<const gpu::vk::buffer>(std::move(*made));
+        static_cast<void>(keep_graphics_busy());
+        auto commands = device().queue().record("fill");
+        commands.upload(*buffer, std::as_bytes(std::span{fives}));
+        const auto filled = device().queue().submit(std::move(commands));
+        ASSERT_TRUE(filled) << filled.error();
+        const auto of_buffer = count_on(engine().wrap(buffer, ml::dtype::float32, {side, side}));
+        ASSERT_TRUE(engine().evaluate({of_buffer}, {*filled}));
+        EXPECT_EQ(values_of<float>(of_buffer), expected);
     }
 
     TEST_F(ml_engine, two_threads_evaluate_on_one_engine) {
@@ -765,8 +873,7 @@ namespace {
 
             const auto over = engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*large)),
                                             ml::dtype::float32, {most / 4}, 4);
-            ASSERT_TRUE(over.error());
-            EXPECT_EQ(over.error()->code(), ml::error_code::too_large);
+            EXPECT_TRUE(has_error(over, ml::error_code::too_large));
         }
     }
 

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -27,13 +28,18 @@ namespace rei::ml::detail {
         ml::dtype::int32,   ml::dtype::uint32,   ml::dtype::int64,   ml::dtype::uint64,
     };
 
+    inline constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
+    inline constexpr auto mixed_dtypes = std::string_view{"the element types differ, convert one of them"};
+
     [[nodiscard]] auto refused(std::string_view name, std::initializer_list<ml::operand> operands,
                                ml::error_code code, std::string_view reason, std::source_location location)
         -> ml::array;
     [[nodiscard]] auto missing_kernel(ml::dtype dtype) -> std::string;
     [[nodiscard]] auto missing_number(ml::dtype dtype) -> std::string;
+    [[nodiscard]] auto missing_axis(std::int32_t axis) -> std::string;
     [[nodiscard]] auto refused_unless_floating(std::string_view name, std::initializer_list<ml::array> values,
                                                std::source_location location) -> std::optional<ml::array>;
+
     struct index_check {
         bool is_done{false};
         std::optional<std::int64_t> outside{};
@@ -41,5 +47,4 @@ namespace rei::ml::detail {
 
     [[nodiscard]] auto check_indices(const ml::array& indices, std::uint64_t count) -> detail::index_check;
     [[nodiscard]] auto axis_of(std::int32_t axis, std::size_t rank) noexcept -> std::optional<std::size_t>;
-    [[nodiscard]] auto widened(const ml::array& value, std::source_location location) -> ml::array;
 } // namespace rei::ml::detail

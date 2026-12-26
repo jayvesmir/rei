@@ -16,11 +16,14 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml::detail {
+    inline constexpr auto max_rank = 8uz;
+
     namespace nodes {
         enum class function : std::uint8_t {
             exp,
@@ -63,6 +66,12 @@ namespace rei::ml::detail {
             nodes::role target;
             ml::convolution_options options;
         };
+        struct max_pool {
+            nodes::role target;
+            std::array<std::uint32_t, 2> window;
+            std::array<std::uint32_t, 2> stride;
+            std::array<std::uint32_t, 2> padding;
+        };
         struct resize {
             nodes::role target;
         };
@@ -92,11 +101,11 @@ namespace rei::ml::detail {
         };
     } // namespace nodes
 
-    using node =
-        std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary, nodes::comparison,
-                     nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
-                     nodes::resize, nodes::sample, nodes::take, nodes::broadcast, nodes::reshape,
-                     nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach, nodes::kernel>;
+    using node = std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary,
+                              nodes::comparison, nodes::select, nodes::convert, nodes::reduce, nodes::matmul,
+                              nodes::convolve, nodes::max_pool, nodes::resize, nodes::sample, nodes::take,
+                              nodes::broadcast, nodes::reshape, nodes::transpose, nodes::slice,
+                              nodes::concatenate, nodes::detach, nodes::kernel>;
 
     struct output {
         ml::dtype dtype{ml::dtype::float32};
@@ -109,14 +118,18 @@ namespace rei::ml::detail {
         std::uint64_t m_id;
         detail::node m_node;
         std::vector<ml::array> m_inputs;
-        std::vector<detail::output> m_outputs;
+        detail::output m_first_output;
+        std::vector<detail::output> m_more_outputs{};
         std::optional<rei::error> m_error;
         std::source_location m_location;
         bool m_let_go{false};
 
       public:
+        operation(detail::node node, std::vector<ml::array> inputs, detail::output output,
+                  std::source_location location) noexcept;
         operation(detail::node node, std::vector<ml::array> inputs, std::vector<detail::output> outputs,
-                  std::optional<rei::error> error, std::source_location location);
+                  std::source_location location);
+        explicit operation(rei::error error);
         operation(const operation&) = delete;
         auto operator=(const operation&) -> operation& = delete;
         ~operation();
@@ -127,15 +140,23 @@ namespace rei::ml::detail {
                          std::vector<detail::output> outputs, std::source_location location)
             -> std::vector<ml::array>;
         static auto failed(rei::error error) -> ml::array;
+        static auto failed(const rei::error& error, std::source_location location) -> ml::array;
 
-        [[nodiscard]] static auto of(const ml::array& array) noexcept -> detail::operation&;
-        [[nodiscard]] static auto output_of(const ml::array& array) noexcept -> detail::output&;
-        [[nodiscard]] static auto id_of(const ml::array& array) noexcept -> std::uint64_t;
+        [[nodiscard]] static auto of(const ml::array& array) noexcept -> detail::operation& {
+            return *array.m_source;
+        }
+        [[nodiscard]] static auto output_of(const ml::array& array) noexcept -> detail::output& {
+            auto& source = *array.m_source;
+            return array.m_output == 0 ? source.m_first_output : source.m_more_outputs[array.m_output - 1];
+        }
+        [[nodiscard]] static auto id_of(const ml::array& array) noexcept -> std::uint64_t {
+            return array.m_source->m_id + array.m_output;
+        }
         [[nodiscard]] static auto references_to(const ml::array& array) noexcept -> std::size_t;
         [[nodiscard]] static auto results_of(const ml::array& array) -> std::vector<ml::array>;
 
-        [[nodiscard]] auto node() const noexcept -> const detail::node&;
-        [[nodiscard]] auto inputs() const noexcept -> std::span<const ml::array>;
+        [[nodiscard]] auto node() const noexcept -> const detail::node& { return m_node; }
+        [[nodiscard]] auto inputs() const noexcept -> std::span<const ml::array> { return m_inputs; }
         [[nodiscard]] auto error() const noexcept -> const std::optional<rei::error>&;
         [[nodiscard]] auto location() const noexcept -> std::source_location;
         [[nodiscard]] auto let_go() const noexcept -> bool;
@@ -144,8 +165,19 @@ namespace rei::ml::detail {
         auto settle(std::vector<std::any> values) -> void;
     };
 
+    struct walk {
+        std::vector<ml::array> order{};
+        detail::places places{};
+
+        auto add(const ml::array& array) -> void;
+        auto sort() -> void;
+    };
+
     [[nodiscard]] auto name_of(const detail::node& node) noexcept -> std::string_view;
     [[nodiscard]] auto error_of(const ml::array& array, std::error_code code, std::string_view reason)
         -> rei::error;
+    [[nodiscard]] auto error_of(const ml::array& array, const rei::error& error) -> rei::error;
+    [[nodiscard]] auto first_failed(std::span<const ml::array> arrays) -> std::optional<ml::array>;
+    [[nodiscard]] auto walk_from(std::span<const ml::array> arrays) -> detail::walk;
     [[nodiscard]] auto reachable(std::span<const ml::array> from) -> std::vector<ml::array>;
 } // namespace rei::ml::detail

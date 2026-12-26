@@ -116,7 +116,6 @@ namespace rei::gpu::vk {
         auto _drawing(std::string_view call) -> bool;
         auto _drawing_indirect(std::string_view call, const vk::buffer& arguments, std::uint64_t offset,
                                std::uint32_t count, std::uint64_t stride) -> bool;
-        auto _push_constants(std::span<const std::byte> data) -> void;
 
       public:
         render_pass(render_pass&& other) = delete;
@@ -131,10 +130,13 @@ namespace rei::gpu::vk {
             push_descriptors(BlockType::set, std::span<const vk::descriptor>{block.descriptors()});
         }
 
+        auto push_constants(std::span<const std::byte> data) -> void;
+
         template <typename ValueType>
-            requires std::is_trivially_copyable_v<ValueType>
+            requires(std::is_trivially_copyable_v<ValueType> && !std::ranges::view<ValueType>)
         auto push_constants(const ValueType& value) -> void {
-            _push_constants(std::bit_cast<std::array<std::byte, sizeof(ValueType)>>(value));
+            push_constants(
+                std::span<const std::byte>{std::bit_cast<std::array<std::byte, sizeof(ValueType)>>(value)});
         }
 
         auto bind_vertex_buffer(std::uint32_t binding, const vk::buffer& buffer, std::uint64_t offset = 0)

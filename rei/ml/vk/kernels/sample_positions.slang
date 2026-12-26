@@ -27,19 +27,19 @@ StructuredBuffer<kind.stored> source;
 StructuredBuffer<float> positions;
 RWStructuredBuffer<float> result;
 
-static const uint lanes_across = 16u;
-static const uint lanes_down = 4u;
+static const uint threads_across = 16u;
+static const uint threads_down = 4u;
 
 [shader("compute")]
-[numthreads(lanes_across, lanes_down, 1)]
+[numthreads(threads_across, threads_down, 1)]
 void sample_positions(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint order = group.y * pushed.row + group.x;
     const uint band = order / pushed.across;
     const uint layer = band / pushed.down;
     const uint turn = layer / pushed.batches;
     const uint batch = layer - turn * pushed.batches;
-    const uint row = (band - layer * pushed.down) * lanes_down + thread.y;
-    const uint column = (order - band * pushed.across) * lanes_across + thread.x;
+    const uint row = (band - layer * pushed.down) * threads_down + thread.y;
+    const uint column = (order - band * pushed.across) * threads_across + thread.x;
     const uint begin = turn * reach;
     if (begin >= pushed.channels || row >= pushed.height || column >= pushed.width) {
         return;

@@ -2,7 +2,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <format>
 #include <limits>
 #include <optional>
@@ -50,19 +49,6 @@ namespace rei::ml::tests {
         auto names_of(const vk::model& model) -> std::vector<std::string> {
             return model.entries() | std::views::transform(&vk::model::entry::name) |
                    std::ranges::to<std::vector<std::string>>();
-        }
-
-        template <typename ValueType>
-        auto has_error(const std::expected<ValueType, rei::error>& result, ml::error_code expected)
-            -> testing::AssertionResult {
-            if (result) {
-                return testing::AssertionFailure() << "it succeeded";
-            }
-            if (result.error().code() != expected) {
-                return testing::AssertionFailure() << "unexpected error " << result.error();
-            }
-
-            return testing::AssertionSuccess();
         }
 
         auto reads_back(const gpu::vk::device& device, const vk::tensor_view& tensor,

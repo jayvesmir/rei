@@ -7,7 +7,6 @@
 #include <optional>
 #include <ranges>
 #include <source_location>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,8 +14,8 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/detail/composition.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/tensor.hpp"
@@ -56,12 +55,14 @@ namespace rei::ml::detail {
                    : std::format("no number can be written in {}", dtype);
     }
 
+    auto missing_axis(std::int32_t axis) -> std::string {
+        return std::format("it has no axis {}", axis);
+    }
+
     auto refused_unless_floating(std::string_view name, std::initializer_list<ml::array> values,
                                  std::source_location location) -> std::optional<ml::array> {
-        for (const auto& value : values) {
-            if (value.error()) {
-                return value;
-            }
+        if (auto failed = detail::first_failed({values.begin(), values.end()})) {
+            return failed;
         }
 
         const auto& first = *values.begin();
@@ -70,8 +71,7 @@ namespace rei::ml::detail {
         }
         for (const auto& value : values) {
             if (value.dtype() != first.dtype()) {
-                return refused(name, {first, value}, ml::error_code::shape_mismatch,
-                               "the element types differ, convert one of them", location);
+                return refused(name, {first, value}, ml::error_code::shape_mismatch, mixed_dtypes, location);
             }
         }
 
@@ -107,9 +107,5 @@ namespace rei::ml::detail {
         return counted < 0 || std::cmp_greater_equal(counted, rank)
                    ? std::nullopt
                    : std::optional{static_cast<std::size_t>(counted)};
-    }
-
-    auto widened(const ml::array& value, std::source_location location) -> ml::array {
-        return ml::bits(value.dtype()) < 32 ? ml::convert(value, ml::dtype::float32, location) : value;
     }
 } // namespace rei::ml::detail

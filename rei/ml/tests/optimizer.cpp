@@ -1,9 +1,7 @@
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
-#include <optional>
 #include <random>
 #include <ranges>
 #include <span>
@@ -19,7 +17,6 @@
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/adamw.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
@@ -76,27 +73,13 @@ namespace {
     };
 
     class ml_optimizer : public ml::tests::engines {
-      private:
-        static auto _drawn(std::mt19937& random, std::uint64_t rows, std::uint64_t columns) -> ml::array {
-            auto values = std::vector<float>(rows * columns);
-            std::ranges::generate(
-                values, [&] -> float { return (static_cast<float>(random() >> 8U) / 0x1p23F) - 1.0F; });
-
-            return array_of<float>(ml::dtype::float32, {rows, columns}, values);
-        }
-
       protected:
-        static auto stored(ml::dtype dtype, const std::string& name) -> ml::array {
-            const auto found = reference().find(name);
-            return ml::array{*ml::convert(found->get(), dtype)};
-        }
-
         static auto begun() -> training {
             auto random = std::mt19937{7};
             auto made = ::network{
-                .first = _drawn(random, 2, 16),
+                .first = fractions(random, {2, 16}),
                 .bias = ml::full({16}, 0.0F),
-                .second = _drawn(random, 16, 1),
+                .second = fractions(random, {16, 1}),
             };
             auto state = ml::adamw_state::make(made.parameters());
 
@@ -106,7 +89,7 @@ namespace {
         [[nodiscard]] auto losses_of(training& run, std::uint32_t steps) const -> std::vector<float> {
             auto losses = std::vector<float>{};
             for (auto i = 0U; i < steps; i++) {
-                const auto inputs = _drawn(run.random, 32, 2);
+                const auto inputs = fractions(run.random, {32, 2});
                 const auto targets = ml::sum(inputs * inputs, {1});
                 const auto difference = run.network(inputs) - targets;
                 const auto loss = ml::mean(difference * difference);
@@ -125,16 +108,16 @@ namespace {
         template <typename StateType> auto expect_steady_steps(const auto& optimize) const -> void {
             auto random = std::mt19937{7};
             auto network = ::normalized_network{
-                .first = _drawn(random, 2, 16),
+                .first = fractions(random, {2, 16}),
                 .norm = ml::batch_norm::make(16),
-                .second = _drawn(random, 16, 1),
+                .second = fractions(random, {16, 1}),
             };
             auto state = StateType::make(network.parameters());
 
             auto held = ml::parameters{{"state", state}, {"network", network}};
             auto used = std::vector<std::uint64_t>{};
             for (auto step = 1; step <= 200; step++) {
-                const auto inputs = _drawn(random, 32, 2);
+                const auto inputs = fractions(random, {32, 2});
                 const auto difference = network.train(inputs) - ml::sum(inputs * inputs, {1});
                 const auto loss = ml::mean(difference * difference);
                 const auto slopes = ml::gradients(loss, network.parameters());

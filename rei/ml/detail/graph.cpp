@@ -16,7 +16,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -24,6 +23,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
@@ -31,7 +31,6 @@
 
 namespace rei::ml::detail {
     namespace {
-        constexpr auto max_rank = 8uz;
         constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / 64;
 
         constinit auto next_id = std::atomic<std::uint64_t>{};
@@ -63,15 +62,41 @@ namespace rei::ml::detail {
             "less_equal",
         });
         constexpr auto node_names = std::to_array<std::string_view>({
-            "array",     "full",    "random",    "unary",    "binary",      "comparison", "select",
-            "convert",   "reduce",  "matmul",    "convolve", "resize",      "sample",     "take",
-            "broadcast", "reshape", "transpose", "slice",    "concatenate", "detach",     "kernel",
+            "array",   "full",      "random",   "unary",       "binary", "comparison", "select", "convert",
+            "reduce",  "matmul",    "convolve", "max_pool",    "resize", "sample",     "take",   "broadcast",
+            "reshape", "transpose", "slice",    "concatenate", "detach", "kernel",
         });
 
         static_assert(function_names.size() == std::to_underlying(nodes::function::absolute) + 1uz);
         static_assert(binary_names.size() == std::to_underlying(nodes::binary::minimum) + 1uz);
         static_assert(comparison_names.size() == std::to_underlying(nodes::comparison::less_equal) + 1uz);
         static_assert(node_names.size() == std::variant_size_v<detail::node>);
+
+        auto refusal_of(const ml::array& array) -> std::optional<rei::error> {
+            const auto dtype = array.dtype();
+            const auto& shape = array.shape();
+            const auto refuse = [&](ml::error_code code, std::string_view reason) -> rei::error {
+                return detail::error_of(array, code, reason);
+            };
+
+            if (ml::bits(dtype) < 8) {
+                return refuse(ml::error_code::no_kernel,
+                              std::format("no kernel takes the {} bits of a {}", ml::bits(dtype), dtype));
+            }
+            if (shape.extents().size() > max_rank) {
+                return refuse(ml::error_code::too_large,
+                              std::format("{} has more than {} axes", shape, max_rank));
+            }
+            if (std::ranges::contains(shape.extents(), std::uint64_t{})) {
+                return refuse(ml::error_code::invalid_argument, std::format("{} has no elements", shape));
+            }
+            if (const auto elements = shape.elements(); !elements || *elements > max_elements) {
+                return refuse(ml::error_code::too_large,
+                              std::format("the size of {} does not fit 64 bits", shape));
+            }
+
+            return std::nullopt;
+        }
     } // namespace
 
     auto name_of(const detail::node& node) noexcept -> std::string_view {
@@ -114,12 +139,33 @@ namespace rei::ml::detail {
         };
     }
 
+    auto error_of(const ml::array& array, const rei::error& error) -> rei::error {
+        return detail::error_of(array, error.code(), error.detail());
+    }
+
+    auto first_failed(std::span<const ml::array> arrays) -> std::optional<ml::array> {
+        const auto found = std::ranges::find_if(
+            arrays, [](const ml::array& array) -> bool { return array.error().has_value(); });
+
+        return found == arrays.end() ? std::nullopt : std::optional{*found};
+    }
+
+    operation::operation(detail::node node, std::vector<ml::array> inputs, detail::output output,
+                         std::source_location location) noexcept
+        : m_id(next_id.fetch_add(1, std::memory_order_relaxed)), m_node(std::move(node)),
+          m_inputs(std::move(inputs)), m_first_output(std::move(output)), m_location(location) {}
+
     operation::operation(detail::node node, std::vector<ml::array> inputs,
-                         std::vector<detail::output> outputs, std::optional<rei::error> error,
-                         std::source_location location)
+                         std::vector<detail::output> outputs, std::source_location location)
         : m_id(next_id.fetch_add(outputs.size(), std::memory_order_relaxed)), m_node(std::move(node)),
-          m_inputs(std::move(inputs)), m_outputs(std::move(outputs)), m_error(std::move(error)),
-          m_location(location) {}
+          m_inputs(std::move(inputs)), m_first_output(std::move(outputs.front())), m_location(location) {
+        outputs.erase(outputs.begin());
+        m_more_outputs = std::move(outputs);
+    }
+
+    operation::operation(rei::error error)
+        : m_id(next_id.fetch_add(1, std::memory_order_relaxed)), m_node(nodes::leaf{}),
+          m_error(std::move(error)), m_location(m_error->location()) {}
 
     operation::~operation() {
         struct remains {
@@ -128,20 +174,22 @@ namespace rei::ml::detail {
         };
         constinit static thread_local auto outermost = std::optional<std::reference_wrapper<remains>>{};
 
-        const auto leave_to = [&](remains& left) -> void {
+        auto* const own = std::get_if<nodes::kernel>(&m_node);
+        if (outermost) {
+            auto& left = outermost->get();
             left.inputs.append_range(m_inputs | std::views::as_rvalue);
-            if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
+            if (own != nullptr) {
                 left.kernels.push_back(std::move(own->kernel));
             }
-        };
-        if (outermost) {
-            leave_to(*outermost);
             return;
         }
 
         auto dropped = remains{};
-        leave_to(dropped);
         outermost = dropped;
+        m_inputs.clear();
+        if (own != nullptr) {
+            own->kernel.reset();
+        }
         while (!dropped.inputs.empty() || !dropped.kernels.empty()) {
             if (dropped.inputs.empty()) {
                 const auto last = std::move(dropped.kernels.back());
@@ -156,18 +204,29 @@ namespace rei::ml::detail {
 
     auto operation::make(detail::node node, std::vector<ml::array> inputs, ml::dtype dtype, ml::shape shape,
                          std::source_location location) -> ml::array {
-        auto outputs = std::vector<detail::output>{};
-        outputs.push_back({.dtype = dtype, .shape = std::move(shape)});
+        auto made = ml::array{
+            std::make_shared<detail::operation>(std::move(node), std::move(inputs),
+                                                detail::output{.dtype = dtype, .shape = std::move(shape)},
+                                                location),
+            0,
+        };
+        if (auto refusal = refusal_of(made)) {
+            return failed(std::move(*refusal));
+        }
 
-        return make(std::move(node), std::move(inputs), std::move(outputs), location).front();
+        return made;
     }
 
     auto operation::make(detail::node node, std::vector<ml::array> inputs,
                          std::vector<detail::output> outputs, std::source_location location)
         -> std::vector<ml::array> {
         const auto count = outputs.size();
+        if (count == 0) {
+            return {};
+        }
+
         const auto source = std::make_shared<detail::operation>(std::move(node), std::move(inputs),
-                                                                std::move(outputs), std::nullopt, location);
+                                                                std::move(outputs), location);
 
         auto made = std::vector<ml::array>{};
         for (auto i = std::uint32_t{}; i < count; i++) {
@@ -175,24 +234,8 @@ namespace rei::ml::detail {
         }
 
         for (const auto& array : made) {
-            const auto dtype = array.dtype();
-            const auto& shape = array.shape();
-            const auto elements = shape.elements();
-            auto refusal = std::optional<std::pair<ml::error_code, std::string>>{};
-            if (ml::bits(dtype) < 8) {
-                refusal = {ml::error_code::no_kernel,
-                           std::format("no kernel takes the {} bits of a {}", ml::bits(dtype), dtype)};
-            } else if (shape.extents().size() > max_rank) {
-                refusal = {ml::error_code::too_large,
-                           std::format("{} has more than {} axes", shape, max_rank)};
-            } else if (std::ranges::contains(shape.extents(), std::uint64_t{})) {
-                refusal = {ml::error_code::invalid_argument, std::format("{} has no elements", shape)};
-            } else if (!elements || *elements > max_elements) {
-                refusal = {ml::error_code::too_large,
-                           std::format("the size of {} does not fit 64 bits", shape)};
-            }
-            if (refusal) {
-                return {count, failed(error_of(array, refusal->first, refusal->second))};
+            if (auto refusal = refusal_of(array)) {
+                return {count, failed(std::move(*refusal))};
             }
         }
 
@@ -200,25 +243,11 @@ namespace rei::ml::detail {
     }
 
     auto operation::failed(rei::error error) -> ml::array {
-        const auto location = error.location();
-
-        return ml::array{
-            std::make_shared<detail::operation>(nodes::leaf{}, std::vector<ml::array>{},
-                                                std::vector<detail::output>(1), std::move(error), location),
-            0,
-        };
+        return ml::array{std::make_shared<detail::operation>(std::move(error)), 0};
     }
 
-    auto operation::of(const ml::array& array) noexcept -> detail::operation& {
-        return *array.m_source;
-    }
-
-    auto operation::output_of(const ml::array& array) noexcept -> detail::output& {
-        return array.m_source->m_outputs[array.m_output];
-    }
-
-    auto operation::id_of(const ml::array& array) noexcept -> std::uint64_t {
-        return array.m_source->m_id + array.m_output;
+    auto operation::failed(const rei::error& error, std::source_location location) -> ml::array {
+        return failed(rei::error{error.code(), error.detail(), location});
     }
 
     auto operation::references_to(const ml::array& array) noexcept -> std::size_t {
@@ -228,18 +257,10 @@ namespace rei::ml::detail {
     auto operation::results_of(const ml::array& array) -> std::vector<ml::array> {
         const auto& source = array.m_source;
 
-        return std::views::iota(0U, static_cast<std::uint32_t>(source->m_outputs.size())) |
+        return std::views::iota(0U, static_cast<std::uint32_t>(source->m_more_outputs.size() + 1)) |
                std::views::transform(
                    [&](std::uint32_t output) -> ml::array { return ml::array{source, output}; }) |
                std::ranges::to<std::vector>();
-    }
-
-    auto operation::node() const noexcept -> const detail::node& {
-        return m_node;
-    }
-
-    auto operation::inputs() const noexcept -> std::span<const ml::array> {
-        return m_inputs;
     }
 
     auto operation::error() const noexcept -> const std::optional<rei::error>& {
@@ -261,7 +282,8 @@ namespace rei::ml::detail {
     auto operation::settle(std::vector<std::any> values) -> void {
         {
             const auto lock = std::scoped_lock{host_values};
-            for (auto [output, value] : std::views::zip(m_outputs, values)) {
+            std::swap(m_first_output.value, values.front());
+            for (auto [output, value] : std::views::zip(m_more_outputs, values | std::views::drop(1))) {
                 std::swap(output.value, value);
             }
         }
@@ -276,26 +298,40 @@ namespace rei::ml::detail {
         }
     }
 
-    auto reachable(std::span<const ml::array> from) -> std::vector<ml::array> {
-        auto found = std::vector<ml::array>{};
-        auto seen = std::unordered_set<std::uint64_t>{};
-        auto waiting = std::ranges::to<std::vector>(from);
-
-        while (!waiting.empty()) {
-            const auto array = std::move(waiting.back());
-            waiting.pop_back();
-
-            if (seen.insert(operation::id_of(array)).second) {
-                const auto& source = operation::of(array);
-                waiting.append_range(source.inputs());
-                if (std::holds_alternative<nodes::kernel>(source.node())) {
-                    waiting.append_range(operation::results_of(array));
-                }
-                found.push_back(array);
-            }
+    auto walk::add(const ml::array& array) -> void {
+        if (places.add(operation::id_of(array))) {
+            order.push_back(array);
         }
+    }
 
-        std::ranges::sort(found, {}, &operation::id_of);
-        return found;
+    auto walk::sort() -> void {
+        auto found = std::exchange(order, {});
+        order.reserve(found.size());
+        for (const auto place : places.sort()) {
+            order.push_back(std::move(found[place]));
+        }
+    }
+
+    auto walk_from(std::span<const ml::array> arrays) -> detail::walk {
+        auto walk = detail::walk{};
+        const auto add = [&](const ml::array& array) -> void { walk.add(array); };
+
+        std::ranges::for_each(arrays, add);
+        auto next = 0uz;
+        while (next < walk.order.size()) {
+            const auto& source = operation::of(walk.order[next]);
+            std::ranges::for_each(source.inputs(), add);
+            if (std::holds_alternative<nodes::kernel>(source.node())) {
+                std::ranges::for_each(operation::results_of(walk.order[next]), add);
+            }
+            next++;
+        }
+        walk.sort();
+
+        return walk;
+    }
+
+    auto reachable(std::span<const ml::array> from) -> std::vector<ml::array> {
+        return detail::walk_from(from).order;
     }
 } // namespace rei::ml::detail

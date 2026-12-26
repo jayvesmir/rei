@@ -9,7 +9,6 @@
 #include <ranges>
 #include <set>
 #include <string_view>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -75,10 +74,6 @@ namespace {
         }
 
       protected:
-        static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
-            return array_of<float>(ml::dtype::float32, std::move(shape), values);
-        }
-
         static auto constant(const ml::shape& shape, float lowest) -> ml::array {
             return floats(shape, scattered(shape, lowest, 11));
         }
@@ -394,7 +389,7 @@ namespace {
 
         static auto drawn_network() -> network {
             auto random = std::mt19937{7};
-            const auto drawn = [&] -> float { return (static_cast<float>(random() >> 8U) / 0x1p23F) - 1.0F; };
+            const auto drawn = [&] -> float { return fraction(random); };
 
             auto inputs = std::vector<float>(128);
             auto targets = std::vector<float>(64);
@@ -445,8 +440,7 @@ namespace {
             return;
         }
 
-        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
-                          device().has(gpu::vk::feature::shader_buffer_int64_atomics);
+        const auto adds = path_of_sums().has_value();
         auto differentiated = std::set<std::string_view>{};
         for (const auto& rule : rules()) {
             if (!rule.scatters || adds) {
@@ -509,8 +503,7 @@ namespace {
             return;
         }
 
-        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
-                          device().has(gpu::vk::feature::shader_buffer_int64_atomics);
+        const auto adds = path_of_sums().has_value();
         for (const auto& rule : rules()) {
             if (rule.scatters && !adds) {
                 continue;
@@ -525,8 +518,7 @@ namespace {
             }
 
             const auto refused = slope_of(slope, constant(rule.shape, rule.lowest));
-            ASSERT_TRUE(refused.error()) << rule.name;
-            EXPECT_EQ(refused.error()->code(), ml::error_code::no_kernel);
+            EXPECT_TRUE(has_error(refused, ml::error_code::no_kernel)) << rule.name;
         }
     }
 

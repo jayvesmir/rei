@@ -18,3 +18,14 @@ cc_library(
 
     visibility = ["//visibility:public"]
 )
+
+config_setting(
+    name = "linux_arm64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+
+    visibility = ["//rei:__subpackages__"],
+)

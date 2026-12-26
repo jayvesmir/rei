@@ -9,6 +9,10 @@ _FLOATS = {
     "float64_narrowed": {"ELEMENT": "float64_bits"},
 }
 
+_NEAREST_FLOATS = _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}}
+
+_SUMMED_FLOATS = {variant: defines for variant, defines in _FLOATS.items() if variant != "float16"}
+
 _INTEGERS = {
     "int8": {"ELEMENT": "plain<int8_t>"},
     "uint8": {"ELEMENT": "plain<uint8_t>"},
@@ -54,15 +58,12 @@ def _convolved(side, lines, element, products, total, result, **more):
 
 KERNELS = {
     "binary": _FLOATS | _INTEGERS,
+    "chain": {"float32": {}},
     "comparison": _FLOATS | _INTEGERS,
     "convert": _WORDS,
-    "convolve": {
-        "float32": {"ELEMENT": "plain<float>"},
-        "float16": {"ELEMENT": "float16_bits"},
-        "bfloat16": {"ELEMENT": "bfloat16_bits"},
-        "float64": {"ELEMENT": "plain<double>", "WIDE_LEAK": "1"},
-        "float64_narrowed": {"ELEMENT": "float64_bits"},
-        "int32": {"ELEMENT": "plain<int>"},
+    "convolve": _SUMMED_FLOATS | {
+        "float64": _FLOATS["float64"] | {"WIDE_LEAK": "1"},
+        "int32": _INTEGERS["int32"],
     },
     "convolve_tiles": {
         "float16_8": _convolved("8", "1", "half", "float", "float", "half"),
@@ -90,13 +91,7 @@ KERNELS = {
         "int8_16_tall_to_float32": _convolved("16", "4", "int8_t", "int", "float", "float"),
     },
     "copy": _WORDS,
-    "correlate": {
-        "float32": {"ELEMENT": "plain<float>"},
-        "float16": {"ELEMENT": "float16_bits"},
-        "bfloat16": {"ELEMENT": "bfloat16_bits"},
-        "float64": {"ELEMENT": "plain<double>"},
-        "float64_narrowed": {"ELEMENT": "float64_bits"},
-    },
+    "correlate": _SUMMED_FLOATS,
     "correlate_tiles": {
         "float16_8": {"ELEMENT": "float16_t", "SUM": "float", "SIDE": "8"},
         "int8_8": {"ELEMENT": "int8_t", "SUM": "int", "SIDE": "8"},
@@ -107,14 +102,7 @@ KERNELS = {
         "int8_16": {"ELEMENT": "int8_t", "SUM": "int", "SIDE": "16"},
     },
     "largest_exponent": {"float32": {}},
-    "matmul": {
-        "float32": {"ELEMENT": "plain<float>"},
-        "float16": {"ELEMENT": "float16_bits"},
-        "bfloat16": {"ELEMENT": "bfloat16_bits"},
-        "float64": {"ELEMENT": "plain<double>"},
-        "float64_narrowed": {"ELEMENT": "float64_bits"},
-        "int32": {"ELEMENT": "plain<int>"},
-    },
+    "matmul": _SUMMED_FLOATS | {"int32": _INTEGERS["int32"]},
     "matrices": {
         "float16_8": _tiled("8", "half", "float", "half", "2", "4", "2"),
         "int8_8": _tiled("8", "int8_t", "int", "int", "2", "2", "1"),
@@ -132,6 +120,7 @@ KERNELS = {
         "int8_16_narrow": _tiled("16", "int8_t", "int", "int", "4", "4", "4"),
         "uint8_16_narrow": _tiled("16", "uint8_t", "uint", "uint", "4", "4", "4"),
     },
+    "max_pool": _NEAREST_FLOATS,
     "random": {"float32": {}},
     "reduce": _FLOATS | _INTEGERS | {
         "int8": {"ELEMENT": "widened<int8_t, int>"},
@@ -139,14 +128,13 @@ KERNELS = {
         "int16": {"ELEMENT": "widened<int16_t, int>"},
         "uint16": {"ELEMENT": "widened<uint16_t, uint>"},
     },
-    "resize": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
-    "resize_slope": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
-    "sample": _FLOATS | {
-        "float16": {"ELEMENT": "float16_nearest"},
+    "resize": _NEAREST_FLOATS,
+    "resize_slope": _NEAREST_FLOATS,
+    "sample": _NEAREST_FLOATS | {
         "scatter": {"ELEMENT": "plain<float>", "SCATTER": "1"},
         "scatter_whole": {"ELEMENT": "plain<float>", "SCATTER": "1", "WHOLE": "1"},
     },
-    "sample_positions": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
+    "sample_positions": _NEAREST_FLOATS,
     "select": _WORDS,
     "take": _WORDS,
     "take_slope": {
@@ -156,4 +144,6 @@ KERNELS = {
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
     },
+    "winograd_apart": {"float32": {}},
+    "winograd_together": {"float32": {}},
 }

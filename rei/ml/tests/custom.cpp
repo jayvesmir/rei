@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ios>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -31,7 +32,6 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/shaders/divide.hpp"
 #include "rei/ml/tests/shaders/same.hpp"
 #include "rei/ml/tests/shaders/warp.hpp"
@@ -167,13 +167,10 @@ namespace {
         constexpr auto again_in_used_memory = std::array{0, 1, 0, 1};
         for (const auto index : again_in_used_memory) {
             SCOPED_TRACE(std::format("sample.{}", index));
-            const auto stored = [&](std::string_view part) -> ml::array {
-                const auto& tensor = reference().find(std::format("sample.{}.{}", index, part))->get();
-                return ml::convert(ml::array{ml::tensor{tensor}}, ml::dtype::float32);
-            };
-            const auto value = stored("value");
-            const auto places = stored("positions");
-            const auto weight = stored("slope");
+            const auto name = std::format("sample.{}", index);
+            const auto value = stored(ml::dtype::float32, name + ".value");
+            const auto places = stored(ml::dtype::float32, name + ".positions");
+            const auto weight = stored(ml::dtype::float32, name + ".slope");
             const auto picture = part_of_a_larger_one(value, {0, 1, 2, 3});
             const auto positions = part_of_a_larger_one(places, {1, 0, 3, 2});
 
@@ -500,6 +497,23 @@ namespace {
         expect_refusal(text(buffer, "numbers[0]", 32), std::vector(32, picture), 1, invalid, "has 33 arrays");
         expect_refusal(text(buffer, "numbers[0]", 1, limits.maxComputeWorkGroupInvocations + 1), {picture}, 1,
                        invalid, "x 1 x 1 threads in a work group");
+
+        const auto sharing = [&](std::uint32_t numbers) -> ml::kernel {
+            return text(std::format("groupshared float shared[{}];\n"
+                                    "float passed_on(float value) {{\n"
+                                    "    shared[uint(value)] = value;\n"
+                                    "    GroupMemoryBarrierWithGroupSync();\n"
+                                    "    return shared[uint(value)];\n"
+                                    "}}\n{}",
+                                    numbers, buffer),
+                        "passed_on(numbers[0])");
+        };
+        const auto shareable = limits.maxComputeSharedMemorySize;
+        EXPECT_TRUE(evaluate(sharing(shareable / 4), {picture}, 1));
+        expect_refusal(sharing((shareable / 4) + 1), {picture}, 1, invalid,
+                       std::format("its shader shares {} bytes in a work group, and the device has {}",
+                                   shareable + 4, shareable));
+
         expect_refusal(text("[[vk::binding(0, 1)]] StructuredBuffer<float>", "numbers[0]"), {picture}, 1,
                        invalid, "uses set 1 binding 0 ('numbers')");
         constexpr auto not_one = std::string_view{"binding 0 ('numbers') of its shader is not one storage"};

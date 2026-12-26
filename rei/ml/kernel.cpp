@@ -1,10 +1,7 @@
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <format>
 #include <memory>
-#include <optional>
-#include <ranges>
 #include <source_location>
 #include <string_view>
 #include <utility>
@@ -23,13 +20,11 @@ namespace rei::ml {
 
     auto run(ml::kernel kernel, std::vector<ml::array> inputs, std::vector<ml::kernel_output> outputs,
              std::source_location location) -> std::vector<ml::array> {
-        for (const auto& input : inputs) {
-            if (input.error()) {
-                return {outputs.size(), input};
-            }
+        if (const auto failed = detail::first_failed(inputs)) {
+            return {outputs.size(), *failed};
         }
 
-        const auto refused = [&](std::string_view reason) -> std::vector<ml::array> {
+        const auto refuse = [&](std::string_view reason) -> std::vector<ml::array> {
             return {
                 outputs.size(),
                 operation::failed(rei::error{
@@ -40,10 +35,10 @@ namespace rei::ml {
             };
         };
         if (std::visit([](const auto& source) -> bool { return source.empty(); }, kernel.source)) {
-            return refused("it has no shader");
+            return refuse("it has no shader");
         }
         if (std::ranges::contains(kernel.groups, 0U)) {
-            return refused(std::format("{} work groups compute nothing", kernel.groups));
+            return refuse(std::format("{} work groups compute nothing", kernel.groups));
         }
 
         auto results = std::vector<detail::output>{};

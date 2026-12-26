@@ -220,6 +220,12 @@ namespace rei::gpu::vk {
             std::string name;
         };
 
+        struct native_barriers {
+            std::vector<VkMemoryBarrier2> memory;
+            std::vector<VkImageMemoryBarrier2> images;
+            std::vector<VkBufferMemoryBarrier2> buffers;
+        };
+
         struct descriptor_writes {
             std::vector<VkDescriptorBufferInfo> buffers;
             std::vector<VkDescriptorImageInfo> images;
@@ -450,6 +456,7 @@ namespace rei::gpu::vk {
         vk::shader_stage stage{};
         std::string entry_point;
         vk::extent local_size{};
+        std::uint64_t shared_memory{};
         std::vector<vk::shader_binding> bindings;
         std::vector<detail::shader_input> inputs;
         std::vector<std::uint32_t> capabilities;
@@ -467,8 +474,8 @@ namespace rei::gpu::vk {
 
         ~state();
 
-        [[nodiscard]] auto resolve(std::span<const vk::descriptor> descriptors, VkDescriptorSet set) const
-            -> std::expected<detail::descriptor_writes, std::string>;
+        auto resolve(std::span<const vk::descriptor> descriptors, VkDescriptorSet set,
+                     detail::descriptor_writes& resolved) const -> std::expected<void, std::string>;
 
         static auto lay_out(detail::pipeline_state& pipeline, const vk::device::state& context,
                             std::span<const vk::shader> shaders, std::span<const vk::set_layout> sets,
@@ -636,6 +643,8 @@ namespace rei::gpu::vk {
         detail::command_pool pool{};
         std::vector<detail::retired> staging;
         std::vector<detail::barrier> pending;
+        detail::native_barriers native;
+        detail::descriptor_writes resolved;
         std::vector<state::frame_use> frames;
         std::vector<state::image_use> touched;
         std::vector<state::hand_over> hand_overs;

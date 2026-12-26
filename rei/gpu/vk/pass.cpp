@@ -89,17 +89,17 @@ namespace rei::gpu::vk {
             return;
         }
 
-        const auto resolved = pipeline.sets[set].m_state->resolve(descriptors, VK_NULL_HANDLE);
-        if (!resolved) {
+        if (const auto fits = pipeline.sets[set].m_state->resolve(descriptors, VK_NULL_HANDLE, resolved);
+            !fits) {
             fail(vk::error_code::invalid_argument,
-                 std::format("push_descriptors in {}: {}", scope.label(), resolved.error()));
+                 std::format("push_descriptors in {}: {}", scope.label(), fits.error()));
             return;
         }
 
         scope.sets[set] = {.pushed = true};
         device->table.vkCmdPushDescriptorSet(pool.buffer, scope.bind_point, pipeline.layout, set,
-                                             static_cast<std::uint32_t>(resolved->writes.size()),
-                                             resolved->writes.data());
+                                             static_cast<std::uint32_t>(resolved.writes.size()),
+                                             resolved.writes.data());
     }
 
     auto commands::state::push_constants(const state::scope& scope, std::span<const std::byte> data) -> void {

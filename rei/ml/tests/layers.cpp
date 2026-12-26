@@ -6,6 +6,7 @@
 #include <format>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <ranges>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -56,8 +58,6 @@ namespace {
         ml::batch_options{},
         ml::batch_options{.epsilon = 0.02, .momentum = 0.3},
     };
-    constexpr auto dtypes =
-        std::array{ml::dtype::float32, ml::dtype::float64, ml::dtype::float16, ml::dtype::bfloat16};
 
     static_assert(ml::pool_options{}.window == std::array{2U, 2U});
     static_assert(ml::pool_options{}.stride == std::nullopt);
@@ -81,19 +81,7 @@ namespace {
         auto make_narrowing_engine() -> void { make_engine({}, {.narrow_float64 = true}); }
 
         static auto numbers_of(const std::string& name) -> std::vector<double> {
-            const auto& tensor = reference().find(name)->get();
-            if (const auto small = tensor.values<std::int8_t>()) {
-                return std::ranges::to<std::vector<double>>(*small);
-            }
-            if (const auto whole = tensor.values<std::int16_t>()) {
-                return std::ranges::to<std::vector<double>>(*whole);
-            }
-
-            return std::ranges::to<std::vector>(*tensor.values<double>());
-        }
-
-        static auto stored(ml::dtype dtype, const std::string& name) -> ml::array {
-            return numbers<double>(dtype, reference().find(name)->get().shape(), numbers_of(name));
+            return doubles_of(reference().find(name)->get());
         }
 
         static auto turned(const ml::array& value) -> ml::array {
@@ -111,35 +99,13 @@ namespace {
             return arrays;
         }
 
-        [[nodiscard]] auto read_all(std::span<const ml::array> arrays) const
-            -> std::vector<std::vector<double>> {
-            const auto done = engine().evaluate(arrays);
-            EXPECT_TRUE(done) << done.error();
-
-            return arrays | std::views::transform([&](const ml::array& array) -> std::vector<double> {
-                       return read<double>(array);
-                   }) |
-                   std::ranges::to<std::vector>();
-        }
-
         auto expect_near(ml::dtype dtype, const std::vector<double>& found, const std::vector<double>& exact,
                          double error) const -> void {
-            ASSERT_EQ(found.size(), exact.size());
             ASSERT_FALSE(exact.empty());
 
             const auto size_of = [](double value) -> double { return std::abs(value); };
-            const auto distance = error * std::ranges::max(exact | std::views::transform(size_of));
-            const auto rounded_beside = [&](double moved) -> std::vector<double> {
-                return rounded<double>(dtype, exact | std::views::transform([=](double value) -> double {
-                                                  return value + moved;
-                                              }) | std::ranges::to<std::vector>());
-            };
-            const auto lowest = rounded_beside(-distance);
-            const auto highest = rounded_beside(distance);
-            for (auto i = 0uz; i < found.size(); i++) {
-                EXPECT_TRUE(found[i] >= lowest[i] && found[i] <= highest[i]) << std::format(
-                    "element {} is {} and not from {} to {}", i, found[i], lowest[i], highest[i]);
-            }
+            const auto largest = std::ranges::max(exact | std::views::transform(size_of));
+            expect_within(dtype, found, exact, error * largest);
         }
 
         auto expect_reference(const sample& sample) const -> void {
@@ -155,7 +121,7 @@ namespace {
                 return grown;
             };
 
-            for (const auto dtype : dtypes) {
+            for (const auto dtype : ml::detail::floating_dtypes) {
                 SCOPED_TRACE(ml::to_string(dtype));
                 const auto is_narrow = ml::bits(dtype) < 32;
                 const auto factor = is_narrow ? 1.0 : sample.factor;
@@ -183,10 +149,10 @@ namespace {
 
                 const auto arrays = with_slopes(dense, given, count, slope);
                 const auto allowed = error_in(dtype, arrays, sample.error);
-                const auto found = read_all(arrays);
-                const auto found_from_views = read_all(with_slopes(from_views, given, count, slope));
+                const auto found = read_all<double>(arrays);
+                const auto found_from_views = read_all<double>(with_slopes(from_views, given, count, slope));
                 const auto in_float32 =
-                    is_narrow ? read_all(with_slopes(dense, wide, count, widened(slope))) : found;
+                    is_narrow ? read_all<double>(with_slopes(dense, wide, count, widened(slope))) : found;
 
                 for (auto place = 0uz; place < found.size(); place++) {
                     const auto part = place == 0 ? "result" : sample.inputs[place - 1] + "_slope";
@@ -262,24 +228,92 @@ namespace {
         }
 
         const auto slopes_of = [&](ml::dtype dtype, const std::vector<double>& values,
-                                   const ml::pool_options& options) -> std::vector<double> {
+                                   const ml::pool_options& options) -> std::vector<std::vector<double>> {
             const auto value = numbers<double>(dtype, {1, 1, 3, 3}, values);
             const auto slope = numbers<double>(dtype, {1, 1, 2, 2}, {12, 24, 36, 48});
-            return read<double>(
-                ml::gradients(ml::sum(ml::max_pool(value, options) * slope), {value}).front());
+            const auto other = numbers<double>(dtype, {1, 1, 3, 3}, {4, 8, 12, 16, 20, 24, 28, 32, 36});
+            const auto pulled = [](const ml::array& result, const ml::array& weights,
+                                   const ml::array& from) -> ml::array {
+                return ml::gradients(ml::sum(turned(result) * turned(weights)), {from}).front();
+            };
+
+            const auto first = pulled(ml::max_pool(value, options), slope, value);
+            const auto second = pulled(first, other, slope);
+            const auto third = pulled(second, slope, other);
+            return read_all<double>(std::array{first, second, third});
         };
 
-        for (const auto dtype : dtypes) {
+        for (const auto dtype : ml::detail::floating_dtypes) {
             SCOPED_TRACE(ml::to_string(dtype));
             for (const auto& options : {
                      ml::pool_options{.window = {2, 2}, .stride = std::array{1U, 1U}},
                      ml::pool_options{.window = {3, 3}, .stride = std::array{2U, 2U}, .padding = {1, 1}},
                  }) {
+                const auto of_equals = std::vector<double>{3, 9, 6, 12, 30, 18, 9, 21, 12};
                 EXPECT_EQ(slopes_of(dtype, std::vector(9, -7.0), options),
-                          (std::vector<double>{3, 9, 6, 12, 30, 18, 9, 21, 12}));
+                          (std::vector<std::vector<double>>{of_equals, {12, 16, 24, 28}, of_equals}));
+
+                const auto of_some = std::vector<double>{6, 0, 0, 24, 0, 48, 18, 0, 24};
                 EXPECT_EQ(slopes_of(dtype, {5, 1, 1, 5, 1, 2, 5, 1, 2}, options),
-                          (std::vector<double>{6, 0, 0, 24, 0, 48, 18, 0, 24}));
+                          (std::vector<std::vector<double>>{of_some, {10, 24, 22, 30}, of_some}));
             }
+        }
+    }
+
+    TEST_F(ml_layers, pools_take_each_pixel_of_their_windows_and_no_other) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto slope_of = [](const ml::array& result, const ml::array& value) -> ml::array {
+            return ml::gradients(ml::sum(result * 48), {value}).front();
+        };
+        for (const auto& [side, is_a_kernel] :
+             {std::pair{5U, true}, std::pair{64U, true}, std::pair{65U, false}}) {
+            SCOPED_TRACE(side);
+            const auto drawn = ml::uniform({side}, {2, 3, side, side}) * 64;
+            const auto value = ml::convert(ml::convert(drawn, ml::dtype::int32), ml::dtype::float32);
+            const auto pooled = ml::max_pool(value, {.window = {side, side}});
+            const auto largest = ml::max(value, {2, 3});
+
+            const auto steps = engine().explain({pooled});
+            ASSERT_TRUE(steps) << steps.error();
+            EXPECT_EQ(std::ranges::contains(*steps, "max_pool", &ml::engine_step::operation), is_a_kernel);
+
+            const auto found = read_all<double>(
+                std::array{pooled, slope_of(pooled, value), largest, slope_of(largest, value)});
+            EXPECT_EQ(found[0], found[2]);
+            EXPECT_EQ(found[1], found[3]);
+        }
+
+        const auto even = ml::full({1, 1, 9, 9}, 7);
+        const auto overlapping = ml::max_pool(even, {.window = {5, 5}, .stride = std::array{1U, 1U}});
+        const auto windows_over = std::views::iota(0uz, 81uz) |
+                                  std::views::transform([](std::size_t index) -> double {
+                                      const auto down = std::min(index / 9, 8 - (index / 9)) + 1;
+                                      const auto across = std::min(index % 9, 8 - (index % 9)) + 1;
+                                      return static_cast<double>(down * across);
+                                  }) |
+                                  std::ranges::to<std::vector>();
+        expect_near(ml::dtype::float32,
+                    read<double>(ml::gradients(ml::sum(overlapping * 25), {even}).front()), windows_over,
+                    0x1p-20);
+
+        constexpr auto none = std::numeric_limits<double>::quiet_NaN();
+        const auto apart =
+            ml::pool_options{.window = {2, 2}, .stride = std::array{3U, 3U}, .padding = {1, 1}};
+        for (const auto dtype : ml::detail::floating_dtypes) {
+            SCOPED_TRACE(ml::to_string(dtype));
+            const auto value =
+                numbers<double>(dtype, {1, 1, 4, 4}, {none, 9, 2, 5, 9, 9, 9, 9, 1, 9, 4, 1, 3, 9, 4, 0});
+            const auto pooled = ml::max_pool(value, apart);
+            const auto found = read_all<double>(std::array{pooled, slope_of(pooled, value)});
+            ASSERT_EQ(found[0].size(), 4U);
+            EXPECT_TRUE(std::isnan(found[0][0])) << found[0][0];
+            EXPECT_EQ(found[0] | std::views::drop(1) | std::ranges::to<std::vector>(),
+                      (std::vector<double>{5, 3, 4}));
+            EXPECT_EQ(found[1], (std::vector<double>{0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 24, 0, 48, 0, 24, 0}));
         }
     }
 
@@ -296,7 +330,8 @@ namespace {
                     const auto stored = [&](std::uint32_t key, const ml::shape& shape) -> ml::array {
                         return ml::convert(ml::normal({key}, shape, dtype), computed_in);
                     };
-                    const auto value = stored(3, {1, 2, 9, 9});
+                    const auto whole = ml::convert(stored(3, {1, 2, 9, 9}), ml::dtype::int32);
+                    const auto value = ml::convert(whole, computed_in);
                     const auto pooled = pool(value, options, std::source_location::current());
                     const auto loss = ml::sum(pooled * stored(4, {1, 2, 7, 7}));
                     return read<double>(ml::convert(ml::gradients(loss, {value}).front(), dtype));
@@ -394,7 +429,7 @@ namespace {
                 };
             };
             const auto statistics_of = [&](const ml::batch_norm& layer) -> std::vector<std::vector<double>> {
-                return read_all(std::array{layer.statistics.mean, layer.statistics.variance});
+                return read_all<double>(std::array{layer.statistics.mean, layer.statistics.variance});
             };
 
             for (const auto dtype : {ml::dtype::float32, ml::dtype::float64}) {
@@ -445,7 +480,7 @@ namespace {
                     EXPECT_EQ(result.dtype(), batch.dtype());
                     EXPECT_EQ(moved.mean.dtype(), layer.statistics.mean.dtype());
                     EXPECT_EQ(moved.variance.dtype(), layer.statistics.variance.dtype());
-                    return read_all(std::array{result, moved.mean, moved.variance});
+                    return read_all<double>(std::array{result, moved.mean, moved.variance});
                 };
 
                 const auto in_float32 = begun(ml::dtype::float32, dtype);
@@ -525,14 +560,14 @@ namespace {
             return;
         }
 
-        for (const auto dtype : dtypes) {
+        for (const auto dtype : ml::detail::floating_dtypes) {
             SCOPED_TRACE(ml::to_string(dtype));
             const auto expect = [&](const ml::array& result, const ml::array& value,
                                     const std::vector<double>& expected,
                                     const std::vector<double>& slopes) -> void {
                 EXPECT_EQ(result.dtype(), dtype);
                 const auto found =
-                    read_all(std::array{result, ml::gradients(ml::sum(result), {value}).front()});
+                    read_all<double>(std::array{result, ml::gradients(ml::sum(result), {value}).front()});
                 expect_near(dtype, found[0], expected, 0x1p-20);
                 expect_near(dtype, found[1], slopes, 0x1p-20);
             };

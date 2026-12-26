@@ -22,6 +22,7 @@
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -49,6 +50,11 @@ namespace rei::ml::vk::detail {
                                    "{} at most, {} along the axes",
                                    width, height, depth, limits.maxComputeWorkGroupInvocations,
                                    std::span{limits.maxComputeWorkGroupSize});
+            }
+
+            if (shader.shared_memory() > limits.maxComputeSharedMemorySize) {
+                return std::format("its shader shares {} bytes in a work group, and the device has {}",
+                                   shader.shared_memory(), limits.maxComputeSharedMemorySize);
             }
 
             const auto bindings = shader.bindings();
@@ -79,7 +85,7 @@ namespace rei::ml::vk::detail {
         }
 
         auto pipeline_of(detail::recorder& recorder, const ml::kernel& kernel, std::size_t inputs,
-                         std::size_t outputs) -> std::expected<gpu::vk::compute_pipeline, rei::error> {
+                         std::size_t outputs) -> std::expected<detail::known_pipeline, rei::error> {
             const auto source = std::visit(
                 [](const auto& held) -> std::span<const std::byte> { return std::as_bytes(std::span{held}); },
                 kernel.source);
@@ -131,7 +137,7 @@ namespace rei::ml::vk::detail {
     auto record(detail::recorder& recorder, const nodes::kernel& node, std::span<const detail::tensor> inputs,
                 std::span<const detail::tensor> results) -> detail::recorded {
         const auto& kernel = *node.kernel;
-        const auto most_groups = std::span{recorder.device().limits().maxComputeWorkGroupCount};
+        const auto& most_groups = recorder.facts().most_groups;
         if (!std::ranges::equal(kernel.groups, most_groups, std::ranges::less_equal{})) {
             return std::unexpected(rei::error{
                 ml::error_code::invalid_argument,
@@ -147,20 +153,14 @@ namespace rei::ml::vk::detail {
 
         auto packed = std::vector<detail::tensor>{};
         for (const auto& input : inputs) {
-            const auto steps = detail::merged({&input, 1}).strides.front();
-            const auto has_gaps =
-                steps != std::vector{std::uint64_t{1}} && detail::elements(input.extents) != 1;
-            if (!has_gaps && recorder.bind(input).offset == 0) {
+            if (detail::contiguous(input) && recorder.bind(input).offset == 0) {
                 packed.push_back(input);
                 continue;
             }
 
-            auto copy = recorder.scratch(input.dtype, input.extents);
+            auto copy = detail::copied(recorder, input, input.extents);
             if (!copy) {
                 return std::unexpected(std::move(copy).error());
-            }
-            if (auto copied = detail::copy(recorder, input, *copy); !copied) {
-                return copied;
             }
             packed.push_back(std::move(*copy));
         }

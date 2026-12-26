@@ -273,6 +273,9 @@ def sgd():
             store(f"sgd.{place}.result.{step}", parameter, "float64")
 
 
+# Threefry 2x32 with 20 rounds, by J. K. Salmon, M. A. Moraes, R. O. Dror and D. E. Shaw ("Parallel random numbers: as
+# easy as 1, 2, 3", 2011), adapted from Random123's threefry2x32 (https://github.com/DEShawResearch/random123,
+# Copyright 2010-2011, D. E. Shaw Research, 3-clause BSD license).
 def threefry(key, count):
     word = numpy.uint32
     keys = [word(key[0]), word(key[1]), word(0x1BD11BDA) ^ word(key[0]) ^ word(key[1])]
@@ -295,6 +298,8 @@ def horner(place, factors):
     return total
 
 
+# The inverse of the normal distribution, by M. Giles ("Approximating the erfinv function", 2011, GPU Computing Gems
+# Jade Edition, https://people.maths.ox.ac.uk/gilesm/codes/erfinv), with polynomials fitted for rei.
 def normal(words):
     whole_number, single = numpy.uint32, numpy.float32
     twice = words << whole_number(1) | whole_number(1)

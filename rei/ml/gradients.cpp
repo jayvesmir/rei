@@ -2,15 +2,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <source_location>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -18,8 +19,10 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/optimizer.hpp"
+#include "rei/ml/detail/places.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
@@ -161,7 +164,7 @@ namespace rei::ml {
             }
 
             const auto dtype = step.slope.dtype();
-            const auto wide = ml::bits(dtype) < 32 ? ml::dtype::float32 : dtype;
+            const auto wide = detail::widened(dtype);
             const auto axes = node.axes | std::views::transform([](std::uint32_t axis) -> std::int32_t {
                                   return static_cast<std::int32_t>(axis);
                               }) |
@@ -175,12 +178,8 @@ namespace rei::ml {
 
         auto pull([[maybe_unused]] const nodes::matmul& node, const step& step) -> std::optional<ml::array> {
             const auto is_left = step.input == 0;
-            const auto rank = step.result.shape().extents().size();
-            auto order = std::views::iota(0, static_cast<std::int32_t>(rank)) | std::ranges::to<ml::axes>();
-            std::swap(order[rank - 2], order[rank - 1]);
-            const auto other =
-                ml::transpose(ml::convert(step.inputs[is_left ? 1 : 0], step.slope.dtype(), step.location),
-                              order, step.location);
+            const auto other = detail::turned(
+                ml::convert(step.inputs[is_left ? 1 : 0], step.slope.dtype(), step.location), step.location);
 
             return is_left ? ml::matmul(step.slope, other, step.location)
                            : ml::matmul(other, step.slope, step.location);
@@ -211,6 +210,18 @@ namespace rei::ml {
 
             const auto& other = step.inputs[1 - step.input];
             return pull_role(node, step, {ml::convert(other, *slope_dtype(other.dtype()), step.location)});
+        }
+
+        auto pull(nodes::max_pool node, const step& step) -> std::optional<ml::array> {
+            if (step.slope.error()) {
+                return step.slope;
+            }
+
+            const auto& input = step.inputs[step.input];
+            node.target = node.target == nodes::role::first ? nodes::role::second : nodes::role::first;
+
+            return operation::make(node, {step.slope, ml::detach(step.inputs.back(), step.location)},
+                                   input.dtype(), input.shape(), step.location);
         }
 
         auto pull(const nodes::resize& node, const step& step) -> std::optional<ml::array> {
@@ -383,25 +394,70 @@ namespace rei::ml {
             }
         }
 
-        using reached_arrays = std::map<std::uint64_t, reached>;
+        auto takes_slope(const detail::node& node, const ml::array& input) -> bool {
+            return !std::holds_alternative<nodes::detach>(node) && slope_dtype(input.dtype()).has_value();
+        }
+
+        class reached_arrays {
+          private:
+            std::vector<reached> m_all{};
+            detail::places m_places{};
+
+          public:
+            explicit reached_arrays(const ml::array& loss) {
+                auto walk = detail::walk{};
+                walk.add(loss);
+                auto next = 0uz;
+                while (next < walk.order.size()) {
+                    const auto& source = operation::of(walk.order[next]);
+                    for (const auto& input : source.inputs()) {
+                        if (takes_slope(source.node(), input)) {
+                            walk.add(input);
+                        }
+                    }
+                    next++;
+                }
+                walk.sort();
+
+                m_places = std::move(walk.places);
+                m_all.reserve(walk.order.size());
+                for (auto& array : walk.order) {
+                    const auto& source = operation::of(array);
+                    const auto* const own = std::get_if<nodes::kernel>(&source.node());
+                    m_all.push_back({
+                        .array = std::move(array),
+                        .inputs = std::ranges::to<std::vector>(source.inputs()),
+                        .kernel = own != nullptr ? own->kernel : nullptr,
+                    });
+                }
+            }
+
+            [[nodiscard]] auto all() -> std::span<reached> { return m_all; }
+
+            [[nodiscard]] auto find(const ml::array& array)
+                -> std::optional<std::reference_wrapper<reached>> {
+                return m_places.find(operation::id_of(array))
+                    .transform(
+                        [&](std::uint32_t place) -> std::reference_wrapper<reached> { return m_all[place]; });
+            }
+        };
 
         auto pull_own(const reached& place, reached_arrays& graph, std::source_location location) -> void {
             const auto& array = place.array;
             const auto& inputs = place.inputs;
             const auto& name = place.kernel->name;
             const auto outputs = operation::results_of(array);
-            const auto refused = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
                 return operation::failed(
                     rei::error{code, std::format("gradients of {}: {}", name, reason), location});
             };
 
             auto slopes = std::vector<ml::array>{};
             for (const auto& output : outputs) {
-                const auto found = graph.find(operation::id_of(output));
+                const auto found = graph.find(output);
                 const auto dtype = slope_dtype(output.dtype()).value_or(ml::dtype::float32);
-                slopes.push_back(found != graph.end() && found->second.slope
-                                     ? *found->second.slope
-                                     : ml::full(output.shape(), 0, dtype, location));
+                slopes.push_back(found && found->get().slope ? *found->get().slope
+                                                             : ml::full(output.shape(), 0, dtype, location));
             }
 
             auto given = std::optional<std::vector<std::optional<ml::array>>>{};
@@ -410,35 +466,31 @@ namespace rei::ml {
             }
             for (auto i = 0uz; i < inputs.size(); i++) {
                 const auto dtype = slope_dtype(inputs[i].dtype());
-                const auto target = graph.find(operation::id_of(inputs[i]));
-                if (!dtype || target == graph.end() || !target->second.is_wanted) {
+                const auto target = graph.find(inputs[i]);
+                if (!dtype || !target || !target->get().is_wanted) {
                     continue;
                 }
 
                 auto slope = std::optional<ml::array>{};
                 if (!given) {
-                    slope = refused(ml::error_code::no_kernel, "it was given no gradient");
+                    slope = refuse(ml::error_code::no_kernel, "it was given no gradient");
                 } else if (given->size() != inputs.size()) {
-                    slope = refused(ml::error_code::invalid_argument,
-                                    std::format("its gradient gives {} slopes for {} inputs", given->size(),
-                                                inputs.size()));
+                    slope = refuse(ml::error_code::invalid_argument,
+                                   std::format("its gradient gives {} slopes for {} inputs", given->size(),
+                                               inputs.size()));
                 } else if (!(*given)[i]) {
-                    slope = refused(ml::error_code::no_kernel,
-                                    std::format("its gradient gives none for input {}", i));
+                    slope = refuse(ml::error_code::no_kernel,
+                                   std::format("its gradient gives none for input {}", i));
                 } else if (const auto& own = *(*given)[i];
                            !own.error() && (own.dtype() != *dtype || own.shape() != inputs[i].shape())) {
-                    slope = refused(ml::error_code::shape_mismatch,
-                                    std::format("its gradient gives {} {} for input {}, {} {}", own.dtype(),
-                                                own.shape(), i, inputs[i].dtype(), inputs[i].shape()));
+                    slope = refuse(ml::error_code::shape_mismatch,
+                                   std::format("its gradient gives {} {} for input {}, {} {}", own.dtype(),
+                                               own.shape(), i, inputs[i].dtype(), inputs[i].shape()));
                 } else {
                     slope = own;
                 }
-                target->second.slope = added(target->second.slope, *slope, location);
+                target->get().slope = added(target->get().slope, *slope, location);
             }
-        }
-
-        auto takes_slope(const detail::node& node, const ml::array& input) -> bool {
-            return !std::holds_alternative<nodes::detach>(node) && slope_dtype(input.dtype()).has_value();
         }
     } // namespace
 
@@ -454,7 +506,7 @@ namespace rei::ml {
             return slopes;
         }
 
-        const auto refused = [&](std::string_view reason) -> ml::array {
+        const auto refuse = [&](std::string_view reason) -> ml::array {
             return operation::failed(rei::error{
                 ml::error_code::invalid_argument,
                 std::format("gradients of {} {}: {}", loss.dtype(), loss.shape(), reason),
@@ -463,45 +515,28 @@ namespace rei::ml {
         };
         const auto dtype = slope_dtype(loss.dtype());
         if (!dtype || loss.shape().elements() != 1) {
-            std::ranges::fill(slopes, refused("the loss has to be one number of a floating element type"));
+            std::ranges::fill(slopes, refuse("the loss has to be one number of a floating element type"));
             return slopes;
         }
 
-        auto graph = reached_arrays{};
-        auto waiting = std::vector<ml::array>{loss};
-        while (!waiting.empty()) {
-            const auto array = std::move(waiting.back());
-            waiting.pop_back();
-
-            auto inputs = std::ranges::to<std::vector>(operation::of(array).inputs());
-            const auto* const own = std::get_if<nodes::kernel>(&operation::of(array).node());
-            const auto [found, is_new] = graph.try_emplace(operation::id_of(array), array, std::move(inputs),
-                                                           own != nullptr ? own->kernel : nullptr);
-            if (is_new) {
-                for (const auto& input : found->second.inputs) {
-                    if (takes_slope(operation::of(array).node(), input)) {
-                        waiting.push_back(input);
-                    }
-                }
-            }
-        }
-
+        auto graph = reached_arrays{loss};
         auto oldest = std::numeric_limits<std::uint64_t>::max();
         for (const auto& parameter : parameters) {
             oldest = std::min(oldest, operation::id_of(operation::results_of(parameter).back()));
 
-            if (const auto found = graph.find(operation::id_of(parameter)); found != graph.end()) {
-                found->second.is_wanted = true;
+            if (const auto found = graph.find(parameter)) {
+                found->get().is_wanted = true;
             }
         }
 
-        for (auto& [serial, place] : graph) {
+        for (auto& place : graph.all()) {
             const auto& source = operation::of(place.array);
-            const auto is_constant = serial <= oldest || std::holds_alternative<nodes::detach>(source.node());
+            const auto is_constant = operation::id_of(place.array) <= oldest ||
+                                     std::holds_alternative<nodes::detach>(source.node());
 
             if (source.let_go() && !place.is_wanted && !is_constant) {
                 std::ranges::fill(
-                    slopes, refused(std::format(
+                    slopes, refuse(std::format(
                                 "the {} at {}:{} was evaluated before, so what it was computed from is gone; "
                                 "ask for gradients first, or detach it",
                                 detail::name_of(source.node()), source.location().file_name(),
@@ -510,13 +545,13 @@ namespace rei::ml {
             }
 
             for (const auto& input : place.inputs) {
-                place.is_wanted = place.is_wanted || (takes_slope(source.node(), input) &&
-                                                      graph.at(operation::id_of(input)).is_wanted);
+                place.is_wanted = place.is_wanted ||
+                                  (takes_slope(source.node(), input) && graph.find(input)->get().is_wanted);
             }
         }
 
-        graph.at(operation::id_of(loss)).slope = ml::full(loss.shape(), 1, *dtype, location);
-        for (auto& place : graph | std::views::values | std::views::reverse) {
+        graph.find(loss)->get().slope = ml::full(loss.shape(), 1, *dtype, location);
+        for (auto& place : graph.all() | std::views::reverse) {
             if (!place.is_wanted) {
                 continue;
             }
@@ -526,9 +561,8 @@ namespace rei::ml {
             const auto& inputs = place.inputs;
             if (place.kernel) {
                 const auto results = operation::results_of(place.array);
-                const auto first = std::ranges::find_if(results, [&](const ml::array& result) -> bool {
-                    return graph.contains(operation::id_of(result));
-                });
+                const auto first = std::ranges::find_if(
+                    results, [&](const ml::array& result) -> bool { return graph.find(result).has_value(); });
                 if (operation::id_of(*first) == operation::id_of(place.array)) {
                     pull_own(place, graph, location);
                 }
@@ -539,7 +573,7 @@ namespace rei::ml {
                     continue;
                 }
 
-                auto& target = graph.at(operation::id_of(inputs[i]));
+                auto& target = graph.find(inputs[i])->get();
                 if (!target.is_wanted) {
                     continue;
                 }
@@ -570,16 +604,16 @@ namespace rei::ml {
 
         for (auto i = 0uz; i < parameters.size(); i++) {
             const auto& parameter = parameters[i];
-            const auto found = graph.find(operation::id_of(parameter));
+            const auto found = graph.find(parameter);
 
             if (parameter.error()) {
                 slopes[i] = parameter;
-            } else if (found != graph.end()) {
-                slopes[i] = *found->second.slope;
+            } else if (found) {
+                slopes[i] = *found->get().slope;
             } else {
-                slopes[i] = refused(std::format("it does not depend on parameter {}, {} {}, or only through "
-                                                "detach, a comparison or integers",
-                                                i, parameter.dtype(), parameter.shape()));
+                slopes[i] = refuse(std::format("it does not depend on parameter {}, {} {}, or only through "
+                                               "detach, a comparison or integers",
+                                               i, parameter.dtype(), parameter.shape()));
             }
         }
 
@@ -590,9 +624,14 @@ namespace rei::ml {
         -> std::vector<ml::array> {
         const auto trained = parameters.trained();
         if (const auto shared = detail::shared_by_two(trained); shared && !loss.error()) {
-            return {trained.size(),
-                    operation::failed(rei::error{ml::error_code::invalid_argument,
-                                                 std::format("gradients: {}", *shared), location})};
+            return {
+                trained.size(),
+                operation::failed(rei::error{
+                    ml::error_code::invalid_argument,
+                    std::format("gradients: {}", *shared),
+                    location,
+                }),
+            };
         }
 
         const auto arrays = trained |

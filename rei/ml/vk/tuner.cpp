@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <expected>
 #include <format>
@@ -11,9 +12,11 @@
 #include <initializer_list>
 #include <random>
 #include <ranges>
+#include <ratio>
 #include <span>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -36,7 +39,7 @@
 #include "rei/ml/vk/detail/choices.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/detail/winograd.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
 
@@ -113,7 +116,29 @@ namespace rei::ml::vk {
         }
 
         auto is_plain(const detail::candidate& candidate) -> bool {
-            return candidate.choice.path != ml::path::hardware;
+            return candidate.choice.path != ml::path::hardware && candidate.choice.kernel != "winograd";
+        }
+
+        auto can_be_compared(const ml::array& array, const detail::candidate& candidate) -> bool {
+            const auto* const node = std::get_if<nodes::convolve>(&operation::of(array).node());
+
+            return candidate.is_exact || node == nullptr ||
+                   detail::winograd_keeps_whole_numbers(*node, array);
+        }
+
+        auto are_the_same_whole_numbers(std::span<const std::byte> found, std::span<const std::byte> expected)
+            -> bool {
+            const auto number_at = [](std::span<const std::byte> bytes, std::size_t index) -> float {
+                auto number = float{};
+                std::memcpy(&number, &bytes[index * sizeof(number)], sizeof(number));
+
+                return std::round(number);
+            };
+
+            return std::ranges::all_of(std::views::iota(0uz, found.size() / sizeof(float)),
+                                       [&](std::size_t index) -> bool {
+                                           return number_at(found, index) == number_at(expected, index);
+                                       });
         }
 
         auto describe(const ml::array& array, const detail::candidate& candidate) -> std::string {
@@ -141,20 +166,28 @@ namespace rei::ml::vk {
                 [&] -> void { session.resources.pool->finished(ticket); });
         }
 
+        auto run(session& session, gpu::vk::commands commands) -> std::expected<void, rei::error> {
+            return submit(session, std::move(commands))
+                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
+                    return wait(session, ticket);
+                });
+        }
+
         auto problem_of(session& session, const ml::array& array) -> std::expected<problem, rei::error> {
             session.resources.pool->trim();
             auto recorder = detail::recorder{session.resources, "tune"};
             auto operands = std::vector<detail::tensor>{};
             for (const auto& [input, shape] :
                  std::views::zip(operation::of(array).inputs(), detail::operands_of(array))) {
-                auto operand = recorder.scratch(input.dtype(), std::ranges::to<std::vector>(shape.extents()));
+                auto operand =
+                    recorder.scratch(input.dtype(), std::ranges::to<detail::extents>(shape.extents()));
                 if (!operand) {
                     return std::unexpected(std::move(operand).error());
                 }
                 operands.push_back(std::move(*operand));
             }
 
-            return recorder.scratch(array.dtype(), std::ranges::to<std::vector>(array.shape().extents()))
+            return recorder.scratch(array.dtype(), std::ranges::to<detail::extents>(array.shape().extents()))
                 .transform([&](detail::tensor result) -> problem {
                     return {.array = array, .operands = std::move(operands), .result = std::move(result)};
                 });
@@ -186,10 +219,7 @@ namespace rei::ml::vk {
                 }
             }
 
-            return submit(session, std::move(recorder.commands()))
-                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
-                    return wait(session, ticket);
-                });
+            return run(session, std::move(recorder.commands()));
         }
 
         auto record(detail::recorder& recorder, const problem& given, const detail::choice& choice)
@@ -199,7 +229,7 @@ namespace rei::ml::vk {
                 std::views::transform([](const auto& pair) -> detail::tensor {
                     auto spread = std::get<0>(pair);
                     auto& strides = spread.storage.strides;
-                    spread.extents = std::ranges::to<std::vector>(std::get<1>(pair).shape().extents());
+                    spread.extents = std::ranges::to<detail::extents>(std::get<1>(pair).shape().extents());
                     strides.insert(strides.begin(), spread.extents.size() - strides.size(), 0);
 
                     return spread;
@@ -237,10 +267,7 @@ namespace rei::ml::vk {
             recorder.commands().copy(*result.storage.buffer, *target, {.size = size});
 
             auto bytes = std::vector<std::byte>(size);
-            return submit(session, std::move(recorder.commands()))
-                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
-                    return wait(session, ticket);
-                })
+            return run(session, std::move(recorder.commands()))
                 .and_then([&] -> std::expected<void, rei::error> { return target->read(bytes); })
                 .transform([&] -> std::vector<std::byte> { return std::move(bytes); });
         }
@@ -318,7 +345,10 @@ namespace rei::ml::vk {
             }
 
             return bytes_of(session, given, other.choice)
-                .transform([&](const std::vector<std::byte>& found) -> bool { return found == *expected; });
+                .transform([&](const std::vector<std::byte>& found) -> bool {
+                    return trusted.is_exact && other.is_exact ? found == *expected
+                                                              : are_the_same_whole_numbers(found, *expected);
+                });
         }
 
         auto check(session& session, const ml::array& array, const std::string& name,
@@ -464,10 +494,8 @@ namespace rei::ml::vk {
                       const vk::tune_options& options, const detail::candidate_source& candidates,
                       const detail::tuning_rules& rules) -> std::expected<vk::tuning_report, rei::error> {
         const auto begun = clock::now();
-        for (const auto& array : arrays) {
-            if (const auto& error = array.error()) {
-                return std::unexpected(*error);
-            }
+        if (const auto failed = ml::detail::first_failed(arrays)) {
+            return std::unexpected(*failed->error());
         }
 
         auto resources = detail::resources_of(device, {});
@@ -486,7 +514,7 @@ namespace rei::ml::vk {
         const auto leave_out = [&](const ml::array& array, const std::string& name,
                                    const rei::error& error) -> std::expected<void, rei::error> {
             if (error.code() != std::errc::timed_out && !does_not_fit(error)) {
-                return std::unexpected(ml::detail::error_of(array, error.code(), error.detail()));
+                return std::unexpected(ml::detail::error_of(array, error));
             }
 
             report.not_reached.push_back(does_not_fit(error) ? std::format("{}: {}", name, error.detail())
@@ -507,6 +535,19 @@ namespace rei::ml::vk {
             }
             const auto name = detail::operation_of(array);
             if (!known.insert(name).second) {
+                continue;
+            }
+            const auto is_tunable = can_be_compared(array, found.front());
+            std::erase_if(found, [&](const detail::candidate& each) -> bool {
+                const auto is_left_out = !can_be_compared(array, each);
+                if (is_left_out) {
+                    report.not_reached.push_back(std::format("{} by {}: its sums are too long to be compared",
+                                                             name, vk::describe(array, each)));
+                }
+
+                return is_left_out;
+            });
+            if (!is_tunable || found.size() < 2) {
                 continue;
             }
             if (session.is_over(share_of_the_checks)) {

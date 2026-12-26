@@ -1,22 +1,21 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <numeric>
 #include <span>
 #include <utility>
-#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
-#include "rei/gpu/vk/pipeline.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/binary.hpp"
@@ -25,43 +24,24 @@
 #include "rei/ml/vk/support.hpp"
 
 namespace rei::ml::vk::detail {
-    namespace {
-        constexpr auto operation_id = 0U;
-        constexpr auto rank_id = 1U;
-        constexpr auto first_in_place_id = 2U;
-        constexpr auto second_in_place_id = 3U;
-
-        auto with_rank(std::vector<gpu::vk::specialization> constants, const detail::layout& layout)
-            -> std::vector<gpu::vk::specialization> {
-            constants.emplace_back(rank_id, static_cast<std::uint32_t>(layout.extents.size()));
-            return constants;
-        }
-    } // namespace
-
-    auto choose(const detail::facts& facts, const nodes::binary& node, const ml::array& array)
-        -> detail::chosen {
-        using kernels::binary::variant;
-
-        return detail::arithmetic(facts, array.dtype()).transform([&](ml::path path) -> detail::choice {
-            return {
-                .path = path,
-                .variant = std::to_underlying(detail::variant_of<variant>(array.dtype(), path)),
-                .constants = {{operation_id, std::uint32_t{std::to_underlying(node)}}},
-            };
-        });
+    auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::binary& node,
+                const ml::array& array) -> detail::chosen {
+        return detail::arithmetic_choice<kernels::binary::variant>(facts, array.dtype());
     }
 
-    auto record(detail::recorder& recorder, [[maybe_unused]] const nodes::binary& node,
-                const detail::choice& choice, std::span<const detail::tensor> inputs,
-                const detail::tensor& result) -> detail::recorded {
+    auto record(detail::recorder& recorder, const nodes::binary& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded {
         namespace kernel = kernels::binary;
 
         const auto layout = detail::merged(inputs);
-        auto constants = with_rank(choice.constants, layout);
-        constants.emplace_back(first_in_place_id, detail::is_in_place(inputs[0], result));
-        constants.emplace_back(second_in_place_id, detail::is_in_place(inputs[1], result));
+        const auto constants = kernel::specializations{
+            .chosen = std::to_underlying(node),
+            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .left_in_place = detail::is_in_place(inputs[0], result),
+            .right_in_place = detail::is_in_place(inputs[1], result),
+        };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "binary", static_cast<kernel::variant>(choice.variant), constants);
+            recorder, "binary", static_cast<kernel::variant>(choice.variant), constants.values());
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
@@ -126,7 +106,6 @@ namespace rei::ml::vk::detail {
             return {
                 .path = chosen,
                 .variant = std::to_underlying(detail::variant_of<variant>(dtype, chosen)),
-                .constants = {{operation_id, std::uint32_t{std::to_underlying(function)}}},
             };
         });
     }
@@ -136,10 +115,13 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::unary;
 
         const auto layout = detail::merged(inputs);
-        auto constants = with_rank(choice.constants, layout);
-        constants.emplace_back(first_in_place_id, detail::is_in_place(inputs[0], result));
+        const auto constants = kernel::specializations{
+            .chosen = std::to_underlying(node.function),
+            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .in_place = detail::is_in_place(inputs[0], result),
+        };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "unary", static_cast<kernel::variant>(choice.variant), constants);
+            recorder, "unary", static_cast<kernel::variant>(choice.variant), constants.values());
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
@@ -192,7 +174,7 @@ namespace rei::ml::vk::detail {
         }
 
         const auto padded = !std::ranges::equal(result.extents, source.extents, std::ranges::less_equal{});
-        if (padded && result.storage.strides != *ml::shape{result.extents}.strides()) {
+        if (padded && result.storage.strides != detail::dense_strides(result.extents)) {
             return std::unexpected(rei::error{
                 ml::error_code::invalid_argument,
                 "a copy adds zeros around its source only in a result without gaps",
@@ -298,10 +280,21 @@ namespace rei::ml::vk::detail {
         return {};
     }
 
+    auto copied(detail::recorder& recorder, const detail::tensor& source, detail::extents extents)
+        -> std::expected<detail::tensor, rei::error> {
+        auto result = recorder.scratch(source.dtype, std::move(extents));
+        if (result) {
+            if (auto recorded = detail::copy(recorder, source, *result); !recorded) {
+                return std::unexpected(std::move(recorded).error());
+            }
+        }
+
+        return result;
+    }
+
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::concatenate& node,
                 const ml::array& array) -> detail::chosen {
-        return detail::word_variant_of<kernels::copy::variant>(facts, array.dtype())
-            .transform([](auto) -> detail::choice { return {}; });
+        return detail::check_words(facts, array.dtype()).transform([] -> detail::choice { return {}; });
     }
 
     auto record(detail::recorder& recorder, const nodes::concatenate& node,

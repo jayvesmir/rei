@@ -20,8 +20,6 @@ namespace rei::ml::vk::detail {
         bool hides_nan{false};
     };
 
-    auto add_up(detail::recorder& recorder, const detail::tensor& parts, detail::tensor result)
-        -> detail::recorded;
     auto largest_exponents(detail::recorder& recorder, std::span<const detail::tensor> sources)
         -> std::expected<std::vector<detail::tensor>, rei::error>;
     auto convert(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result,

@@ -10,13 +10,13 @@
 #include <format>
 #include <fstream>
 #include <ios>
-#include <iterator>
 #include <memory>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -98,6 +98,73 @@ namespace rei::gpu::vk {
         auto name_of(const SpvReflectEntryPoint& entry) -> std::string_view {
             return entry.name != nullptr ? entry.name : "";
         }
+
+        auto shared_memory_of(const SpvReflectShaderModule& module, const SpvReflectEntryPoint& entry)
+            -> std::uint64_t {
+            constexpr auto header_words = std::size_t{5};
+            constexpr auto first_with_whole_interfaces = 0x00010400U;
+
+            const auto words =
+                std::span{spvReflectGetCode(&module), spvReflectGetCodeSize(&module) / sizeof(std::uint32_t)};
+            const auto shares_all = words[1] < first_with_whole_interfaces && module.entry_point_count == 1;
+
+            auto known = std::unordered_map<std::uint32_t, std::uint64_t>{};
+            auto listed = std::span<const std::uint32_t>{};
+            auto total = std::uint64_t{};
+            for (auto i = header_words; i < words.size(); i += words[i] >> 16U) {
+                const auto given = words.subspan(i, words[i] >> 16U);
+                switch (words[i] & 0xFFFFU) {
+                case SpvOpCapability:
+                    if (given[1] == SpvCapabilityWorkgroupMemoryExplicitLayoutKHR) {
+                        return 0;
+                    }
+                    break;
+                case SpvOpEntryPoint:
+                    if (given[2] == entry.id) {
+                        listed = given.subspan(4 + (std::strlen(entry.name) / sizeof(std::uint32_t)));
+                    }
+                    break;
+                case SpvOpTypeBool:
+                    known[given[1]] = 4;
+                    break;
+                case SpvOpTypeInt:
+                case SpvOpTypeFloat:
+                    known[given[1]] = given[2] / 8;
+                    break;
+                case SpvOpTypeVector:
+                case SpvOpTypeMatrix:
+                    known[given[1]] = known[given[2]] * given[3];
+                    break;
+                case SpvOpTypeArray:
+                    known[given[1]] = known[given[2]] * known[given[3]];
+                    break;
+                case SpvOpTypeStruct:
+                    for (const auto member : given | std::views::drop(2)) {
+                        known[given[1]] += known[member];
+                    }
+                    break;
+                case SpvOpTypePointer:
+                    known[given[1]] = given[2] == SpvStorageClassPhysicalStorageBuffer ? 8 : known[given[3]];
+                    break;
+                case SpvOpConstant:
+                case SpvOpSpecConstant:
+                    known[given[2]] = given[3];
+                    break;
+                case SpvOpVariable:
+                    if (given[3] == SpvStorageClassWorkgroup &&
+                        (shares_all || std::ranges::contains(listed, given[2]))) {
+                        total += known[given[1]];
+                    }
+                    break;
+                case SpvOpFunction:
+                    return total;
+                default:
+                    break;
+                }
+            }
+
+            return total;
+        }
     } // namespace
 
     shader::shader(std::shared_ptr<const shader::state> state) noexcept : m_state(std::move(state)) {}
@@ -159,6 +226,7 @@ namespace rei::gpu::vk {
         if (state->stage == vk::shader_stage::compute) {
             const auto size = detail::local_size_of(reflected, *entry);
             state->local_size = {.width = size[0], .height = size[1], .depth = size[2]};
+            state->shared_memory = shared_memory_of(reflected, *entry);
         }
 
         const auto used_bindings = std::span{entry->used_uniforms, entry->used_uniform_count};
@@ -264,6 +332,10 @@ namespace rei::gpu::vk {
         return m_state->local_size;
     }
 
+    auto shader::shared_memory() const noexcept -> std::uint64_t {
+        return m_state->shared_memory;
+    }
+
     auto shader::bindings() const noexcept -> std::span<const vk::shader_binding> {
         return m_state->bindings;
     }
@@ -274,9 +346,21 @@ namespace rei::gpu::vk {
 
     auto detail::read_file(const std::filesystem::path& file)
         -> std::expected<std::vector<std::byte>, rei::error> {
+        if (auto status = std::error_code{}; std::filesystem::is_directory(file, status)) {
+            return std::unexpected(rei::error{
+                std::make_error_code(std::errc::is_a_directory),
+                "failed to read " + file.string(),
+            });
+        }
+
         errno = 0;
         auto source = std::ifstream{file, std::ios::binary};
-        const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{source}, {}};
+        auto bytes = std::vector<std::byte>{};
+        auto piece = std::array<char, 16uz * 1024>{};
+        while (source.read(piece.data(), static_cast<std::streamsize>(piece.size())) || source.gcount() > 0) {
+            bytes.append_range(
+                std::as_bytes(std::span{piece}.first(static_cast<std::size_t>(source.gcount()))));
+        }
 
         if (!source.is_open() || source.bad()) {
             return std::unexpected(rei::error{
@@ -285,7 +369,7 @@ namespace rei::gpu::vk {
             });
         }
 
-        return std::as_bytes(std::span{bytes}) | std::ranges::to<std::vector>();
+        return bytes;
     }
 
     auto detail::content_of(std::span<const std::byte> data) noexcept -> detail::shader_content {

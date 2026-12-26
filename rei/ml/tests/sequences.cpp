@@ -1,10 +1,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <format>
-#include <iterator>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -18,7 +16,6 @@
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/attention.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/convolution.hpp"
 #include "rei/ml/detail/first_values.hpp"
 #include "rei/ml/dtype.hpp"
@@ -123,16 +120,6 @@ namespace {
 
     class ml_sequences : public ml::tests::engines {
       protected:
-        static auto stored(ml::dtype dtype, std::string_view name) -> ml::array {
-            const auto found = reference().find(name);
-            if (!found) {
-                ADD_FAILURE() << "the reference file has no " << name;
-                return ml::full({}, 0, dtype);
-            }
-
-            return ml::array{*ml::convert(found->get(), dtype)};
-        }
-
         auto expect_reference(const ml::array& result, std::string_view name, double error) const -> void {
             const auto expected = read<double>(stored(ml::dtype::float64, name));
             const auto numbers = read<double>(result);
@@ -220,17 +207,6 @@ namespace {
 
         [[nodiscard]] auto first_of(const ml::array& array) const -> float {
             return values_of<float>(array).front();
-        }
-
-        [[nodiscard]] auto evaluated(const std::vector<ml::array>& arrays) const
-            -> std::vector<std::vector<float>> {
-            const auto done = engine().evaluate(arrays);
-            EXPECT_TRUE(done) << done.error();
-
-            return arrays | std::views::transform([&](const ml::array& array) -> std::vector<float> {
-                       return values_of<float>(array);
-                   }) |
-                   std::ranges::to<std::vector>();
         }
     };
 
@@ -465,7 +441,7 @@ namespace {
         auto hot = std::vector<float>(1024);
         hot[3] = 1;
         hot[512 + 511] = 1;
-        const auto scores = values_of<float>(layers.last(array_of<float>(ml::dtype::float32, {2, 512}, hot)));
+        const auto scores = values_of<float>(layers.last(floats({2, 512}, hot)));
         ASSERT_EQ(scores.size(), 2000U);
         for (const auto& [row, input] : {std::pair{0U, 3U}, std::pair{1U, 511U}}) {
             for (const auto output : {0U, 1U, 999U}) {
@@ -521,10 +497,10 @@ namespace {
         const auto made = generator(noise);
         auto together = slopes_of_generator(made);
         together.append_range(slopes_of_critic(made));
-        const auto at_once = evaluated(together);
+        const auto at_once = read_all<float>(together);
 
-        auto apart = evaluated(slopes_of_generator(generator(noise)));
-        apart.append_range(evaluated(slopes_of_critic(generator(noise))));
+        auto apart = read_all<float>(slopes_of_generator(generator(noise)));
+        apart.append_range(read_all<float>(slopes_of_critic(generator(noise))));
 
         ASSERT_EQ(at_once.size(), 8U);
         for (const auto& [slope, expected] : std::views::zip(at_once, apart)) {

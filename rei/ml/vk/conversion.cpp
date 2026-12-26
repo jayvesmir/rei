@@ -6,6 +6,7 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
@@ -62,10 +63,9 @@ namespace rei::ml::vk::detail {
 
     auto choose(const detail::facts& facts, [[maybe_unused]] const nodes::convert& node,
                 const ml::array& array) -> detail::chosen {
-        using kernels::convert::variant;
-
-        return detail::word_variant_of<variant>(facts, array.dtype())
-            .transform([](variant) -> detail::choice { return {.path = ml::path::generic}; });
+        return detail::check_words(facts, array.dtype()).transform([] -> detail::choice {
+            return {.path = ml::path::generic};
+        });
     }
 
     auto record(detail::recorder& recorder, [[maybe_unused]] const nodes::convert& node,
@@ -85,14 +85,10 @@ namespace rei::ml::vk::detail {
 
         const auto from = recorder.bind(source);
         if (*from.range.size % 4 != 0) {
-            const auto padded = recorder.scratch(source.dtype, source.extents);
-            if (!padded) {
-                return std::unexpected(padded.error());
-            }
-
-            return detail::copy(recorder, source, *padded).and_then([&] -> detail::recorded {
-                return detail::convert(recorder, *padded, result, scaling);
-            });
+            return detail::copied(recorder, source, source.extents)
+                .and_then([&](const detail::tensor& padded) -> detail::recorded {
+                    return detail::convert(recorder, padded, result, scaling);
+                });
         }
 
         const auto variant = detail::word_variant_of<kernel::variant>(recorder.facts(), result.dtype);
@@ -150,6 +146,10 @@ namespace rei::ml::vk::detail {
 
     auto converted(detail::recorder& recorder, const detail::tensor& source, ml::dtype dtype,
                    const detail::scaling& scaling) -> std::expected<detail::tensor, rei::error> {
+        if (source.dtype == dtype && scaling.exponents.empty()) {
+            return source;
+        }
+
         auto result = recorder.scratch(dtype, source.extents);
         if (result) {
             if (auto recorded = detail::convert(recorder, source, *result, scaling); !recorded) {

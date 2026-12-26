@@ -70,6 +70,7 @@ namespace rei::media::tests {
                               "none of png, jpeg, avif recognises it"));
         EXPECT_TRUE(has_error(media::image::load(directory / "absent.png"),
                               std::errc::no_such_file_or_directory, "absent.png"));
+        EXPECT_TRUE(has_error(media::image::load(directory), std::errc::is_a_directory, directory.string()));
         EXPECT_TRUE(has_error(media::image::decode(*files[1].second, {.max_pixels = 10}),
                               media::error_code::limit_exceeded));
     }

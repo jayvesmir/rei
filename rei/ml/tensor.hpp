@@ -67,6 +67,11 @@ namespace rei::ml {
         return false;
     }
 
+    namespace detail {
+        [[nodiscard]] auto byte_size(ml::dtype dtype, const ml::shape& shape)
+            -> std::expected<std::uint64_t, rei::error>;
+    } // namespace detail
+
     class tensor_view {
       private:
         ml::dtype m_dtype;
