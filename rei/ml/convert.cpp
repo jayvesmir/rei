@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -11,6 +10,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/convert.hpp"
+#include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/tensor.hpp"
@@ -31,13 +31,6 @@ namespace rei::ml {
             .mantissa_bits = 52,
             .bias = 1023,
             .encoding = float_encoding::ieee,
-        };
-
-        constexpr auto float_family = std::array{
-            ml::dtype::float16,
-            ml::dtype::bfloat16,
-            ml::dtype::float32,
-            ml::dtype::float64,
         };
 
         auto format_of(ml::dtype dtype) noexcept -> std::optional<float_format> {
@@ -182,8 +175,8 @@ namespace rei::ml {
     } // namespace
 
     auto convert(const ml::tensor_view& source, ml::dtype target) -> std::expected<ml::tensor, rei::error> {
-        const auto within_family = std::ranges::contains(float_family, source.dtype()) &&
-                                   std::ranges::contains(float_family, target);
+        const auto within_family = std::ranges::contains(detail::floating_dtypes, source.dtype()) &&
+                                   std::ranges::contains(detail::floating_dtypes, target);
         const auto decodes_to_float32 = target == ml::dtype::float32 && format_of(source.dtype()).has_value();
         if (!within_family && !decodes_to_float32) {
             return std::unexpected(rei::error{

@@ -2,6 +2,7 @@
 #include <any>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <initializer_list>
 #include <optional>
@@ -57,10 +58,6 @@ namespace rei::ml::detail {
                    : std::format("no number can be written in {}", dtype);
     }
 
-    auto missing_axis(std::int32_t axis) -> std::string {
-        return std::format("it has no axis {}", axis);
-    }
-
     auto refused_unless_floating(std::string_view name, std::initializer_list<ml::array> values,
                                  std::source_location location) -> std::optional<ml::array> {
         if (auto failed = detail::first_failed({values.begin(), values.end()})) {
@@ -109,6 +106,21 @@ namespace rei::ml::detail {
         return counted < 0 || std::cmp_greater_equal(counted, rank)
                    ? std::nullopt
                    : std::optional{static_cast<std::size_t>(counted)};
+    }
+
+    auto axis_in(std::string_view name, const ml::array& value, std::int32_t axis,
+                 std::source_location location) -> std::expected<std::size_t, ml::array> {
+        if (value.error()) {
+            return std::unexpected(value);
+        }
+
+        const auto found = detail::axis_of(axis, value.shape().extents().size());
+        if (!found) {
+            return std::unexpected(refused(name, {value}, ml::error_code::invalid_argument,
+                                           std::format("it has no axis {}", axis), location));
+        }
+
+        return *found;
     }
 
     auto axes_of(const ml::axes& axes, std::size_t rank) -> std::optional<std::vector<std::uint32_t>> {

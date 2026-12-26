@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -15,7 +17,6 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
-#include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 
@@ -27,17 +28,14 @@ namespace rei::ml {
     } // namespace
 
     auto take(const ml::array& table, const ml::array& indices, std::source_location location) -> ml::array {
-        if (table.error()) {
-            return table;
-        }
-        if (indices.error()) {
-            return indices;
+        if (const auto failed = detail::first_failed(std::array{table, indices})) {
+            return *failed;
         }
 
         const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
             return refused("take", {table, indices}, code, reason, location);
         };
-        if (indices.dtype() != ml::dtype::int32 && indices.dtype() != ml::dtype::uint32) {
+        if (!std::ranges::contains(detail::index_dtypes, indices.dtype())) {
             return refuse(ml::error_code::no_kernel, "an index is int32 or uint32");
         }
 
@@ -104,17 +102,12 @@ namespace rei::ml {
 
     auto slice(const ml::array& value, std::int32_t axis, ml::range range, std::source_location location)
         -> ml::array {
-        if (value.error()) {
-            return value;
+        const auto found = detail::axis_in("slice", value, axis, location);
+        if (!found) {
+            return found.error();
         }
 
         auto extents = std::ranges::to<std::vector>(value.shape().extents());
-        const auto found = detail::axis_of(axis, extents.size());
-        if (!found) {
-            return refused("slice", {value}, ml::error_code::invalid_argument, detail::missing_axis(axis),
-                           location);
-        }
-
         const auto along = static_cast<std::uint32_t>(*found);
         if (range.begin >= range.end || range.end > extents[along]) {
             return refused("slice", {value}, ml::error_code::invalid_argument,

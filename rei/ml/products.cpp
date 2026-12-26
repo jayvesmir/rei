@@ -168,11 +168,8 @@ namespace rei::ml {
     } // namespace
 
     auto matmul(const ml::array& left, const ml::array& right, std::source_location location) -> ml::array {
-        if (left.error()) {
-            return left;
-        }
-        if (right.error()) {
-            return right;
+        if (const auto failed = detail::first_failed(std::array{left, right})) {
+            return *failed;
         }
 
         const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {

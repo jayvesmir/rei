@@ -9,7 +9,6 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/refusals.hpp"
-#include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/loss.hpp"
 #include "rei/ml/shape.hpp"
@@ -29,7 +28,7 @@ namespace rei::ml {
         const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
             return detail::refused("cross_entropy", {scores, targets}, code, reason, location);
         };
-        if (targets.dtype() != ml::dtype::int32 && targets.dtype() != ml::dtype::uint32) {
+        if (!std::ranges::contains(detail::index_dtypes, targets.dtype())) {
             return refuse(ml::error_code::no_kernel, "a target is the number of its class, int32 or uint32");
         }
 

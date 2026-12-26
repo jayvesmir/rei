@@ -449,11 +449,8 @@ namespace rei::ml {
 
     auto sample(const ml::array& value, const ml::array& positions, std::source_location location)
         -> ml::array {
-        if (value.error()) {
-            return value;
-        }
-        if (positions.error()) {
-            return positions;
+        if (const auto failed = detail::first_failed(std::array{value, positions})) {
+            return *failed;
         }
 
         const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
