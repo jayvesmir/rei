@@ -422,7 +422,9 @@ namespace rei::ml::backend {
 
         [[nodiscard]] auto read(const ml::parameters& parameters) -> std::expected<ml::model, rei::error> {
             const auto entries = parameters.entries();
-            const auto array_of = [](const ml::parameters::entry& entry) -> ml::array { return entry.array; };
+            const auto array_of = [](const ml::parameters::entry& entry) -> ml::array {
+                return entry.array.get();
+            };
             const auto arrays = entries | std::views::transform(array_of) | std::ranges::to<std::vector>();
             if (auto evaluated = evaluate(arrays, {}); !evaluated) {
                 return std::unexpected(std::move(evaluated).error());
