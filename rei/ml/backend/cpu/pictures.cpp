@@ -6,13 +6,13 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
 #include "hwy/aligned_allocator.h"
 
+#include "rei/ml/backend/cpu/conversions.hpp"
 #include "rei/ml/backend/cpu/layouts.hpp"
 #include "rei/ml/backend/cpu/patches.hpp"
 #include "rei/ml/backend/cpu/pictures.hpp"
@@ -90,7 +90,7 @@ namespace rei::ml::backend::cpu {
           private:
             cpu::phase m_phase;
             cpu::operand<ValueType> m_values;
-            std::array<std::uint64_t, 4> m_extents;
+            cpu::four_axes m_extents;
             cpu::patches<ValueType> m_patches;
 
             static auto _phase_of(const nodes::max_pool& node, const std::array<std::uint64_t, 2>& windows)
@@ -116,7 +116,7 @@ namespace rei::ml::backend::cpu {
             windows(const nodes::max_pool& node, const cpu::view& values,
                     const std::array<std::uint64_t, 2>& windows, cpu::thread_pool& pool)
                 : m_phase(_phase_of(node, windows)), m_values(cpu::operand_of<ValueType>(values, pool)),
-                  m_extents({values.extents[0], values.extents[1], values.extents[2], values.extents[3]}),
+                  m_extents(cpu::four_of(values.extents)),
                   m_patches(m_values, m_extents, m_phase, std::numeric_limits<ValueType>::quiet_NaN()) {}
 
             windows(const windows&) = delete;
@@ -147,18 +147,15 @@ namespace rei::ml::backend::cpu {
         template <typename ValueType>
         auto pool_pixels(const nodes::max_pool& node, std::span<const cpu::view> inputs,
                          const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-            const auto [pictures, channels, height, width] =
-                std::array{result.extents[0], result.extents[1], result.extents[2], result.extents[3]};
+            const auto extents = cpu::four_of(result.extents);
+            const auto [pictures, channels, height, width] = extents;
             const auto value = windows<ValueType>{node, inputs.back(), {height, width}, pool};
             auto other = std::optional<windows<ValueType>>{};
             if (node.target != nodes::role::result) {
                 other.emplace(node, inputs.front(), std::array{height, width}, pool);
             }
             const auto positions = pictures * height * width;
-            const auto steps =
-                std::array{result.strides[1], result.strides[0], result.strides[2], result.strides[3]};
-            const auto places = cpu::merged(std::array{channels, pictures, height, width},
-                                            std::array{std::span<const std::uint64_t>{steps}});
+            const auto places = cpu::by_channels(extents, cpu::four_of(result.strides));
 
             const auto at_once = std::min<std::uint64_t>(value.at_once(), cpu::most_at_once);
             const auto blocks = backend::parts(positions, at_once);
@@ -205,34 +202,30 @@ namespace rei::ml::backend::cpu {
                           });
         }
 
-        template <typename ValueType>
-        auto share_slopes(const nodes::max_pool& node, std::span<const cpu::view> inputs,
-                          const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-            const auto slope = pictures<ValueType>{inputs.front(), pool};
-            const auto value = windows<ValueType>{node, inputs.back(), {slope.height, slope.width}, pool};
-            const auto [pictures, channels, height, width] =
-                std::array{result.extents[0], result.extents[1], result.extents[2], result.extents[3]};
-            const auto windows_of_a_plane = slope.height * slope.width;
-            const auto at_once = std::min(value.at_once(), windows_of_a_plane);
-            const auto& [rows, columns] = value.phase();
-            const auto inside = columns.taps | std::views::transform([&](const cpu::tap& tap) -> cpu::range {
-                                    return cpu::positions_inside(columns, tap, width);
-                                }) |
-                                std::ranges::to<std::vector>();
-            const auto onto = lines{result};
+        template <typename ValueType> class shared_slopes {
+          private:
+            cpu::thread_pool& m_pool;
+            const cpu::writable_view& m_result;
+            cpu::four_axes m_extents;
+            pictures<ValueType> m_slope;
+            windows<ValueType> m_value;
+            std::vector<cpu::range> m_inside;
 
-            const auto share_row = [&](std::uint64_t first, std::uint64_t place,
-                                       std::span<const ValueType> taps, std::span<const ValueType> largest,
-                                       std::span<const double> shares, std::span<double> totals) -> void {
-                const auto window = first / slope.width;
-                const auto before = first % slope.width;
-                const auto here = std::min(slope.width - before, largest.size() - place);
-                for (auto tap = value.taps(); tap > 0; tap--) {
+            auto _share_row(std::uint64_t first, std::uint64_t place, std::span<const ValueType> taps,
+                            std::span<const ValueType> largest, std::span<const double> shares,
+                            std::span<double> totals) const -> void {
+                const auto& [rows, columns] = m_value.phase();
+                const auto height = m_extents[2];
+                const auto width = m_extents[3];
+                const auto window = first / m_slope.width;
+                const auto before = first % m_slope.width;
+                const auto here = std::min(m_slope.width - before, largest.size() - place);
+                for (auto tap = m_value.taps(); tap > 0; tap--) {
                     const auto& down = rows.taps[(tap - 1) / columns.taps.size()];
                     const auto across = (tap - 1) % columns.taps.size();
                     const auto row = static_cast<std::int64_t>(window * rows.step) + down.offset;
-                    const auto begin = std::clamp(inside[across].begin, before, before + here);
-                    const auto end = std::clamp(inside[across].end, before, before + here);
+                    const auto begin = std::clamp(m_inside[across].begin, before, before + here);
+                    const auto end = std::clamp(m_inside[across].end, before, before + here);
                     if (row < 0 || std::cmp_greater_equal(row, height) || begin == end) {
                         continue;
                     }
@@ -241,22 +234,26 @@ namespace rei::ml::backend::cpu {
                         static_cast<std::int64_t>(begin * columns.step) + columns.taps[across].offset;
                     const auto onto_pixels = totals.subspan((static_cast<std::uint64_t>(row) * width) +
                                                             static_cast<std::uint64_t>(column));
-                    const auto from = taps.subspan(((tap - 1) * largest.size()) + place + begin - before);
-                    const auto of_windows = largest.subspan(place + begin - before, end - begin);
-                    const auto shares_here = shares.subspan(place + begin - before, end - begin);
+                    const auto start = place + begin - before;
+                    const auto from = taps.subspan(((tap - 1) * largest.size()) + start);
+                    const auto of_windows = largest.subspan(start, end - begin);
+                    const auto shares_here = shares.subspan(start, end - begin);
                     for (auto i = 0uz; i < of_windows.size(); i++) {
                         const auto share = shares_here[i];
                         onto_pixels[i * columns.step] += from[i] == of_windows[i] ? share : 0.0;
                     }
                 }
-            };
-            const auto share_block = [&](std::uint64_t plane, std::uint64_t first, std::uint64_t count,
-                                         std::span<ValueType> held, std::span<double> shares,
-                                         std::span<double> totals) -> void {
-                const auto taps = held.first(value.taps() * count);
+            }
+
+            auto _share_block(std::uint64_t plane, std::uint64_t first, std::uint64_t count,
+                              std::span<ValueType> held, std::span<double> shares,
+                              std::span<double> totals) const -> void {
+                const auto channels = m_extents[1];
+                const auto windows_of_a_plane = m_slope.height * m_slope.width;
+                const auto taps = held.first(m_value.taps() * count);
                 const auto largest = held.subspan(taps.size(), count);
-                value.lay_out(plane % channels, (plane / channels * windows_of_a_plane) + first, count, taps,
-                              pool);
+                m_value.lay_out(plane % channels, (plane / channels * windows_of_a_plane) + first, count,
+                                taps, m_pool);
                 largest_of<ValueType>(taps, largest);
 
                 std::ranges::fill(shares, 0.0);
@@ -265,36 +262,55 @@ namespace rei::ml::backend::cpu {
                         shares[i] += tap[i] == largest[i] ? 1.0 : 0.0;
                     }
                 }
-                const auto slopes = slope.plane_of(plane);
+                const auto slopes = m_slope.plane_of(plane);
                 for (auto done = std::uint64_t{}; done < count;) {
-                    const auto row = (first + done) / slope.width;
-                    const auto column = (first + done) % slope.width;
-                    const auto length = std::min(slope.width - column, count - done);
+                    const auto row = (first + done) / m_slope.width;
+                    const auto column = (first + done) % m_slope.width;
+                    const auto length = std::min(m_slope.width - column, count - done);
                     for (auto i = std::uint64_t{}; i < length; i++) {
                         shares[done + i] = static_cast<double>(slopes.at(row, column + i)) / shares[done + i];
                     }
-                    share_row(first + done, done, taps, largest, shares, totals);
+                    _share_row(first + done, done, taps, largest, shares, totals);
                     done += length;
                 }
-            };
-            for_each_line(pool, pictures * channels, height * width,
-                          [&](std::uint64_t begin, std::uint64_t many) -> void {
-                              const auto size = (value.taps() + 1) * at_once;
-                              const auto held = hwy::AllocateAligned<ValueType>(size);
-                              auto shares = std::vector<double>(at_once);
-                              auto totals = std::vector<double>(height * width);
-                              for (auto plane = begin; plane < begin + many; plane++) {
-                                  std::ranges::fill(totals, 0.0);
-                                  for (auto first = std::uint64_t{}; first < windows_of_a_plane;
-                                       first += at_once) {
-                                      const auto count = std::min(at_once, windows_of_a_plane - first);
-                                      share_block(plane, first, count, {held.get(), size},
-                                                  std::span{shares}.first(count), totals);
+            }
+
+          public:
+            shared_slopes(const nodes::max_pool& node, std::span<const cpu::view> inputs,
+                          const cpu::writable_view& result, cpu::thread_pool& pool)
+                : m_pool(pool), m_result(result), m_extents(cpu::four_of(result.extents)),
+                  m_slope(inputs.front(), pool),
+                  m_value(node, inputs.back(), {m_slope.height, m_slope.width}, pool) {
+                const auto& columns = m_value.phase()[1];
+                for (const auto& tap : columns.taps) {
+                    m_inside.push_back(cpu::positions_inside(columns, tap, m_extents[3]));
+                }
+            }
+
+            auto compute() const -> void {
+                const auto [pictures, channels, height, width] = m_extents;
+                const auto windows_of_a_plane = m_slope.height * m_slope.width;
+                const auto at_once = std::min(m_value.at_once(), windows_of_a_plane);
+                const auto onto = lines{m_result};
+                for_each_line(m_pool, pictures * channels, height * width,
+                              [&](std::uint64_t begin, std::uint64_t many) -> void {
+                                  const auto size = (m_value.taps() + 1) * at_once;
+                                  const auto held = hwy::AllocateAligned<ValueType>(size);
+                                  auto shares = std::vector<double>(at_once);
+                                  auto totals = std::vector<double>(height * width);
+                                  for (auto plane = begin; plane < begin + many; plane++) {
+                                      std::ranges::fill(totals, 0.0);
+                                      for (auto first = std::uint64_t{}; first < windows_of_a_plane;
+                                           first += at_once) {
+                                          const auto count = std::min(at_once, windows_of_a_plane - first);
+                                          _share_block(plane, first, count, {held.get(), size},
+                                                       std::span{shares}.first(count), totals);
+                                      }
+                                      onto.store<double>(totals, plane * height * width);
                                   }
-                                  onto.store<double>(totals, plane * height * width);
-                              }
-                          });
-        }
+                              });
+            }
+        };
 
         struct place {
             std::uint64_t corner;
@@ -572,7 +588,7 @@ namespace rei::ml::backend::cpu {
                  const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
         in_floats_of(result.dtype, [&]<typename ValueType> -> void {
             if (node.target == nodes::role::first) {
-                share_slopes<ValueType>(node, inputs, result, pool);
+                shared_slopes<ValueType>{node, inputs, result, pool}.compute();
             } else {
                 pool_pixels<ValueType>(node, inputs, result, pool);
             }
