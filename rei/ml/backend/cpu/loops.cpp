@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <ranges>
 #include <span>
@@ -109,25 +108,5 @@ namespace rei::ml::backend::cpu {
         cpu::in_type_of(dtype, [&]<typename ValueType> -> void {
             compute_in<ValueType>(dtype, chain, inputs, result, pool);
         });
-    }
-
-    auto compute(const nodes::unary& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
-    }
-
-    auto compute(const nodes::binary& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
-    }
-
-    auto compute(const nodes::comparison& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
-    }
-
-    auto compute(const nodes::select& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
     }
 } // namespace rei::ml::backend::cpu

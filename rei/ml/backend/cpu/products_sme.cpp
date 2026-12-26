@@ -268,47 +268,6 @@ namespace rei::ml::backend::cpu {
                 .panel_step = backend::parts(inner, values_of_a_word<ValueType>) * lines_of_a_panel,
             };
         }
-
-        template <typename ValueType, typename TotalType>
-        auto multiply(std::span<const cpu::sides<ValueType>> pairs, const cpu::totals<TotalType>& totals)
-            -> void {
-            constexpr auto of_a_word = values_of_a_word<ValueType>;
-            const auto rows = backend::rounded_up(totals.rows, lines_of_a_panel);
-            const auto columns = backend::rounded_up(totals.columns, lines_of_a_panel);
-            const auto held = hwy::AllocateAligned<float>(words_of_a_chunk * (rows + columns));
-            auto runs = std::vector<run>{};
-            auto words = std::uint64_t{};
-            auto is_begun = false;
-            const auto fill = [&] -> void {
-                fill_tiles<ValueType>(runs.data(), runs.size(), totals.rows, totals.columns,
-                                      totals.values.data(), totals.row_step, is_begun);
-                runs.clear();
-                words = 0;
-                is_begun = true;
-            };
-
-            for (const auto& [left, right, inner] : pairs) {
-                for (auto turn = std::uint64_t{}; turn < inner;) {
-                    const auto turns = std::min(inner - turn, (words_of_a_chunk - words) * of_a_word);
-                    auto* const held_left = held.get() + (words * rows);
-                    auto* const held_right = held.get() + (words_of_a_chunk * rows) + (words * columns);
-                    runs.push_back({
-                        .left = panels_of(left.from(0, turn), totals.rows, totals.columns, turns, held_left),
-                        .right =
-                            panels_of(right.from(0, turn), totals.columns, totals.rows, turns, held_right),
-                        .turns = backend::parts(turns, of_a_word),
-                    });
-                    turn += turns;
-                    words += runs.back().turns;
-                    if (words == words_of_a_chunk) {
-                        fill();
-                    }
-                }
-            }
-            if (!runs.empty()) {
-                fill();
-            }
-        }
     } // namespace
 
     auto has_sme2() noexcept -> bool {
@@ -325,28 +284,53 @@ namespace rei::ml::backend::cpu {
         return found;
     }
 
-    auto multiply_in_sme2(std::span<const cpu::sides<float>> pairs, const cpu::totals<float>& totals)
+    template <typename ValueType, typename TotalType>
+    auto multiply_in_sme2(std::span<const cpu::sides<ValueType>> pairs, const cpu::totals<TotalType>& totals)
         -> void {
-        multiply(pairs, totals);
+        constexpr auto of_a_word = values_of_a_word<ValueType>;
+        const auto rows = backend::rounded_up(totals.rows, lines_of_a_panel);
+        const auto columns = backend::rounded_up(totals.columns, lines_of_a_panel);
+        const auto held = hwy::AllocateAligned<float>(words_of_a_chunk * (rows + columns));
+        auto runs = std::vector<run>{};
+        auto words = std::uint64_t{};
+        auto is_begun = false;
+        const auto fill = [&] -> void {
+            fill_tiles<ValueType>(runs.data(), runs.size(), totals.rows, totals.columns, totals.values.data(),
+                                  totals.row_step, is_begun);
+            runs.clear();
+            words = 0;
+            is_begun = true;
+        };
+
+        for (const auto& [left, right, inner] : pairs) {
+            for (auto turn = std::uint64_t{}; turn < inner;) {
+                const auto turns = std::min(inner - turn, (words_of_a_chunk - words) * of_a_word);
+                auto* const held_left = held.get() + (words * rows);
+                auto* const held_right = held.get() + (words_of_a_chunk * rows) + (words * columns);
+                runs.push_back({
+                    .left = panels_of(left.from(0, turn), totals.rows, totals.columns, turns, held_left),
+                    .right = panels_of(right.from(0, turn), totals.columns, totals.rows, turns, held_right),
+                    .turns = backend::parts(turns, of_a_word),
+                });
+                turn += turns;
+                words += runs.back().turns;
+                if (words == words_of_a_chunk) {
+                    fill();
+                }
+            }
+        }
+        if (!runs.empty()) {
+            fill();
+        }
     }
 
-    auto multiply_in_sme2(std::span<const cpu::sides<std::int8_t>> pairs,
-                          const cpu::totals<std::uint32_t>& totals) -> void {
-        multiply(pairs, totals);
-    }
-
-    auto multiply_in_sme2(std::span<const cpu::sides<std::uint8_t>> pairs,
-                          const cpu::totals<std::uint32_t>& totals) -> void {
-        multiply(pairs, totals);
-    }
-
-    auto multiply_in_sme2(std::span<const cpu::sides<std::int16_t>> pairs,
-                          const cpu::totals<std::uint32_t>& totals) -> void {
-        multiply(pairs, totals);
-    }
-
-    auto multiply_in_sme2(std::span<const cpu::sides<std::uint16_t>> pairs,
-                          const cpu::totals<std::uint32_t>& totals) -> void {
-        multiply(pairs, totals);
-    }
+    template auto multiply_in_sme2(std::span<const cpu::sides<float>>, const cpu::totals<float>&) -> void;
+    template auto multiply_in_sme2(std::span<const cpu::sides<std::int8_t>>,
+                                   const cpu::totals<std::uint32_t>&) -> void;
+    template auto multiply_in_sme2(std::span<const cpu::sides<std::uint8_t>>,
+                                   const cpu::totals<std::uint32_t>&) -> void;
+    template auto multiply_in_sme2(std::span<const cpu::sides<std::int16_t>>,
+                                   const cpu::totals<std::uint32_t>&) -> void;
+    template auto multiply_in_sme2(std::span<const cpu::sides<std::uint16_t>>,
+                                   const cpu::totals<std::uint32_t>&) -> void;
 } // namespace rei::ml::backend::cpu
