@@ -18,6 +18,8 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
+#include "rei/ml/model.hpp"
+#include "rei/ml/parameters.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 
@@ -57,6 +59,8 @@ namespace rei::ml::metal {
         auto wait(engine::ticket ticket, ml::wait_handler then) const -> void;
         [[nodiscard]] auto done(engine::ticket ticket) const noexcept -> bool;
         [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ml::tensor, rei::error>;
+        [[nodiscard]] auto read(const ml::parameters& parameters) const
+            -> std::expected<ml::model, rei::error>;
         auto read(const ml::array& array, ml::read_handler then) const -> void;
 
         [[nodiscard]] auto wrap(std::shared_ptr<const gpu::metal::buffer> buffer, ml::dtype dtype,

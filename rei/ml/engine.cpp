@@ -16,6 +16,8 @@
 #include "rei/ml/backend/native.hpp"
 #include "rei/ml/backend/open.hpp"
 #include "rei/ml/engine_types.hpp"
+#include "rei/ml/model.hpp"
+#include "rei/ml/parameters.hpp"
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml {
@@ -65,6 +67,10 @@ namespace rei::ml {
 
     auto engine::read(const ml::array& array) const -> std::expected<ml::tensor, rei::error> {
         return m_native->read(array);
+    }
+
+    auto engine::read(const ml::parameters& parameters) const -> std::expected<ml::model, rei::error> {
+        return m_native->read(parameters);
     }
 
     auto engine::read(const ml::array& array, ml::read_handler then) const -> void {

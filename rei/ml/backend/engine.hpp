@@ -32,6 +32,8 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/model.hpp"
+#include "rei/ml/parameters.hpp"
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend {
@@ -416,6 +418,28 @@ namespace rei::ml::backend {
 
         [[nodiscard]] auto read(const ml::array& array) -> std::expected<ml::tensor, rei::error> {
             return _reading_in_turn(array)();
+        }
+
+        [[nodiscard]] auto read(const ml::parameters& parameters) -> std::expected<ml::model, rei::error> {
+            const auto entries = parameters.entries();
+            const auto array_of = [](const ml::parameters::entry& entry) -> ml::array { return entry.array; };
+            const auto arrays = entries | std::views::transform(array_of) | std::ranges::to<std::vector>();
+            if (auto evaluated = evaluate(arrays, {}); !evaluated) {
+                return std::unexpected(std::move(evaluated).error());
+            }
+
+            auto made = ml::model{};
+            for (const auto& [name, array, kind] : entries) {
+                auto added =
+                    read(array.get()).and_then([&](ml::tensor tensor) -> std::expected<void, rei::error> {
+                        return made.add(name, std::move(tensor));
+                    });
+                if (!added) {
+                    return std::unexpected(std::move(added).error());
+                }
+            }
+
+            return made;
         }
 
         auto read(const ml::array& array, ml::read_handler then) -> void {
