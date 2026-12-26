@@ -337,13 +337,45 @@ namespace rei::ml::backend::cpu {
             return places;
         }
 
-        auto place_within(float wanted, std::uint64_t size) -> place {
-            const auto last = std::bit_cast<std::int32_t>(static_cast<float>(size - 1));
-            const auto position =
-                std::bit_cast<float>(std::clamp(std::bit_cast<std::int32_t>(wanted), 0, last));
-            const auto corner = static_cast<std::uint64_t>(position);
-            return {.corner = corner, .next = corner + 1, .part = position - static_cast<float>(corner)};
-        }
+        struct sampled_place {
+            place row;
+            place column;
+            bool has_lower;
+            bool has_right;
+        };
+
+        class sampled_places {
+          private:
+            plane<float> m_horizontal;
+            plane<float> m_vertical;
+            std::uint64_t m_height;
+            std::uint64_t m_width;
+
+            static auto _within(float wanted, std::uint64_t size) -> place {
+                const auto last = std::bit_cast<std::int32_t>(static_cast<float>(size - 1));
+                const auto position =
+                    std::bit_cast<float>(std::clamp(std::bit_cast<std::int32_t>(wanted), 0, last));
+                const auto corner = static_cast<std::uint64_t>(position);
+                return {.corner = corner, .next = corner + 1, .part = position - static_cast<float>(corner)};
+            }
+
+          public:
+            sampled_places(const pictures<float>& positions, std::uint64_t picture, std::uint64_t height,
+                           std::uint64_t width)
+                : m_horizontal(positions.plane_of(picture, 0)), m_vertical(positions.plane_of(picture, 1)),
+                  m_height(height), m_width(width) {}
+
+            [[nodiscard]] auto at(std::uint64_t line, std::uint64_t index) const -> sampled_place {
+                const auto row = _within(m_vertical.at(line, index), m_height);
+                const auto column = _within(m_horizontal.at(line, index), m_width);
+                return {
+                    .row = row,
+                    .column = column,
+                    .has_lower = row.next < m_height,
+                    .has_right = column.next < m_width,
+                };
+            }
+        };
 
         template <typename ValueType>
         auto mixed(ValueType left, ValueType right, float part) noexcept -> ValueType {
@@ -355,12 +387,11 @@ namespace rei::ml::backend::cpu {
         auto resize_pixels(const cpu::view& source, const cpu::writable_view& result, cpu::thread_pool& pool)
             -> void {
             const auto from = pictures<ValueType>{source, pool};
-            const auto height = result.extents[2];
-            const auto width = result.extents[3];
+            const auto [batches, channels, height, width] = cpu::four_of(result.extents);
             const auto rows = places_along(from.height, height);
             const auto columns = places_along(from.width, width);
             const auto onto = lines{result};
-            for_each_line(pool, result.extents[0] * result.extents[1] * height, width,
+            for_each_line(pool, batches * channels * height, width,
                           [&](std::uint64_t first, std::uint64_t count) -> void {
                               auto made = std::vector<ValueType>(width);
                               for (auto line = first; line < first + count; line++) {
@@ -383,12 +414,11 @@ namespace rei::ml::backend::cpu {
         auto spread_slopes(const cpu::view& slope, const cpu::writable_view& result, cpu::thread_pool& pool)
             -> void {
             const auto from = pictures<ValueType>{slope, pool};
-            const auto height = result.extents[2];
-            const auto width = result.extents[3];
+            const auto [batches, channels, height, width] = cpu::four_of(result.extents);
             const auto rows = places_along(height, from.height);
             const auto columns = places_along(width, from.width);
             const auto onto = lines{result};
-            for_each_line(pool, result.extents[0] * result.extents[1], from.height * from.width,
+            for_each_line(pool, batches * channels, from.height * from.width,
                           [&](std::uint64_t first, std::uint64_t count) -> void {
                               auto between = std::vector<double>(height * from.width);
                               auto totals = std::vector<double>(height * width);
@@ -425,8 +455,8 @@ namespace rei::ml::backend::cpu {
         };
 
         template <typename ValueType>
-        auto corners_at(const plane<ValueType>& pixels, const place& row, const place& column, bool has_lower,
-                        bool has_right) -> corners<ValueType> {
+        auto corners_at(const plane<ValueType>& pixels, const sampled_place& place) -> corners<ValueType> {
+            const auto& [row, column, has_lower, has_right] = place;
             return {
                 .here = pixels.at(row.corner, column.corner),
                 .beside = has_right ? pixels.at(row.corner, column.next) : 0,
@@ -440,30 +470,26 @@ namespace rei::ml::backend::cpu {
                            cpu::thread_pool& pool) -> void {
             const auto from = pictures<ValueType>{inputs[0], pool};
             const auto positions = pictures<float>{inputs[1], pool};
-            const auto channels = result.extents[1];
-            const auto height = result.extents[2];
-            const auto width = result.extents[3];
+            const auto [batches, channels, height, width] = cpu::four_of(result.extents);
             const auto onto = lines{result};
-            for_each_line(
-                pool, result.extents[0] * channels * height, width,
-                [&](std::uint64_t first, std::uint64_t count) -> void {
-                    auto made = std::vector<ValueType>(width);
-                    for (auto line = first; line < first + count; line++) {
-                        const auto index = line / height;
-                        const auto pixels = from.plane_of(index);
-                        const auto horizontal = positions.plane_of(index / channels, 0);
-                        const auto vertical = positions.plane_of(index / channels, 1);
-                        for (auto i = std::uint64_t{}; i < width; i++) {
-                            const auto column = place_within(horizontal.at(line % height, i), from.width);
-                            const auto row = place_within(vertical.at(line % height, i), from.height);
-                            const auto found = corners_at(pixels, row, column, row.next < from.height,
-                                                          column.next < from.width);
-                            made[i] = mixed(mixed(found.here, found.beside, column.part),
-                                            mixed(found.under, found.across, column.part), row.part);
-                        }
-                        onto.store<ValueType>(made, line * width);
-                    }
-                });
+            for_each_line(pool, batches * channels * height, width,
+                          [&](std::uint64_t first, std::uint64_t count) -> void {
+                              auto made = std::vector<ValueType>(width);
+                              for (auto line = first; line < first + count; line++) {
+                                  const auto index = line / height;
+                                  const auto pixels = from.plane_of(index);
+                                  const auto places =
+                                      sampled_places{positions, index / channels, from.height, from.width};
+                                  for (auto i = std::uint64_t{}; i < width; i++) {
+                                      const auto place = places.at(line % height, i);
+                                      const auto found = corners_at(pixels, place);
+                                      made[i] = mixed(mixed(found.here, found.beside, place.column.part),
+                                                      mixed(found.under, found.across, place.column.part),
+                                                      place.row.part);
+                                  }
+                                  onto.store<ValueType>(made, line * width);
+                              }
+                          });
         }
 
         template <typename ValueType>
@@ -471,14 +497,11 @@ namespace rei::ml::backend::cpu {
                             cpu::thread_pool& pool) -> void {
             const auto slope = pictures<ValueType>{inputs[0], pool};
             const auto positions = pictures<float>{inputs[1], pool};
-            const auto channels = result.extents[1];
-            const auto height = result.extents[2];
-            const auto width = result.extents[3];
+            const auto [batches, channels, height, width] = cpu::four_of(result.extents);
             const auto onto = lines{result};
             const auto scatter_plane = [&](std::uint64_t index, std::span<double> totals) -> void {
                 const auto slopes = slope.plane_of(index);
-                const auto horizontal = positions.plane_of(index / channels, 0);
-                const auto vertical = positions.plane_of(index / channels, 1);
+                const auto places = sampled_places{positions, index / channels, height, width};
                 const auto add = [&](std::uint64_t row, std::uint64_t column, double share) -> void {
                     if (row < height && column < width && share != 0) {
                         totals[(row * width) + column] += share;
@@ -487,8 +510,7 @@ namespace rei::ml::backend::cpu {
                 for (auto down = std::uint64_t{}; down < slope.height; down++) {
                     for (auto across = std::uint64_t{}; across < slope.width; across++) {
                         const auto given = static_cast<double>(slopes.at(down, across));
-                        const auto column = place_within(horizontal.at(down, across), width);
-                        const auto row = place_within(vertical.at(down, across), height);
+                        const auto [row, column, has_lower, has_right] = places.at(down, across);
                         const auto above = given * (1 - double{row.part});
                         const auto below = given * double{row.part};
                         add(row.corner, column.corner, above * (1 - double{column.part}));
@@ -498,7 +520,7 @@ namespace rei::ml::backend::cpu {
                     }
                 }
             };
-            for_each_line(pool, result.extents[0] * channels, slope.height * slope.width,
+            for_each_line(pool, batches * channels, slope.height * slope.width,
                           [&](std::uint64_t first, std::uint64_t count) -> void {
                               auto totals = std::vector<double>(height * width);
                               for (auto index = first; index < first + count; index++) {
@@ -526,20 +548,16 @@ namespace rei::ml::backend::cpu {
                     auto along_rows = std::vector<double>(width);
                     for (auto line = first; line < first + count; line++) {
                         const auto picture = line / height;
-                        const auto horizontal = positions.plane_of(picture, 0);
-                        const auto vertical = positions.plane_of(picture, 1);
+                        const auto places = sampled_places{positions, picture, from.height, from.width};
                         for (auto i = std::uint64_t{}; i < width; i++) {
-                            const auto column = place_within(horizontal.at(line % height, i), from.width);
-                            const auto row = place_within(vertical.at(line % height, i), from.height);
-                            const auto has_right = column.next < from.width;
-                            const auto has_lower = row.next < from.height;
+                            const auto place = places.at(line % height, i);
+                            const auto& [row, column, has_lower, has_right] = place;
                             auto across = 0.0;
                             auto down = 0.0;
                             for (auto channel = std::uint64_t{}; channel < channels; channel++) {
                                 const auto given = static_cast<double>(
                                     slope.plane_of(picture, channel).at(line % height, i));
-                                const auto found = corners_at(from.plane_of(picture, channel), row, column,
-                                                              has_lower, has_right);
+                                const auto found = corners_at(from.plane_of(picture, channel), place);
                                 across +=
                                     given * static_cast<double>(mixed(found.beside - found.here,
                                                                       found.across - found.under, row.part));
