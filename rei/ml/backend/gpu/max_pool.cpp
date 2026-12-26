@@ -40,8 +40,8 @@ namespace rei::ml::backend {
             const auto from_value = recorder.bind(value);
             const auto from_other = recorder.bind(other);
             const auto onto = recorder.bind(target);
-            const auto count = backend::elements(std::span{target.extents}.first<4>());
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(std::span{target.extents}.first<4>()),
+                                                 kernel::local_size.width);
 
             return recorder.run(
                 {.kernel = "max_pool", .variant = choice.variant, .constants = constants.values()},
@@ -52,8 +52,8 @@ namespace rei::ml::backend {
                     .result = onto.range,
                 },
                 kernel::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .channels = static_cast<std::uint32_t>(value.extents[1]),
                     .from = picture_of(over_pixels ? value : other),
                     .to = picture_of(target),
@@ -62,7 +62,7 @@ namespace rei::ml::backend {
                     .value = backend::operand_of<kernel::operand>(value, from_value),
                     .slope = backend::operand_of<kernel::operand>(other, from_other),
                 },
-                grid.groups, std::array{value, other}, target);
+                loop.groups, std::array{value, other}, target);
         }
     } // namespace
 

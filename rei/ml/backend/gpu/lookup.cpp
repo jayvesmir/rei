@@ -43,13 +43,11 @@ namespace rei::ml::backend {
             row.storage.strides.append_range(std::span{table.storage.strides}.subspan(1));
 
             const auto layout = backend::merged(std::array{along_rows(indices, result.extents), row});
-            const auto constants =
-                kernel::specializations{.rank = static_cast<std::uint32_t>(layout.extents.size())};
+            const auto constants = kernel::specializations{.rank = layout.rank()};
 
             const auto from_table = recorder.bind(table);
             const auto from_indices = recorder.bind(indices);
-            const auto count = backend::elements(result.extents);
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
 
             return recorder.run(
                 {
@@ -63,15 +61,15 @@ namespace rei::ml::backend {
                     .result = recorder.bind(result).range,
                 },
                 kernel::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .rows = static_cast<std::uint32_t>(table.extents[0]),
                     .stride = static_cast<std::uint32_t>(table.storage.strides[0]),
                     .extents = backend::words(layout.extents),
                     .indices = {.offset = from_indices.offset, .strides = backend::words(layout.strides[0])},
                     .table = {.offset = from_table.offset, .strides = backend::words(layout.strides[1])},
                 },
-                grid.groups, inputs, result);
+                loop.groups, inputs, result);
         }
 
         auto add_rows(backend::recorder& recorder, kernels::take_slope::variant variant,
@@ -81,13 +79,11 @@ namespace rei::ml::backend {
             const auto& slopes = sums.shares;
             const auto& totals = sums.totals;
             const auto layout = backend::merged(std::array{slopes, along_rows(indices, slopes.extents)});
-            const auto constants =
-                kernel::specializations{.rank = static_cast<std::uint32_t>(layout.extents.size())};
+            const auto constants = kernel::specializations{.rank = layout.rank()};
 
             const auto from_slopes = recorder.bind(slopes);
             const auto from_indices = recorder.bind(indices);
-            const auto count = backend::elements(slopes.extents);
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(slopes.extents), kernel::local_size.width);
             const auto rows = totals.extents[0];
 
             return recorder.run(
@@ -102,8 +98,8 @@ namespace rei::ml::backend {
                     .result = recorder.bind(totals).range,
                 },
                 kernel::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .rows = static_cast<std::uint32_t>(rows),
                     .width = static_cast<std::uint32_t>(backend::elements(totals.extents) / rows),
                     .unit = sums.unit,
@@ -111,7 +107,7 @@ namespace rei::ml::backend {
                     .slopes = {.offset = from_slopes.offset, .strides = backend::words(layout.strides[0])},
                     .indices = {.offset = from_indices.offset, .strides = backend::words(layout.strides[1])},
                 },
-                grid.groups, std::array{slopes, indices}, totals);
+                loop.groups, std::array{slopes, indices}, totals);
         }
     } // namespace
 

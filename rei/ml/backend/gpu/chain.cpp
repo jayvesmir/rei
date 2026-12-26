@@ -39,7 +39,7 @@ namespace rei::ml::backend {
                 in_place = (in_place << 1U) | (backend::is_in_place(input, result) ? 1U : 0U);
             }
             auto constants = kernel::specializations{
-                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+                .rank = layout.rank(),
                 .inputs = static_cast<std::uint32_t>(inputs.size()),
                 .steps = static_cast<std::uint32_t>(chain.size()),
                 .in_place = in_place,
@@ -66,11 +66,10 @@ namespace rei::ml::backend {
             if (folding) {
                 extents[folding->axis] = folding->pieces;
             }
-            const auto count = backend::elements(extents);
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(extents), kernel::local_size.width);
             auto pushed = kernel::constants{};
-            pushed.count = static_cast<std::uint32_t>(count);
-            pushed.row = grid.row;
+            pushed.count = loop.count;
+            pushed.row = loop.row;
             if (folding) {
                 pushed.folded = static_cast<std::uint32_t>(layout.extents[folding->axis]);
                 pushed.pieces = static_cast<std::uint32_t>(folding->pieces);
@@ -99,7 +98,7 @@ namespace rei::ml::backend {
                     .input_7 = range_of(7),
                     .result = recorder.bind(result).range,
                 },
-                pushed, grid.groups, inputs, result);
+                pushed, loop.groups, inputs, result);
         }
     } // namespace
 

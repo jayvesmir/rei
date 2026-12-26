@@ -49,8 +49,8 @@ namespace rei::ml::backend {
                 .digits = digits,
             };
             const auto count = backend::elements(result.extents);
-            const auto grid =
-                backend::grid_of(backend::parts(count, numbers_of_a_block), kernel::local_size.width);
+            const auto loop =
+                backend::loop_over(backend::parts(count, numbers_of_a_block), kernel::local_size.width);
 
             return recorder.run(
                 {
@@ -61,10 +61,10 @@ namespace rei::ml::backend {
                 kernel::arrays{.result = recorder.bind(result).range},
                 kernel::constants{
                     .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .row = loop.row,
                     .key = node.key,
                 },
-                grid.groups, {}, result);
+                loop.groups, {}, result);
         }
     } // namespace
 

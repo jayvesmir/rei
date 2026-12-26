@@ -220,7 +220,7 @@ namespace rei::ml::backend {
             const auto strips = backend::strips_of(recorder.facts(), size, dense_right,
                                                    variant == matmul::variant::float64 ? 8 : 4);
             const auto constants = matmul::specializations{
-                .rank = static_cast<std::uint32_t>(layers.extents.size()),
+                .rank = layers.rank(),
                 .lanes = strips.lanes,
                 .width = strips.lanes * strips.subgroups,
                 .pinned = strips.pinned,

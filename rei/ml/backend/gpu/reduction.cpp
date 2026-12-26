@@ -76,12 +76,11 @@ namespace rei::ml::backend {
             const auto layout = backend::merged(std::array{starts, numbers});
             const auto constants = kernel::specializations{
                 .chosen = std::to_underlying(kind),
-                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+                .rank = layout.rank(),
             };
 
             const auto from = recorder.bind(source);
-            const auto count = backend::elements(starts.extents);
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(starts.extents), kernel::local_size.width);
 
             return recorder.run(
                 {
@@ -94,8 +93,8 @@ namespace rei::ml::backend {
                     .result = recorder.bind(target).range,
                 },
                 kernel::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .extents = backend::words(layout.extents),
                     .source = {.offset = from.offset, .strides = backend::words(layout.strides[0])},
                     .piece = {.offset = 0, .strides = backend::words(layout.strides[1])},
@@ -103,7 +102,7 @@ namespace rei::ml::backend {
                     .pieces = static_cast<std::uint32_t>(pieces),
                     .stride = static_cast<std::uint32_t>(source.storage.strides[axis]),
                 },
-                grid.groups, {&source, 1}, target);
+                loop.groups, {&source, 1}, target);
         }
 
         auto search(backend::recorder& recorder, const backend::tensor& source, bool holds_exponents)
@@ -121,7 +120,7 @@ namespace rei::ml::backend {
 
             const auto layout = backend::merged({&source, 1});
             const auto constants = exponent::specializations{
-                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+                .rank = layout.rank(),
                 .holds_exponents = holds_exponents,
             };
             const auto from = recorder.bind(source);

@@ -60,6 +60,10 @@ namespace rei::ml::backend {
     struct layout {
         backend::extents extents{};
         std::vector<backend::extents> strides{};
+
+        [[nodiscard]] auto rank() const noexcept -> std::uint32_t {
+            return static_cast<std::uint32_t>(extents.size());
+        }
     };
 
     constexpr auto bytes_of_a_page = std::uint64_t{16384};

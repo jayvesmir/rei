@@ -66,8 +66,8 @@ namespace rei::ml::backend {
             const auto from = recorder.bind(source);
             const auto planes = result.extents[0] * result.extents[1];
             const auto pieces = backend::parts(result.extents[3], constants.pack);
-            const auto count = turns * planes * result.extents[2] * pieces;
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop =
+                backend::loop_over(turns * planes * result.extents[2] * pieces, kernel::local_size.width);
 
             const auto recorded = recorder.run(
                 {
@@ -80,8 +80,8 @@ namespace rei::ml::backend {
                     .result = recorder.bind(*target).range,
                 },
                 kernel::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .planes = static_cast<std::uint32_t>(planes),
                     .channels = static_cast<std::uint32_t>(result.extents[1]),
                     .height = static_cast<std::uint32_t>(result.extents[2]),
@@ -98,7 +98,7 @@ namespace rei::ml::backend {
                     .ratio = static_cast<float>(static_cast<double>(size) / static_cast<double>(readers)),
                     .inverse = static_cast<float>(static_cast<double>(readers) / static_cast<double>(size)),
                 },
-                grid.groups, {&source, 1}, *target);
+                loop.groups, {&source, 1}, *target);
 
             return recorded.and_then(
                 [&] -> backend::recorded { return backend::add_up(recorder, *target, result); });

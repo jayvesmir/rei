@@ -253,12 +253,13 @@ namespace rei::ml::backend {
             .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
     }
 
-    auto grid_of(std::uint64_t count, std::uint32_t local_size) -> backend::grid {
+    auto loop_over(std::uint64_t count, std::uint32_t local_size) -> backend::loop {
         const auto groups = backend::parts(count, local_size);
         const auto rows = backend::parts(groups, groups_per_axis);
         const auto columns = backend::parts(groups, rows);
 
         return {
+            .count = static_cast<std::uint32_t>(count),
             .row = static_cast<std::uint32_t>(columns * local_size),
             .groups = {static_cast<std::uint32_t>(columns), static_cast<std::uint32_t>(rows), 1},
         };
@@ -266,7 +267,8 @@ namespace rei::ml::backend {
 
     auto grid_over(const backend::facts& facts, std::uint64_t down, std::uint64_t across) -> backend::grid {
         if (across > facts.most_groups[0] || down > facts.most_groups[1]) {
-            return backend::grid_of(down * across, 1);
+            const auto [count, row, groups] = backend::loop_over(down * across, 1);
+            return {.row = row, .groups = groups};
         }
 
         const auto row = static_cast<std::uint32_t>(across);

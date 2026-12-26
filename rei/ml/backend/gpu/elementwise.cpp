@@ -33,15 +33,14 @@ namespace rei::ml::backend {
         const auto layout = backend::merged(inputs);
         const auto constants = kernel::specializations{
             .chosen = std::to_underlying(node),
-            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .rank = layout.rank(),
             .left_in_place = backend::is_in_place(inputs[0], result),
             .right_in_place = backend::is_in_place(inputs[1], result),
         };
 
         const auto left = recorder.bind(inputs[0]);
         const auto right = recorder.bind(inputs[1]);
-        const auto count = backend::elements(result.extents);
-        const auto grid = backend::grid_of(count, kernel::local_size.width);
+        const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
 
         return recorder.run(
             {.kernel = "binary", .variant = choice.variant, .constants = constants.values()},
@@ -51,13 +50,13 @@ namespace rei::ml::backend {
                 .result = recorder.bind(result).range,
             },
             kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
+                .count = loop.count,
+                .row = loop.row,
                 .extents = backend::words(layout.extents),
                 .left = {.offset = left.offset, .strides = backend::words(layout.strides[0])},
                 .right = {.offset = right.offset, .strides = backend::words(layout.strides[1])},
             },
-            grid.groups, inputs, result);
+            loop.groups, inputs, result);
     }
 
     auto choose(const backend::facts& facts, const nodes::unary& node, const ml::array& array)
@@ -107,7 +106,7 @@ namespace rei::ml::backend {
         const auto layout = backend::merged(inputs);
         const auto constants = kernel::specializations{
             .chosen = std::to_underlying(node.function),
-            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .rank = layout.rank(),
             .in_place = backend::is_in_place(inputs[0], result),
         };
 
@@ -117,8 +116,7 @@ namespace rei::ml::backend {
         }
 
         const auto source = recorder.bind(inputs[0]);
-        const auto count = backend::elements(result.extents);
-        const auto grid = backend::grid_of(count, kernel::local_size.width);
+        const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
 
         return recorder.run(
             {.kernel = "unary", .variant = choice.variant, .constants = constants.values()},
@@ -127,13 +125,13 @@ namespace rei::ml::backend {
                 .result = recorder.bind(result).range,
             },
             kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
+                .count = loop.count,
+                .row = loop.row,
                 .extents = backend::words(layout.extents),
                 .source = {.offset = source.offset, .strides = backend::words(layout.strides[0])},
                 .slope = std::bit_cast<std::array<std::uint32_t, 2>>(*slope),
             },
-            grid.groups, inputs, result);
+            loop.groups, inputs, result);
     }
 
     auto choose(const backend::facts& facts, [[maybe_unused]] const nodes::comparison& node,
@@ -152,13 +150,12 @@ namespace rei::ml::backend {
         const auto layout = backend::merged(inputs);
         const auto constants = kernel::specializations{
             .chosen = std::to_underlying(node),
-            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .rank = layout.rank(),
         };
 
         const auto left = recorder.bind(inputs[0]);
         const auto right = recorder.bind(inputs[1]);
-        const auto count = backend::elements(result.extents);
-        const auto grid = backend::grid_of(count, kernel::local_size.width);
+        const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
 
         return recorder.run(
             {.kernel = "comparison", .variant = choice.variant, .constants = constants.values()},
@@ -168,13 +165,13 @@ namespace rei::ml::backend {
                 .result = recorder.bind(result).range,
             },
             kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
+                .count = loop.count,
+                .row = loop.row,
                 .extents = backend::words(layout.extents),
                 .left = {.offset = left.offset, .strides = backend::words(layout.strides[0])},
                 .right = {.offset = right.offset, .strides = backend::words(layout.strides[1])},
             },
-            grid.groups, inputs, result);
+            loop.groups, inputs, result);
     }
 
     auto choose(const backend::facts& facts, [[maybe_unused]] const nodes::select& node,
@@ -196,7 +193,7 @@ namespace rei::ml::backend {
 
         const auto layout = backend::merged(inputs);
         const auto constants = kernel::specializations{
-            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .rank = layout.rank(),
             .true_in_place = backend::is_in_place(inputs[1], result),
             .false_in_place = backend::is_in_place(inputs[2], result),
         };
@@ -204,8 +201,7 @@ namespace rei::ml::backend {
         const auto condition = recorder.bind(inputs[0]);
         const auto if_true = recorder.bind(inputs[1]);
         const auto if_false = recorder.bind(inputs[2]);
-        const auto count = backend::elements(result.extents);
-        const auto grid = backend::grid_of(count, kernel::local_size.width);
+        const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
 
         return recorder.run(
             {.kernel = "select", .variant = choice.variant, .constants = constants.values()},
@@ -216,13 +212,13 @@ namespace rei::ml::backend {
                 .result = recorder.bind(result).range,
             },
             kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
+                .count = loop.count,
+                .row = loop.row,
                 .extents = backend::words(layout.extents),
                 .condition = {.offset = condition.offset, .strides = backend::words(layout.strides[0])},
                 .if_true = {.offset = if_true.offset, .strides = backend::words(layout.strides[1])},
                 .if_false = {.offset = if_false.offset, .strides = backend::words(layout.strides[2])},
             },
-            grid.groups, inputs, result);
+            loop.groups, inputs, result);
     }
 } // namespace rei::ml::backend
