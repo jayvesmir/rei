@@ -7,6 +7,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels/binary.hpp"
 #include "rei/ml/backend/gpu/kernels/comparison.hpp"
@@ -21,6 +22,34 @@
 #include "rei/ml/error_code.hpp"
 
 namespace rei::ml::backend {
+    namespace {
+        template <typename ArraysType, typename ConstantsType>
+        auto record_pairs(backend::recorder& recorder, const backend::program& program,
+                          const backend::layout& layout, std::uint32_t local_size,
+                          std::span<const backend::tensor> pair, const backend::tensor& result)
+            -> backend::recorded {
+            const auto left = recorder.bind(pair[0]);
+            const auto right = recorder.bind(pair[1]);
+            const auto loop = backend::loop_over(backend::elements(result.extents), local_size);
+
+            return recorder.run(
+                program,
+                ArraysType{
+                    .left = left.range,
+                    .right = right.range,
+                    .result = recorder.bind(result).range,
+                },
+                ConstantsType{
+                    .count = loop.count,
+                    .row = loop.row,
+                    .extents = backend::words(layout.extents),
+                    .left = {.offset = left.offset, .strides = backend::words(layout.strides[0])},
+                    .right = {.offset = right.offset, .strides = backend::words(layout.strides[1])},
+                },
+                loop.groups, pair, result);
+        }
+    } // namespace
+
     auto choose(const backend::facts& facts, [[maybe_unused]] const nodes::binary& node,
                 const ml::array& array) -> backend::chosen {
         return backend::arithmetic_choice<kernels::binary::variant>(facts, array.dtype());
@@ -38,25 +67,9 @@ namespace rei::ml::backend {
             .right_in_place = backend::is_in_place(inputs[1], result),
         };
 
-        const auto left = recorder.bind(inputs[0]);
-        const auto right = recorder.bind(inputs[1]);
-        const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
-
-        return recorder.run(
-            {.kernel = "binary", .variant = choice.variant, .constants = constants.values()},
-            kernel::arrays{
-                .left = left.range,
-                .right = right.range,
-                .result = recorder.bind(result).range,
-            },
-            kernel::constants{
-                .count = loop.count,
-                .row = loop.row,
-                .extents = backend::words(layout.extents),
-                .left = {.offset = left.offset, .strides = backend::words(layout.strides[0])},
-                .right = {.offset = right.offset, .strides = backend::words(layout.strides[1])},
-            },
-            loop.groups, inputs, result);
+        return record_pairs<kernel::arrays, kernel::constants>(
+            recorder, {.kernel = "binary", .variant = choice.variant, .constants = constants.values()},
+            layout, kernel::local_size.width, inputs, result);
     }
 
     auto choose(const backend::facts& facts, const nodes::unary& node, const ml::array& array)
@@ -153,25 +166,9 @@ namespace rei::ml::backend {
             .rank = layout.rank(),
         };
 
-        const auto left = recorder.bind(inputs[0]);
-        const auto right = recorder.bind(inputs[1]);
-        const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
-
-        return recorder.run(
-            {.kernel = "comparison", .variant = choice.variant, .constants = constants.values()},
-            kernel::arrays{
-                .left = left.range,
-                .right = right.range,
-                .result = recorder.bind(result).range,
-            },
-            kernel::constants{
-                .count = loop.count,
-                .row = loop.row,
-                .extents = backend::words(layout.extents),
-                .left = {.offset = left.offset, .strides = backend::words(layout.strides[0])},
-                .right = {.offset = right.offset, .strides = backend::words(layout.strides[1])},
-            },
-            loop.groups, inputs, result);
+        return record_pairs<kernel::arrays, kernel::constants>(
+            recorder, {.kernel = "comparison", .variant = choice.variant, .constants = constants.values()},
+            layout, kernel::local_size.width, inputs, result);
     }
 
     auto choose(const backend::facts& facts, [[maybe_unused]] const nodes::select& node,
