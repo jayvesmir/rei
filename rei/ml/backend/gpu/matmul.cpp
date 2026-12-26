@@ -201,20 +201,24 @@ namespace rei::ml::backend {
             return strides[strides.size() - 2] == 1 ? backend::dense::in_columns : backend::dense::in_neither;
         }
 
+        auto layers_of(std::span<const backend::tensor> operands) -> backend::layout {
+            const auto without_sides = [](backend::tensor operand) -> backend::tensor {
+                operand.extents.resize(operand.extents.size() - 2);
+                operand.storage.strides.resize(operand.extents.size());
+
+                return operand;
+            };
+
+            return backend::merged(operands | std::views::transform(without_sides) |
+                                   std::ranges::to<std::vector>());
+        }
+
         auto multiply(backend::recorder& recorder, const backend::choice& choice,
                       std::span<const backend::tensor> operands, const backend::tensor& result)
             -> backend::recorded {
             const auto size = size_of(operands[0].extents, result.extents);
             const auto is_stacked = size.layers.result > 1;
-            const auto stacks =
-                operands | std::views::transform([](backend::tensor operand) -> backend::tensor {
-                    operand.extents.resize(operand.extents.size() - 2);
-                    operand.storage.strides.resize(operand.extents.size());
-
-                    return operand;
-                });
-            const auto layers =
-                is_stacked ? backend::merged(std::ranges::to<std::vector>(stacks)) : backend::layout{};
+            const auto layers = is_stacked ? layers_of(operands) : backend::layout{};
             const auto variant = static_cast<matmul::variant>(choice.variant);
             const auto dense_right = dense_in(operands[1]);
             const auto strips = backend::strips_of(recorder.facts(), size, dense_right,
@@ -327,6 +331,21 @@ namespace rei::ml::backend {
             return backend::copied(recorder, source, std::move(whole));
         }
 
+        auto in_blocks(backend::recorder& recorder, std::span<const backend::tensor> operands,
+                       const backend::product_size& size)
+            -> std::expected<std::array<backend::tensor, 2>, rei::error> {
+            auto left = filled_up(recorder, without_repeats(operands[0]), size.rows, size.inner);
+            if (!left) {
+                return std::unexpected(std::move(left).error());
+            }
+            auto right = filled_up(recorder, without_repeats(operands[1]), size.inner, size.columns);
+            if (!right) {
+                return std::unexpected(std::move(right).error());
+            }
+
+            return std::array{std::move(*left), std::move(*right)};
+        }
+
         auto multiply_tiles(backend::recorder& recorder, const backend::choice& choice,
                             std::span<const backend::tensor> operands, std::uint64_t layers_that_count,
                             const backend::tensor& result) -> backend::recorded {
@@ -338,23 +357,19 @@ namespace rei::ml::backend {
             const auto down = rows / block.rows;
             const auto across = columns / block.columns;
 
-            auto left = filled_up(recorder, without_repeats(operands[0]), rows, inner);
-            if (!left) {
-                return std::unexpected(std::move(left).error());
-            }
-            auto right = filled_up(recorder, without_repeats(operands[1]), inner, columns);
-            if (!right) {
-                return std::unexpected(std::move(right).error());
+            const auto tiled = in_blocks(recorder, operands, size);
+            if (!tiled) {
+                return std::unexpected(tiled.error());
             }
 
-            const auto tiled = std::array{std::move(*left), std::move(*right)};
+            const auto& [left, right] = *tiled;
             const auto constants = matrices::specializations{
                 .lanes = *choice.lanes,
                 .width = *choice.lanes * tiling.subgroups *
                          splits_of(facts, tiling, choice, size, layers_that_count),
                 .band = tiling.band,
-                .left_by_columns = tiled[0].storage.strides.back() != 1,
-                .right_by_columns = tiled[1].storage.strides.back() != 1,
+                .left_by_columns = left.storage.strides.back() != 1,
+                .right_by_columns = right.storage.strides.back() != 1,
                 .stacked = layers.result > 1,
             };
 
@@ -362,7 +377,7 @@ namespace rei::ml::backend {
             const auto whole = result.extents == extents;
             auto product = result;
             if (!whole) {
-                recorder.ready(tiled);
+                recorder.ready(*tiled);
                 auto padded = recorder.scratch(result.dtype, extents);
                 if (!padded) {
                     return std::unexpected(std::move(padded).error());
@@ -385,8 +400,8 @@ namespace rei::ml::backend {
                     .lanes = choice.lanes,
                 },
                 matrices::arrays{
-                    .left = recorder.bind(tiled[0]).range,
-                    .right = recorder.bind(tiled[1]).range,
+                    .left = recorder.bind(left).range,
+                    .right = recorder.bind(right).range,
                     .result = recorder.bind(product).range,
                 },
                 matrices::constants{
@@ -396,11 +411,11 @@ namespace rei::ml::backend {
                     .across = static_cast<std::uint32_t>(across),
                     .down = static_cast<std::uint32_t>(down),
                     .layers = static_cast<std::uint32_t>(layers.result),
-                    .left_step = step_of(tiled[0]),
-                    .right_step = step_of(tiled[1]),
+                    .left_step = step_of(left),
+                    .right_step = step_of(right),
                     .result_step = static_cast<std::uint32_t>(rows * columns),
                 },
-                grid.groups, tiled, product);
+                grid.groups, *tiled, product);
             if (!recorded || whole) {
                 return recorded;
             }
@@ -408,6 +423,24 @@ namespace rei::ml::backend {
             return backend::copy(
                 recorder, {.dtype = result.dtype, .extents = result.extents, .storage = product.storage},
                 result);
+        }
+
+        auto widened(backend::recorder& recorder, const backend::tensor& operand, ml::dtype dtype)
+            -> std::expected<backend::tensor, rei::error> {
+            auto once = operand;
+            for (const auto [extent, stride] : std::views::zip(once.extents, once.storage.strides)) {
+                extent = stride == 0 ? 1 : extent;
+            }
+
+            return backend::converted(recorder, once, dtype)
+                .transform([&](backend::tensor held) -> backend::tensor {
+                    for (const auto [extent, stride] : std::views::zip(once.extents, held.storage.strides)) {
+                        stride = extent == 1 ? 0 : stride;
+                    }
+                    held.extents = operand.extents;
+
+                    return held;
+                });
         }
     } // namespace
 
@@ -525,19 +558,11 @@ namespace rei::ml::backend {
                 continue;
             }
 
-            auto once = operand;
-            for (const auto [extent, stride] : std::views::zip(once.extents, once.storage.strides)) {
-                extent = stride == 0 ? 1 : extent;
+            auto held = widened(recorder, operand, result.dtype);
+            if (!held) {
+                return std::unexpected(std::move(held).error());
             }
-            auto widened = backend::converted(recorder, once, result.dtype);
-            if (!widened) {
-                return std::unexpected(std::move(widened).error());
-            }
-            for (const auto [extent, stride] : std::views::zip(once.extents, widened->storage.strides)) {
-                stride = extent == 1 ? 0 : stride;
-            }
-            operand.dtype = result.dtype;
-            operand.storage = std::move(widened->storage);
+            operand = std::move(*held);
         }
 
         return multiply(recorder, choice, operands, result);
