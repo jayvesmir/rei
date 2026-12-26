@@ -177,12 +177,18 @@ namespace rei::ml {
         }
 
         auto pull([[maybe_unused]] const nodes::matmul& node, const step& step) -> std::optional<ml::array> {
-            const auto is_left = step.input == 0;
-            const auto other = detail::turned(
-                ml::convert(step.inputs[is_left ? 1 : 0], step.slope.dtype(), step.location), step.location);
+            if (step.slope.error()) {
+                return step.slope;
+            }
 
-            return is_left ? ml::matmul(step.slope, other, step.location)
-                           : ml::matmul(other, step.slope, step.location);
+            const auto dtype = step.slope.dtype();
+            const auto is_left = step.input == 0;
+            const auto other = detail::turned(ml::convert(step.inputs[is_left ? 1 : 0], dtype, step.location),
+                                              step.location);
+            auto sides = is_left ? std::vector{step.slope, other} : std::vector{other, step.slope};
+
+            return operation::make(nodes::matmul{.is_slope = true}, std::move(sides), dtype,
+                                   step.inputs[step.input].shape(), step.location);
         }
 
         template <typename NodeType>
@@ -202,12 +208,13 @@ namespace rei::ml {
                                    step.location);
         }
 
-        auto pull(const nodes::convolve& node, const step& step) -> std::optional<ml::array> {
+        auto pull(nodes::convolve node, const step& step) -> std::optional<ml::array> {
             if (step.input == 2) {
                 return ml::reshape(ml::sum(step.slope, {0, 2, 3}, step.location), step.inputs[2].shape(),
                                    step.location);
             }
 
+            node.is_slope = true;
             const auto& other = step.inputs[1 - step.input];
             return pull_role(node, step, {ml::convert(other, *slope_dtype(other.dtype()), step.location)});
         }

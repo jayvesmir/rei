@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <format>
 #include <iterator>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -214,6 +215,7 @@ namespace rei::ml::backend::neural {
 
             auto _write(std::size_t index, [[maybe_unused]] const nodes::matmul& node) -> void {
                 const auto& reads = m_plan.steps[index].reads;
+                add_origin(*neural::weight_of(m_plan.order[index]), m_group.origins);
                 _define_step(index,
                              std::format("matmul(transpose_x = off, transpose_y = off, x = {}, y = {})",
                                          _side(reads[0]), _side(reads[1])));
@@ -307,6 +309,21 @@ namespace rei::ml::backend::neural {
         auto steps_left = most_steps_of_a_constant;
 
         return is_number(operand) || (&source != &operand && is_made_of_weights(source, steps_left));
+    }
+
+    auto weight_of(const ml::array& product) -> std::optional<ml::array> {
+        const auto sides = operation::of(product).inputs();
+        const auto& left = sides[0];
+        const auto& source = operation::of(sides[1]);
+        const auto is_given = sides[1].evaluated();
+        const auto is_turned = !is_given && std::holds_alternative<nodes::transpose>(source.node());
+        const auto& right = is_turned ? source.inputs().front() : sides[1];
+        if (neural::is_weight(right)) {
+            return right;
+        }
+
+        const auto is_right_computed = !is_given && backend::is_computed(source.node());
+        return is_right_computed && neural::is_weight(left) ? std::optional{left} : std::nullopt;
     }
 
     auto write(const backend::plan& plan, backend::group& group) -> void {

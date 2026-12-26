@@ -63,10 +63,13 @@ namespace rei::ml::detail {
             nodes::reduction kind;
             std::vector<std::uint32_t> axes;
         };
-        struct matmul {};
+        struct matmul {
+            bool is_slope{false};
+        };
         struct convolve {
             nodes::role target;
             ml::convolution_options options;
+            bool is_slope{false};
         };
         struct max_pool {
             nodes::role target;

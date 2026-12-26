@@ -27,6 +27,8 @@ namespace rei::ml::backend::neural {
         constexpr auto most_layers = 3U;
         // macOS 27.3 compiles transposed convolutions with a bias and a stride of 3 wrong.
         constexpr auto largest_stride = 2U;
+        // macOS 27.3 compiles some convolutions with a dilation wrong.
+        constexpr auto largest_dilation = 1U;
         constexpr auto fewest_multiplications = std::uint64_t{1} << 26U;
         constexpr auto most_axes = 4uz;
 
@@ -132,12 +134,10 @@ namespace rei::ml::backend::neural {
                         if constexpr (std::same_as<NodeType, nodes::convolve>) {
                             const auto weights = operation::of(array).inputs() | std::views::drop(1);
                             const auto& options = node.options;
-                            // macOS 27.3 compiles transposed convolutions with a dilation wrong.
-                            const auto is_right =
-                                node.target == nodes::role::result || std::ranges::max(options.dilation) == 1;
-                            const auto is_taken = is_half && is_right && node.target != nodes::role::second &&
-                                                  !options.multiply_in &&
+                            // The neural engine rounds each term of a sum to a multiple of 2^-16, too coarse for slopes.
+                            const auto is_taken = is_half && !node.is_slope && !options.multiply_in &&
                                                   std::ranges::max(options.stride) <= largest_stride &&
+                                                  std::ranges::max(options.dilation) <= largest_dilation &&
                                                   std::ranges::all_of(weights, &neural::is_weight);
 
                             return is_taken ? std::optional{finder::part{
@@ -147,12 +147,13 @@ namespace rei::ml::backend::neural {
                                               }}
                                             : std::nullopt;
                         } else if constexpr (std::same_as<NodeType, nodes::matmul>) {
-                            return is_half ? std::optional{finder::part{
-                                                 .place = place::layer,
-                                                 .after = std::nullopt,
-                                                 .operands = reads,
-                                             }}
-                                           : std::nullopt;
+                            return is_half && !node.is_slope && neural::weight_of(array)
+                                       ? std::optional{finder::part{
+                                             .place = place::layer,
+                                             .after = std::nullopt,
+                                             .operands = reads,
+                                         }}
+                                       : std::nullopt;
                         } else if constexpr (std::same_as<NodeType, nodes::binary>) {
                             return _part_of(node, index);
                         } else if constexpr (std::same_as<NodeType, nodes::unary>) {
