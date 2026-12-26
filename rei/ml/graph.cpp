@@ -26,6 +26,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml::detail {
@@ -64,7 +65,7 @@ namespace rei::ml::detail {
         constexpr auto node_names = std::to_array<std::string_view>({
             "array",     "full",    "random",    "unary",    "binary",      "comparison", "select",
             "convert",   "reduce",  "matmul",    "convolve", "resize",      "sample",     "take",
-            "broadcast", "reshape", "transpose", "slice",    "concatenate", "detach",
+            "broadcast", "reshape", "transpose", "slice",    "concatenate", "detach",     "kernel",
         });
 
         static_assert(function_names.size() == std::to_underlying(nodes::function::absolute) + 1uz);
@@ -88,6 +89,9 @@ namespace rei::ml::detail {
         }
         if (const auto* const reduce = std::get_if<nodes::reduce>(&node)) {
             return reduce->kind == nodes::reduction::sum ? "sum" : "max";
+        }
+        if (const auto* const own = std::get_if<nodes::kernel>(&node)) {
+            return own->kernel->name;
         }
 
         return node_names[node.index()];
@@ -118,52 +122,78 @@ namespace rei::ml::detail {
           m_location(location) {}
 
     operation::~operation() {
-        using arrays = std::vector<ml::array>;
-        constinit static thread_local auto outermost = std::optional<std::reference_wrapper<arrays>>{};
+        struct remains {
+            std::vector<ml::array> inputs{};
+            std::vector<std::shared_ptr<const ml::kernel>> kernels{};
+        };
+        constinit static thread_local auto outermost = std::optional<std::reference_wrapper<remains>>{};
 
+        const auto leave_to = [&](remains& left) -> void {
+            left.inputs.append_range(m_inputs | std::views::as_rvalue);
+            if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
+                left.kernels.push_back(std::move(own->kernel));
+            }
+        };
         if (outermost) {
-            outermost->get().append_range(m_inputs | std::views::as_rvalue);
+            leave_to(*outermost);
             return;
         }
 
-        auto dropped = std::move(m_inputs);
+        auto dropped = remains{};
+        leave_to(dropped);
         outermost = dropped;
-        while (!dropped.empty()) {
-            const auto last = std::move(dropped.back());
-            dropped.pop_back();
+        while (!dropped.inputs.empty() || !dropped.kernels.empty()) {
+            if (dropped.inputs.empty()) {
+                const auto last = std::move(dropped.kernels.back());
+                dropped.kernels.pop_back();
+            } else {
+                const auto last = std::move(dropped.inputs.back());
+                dropped.inputs.pop_back();
+            }
         }
         outermost.reset();
     }
 
     auto operation::make(detail::node node, std::vector<ml::array> inputs, ml::dtype dtype, ml::shape shape,
                          std::source_location location) -> ml::array {
-        const auto rank = shape.extents().size();
-        const auto empty = std::ranges::contains(shape.extents(), std::uint64_t{});
-        const auto elements = shape.elements();
-
         auto outputs = std::vector<detail::output>{};
         outputs.push_back({.dtype = dtype, .shape = std::move(shape)});
-        auto made = ml::array{
-            std::make_shared<detail::operation>(std::move(node), std::move(inputs), std::move(outputs),
-                                                std::nullopt, location),
-            0,
-        };
-        if (ml::bits(dtype) < 8) {
-            return failed(
-                error_of(made, ml::error_code::no_kernel,
-                         std::format("no kernel takes the {} bits of a {}", ml::bits(dtype), dtype)));
+
+        return make(std::move(node), std::move(inputs), std::move(outputs), location).front();
+    }
+
+    auto operation::make(detail::node node, std::vector<ml::array> inputs,
+                         std::vector<detail::output> outputs, std::source_location location)
+        -> std::vector<ml::array> {
+        const auto count = outputs.size();
+        const auto source = std::make_shared<detail::operation>(std::move(node), std::move(inputs),
+                                                                std::move(outputs), std::nullopt, location);
+
+        auto made = std::vector<ml::array>{};
+        for (auto i = std::uint32_t{}; i < count; i++) {
+            made.push_back(ml::array{source, i});
         }
-        if (rank > max_rank) {
-            return failed(error_of(made, ml::error_code::too_large,
-                                   std::format("{} has more than {} axes", made.shape(), max_rank)));
-        }
-        if (empty) {
-            return failed(error_of(made, ml::error_code::invalid_argument,
-                                   std::format("{} has no elements", made.shape())));
-        }
-        if (!elements || *elements > max_elements) {
-            return failed(error_of(made, ml::error_code::too_large,
-                                   std::format("the size of {} does not fit 64 bits", made.shape())));
+
+        for (const auto& array : made) {
+            const auto dtype = array.dtype();
+            const auto& shape = array.shape();
+            const auto elements = shape.elements();
+            auto refusal = std::optional<std::pair<ml::error_code, std::string>>{};
+            if (ml::bits(dtype) < 8) {
+                refusal = {ml::error_code::no_kernel,
+                           std::format("no kernel takes the {} bits of a {}", ml::bits(dtype), dtype)};
+            } else if (shape.extents().size() > max_rank) {
+                refusal = {ml::error_code::too_large,
+                           std::format("{} has more than {} axes", shape, max_rank)};
+            } else if (std::ranges::contains(shape.extents(), std::uint64_t{})) {
+                refusal = {ml::error_code::invalid_argument, std::format("{} has no elements", shape)};
+            } else if (!elements || *elements > max_elements) {
+                refusal = {ml::error_code::too_large,
+                           std::format("the size of {} does not fit 64 bits", shape)};
+            }
+            if (refusal) {
+                return {count, failed(error_of(array, refusal->first, refusal->second))};
+            }
         }
 
         return made;
@@ -193,6 +223,15 @@ namespace rei::ml::detail {
 
     auto operation::references_to(const ml::array& array) noexcept -> std::size_t {
         return static_cast<std::size_t>(array.m_source.use_count());
+    }
+
+    auto operation::results_of(const ml::array& array) -> std::vector<ml::array> {
+        const auto& source = array.m_source;
+
+        return std::views::iota(0U, static_cast<std::uint32_t>(source->m_outputs.size())) |
+               std::views::transform(
+                   [&](std::uint32_t output) -> ml::array { return ml::array{source, output}; }) |
+               std::ranges::to<std::vector>();
     }
 
     auto operation::node() const noexcept -> const detail::node& {
@@ -231,6 +270,10 @@ namespace rei::ml::detail {
             m_let_go = true;
             m_inputs = std::vector<ml::array>{};
         }
+        if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
+            own->kernel =
+                std::make_shared<const ml::kernel>(ml::kernel{.source = {}, .name = own->kernel->name});
+        }
     }
 
     auto reachable(std::span<const ml::array> from) -> std::vector<ml::array> {
@@ -243,7 +286,11 @@ namespace rei::ml::detail {
             waiting.pop_back();
 
             if (seen.insert(operation::id_of(array)).second) {
-                waiting.append_range(operation::of(array).inputs());
+                const auto& source = operation::of(array);
+                waiting.append_range(source.inputs());
+                if (std::holds_alternative<nodes::kernel>(source.node())) {
+                    waiting.append_range(operation::results_of(array));
+                }
                 found.push_back(array);
             }
         }

@@ -13,12 +13,10 @@
 #include "rei/gpu/vk/commands.hpp"
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
 #include "rei/ml/vk/kernels/binary.hpp"
@@ -30,6 +28,8 @@ namespace rei::ml::vk::detail {
     namespace {
         constexpr auto operation_id = 0U;
         constexpr auto rank_id = 1U;
+        constexpr auto first_in_place_id = 2U;
+        constexpr auto second_in_place_id = 3U;
 
         auto with_rank(std::vector<gpu::vk::specialization> constants, const detail::layout& layout)
             -> std::vector<gpu::vk::specialization> {
@@ -57,9 +57,11 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::binary;
 
         const auto layout = detail::merged(inputs);
+        auto constants = with_rank(choice.constants, layout);
+        constants.emplace_back(first_in_place_id, detail::is_in_place(inputs[0], result));
+        constants.emplace_back(second_in_place_id, detail::is_in_place(inputs[1], result));
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "binary", static_cast<kernel::variant>(choice.variant),
-            with_rank(choice.constants, layout));
+            recorder, "binary", static_cast<kernel::variant>(choice.variant), constants);
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
@@ -134,20 +136,15 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::unary;
 
         const auto layout = detail::merged(inputs);
+        auto constants = with_rank(choice.constants, layout);
+        constants.emplace_back(first_in_place_id, detail::is_in_place(inputs[0], result));
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
-            recorder, "unary", static_cast<kernel::variant>(choice.variant),
-            with_rank(choice.constants, layout));
+            recorder, "unary", static_cast<kernel::variant>(choice.variant), constants);
         if (!pipeline) {
             return std::unexpected(pipeline.error());
         }
 
-        const auto parameter =
-            ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&node.parameter, 1}));
-        const auto slope =
-            ml::convert(*parameter, result.dtype)
-                .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
-                    return ml::convert(rounded.view(), ml::dtype::float64);
-                });
+        const auto slope = detail::rounded_to(result.dtype, node.parameter);
         if (!slope) {
             return std::unexpected(slope.error());
         }
@@ -167,11 +164,22 @@ namespace rei::ml::vk::detail {
             .row = grid.row,
             .extents = detail::words(layout.extents),
             .source = {.offset = source.offset, .strides = detail::words(layout.strides[0])},
-            .slope = std::bit_cast<std::array<std::uint32_t, 2>>(slope->values<double>()->front()),
+            .slope = std::bit_cast<std::array<std::uint32_t, 2>>(*slope),
         });
         pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
         return {};
+    }
+
+    auto clear(detail::recorder& recorder, const detail::tensor& result) -> detail::recorded {
+        auto cleared = result;
+        cleared.extents = {detail::elements(result.extents)};
+        cleared.storage.strides = {1};
+        auto nothing = cleared;
+        nothing.extents = {0};
+        nothing.storage.strides = {0};
+
+        return detail::copy(recorder, nothing, cleared);
     }
 
     auto copy(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)

@@ -1,6 +1,8 @@
 import rei.ml.vk.kernels.element;
 
 [vk::constant_id(1)] const uint rank = 1u;
+[vk::constant_id(2)] const bool true_in_place = false;
+[vk::constant_id(3)] const bool false_in_place = false;
 
 struct sizes {
     uint count;
@@ -28,5 +30,11 @@ void select(uint3 thread : SV_DispatchThreadID) {
 
     const pair at = place(index, rank, pushed.extents, pushed.if_true, pushed.if_false);
     const pair asked = place(index, rank, pushed.extents, pushed.condition, pushed.condition);
-    result[index] = condition[asked.first] != 0 ? if_true[at.first] : if_false[at.second];
+    WORD chosen;
+    if (condition[asked.first] != 0) {
+        chosen = true_in_place ? result[index] : if_true[at.first];
+    } else {
+        chosen = false_in_place ? result[index] : if_false[at.second];
+    }
+    result[index] = chosen;
 }

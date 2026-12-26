@@ -214,14 +214,6 @@ namespace rei::gpu::vk {
             bool folded{};
         };
 
-        struct shader_binding {
-            std::uint32_t set{};
-            std::uint32_t binding{};
-            vk::descriptor_type type{};
-            std::uint32_t count{};
-            std::string name;
-        };
-
         struct shader_input {
             std::uint32_t location{};
             vk::format format{vk::format::undefined};
@@ -458,7 +450,7 @@ namespace rei::gpu::vk {
         vk::shader_stage stage{};
         std::string entry_point;
         vk::extent local_size{};
-        std::vector<detail::shader_binding> bindings;
+        std::vector<vk::shader_binding> bindings;
         std::vector<detail::shader_input> inputs;
         std::vector<std::uint32_t> capabilities;
         std::vector<std::uint32_t> constants;

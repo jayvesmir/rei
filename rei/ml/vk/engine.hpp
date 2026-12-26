@@ -14,16 +14,24 @@
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/image.hpp"
+#include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/vk/tuning.hpp"
 
 namespace rei::ml::vk {
     struct engine_options {
         bool narrow_float64{false};
+        bool fuse{true};
+        vk::preference prefer{vk::preference::speed};
+        std::optional<vk::tuning> tuning{};
+        std::optional<std::uint64_t> memory_limit{};
+        bool overwrite_freed{false};
+        gpu::vk::shader_compiler_options compiler{};
         std::string name{};
     };
 
@@ -65,6 +73,7 @@ namespace rei::ml::vk {
             -> std::expected<std::vector<ml::engine_step>, rei::error>;
         [[nodiscard]] auto explain(std::span<const ml::array> arrays) const
             -> std::expected<std::vector<ml::engine_step>, rei::error>;
+        [[nodiscard]] auto unused_tuning() const -> std::vector<std::string>;
         [[nodiscard]] auto memory() const -> ml::engine_memory;
         auto trim() const -> void;
     };

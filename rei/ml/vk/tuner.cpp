@@ -1,0 +1,583 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <expected>
+#include <format>
+#include <functional>
+#include <initializer_list>
+#include <random>
+#include <ranges>
+#include <span>
+#include <string>
+#include <system_error>
+#include <type_traits>
+#include <unordered_set>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/gpu/vk/buffer.hpp"
+#include "rei/gpu/vk/commands.hpp"
+#include "rei/gpu/vk/device.hpp"
+#include "rei/gpu/vk/error_code.hpp"
+#include "rei/gpu/vk/timer.hpp"
+#include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/engine.hpp"
+#include "rei/ml/error_code.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/vk/detail/choices.hpp"
+#include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/scaling.hpp"
+#include "rei/ml/vk/engine.hpp"
+#include "rei/ml/vk/tuning.hpp"
+
+namespace rei::ml::vk {
+    namespace {
+        namespace nodes = ml::detail::nodes;
+        using ml::detail::operation;
+        using clock = std::chrono::steady_clock;
+        using duration = std::chrono::duration<double, std::nano>;
+
+        constexpr auto numbers_of_a_draw = 16uz;
+        constexpr auto trials = 4U;
+        constexpr auto measured_rounds = 16U;
+        constexpr auto most_waiting = 2uz;
+        constexpr auto wanted_run = duration{std::chrono::milliseconds{5}};
+        constexpr auto time_to_settle = duration{std::chrono::milliseconds{80}};
+        constexpr auto time_to_warm_up = duration{std::chrono::seconds{1}};
+        constexpr auto share_of_the_checks = 0.25;
+        constexpr auto share_of_the_first_races = 0.6;
+        constexpr auto share_of_the_warm_up = 0.125;
+        constexpr auto most_times_slower = 2.0;
+
+        struct session {
+            detail::resources resources;
+            detail::tuning_rules rules;
+            clock::time_point begun;
+            duration limit;
+
+            [[nodiscard]] auto is_over(double share = 1) const -> bool {
+                return clock::now() - begun >= limit * share;
+            }
+        };
+
+        struct problem {
+            ml::array array;
+            std::vector<detail::tensor> operands;
+            detail::tensor result;
+        };
+
+        struct contender {
+            detail::candidate candidate;
+            bool is_built_in{false};
+            std::uint32_t repeats{1};
+            duration time_of_one{};
+            duration time_of_a_run{};
+        };
+
+        struct match {
+            ml::array array;
+            std::string name;
+            std::vector<contender> contenders;
+            std::vector<std::vector<double>> rounds{};
+        };
+
+        struct timing {
+            duration on_the_host;
+            duration on_the_card;
+        };
+
+        using timings = std::vector<timing>;
+
+        template <typename CallType>
+        auto with_node(const ml::array& array, const CallType& call)
+            -> std::invoke_result_t<const CallType&, const nodes::matmul&> {
+            const auto& node = operation::of(array).node();
+            const auto* const product = std::get_if<nodes::matmul>(&node);
+
+            return product == nullptr ? call(std::get<nodes::convolve>(node)) : call(*product);
+        }
+
+        auto does_not_fit(const rei::error& error) -> bool {
+            return error.code() == gpu::vk::error_code::out_of_memory ||
+                   error.code() == ml::error_code::too_large;
+        }
+
+        auto is_plain(const detail::candidate& candidate) -> bool {
+            return candidate.choice.path != ml::path::hardware;
+        }
+
+        auto describe(const ml::array& array, const detail::candidate& candidate) -> std::string {
+            return with_node(array, [&](const auto& node) -> std::string {
+                return detail::describe(node, candidate.choice);
+            });
+        }
+
+        auto submit(session& session, gpu::vk::commands commands)
+            -> std::expected<gpu::vk::ticket, rei::error> {
+            if (session.is_over()) {
+                return std::unexpected(rei::error{std::make_error_code(std::errc::timed_out)});
+            }
+
+            auto ticket = session.resources.queue.submit(std::move(commands));
+            if (ticket) {
+                session.resources.pool->submitted(*ticket);
+            }
+
+            return ticket;
+        }
+
+        auto wait(session& session, gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
+            return session.resources.device.wait(ticket).transform(
+                [&] -> void { session.resources.pool->finished(ticket); });
+        }
+
+        auto problem_of(session& session, const ml::array& array) -> std::expected<problem, rei::error> {
+            session.resources.pool->trim();
+            auto recorder = detail::recorder{session.resources, "tune"};
+            auto operands = std::vector<detail::tensor>{};
+            for (const auto& [input, shape] :
+                 std::views::zip(operation::of(array).inputs(), detail::operands_of(array))) {
+                auto operand = recorder.scratch(input.dtype(), std::ranges::to<std::vector>(shape.extents()));
+                if (!operand) {
+                    return std::unexpected(std::move(operand).error());
+                }
+                operands.push_back(std::move(*operand));
+            }
+
+            return recorder.scratch(array.dtype(), std::ranges::to<std::vector>(array.shape().extents()))
+                .transform([&](detail::tensor result) -> problem {
+                    return {.array = array, .operands = std::move(operands), .result = std::move(result)};
+                });
+        }
+
+        auto fill_with_whole_numbers(session& session, const problem& given, std::uint32_t seed)
+            -> std::expected<void, rei::error> {
+            auto random = std::mt19937{seed};
+            auto recorder = detail::recorder{session.resources, "tune"};
+            for (const auto& operand : given.operands) {
+                const auto is_unsigned = operand.dtype == ml::dtype::uint8;
+                const auto values = is_unsigned ? std::array<std::int8_t, 4>{1, 2, 3, 4}
+                                                : std::array<std::int8_t, 4>{-2, -1, 1, 2};
+                auto numbers = std::vector<std::byte>(detail::elements(operand.extents));
+                auto drawn = random();
+                for (auto i = 0uz; i < numbers.size(); i++) {
+                    numbers[i] = static_cast<std::byte>(values[drawn % values.size()]);
+                    drawn = (i + 1) % numbers_of_a_draw == 0 ? random() : drawn / values.size();
+                }
+
+                const auto held =
+                    recorder.scratch(is_unsigned ? ml::dtype::uint8 : ml::dtype::int8, operand.extents);
+                if (!held) {
+                    return std::unexpected(held.error());
+                }
+                recorder.commands().upload(*held->storage.buffer, numbers);
+                if (auto converted = detail::convert(recorder, *held, operand); !converted) {
+                    return converted;
+                }
+            }
+
+            return submit(session, std::move(recorder.commands()))
+                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
+                    return wait(session, ticket);
+                });
+        }
+
+        auto record(detail::recorder& recorder, const problem& given, const detail::choice& choice)
+            -> detail::recorded {
+            const auto operands =
+                std::views::zip(given.operands, operation::of(given.array).inputs()) |
+                std::views::transform([](const auto& pair) -> detail::tensor {
+                    auto spread = std::get<0>(pair);
+                    auto& strides = spread.storage.strides;
+                    spread.extents = std::ranges::to<std::vector>(std::get<1>(pair).shape().extents());
+                    strides.insert(strides.begin(), spread.extents.size() - strides.size(), 0);
+
+                    return spread;
+                }) |
+                std::ranges::to<std::vector>();
+            recorder.commands();
+
+            return with_node(given.array, [&](const auto& node) -> detail::recorded {
+                return detail::record(recorder, node, choice, operands, given.result);
+            });
+        }
+
+        auto bytes_of(session& session, const problem& given, const detail::choice& choice)
+            -> std::expected<std::vector<std::byte>, rei::error> {
+            const auto& result = given.result;
+            const auto size = detail::elements(result.extents) * ml::bits(result.dtype) / 8;
+            const auto target = gpu::vk::buffer::make(session.resources.device,
+                                                      {
+                                                          .size = size,
+                                                          .usage = gpu::vk::buffer_usage::transfer_dst,
+                                                          .host = gpu::vk::host_access::read_write,
+                                                          .name = "tuned result",
+                                                      });
+            if (!target) {
+                return std::unexpected(target.error());
+            }
+
+            auto recorder = detail::recorder{session.resources, "tune"};
+            auto recorded = detail::clear(recorder, result).and_then([&] -> detail::recorded {
+                return record(recorder, given, choice);
+            });
+            if (!recorded) {
+                return std::unexpected(std::move(recorded).error());
+            }
+            recorder.commands().copy(*result.storage.buffer, *target, {.size = size});
+
+            auto bytes = std::vector<std::byte>(size);
+            return submit(session, std::move(recorder.commands()))
+                .and_then([&](gpu::vk::ticket ticket) -> std::expected<void, rei::error> {
+                    return wait(session, ticket);
+                })
+                .and_then([&] -> std::expected<void, rei::error> { return target->read(bytes); })
+                .transform([&] -> std::vector<std::byte> { return std::move(bytes); });
+        }
+
+        auto race(session& session, const problem& given, std::span<const contender> contenders,
+                  std::size_t rounds) -> std::expected<std::vector<timings>, rei::error> {
+            const auto count = rounds * contenders.size();
+            auto timer = gpu::vk::timer::make(
+                session.resources.device, {.marks = static_cast<std::uint32_t>(2 * count), .name = "tune"});
+            if (!timer) {
+                return std::unexpected(std::move(timer).error());
+            }
+            const auto mark = [&](std::size_t index) -> std::expected<gpu::vk::ticket, rei::error> {
+                auto commands = session.resources.queue.record("mark");
+                commands.mark(*timer, static_cast<std::uint32_t>(index));
+
+                return session.resources.queue.submit(std::move(commands));
+            };
+
+            auto times = std::vector<timings>(rounds, timings(contenders.size()));
+            auto waiting = std::deque<gpu::vk::ticket>{};
+            for (auto i = 0uz; i < count; i++) {
+                const auto& each = contenders[i % contenders.size()];
+                const auto begun = clock::now();
+                auto recorder = detail::recorder{session.resources, "tune"};
+                for (auto j = 0U; j < each.repeats; j++) {
+                    if (auto recorded = record(recorder, given, each.candidate.choice); !recorded) {
+                        return std::unexpected(std::move(recorded).error());
+                    }
+                }
+                times[i / contenders.size()][i % contenders.size()].on_the_host =
+                    duration{clock::now() - begun} / each.repeats;
+
+                const auto finished =
+                    mark(2 * i)
+                        .and_then([&](gpu::vk::ticket) -> std::expected<gpu::vk::ticket, rei::error> {
+                            return submit(session, std::move(recorder.commands()));
+                        })
+                        .and_then([&](gpu::vk::ticket) -> std::expected<gpu::vk::ticket, rei::error> {
+                            return mark((2 * i) + 1);
+                        });
+                if (!finished) {
+                    return std::unexpected(finished.error());
+                }
+                waiting.push_back(*finished);
+                while (waiting.size() > (i + 1 < count ? most_waiting : 0)) {
+                    if (auto waited = wait(session, waiting.front()); !waited) {
+                        return std::unexpected(std::move(waited).error());
+                    }
+                    waiting.pop_front();
+                }
+            }
+
+            return timer->read().transform(
+                [&](const std::vector<std::chrono::nanoseconds>& marks) -> std::vector<timings> {
+                    for (auto i = 0uz; i < count; i++) {
+                        const auto index = i % contenders.size();
+                        times[i / contenders.size()][index].on_the_card =
+                            duration{marks[(2 * i) + 1] - marks[2 * i]} / contenders[index].repeats;
+                    }
+
+                    return std::move(times);
+                });
+        }
+
+        auto agree(session& session, const problem& given, std::uint32_t seed,
+                   const detail::candidate& trusted, const detail::candidate& other)
+            -> std::expected<bool, rei::error> {
+            if (auto filled = fill_with_whole_numbers(session, given, seed); !filled) {
+                return std::unexpected(std::move(filled).error());
+            }
+            const auto expected = bytes_of(session, given, trusted.choice);
+            if (!expected) {
+                return std::unexpected(expected.error());
+            }
+
+            return bytes_of(session, given, other.choice)
+                .transform([&](const std::vector<std::byte>& found) -> bool { return found == *expected; });
+        }
+
+        auto check(session& session, const ml::array& array, const std::string& name,
+                   std::vector<detail::candidate> candidates, vk::tuning_report& report)
+            -> std::expected<std::vector<contender>, rei::error> {
+            const auto given = problem_of(session, array);
+            if (!given) {
+                return std::unexpected(given.error());
+            }
+            const auto built_in = std::array{contender{.candidate = candidates.front()}};
+            const auto runs = race(session, *given, built_in, trials);
+            if (!runs) {
+                return std::unexpected(runs.error());
+            }
+            const auto quickest =
+                std::ranges::min(*runs | std::views::join, {}, &timing::on_the_card).on_the_card;
+            if (quickest > session.rules.longest_beside_plain) {
+                const auto plain = std::ranges::remove_if(candidates | std::views::drop(1), is_plain);
+                candidates.erase(plain.begin(), plain.end());
+            }
+
+            const auto plain = std::ranges::find_if(candidates, is_plain);
+            const auto& trusted = plain == candidates.end() ? candidates.front() : *plain;
+            auto right = std::vector<contender>{};
+            for (auto i = 0U; i < candidates.size(); i++) {
+                const auto& each = candidates[i];
+                const auto is_right = agree(session, *given, i, trusted, each);
+                if (!is_right && i > 0 && does_not_fit(is_right.error())) {
+                    report.not_reached.push_back(
+                        std::format("{} by {}: {}", name, describe(array, each), is_right.error().detail()));
+                } else if (!is_right) {
+                    return std::unexpected(is_right.error());
+                } else if (!*is_right) {
+                    report.wrong.push_back(std::format("{} by {}: other numbers than by {}", name,
+                                                       describe(array, each), describe(array, trusted)));
+                } else {
+                    right.push_back({.candidate = each, .is_built_in = i == 0});
+                }
+            }
+
+            return right;
+        }
+
+        auto measure(session& session, match& match, duration to_settle) -> std::expected<void, rei::error> {
+            const auto given = problem_of(session, match.array);
+            if (!given) {
+                return std::unexpected(given.error());
+            }
+
+            auto& contenders = match.contenders;
+            for (auto i = 0U; i < trials; i++) {
+                const auto trial = race(session, *given, contenders, 1);
+                if (!trial) {
+                    return std::unexpected(trial.error());
+                }
+                for (const auto& [each, time] : std::views::zip(contenders, trial->front())) {
+                    const auto slower = std::max(time.on_the_host, time.on_the_card);
+                    each.repeats = static_cast<std::uint32_t>(std::max(wanted_run / slower, 1.0));
+                    each.time_of_one = time.on_the_card;
+                    each.time_of_a_run = slower * each.repeats;
+                }
+            }
+
+            const auto fastest = std::ranges::min(contenders, {}, &contender::time_of_one).time_of_one;
+            const auto slow = std::ranges::remove_if(
+                contenders | std::views::drop(1),
+                [&](duration time) -> bool { return time > most_times_slower * fastest; },
+                &contender::time_of_one);
+            contenders.erase(slow.begin(), slow.end());
+
+            const auto time_of_a_round = std::ranges::fold_left(
+                contenders | std::views::transform(&contender::time_of_a_run), duration{}, std::plus{});
+            const auto unsettled = static_cast<std::size_t>(std::ceil(to_settle / time_of_a_round));
+
+            return race(session, *given, contenders, unsettled + measured_rounds)
+                .transform([&](const std::vector<timings>& rounds) -> void {
+                    match.rounds = rounds | std::views::drop(unsettled) |
+                                   std::views::transform([](const timings& round) -> std::vector<double> {
+                                       return round | std::views::transform([](const timing& time) -> double {
+                                                  return time.on_the_card.count();
+                                              }) |
+                                              std::ranges::to<std::vector>();
+                                   }) |
+                                   std::ranges::to<std::vector>();
+                });
+        }
+
+        auto judge(const match& match, double margin, vk::tuning_report& report)
+            -> std::expected<void, rei::error> {
+            const auto [chosen, built_in_time, chosen_time] = detail::verdict_on(match.rounds, margin);
+            const auto& best = match.contenders[chosen].candidate;
+            auto entry = detail::entry_of(match.array, best);
+            if (!entry) {
+                return std::unexpected(std::move(entry).error());
+            }
+            report.tuning.operations.push_back(std::move(*entry));
+
+            if (const auto& first = match.contenders.front(); first.is_built_in) {
+                report.rows.push_back({
+                    .operation = match.name,
+                    .built_in = describe(match.array, first.candidate),
+                    .chosen = describe(match.array, best),
+                    .built_in_time = std::chrono::round<std::chrono::nanoseconds>(duration{built_in_time}),
+                    .chosen_time = std::chrono::round<std::chrono::nanoseconds>(duration{chosen_time}),
+                });
+            }
+
+            return {};
+        }
+    } // namespace
+
+    auto detail::verdict_on(std::span<const std::vector<double>> rounds, double margin) -> detail::verdict {
+        const auto median = [&](const auto& number_in) -> double {
+            auto numbers = rounds | std::views::transform(number_in) | std::ranges::to<std::vector>();
+            const auto middle = numbers.begin() + static_cast<std::ptrdiff_t>(numbers.size() / 2);
+            std::ranges::nth_element(numbers, middle);
+
+            return *middle;
+        };
+        const auto built_in_time =
+            median([](const std::vector<double>& round) -> double { return round.front(); });
+
+        auto best = detail::verdict{
+            .chosen = 0,
+            .built_in_time = built_in_time,
+            .chosen_time = built_in_time,
+        };
+        auto lowest = 1 - margin;
+        for (auto i = 1uz; i < rounds.front().size(); i++) {
+            const auto ratio =
+                median([&](const std::vector<double>& round) -> double { return round[i] / round.front(); });
+            if (ratio < lowest) {
+                best.chosen = i;
+                best.chosen_time = built_in_time * ratio;
+                lowest = ratio;
+            }
+        }
+
+        return best;
+    }
+
+    auto detail::tune(const gpu::vk::device& device, std::span<const ml::array> arrays,
+                      const vk::tune_options& options, const detail::candidate_source& candidates,
+                      const detail::tuning_rules& rules) -> std::expected<vk::tuning_report, rei::error> {
+        const auto begun = clock::now();
+        for (const auto& array : arrays) {
+            if (const auto& error = array.error()) {
+                return std::unexpected(*error);
+            }
+        }
+
+        auto resources = detail::resources_of(device, {});
+        if (!resources) {
+            return std::unexpected(std::move(resources).error());
+        }
+
+        auto session = vk::session{
+            .resources = std::move(*resources),
+            .rules = rules,
+            .begun = begun,
+            .limit = options.limit,
+        };
+        auto report = vk::tuning_report{};
+        report.tuning.device = device.physical().name;
+        const auto leave_out = [&](const ml::array& array, const std::string& name,
+                                   const rei::error& error) -> std::expected<void, rei::error> {
+            if (error.code() != std::errc::timed_out && !does_not_fit(error)) {
+                return std::unexpected(ml::detail::error_of(array, error.code(), error.detail()));
+            }
+
+            report.not_reached.push_back(does_not_fit(error) ? std::format("{}: {}", name, error.detail())
+                                                             : name);
+            return {};
+        };
+
+        auto known = std::unordered_set<std::string>{};
+        auto matches = std::vector<match>{};
+        for (const auto& array : ml::detail::reachable(arrays)) {
+            if (array.evaluated()) {
+                continue;
+            }
+
+            auto found = candidates(session.resources.facts, array);
+            if (found.size() < 2) {
+                continue;
+            }
+            const auto name = detail::operation_of(array);
+            if (!known.insert(name).second) {
+                continue;
+            }
+            if (session.is_over(share_of_the_checks)) {
+                report.not_reached.push_back(name);
+                continue;
+            }
+
+            auto contenders = check(session, array, name, std::move(found), report);
+            if (!contenders) {
+                if (auto left_out = leave_out(array, name, contenders.error()); !left_out) {
+                    return std::unexpected(std::move(left_out).error());
+                }
+            } else if (!contenders->empty()) {
+                matches.push_back({.array = array, .name = name, .contenders = std::move(*contenders)});
+            }
+        }
+
+        auto to_settle = std::min(time_to_warm_up, session.limit * share_of_the_warm_up);
+        for (auto& each : matches) {
+            if (session.is_over(share_of_the_first_races)) {
+                report.not_reached.push_back(each.name);
+                continue;
+            }
+
+            const auto measured = measure(session, each, std::exchange(to_settle, time_to_settle));
+            if (!measured) {
+                if (auto left_out = leave_out(each.array, each.name, measured.error()); !left_out) {
+                    return std::unexpected(std::move(left_out).error());
+                }
+            }
+        }
+        for (auto& each : matches) {
+            const auto winner =
+                each.rounds.empty() ? 0 : detail::verdict_on(each.rounds, rules.margin).chosen;
+            if (winner == 0) {
+                continue;
+            }
+
+            each.contenders = {each.contenders.front(), each.contenders[winner]};
+            each.rounds.clear();
+            const auto confirmed = measure(session, each, time_to_settle);
+            if (!confirmed) {
+                if (auto left_out = leave_out(each.array, each.name, confirmed.error()); !left_out) {
+                    return std::unexpected(std::move(left_out).error());
+                }
+            }
+        }
+        for (const auto& each : matches) {
+            if (each.rounds.empty()) {
+                continue;
+            }
+            if (auto judged = judge(each, rules.margin, report); !judged) {
+                return std::unexpected(std::move(judged).error());
+            }
+        }
+
+        return report;
+    }
+
+    auto tune(const gpu::vk::device& device, std::initializer_list<ml::array> arrays,
+              const vk::tune_options& options) -> std::expected<vk::tuning_report, rei::error> {
+        return vk::tune(device, std::span{arrays.begin(), arrays.size()}, options);
+    }
+
+    auto tune(const gpu::vk::device& device, std::span<const ml::array> arrays,
+              const vk::tune_options& options) -> std::expected<vk::tuning_report, rei::error> {
+        return detail::tune(
+            device, arrays, options,
+            [](const detail::facts& facts, const ml::array& array) -> std::vector<detail::candidate> {
+                return detail::candidates(facts, array);
+            },
+            {});
+    }
+} // namespace rei::ml::vk

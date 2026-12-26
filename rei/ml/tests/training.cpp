@@ -463,7 +463,7 @@ namespace {
         }
 
         constexpr auto split_by_name = 3uz;
-        constexpr auto without_a_rule = 5uz;
+        constexpr auto without_a_rule = 6uz;
         EXPECT_EQ(differentiated.size(),
                   magic_enum::enum_count<nodes::function>() + magic_enum::enum_count<nodes::binary>() +
                       magic_enum::enum_count<nodes::reduction>() + std::variant_size_v<ml::detail::node> -

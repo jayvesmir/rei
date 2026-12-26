@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <source_location>
@@ -16,6 +17,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml::detail {
@@ -84,13 +86,17 @@ namespace rei::ml::detail {
             std::uint32_t axis;
         };
         struct detach {};
+        struct kernel {
+            std::shared_ptr<const ml::kernel> kernel;
+            std::vector<std::size_t> zeroed;
+        };
     } // namespace nodes
 
     using node =
         std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary, nodes::comparison,
                      nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
                      nodes::resize, nodes::sample, nodes::take, nodes::broadcast, nodes::reshape,
-                     nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach>;
+                     nodes::transpose, nodes::slice, nodes::concatenate, nodes::detach, nodes::kernel>;
 
     struct output {
         ml::dtype dtype{ml::dtype::float32};
@@ -117,12 +123,16 @@ namespace rei::ml::detail {
 
         static auto make(detail::node node, std::vector<ml::array> inputs, ml::dtype dtype, ml::shape shape,
                          std::source_location location) -> ml::array;
+        static auto make(detail::node node, std::vector<ml::array> inputs,
+                         std::vector<detail::output> outputs, std::source_location location)
+            -> std::vector<ml::array>;
         static auto failed(rei::error error) -> ml::array;
 
         [[nodiscard]] static auto of(const ml::array& array) noexcept -> detail::operation&;
         [[nodiscard]] static auto output_of(const ml::array& array) noexcept -> detail::output&;
         [[nodiscard]] static auto id_of(const ml::array& array) noexcept -> std::uint64_t;
         [[nodiscard]] static auto references_to(const ml::array& array) noexcept -> std::size_t;
+        [[nodiscard]] static auto results_of(const ml::array& array) -> std::vector<ml::array>;
 
         [[nodiscard]] auto node() const noexcept -> const detail::node&;
         [[nodiscard]] auto inputs() const noexcept -> std::span<const ml::array>;

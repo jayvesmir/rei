@@ -3,7 +3,12 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <optional>
+#include <ranges>
 #include <source_location>
+#include <span>
+#include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -14,6 +19,8 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/kernel.hpp"
+#include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml::tests {
@@ -93,6 +100,63 @@ namespace rei::ml::tests {
         const auto second = ml::gradients(ml::sum(slope * slope), {table}).front();
         ASSERT_TRUE(second.error());
         EXPECT_TRUE(second.error()->detail().contains("sample")) << second.error()->detail();
+    }
+
+    TEST(ml_gradients, a_gradient_of_ones_own_is_asked_once_for_all_inputs) {
+        const auto left = ml::full({2, 3}, 1);
+        const auto right = ml::full({3}, 1);
+        const auto places = ml::full({2}, 1, ml::dtype::int32);
+        const auto outputs = std::vector<ml::kernel_output>{
+            {.dtype = ml::dtype::float32, .shape = {2, 3}},
+            {.dtype = ml::dtype::float32, .shape = {4}},
+        };
+        auto asked = 0;
+        auto given = std::vector<ml::shape>{};
+        const auto run_with = [&](ml::kernel_gradient gradient) -> std::vector<ml::array> {
+            return ml::run({.source = "text", .gradient = std::move(gradient), .name = "twist"},
+                           {left, right, places}, outputs);
+        };
+
+        const auto results =
+            run_with([&](std::span<const ml::array> inputs, std::span<const ml::array> made,
+                         std::span<const ml::array> slopes) -> std::vector<std::optional<ml::array>> {
+                asked++;
+                given = slopes | std::views::transform(&ml::array::shape) | std::ranges::to<std::vector>();
+                EXPECT_EQ(made.size(), 2U);
+                EXPECT_TRUE(std::ranges::none_of(slopes, [](const ml::array& slope) -> bool {
+                    return std::holds_alternative<ml::detail::nodes::full>(
+                        ml::detail::operation::of(slope).node());
+                }));
+
+                return {inputs[0] * 2, inputs[1] * 3, std::nullopt};
+            });
+        ASSERT_EQ(results.size(), 2U);
+        const auto part = ml::slice(results[0], 1, {.end = 2});
+        const auto loss = ml::sum(part * part) + ml::sum(ml::slice(results[1], 0, {.end = 2}));
+        const auto slopes = ml::gradients(loss, {left, right});
+        EXPECT_EQ(asked, 1);
+        EXPECT_EQ(given, (std::vector<ml::shape>{{2, 3}, {4}}));
+        ASSERT_EQ(slopes.size(), 2U);
+        EXPECT_EQ(slopes[0].shape(), left.shape());
+        EXPECT_EQ(slopes[1].shape(), right.shape());
+
+        const auto refusal_of = [&](ml::kernel_gradient gradient) -> std::string {
+            const auto made = run_with(std::move(gradient));
+            const auto slope = ml::gradients(ml::sum(made[1]), {left}).front();
+            return slope.error() ? slope.error()->detail() : std::string{};
+        };
+        using arrays = std::span<const ml::array>;
+        using answer = std::vector<std::optional<ml::array>>;
+        EXPECT_TRUE(refusal_of({}).contains("gradients of twist: it was given no gradient"));
+        EXPECT_TRUE(refusal_of([](arrays, arrays, arrays) -> answer {
+                        return {};
+                    }).contains("its gradient gives 0 slopes for 3 inputs"));
+        EXPECT_TRUE(refusal_of([](arrays, arrays, arrays) -> answer {
+                        return {std::nullopt, std::nullopt, std::nullopt};
+                    }).contains("its gradient gives none for input 0"));
+        EXPECT_TRUE(refusal_of([](arrays inputs, arrays, arrays) -> answer {
+                        return {inputs[1], std::nullopt, std::nullopt};
+                    }).contains("its gradient gives float32 [3] for input 0, float32 [2, 3]"));
     }
 
     TEST(ml_gradients, slopes_of_slices_are_joined_into_one_array) {

@@ -33,7 +33,12 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
+#include "rei/ml/vk/detail/memory.hpp"
 #include "rei/ml/vk/support.hpp"
+
+namespace rei::ml::vk {
+    struct engine_options;
+} // namespace rei::ml::vk
 
 namespace rei::ml::vk::detail {
     constexpr auto max_axes = 8uz;
@@ -61,39 +66,44 @@ namespace rei::ml::vk::detail {
 
     class pool : public std::enable_shared_from_this<detail::pool> {
       private:
+        enum class shelf : std::uint8_t { arrays, constants, workspaces };
+
         struct lease;
 
         struct spare_buffer {
             gpu::vk::buffer buffer;
-            gpu::vk::host_access host;
-            std::uint64_t pass;
+            pool::shelf shelf;
             std::uint64_t submission;
             std::uint64_t evaluation;
             std::optional<gpu::vk::ticket> held_until;
         };
 
+        using sized_buffers = std::multimap<std::uint64_t, pool::spare_buffer>;
+
         gpu::vk::device m_device;
         std::string m_name;
-        std::uint64_t m_limit;
+        std::uint64_t m_block;
+        std::optional<std::uint64_t> m_limit;
 
         mutable std::mutex m_mutex{};
-        std::vector<pool::spare_buffer> m_spare{};
+        std::map<pool::shelf, pool::sized_buffers> m_spare{};
+        std::vector<pool::spare_buffer> m_returned{};
         std::unordered_map<VkBuffer, gpu::vk::ticket> m_held{};
         ml::engine_memory m_memory{};
-        std::uint64_t m_pass{};
         std::uint64_t m_evaluation{};
         std::uint64_t m_submitted{};
         std::uint64_t m_finished{};
 
-        auto _lend(std::uint64_t size, gpu::vk::host_access host)
+        auto _lend(std::uint64_t size, pool::shelf shelf)
             -> std::expected<std::shared_ptr<pool::lease>, rei::error>;
-        auto _take_back(gpu::vk::buffer buffer, gpu::vk::host_access host) -> void;
+        auto _take_back(pool::lease& lease) -> void;
 
       public:
-        pool(gpu::vk::device device, std::string_view name);
+        pool(gpu::vk::device device, std::string_view name, std::optional<std::uint64_t> limit);
 
         auto lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error>;
         auto lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error>;
+        auto workspace(std::uint64_t size) -> std::expected<std::vector<detail::shared_buffer>, rei::error>;
         auto hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void;
 
         auto next_evaluation() -> void;
@@ -101,8 +111,8 @@ namespace rei::ml::vk::detail {
         auto submitted(gpu::vk::ticket ticket) -> void;
         auto finished(gpu::vk::ticket ticket) -> void;
 
-        [[nodiscard]] auto size_of(ml::dtype dtype, const ml::shape& shape) const
-            -> std::expected<std::uint64_t, rei::error>;
+        [[nodiscard]] auto block() const noexcept -> std::uint64_t;
+        [[nodiscard]] auto is_held(const gpu::vk::buffer& buffer) const -> bool;
         [[nodiscard]] auto memory() const -> ml::engine_memory;
         auto trim() -> void;
     };
@@ -113,9 +123,16 @@ namespace rei::ml::vk::detail {
         detail::facts facts;
         std::uint64_t engine;
         std::shared_ptr<detail::pool> pool;
+        gpu::vk::shader_compiler compiler;
+        bool fuse{true};
+        bool overwrite_freed{false};
+        std::vector<std::string> unused_tuning{};
         std::map<std::string, gpu::vk::shader> shaders{};
         std::map<std::string, gpu::vk::compute_pipeline> pipelines{};
     };
+
+    [[nodiscard]] auto resources_of(const gpu::vk::device& device, const vk::engine_options& options)
+        -> std::expected<detail::resources, rei::error>;
 
     class recorder {
       private:
@@ -131,6 +148,7 @@ namespace rei::ml::vk::detail {
 
         [[nodiscard]] auto device() const noexcept -> const gpu::vk::device&;
         [[nodiscard]] auto facts() const noexcept -> const detail::facts&;
+        [[nodiscard]] auto compiler() const noexcept -> const gpu::vk::shader_compiler&;
 
         auto shader(const std::string& name, const detail::shader_source& make)
             -> std::expected<gpu::vk::shader, rei::error>;
@@ -141,16 +159,24 @@ namespace rei::ml::vk::detail {
         auto ready(std::span<const detail::tensor> operands) -> void;
         auto pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
             -> gpu::vk::compute_pass&;
+        auto pass(std::span<const detail::tensor> reads, std::span<const detail::tensor> writes)
+            -> gpu::vk::compute_pass&;
         auto commands() -> gpu::vk::commands&;
         [[nodiscard]] auto bind(const detail::tensor& tensor) const -> detail::binding;
     };
 
+    [[nodiscard]] auto limits_of(const gpu::vk::device& device) -> detail::buffer_limits;
     [[nodiscard]] auto buffer_limit(const gpu::vk::device& device) -> std::uint64_t;
+    [[nodiscard]] auto bytes_of(ml::dtype dtype, const ml::shape& shape, std::uint64_t most)
+        -> std::expected<std::uint64_t, rei::error>;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, detail::max_axes>;
     [[nodiscard]] auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes>;
+    [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto merged(std::span<const detail::tensor> operands) -> detail::layout;
+    [[nodiscard]] auto contiguous(const detail::tensor& tensor) -> bool;
+    [[nodiscard]] auto is_in_place(const detail::tensor& source, const detail::tensor& result) -> bool;
     [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid;
     [[nodiscard]] auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool;
     [[nodiscard]] auto arithmetic(const detail::facts& facts, ml::dtype dtype)
@@ -291,6 +317,7 @@ namespace rei::ml::vk::detail {
         });
     }
 
+    auto clear(detail::recorder& recorder, const detail::tensor& result) -> detail::recorded;
     auto copy(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
         -> detail::recorded;
     auto convert(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)

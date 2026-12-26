@@ -60,7 +60,7 @@ KERNELS = {
         "float32": {"ELEMENT": "plain<float>"},
         "float16": {"ELEMENT": "float16_bits"},
         "bfloat16": {"ELEMENT": "bfloat16_bits"},
-        "float64": {"ELEMENT": "plain<double>"},
+        "float64": {"ELEMENT": "plain<double>", "WIDE_LEAK": "1"},
         "float64_narrowed": {"ELEMENT": "float64_bits"},
         "int32": {"ELEMENT": "plain<int>"},
     },

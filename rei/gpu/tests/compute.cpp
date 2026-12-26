@@ -38,6 +38,10 @@ namespace rei::gpu::tests {
             0x00010600, 0x47000000, 0x000b534c, 0x74732e4c,
         });
 
+        template <typename ValueType>
+        concept pushed =
+            requires(vk::compute_pass& pass, const ValueType& value) { pass.push_constants(value); };
+
         auto storage(const vk::device& device, std::string name, float value)
             -> std::expected<vk::buffer, rei::error> {
             auto buffer = vk::buffer::make(
@@ -313,12 +317,15 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(target) << target.error();
         ASSERT_TRUE(target->write({{0, *canvas}}));
 
+        constexpr auto magenta = std::array{1.0f, 0.0f, 1.0f, 1.0f};
+        static_assert(pushed<std::array<float, 4>> && !pushed<std::span<const float>>);
+
         auto commands = queue.record("fill");
         {
             auto pass = commands.compute({.name = "magenta"});
             pass.bind(*pipeline);
             pass.bind(0, *target);
-            pass.push_constants(std::array{1.0f, 0.0f, 1.0f, 1.0f});
+            pass.push_constants(std::as_bytes(std::span{magenta}));
             pass.dispatch(16 / 8, 16 / 8);
         }
         commands.copy(*canvas, *readback);

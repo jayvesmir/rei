@@ -93,8 +93,11 @@ namespace rei::ml::vk::detail {
         namespace kernel = kernels::select;
 
         const auto layout = detail::merged(inputs);
-        const auto constants =
-            kernel::specializations{.rank = static_cast<std::uint32_t>(layout.extents.size())};
+        const auto constants = kernel::specializations{
+            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .true_in_place = detail::is_in_place(inputs[1], result),
+            .false_in_place = detail::is_in_place(inputs[2], result),
+        };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
             recorder, "select", static_cast<kernel::variant>(choice.variant), constants.values());
         if (!pipeline) {

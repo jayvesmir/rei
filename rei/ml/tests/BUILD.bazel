@@ -1,6 +1,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//rei:copts.bzl", "CXXOPTS")
+load("@vulkan_sdk_1.4.370.0//:env.bzl", "VULKAN_SDK")
 
 config_setting(
     name = "linux_arm64",
@@ -79,9 +80,50 @@ cc_test(
     }),
 )
 
+cc_test(
+    name = "custom",
+    size = "medium",
+
+    srcs = ["custom.cpp"],
+
+    data = [
+        "data/reference.safetensors",
+        "//rei/ml/tests/shaders:divide.slang",
+    ],
+
+    env = {
+        "ML_REFERENCE": "$(rootpath data/reference.safetensors)",
+        "REI_GPU_VK_SDK": VULKAN_SDK,
+        "REI_ML_TESTS_DIVIDE_SLANG": "$(rootpath //rei/ml/tests/shaders:divide.slang)",
+    },
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:error",
+        "//rei/ml:vk",
+        "//rei/ml/tests/shaders:divide",
+        "//rei/ml/tests/shaders:same",
+        "//rei/ml/tests/shaders:warp",
+        "//rei/ml/tests/shaders:warp_slopes",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
 ENGINE_TESTS = {
     "convolution": ["convolution.cpp"],
     "engine": ["engine.cpp"],
+    "folding": ["folding.cpp"],
     "kernels": [
         "conversions.cpp",
         "elementwise.cpp",
@@ -90,11 +132,13 @@ ENGINE_TESTS = {
     "layers": ["layers.cpp"],
     "lookups": ["lookups.cpp"],
     "matmul": ["matmul.cpp"],
+    "memory": ["memory.cpp"],
     "optimizer": ["optimizer.cpp"],
     "pictures": ["pictures.cpp"],
     "random": ["random.cpp"],
     "sequences": ["sequences.cpp"],
     "training": ["training.cpp"],
+    "tuning": ["tuning.cpp"],
 }
 
 REFERENCES = {
@@ -123,7 +167,9 @@ REFERENCES = {
             "//rei/ml:vk",
             "@magic_enum//:magic_enum",
             "@googletest//:gtest_main",
-        ],
+        ] + ([
+            "//rei/ml/tests/shaders:divide",
+        ] if name == "memory" else []) + (["//rei/ml:tuning"] if name == "tuning" else []),
 
         linkstatic = True,
 

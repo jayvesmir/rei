@@ -83,14 +83,8 @@ namespace rei::ml::vk::detail {
             return std::unexpected(std::move(totals).error());
         }
 
-        auto cleared = *totals;
-        cleared.extents = {detail::elements(result.extents)};
-        cleared.storage.strides = {1};
-        auto nothing = cleared;
-        nothing.extents = {0};
-        nothing.storage.strides = {0};
-        if (auto copied = detail::copy(recorder, nothing, cleared); !copied) {
-            return std::unexpected(std::move(copied).error());
+        if (auto cleared = detail::clear(recorder, *totals); !cleared) {
+            return std::unexpected(std::move(cleared).error());
         }
 
         auto held = shares.dtype == ml::dtype::float32
