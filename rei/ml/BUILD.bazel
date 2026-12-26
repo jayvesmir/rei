@@ -143,6 +143,7 @@ cc_library(
         deps = [
             "backend/gpu/kernels/element.slang",
             "backend/gpu/kernels/pictures.slang",
+            "backend/gpu/kernels/rare.slang",
             "backend/gpu/kernels/winograd.slang",
         ],
         defines = defines,

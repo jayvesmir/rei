@@ -1,6 +1,7 @@
 #include "rei/ml/backend/gpu/chain.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -30,6 +31,15 @@ namespace rei::ml::backend {
 
         enum class fold_kind : std::uint32_t { none, sum, max };
 
+        auto is_rare(const backend::link& link) -> bool {
+            constexpr auto rare = std::array{
+                backend::word_of(backend::step_kind::unary, nodes::function::sin),
+                backend::word_of(backend::step_kind::unary, nodes::function::cos),
+                backend::word_of(backend::step_kind::binary, nodes::binary::power),
+            };
+            return std::ranges::contains(rare, link.word & 0xFFU);
+        }
+
         auto run(backend::recorder& recorder, std::span<const backend::link> chain,
                  std::span<const backend::tensor> inputs, const backend::layout& layout,
                  const std::optional<backend::folding>& folding, const backend::tensor& result)
@@ -54,6 +64,8 @@ namespace rei::ml::backend {
                 value.bits = link.word;
             }
 
+            const auto variant = std::ranges::any_of(chain, &is_rare) ? kernel::variant::float32_rare
+                                                                      : kernel::variant::float32;
             const auto bound = inputs |
                                std::views::transform([&](const backend::tensor& input) -> backend::binding {
                                    return recorder.bind(input);
@@ -84,7 +96,7 @@ namespace rei::ml::backend {
             return recorder.run(
                 {
                     .kernel = "chain",
-                    .variant = std::to_underlying(kernel::variant::float32),
+                    .variant = std::to_underlying(variant),
                     .constants = values,
                 },
                 kernel::arrays{

@@ -48,11 +48,64 @@ namespace rei::ml::backend {
                 },
                 loop.groups, pair, result);
         }
+
+        auto path_of_functions(const backend::facts& facts, ml::dtype dtype, ml::precision precision)
+            -> std::expected<ml::path, rei::error> {
+            const auto path = backend::arithmetic(facts, dtype);
+            if (dtype == ml::dtype::float64 && path == ml::path::hardware) {
+                if (!facts.narrow_float64) {
+                    return std::unexpected(rei::error{
+                        ml::error_code::no_kernel,
+                        "the device has no such function in float64, and engine_options::narrow_float64 is "
+                        "off",
+                    });
+                }
+
+                return ml::path::converted;
+            }
+            if (dtype == ml::dtype::float16 && precision == ml::precision::full &&
+                path == ml::path::hardware) {
+                if (!facts.stored.contains(ml::dtype::uint16)) {
+                    return std::unexpected(rei::error{
+                        ml::error_code::no_kernel,
+                        "ml::precision::full needs 16-bit integers here, which the device lacks",
+                    });
+                }
+
+                return ml::path::generic;
+            }
+
+            return path;
+        }
+
+        template <typename VariantType>
+        auto choose_rare(const backend::facts& facts, ml::dtype dtype) -> backend::chosen {
+            const auto variant = [&] -> VariantType {
+                switch (dtype) {
+                case ml::dtype::float16:
+                    return VariantType::float16_rare;
+                case ml::dtype::bfloat16:
+                    return VariantType::bfloat16_rare;
+                case ml::dtype::float64:
+                    return VariantType::float64_rare;
+                default:
+                    return VariantType::float32_rare;
+                }
+            }();
+
+            return path_of_functions(facts, dtype, ml::precision::full)
+                .transform([&](ml::path path) -> backend::choice {
+                    return {.path = path, .variant = std::to_underlying(variant)};
+                });
+        }
     } // namespace
 
-    auto choose(const backend::facts& facts, [[maybe_unused]] const nodes::binary& node,
-                const ml::array& array) -> backend::chosen {
-        return backend::arithmetic_choice<kernels::binary::variant>(facts, array.dtype());
+    auto choose(const backend::facts& facts, const nodes::binary& node, const ml::array& array)
+        -> backend::chosen {
+        using kernels::binary::variant;
+
+        return node == nodes::binary::power ? choose_rare<variant>(facts, array.dtype())
+                                            : backend::arithmetic_choice<variant>(facts, array.dtype());
     }
 
     auto record(backend::recorder& recorder, const nodes::binary& node, const backend::choice& choice,
@@ -77,39 +130,24 @@ namespace rei::ml::backend {
         using kernels::unary::variant;
 
         const auto dtype = array.dtype();
-        const auto function = node.function;
-        const auto approximated = function == nodes::function::exp || function == nodes::function::log ||
-                                  function == nodes::function::tanh || function == nodes::function::sigmoid;
-
-        auto path = backend::arithmetic(facts, dtype);
-        if (approximated && dtype == ml::dtype::float64 && path == ml::path::hardware) {
-            if (!facts.narrow_float64) {
-                return std::unexpected(rei::error{
-                    ml::error_code::no_kernel,
-                    "the device has no such function in float64, and engine_options::narrow_float64 is off",
+        switch (node.function) {
+        case nodes::function::sin:
+        case nodes::function::cos:
+            return choose_rare<variant>(facts, dtype);
+        case nodes::function::exp:
+        case nodes::function::log:
+        case nodes::function::tanh:
+        case nodes::function::sigmoid:
+            return path_of_functions(facts, dtype, node.precision)
+                .transform([&](ml::path path) -> backend::choice {
+                    return {
+                        .path = path,
+                        .variant = std::to_underlying(backend::variant_of<variant>(dtype, path)),
+                    };
                 });
-            }
-
-            path = ml::path::converted;
+        default:
+            return backend::arithmetic_choice<variant>(facts, dtype);
         }
-        if (approximated && dtype == ml::dtype::float16 && node.precision == ml::precision::full &&
-            path == ml::path::hardware) {
-            if (!facts.stored.contains(ml::dtype::uint16)) {
-                return std::unexpected(rei::error{
-                    ml::error_code::no_kernel,
-                    "ml::precision::full needs 16-bit integers here, which the device lacks",
-                });
-            }
-
-            path = ml::path::generic;
-        }
-
-        return path.transform([&](ml::path chosen) -> backend::choice {
-            return {
-                .path = chosen,
-                .variant = std::to_underlying(backend::variant_of<variant>(dtype, chosen)),
-            };
-        });
     }
 
     auto record(backend::recorder& recorder, const nodes::unary& node, const backend::choice& choice,

@@ -104,6 +104,10 @@ namespace rei::ml {
                                   slope * ml::operand{node.parameter, step.location});
             case nodes::function::absolute:
                 return ml::select(input > 0, slope, step.here(ml::select(input < 0, -slope, 0)));
+            case nodes::function::sin:
+                return slope * ml::cos(step.inputs[0], node.precision, step.location);
+            case nodes::function::cos:
+                return slope * -step.here(ml::sin(step.inputs[0], node.precision, step.location));
             }
 
             std::unreachable();
@@ -131,6 +135,13 @@ namespace rei::ml {
             case nodes::binary::minimum:
                 return is_left ? ml::select(left < right, slope, zero)
                                : ml::select(left < right, zero, slope);
+            case nodes::binary::power:
+                return is_left ? ml::select(ml::equal(right, zero), zero,
+                                            slope * (right * ml::power(left, right - step.here(1))))
+                               : ml::select(
+                                     ml::equal(left, zero), zero,
+                                     slope * (step.here(step.result) *
+                                              ml::log(step.inputs[0], ml::precision::full, step.location)));
             }
 
             std::unreachable();

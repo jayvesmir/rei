@@ -1,5 +1,9 @@
 module element;
 
+#if defined(RARE_FUNCTIONS)
+import rei.ml.backend.gpu.kernels.rare;
+#endif
+
 public interface element {
     public associatedtype stored;
     public associatedtype value : __BuiltinArithmeticType;
@@ -133,6 +137,8 @@ public enum unary_operation : uint {
     relu,
     leaky_relu,
     absolute,
+    sin,
+    cos,
 }
 
 public enum binary_operation : uint {
@@ -142,6 +148,7 @@ public enum binary_operation : uint {
     divide,
     maximum,
     minimum,
+    power,
 }
 
 public enum comparison_operation : uint {
@@ -185,6 +192,12 @@ public T apply<T : __BuiltinFloatingPointType>(unary_operation operation, T x, T
     case unary_operation.sigmoid:
         return logistic(x);
 #endif
+#if defined(RARE_FUNCTIONS)
+    case unary_operation.sin:
+        return __realCast<T>(wave_of(__realCast<float>(x), false));
+    case unary_operation.cos:
+        return __realCast<T>(wave_of(__realCast<float>(x), true));
+#endif
     case unary_operation.sqrt:
         return sqrt(x);
     case unary_operation.reciprocal:
@@ -210,6 +223,10 @@ public T apply<T : __BuiltinArithmeticType>(binary_operation operation, T a, T b
         return a * b;
     case binary_operation.divide:
         return a / b;
+#if defined(RARE_FUNCTIONS)
+    case binary_operation.power:
+        return reinterpret<T>(power_of(reinterpret<float>(a), reinterpret<float>(b)));
+#endif
     case binary_operation.maximum:
         return max(a, b);
     default:

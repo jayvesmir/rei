@@ -129,6 +129,7 @@ namespace rei::ml {
     [[nodiscard]] auto operator/(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto maximum(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto minimum(const ml::operand& left, const ml::operand& right) -> ml::array;
+    [[nodiscard]] auto power(const ml::operand& base, const ml::operand& exponent) -> ml::array;
 
     [[nodiscard]] auto operator<(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto operator<=(const ml::operand& left, const ml::operand& right) -> ml::array;
@@ -142,6 +143,10 @@ namespace rei::ml {
     [[nodiscard]] auto exp(const ml::array& value, ml::precision precision = ml::precision::full,
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto log(const ml::array& value, ml::precision precision = ml::precision::full,
+                           std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto sin(const ml::array& value, ml::precision precision = ml::precision::full,
+                           std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto cos(const ml::array& value, ml::precision precision = ml::precision::full,
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto sqrt(const ml::array& value,
                             std::source_location location = std::source_location::current()) -> ml::array;

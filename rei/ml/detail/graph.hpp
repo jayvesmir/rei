@@ -38,8 +38,10 @@ namespace rei::ml::detail {
             relu,
             leaky_relu,
             absolute,
+            sin,
+            cos,
         };
-        enum class binary : std::uint8_t { add, subtract, multiply, divide, maximum, minimum };
+        enum class binary : std::uint8_t { add, subtract, multiply, divide, maximum, minimum, power };
         enum class comparison : std::uint8_t { equal, not_equal, less, less_equal };
         enum class reduction : std::uint8_t { sum, max };
         enum class role : std::uint8_t { result, first, second };

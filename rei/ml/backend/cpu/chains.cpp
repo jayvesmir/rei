@@ -113,6 +113,12 @@ namespace rei::ml::backend::cpu {
             case nodes::function::absolute:
                 with([](ValueType value) -> ValueType { return std::abs(value); });
                 break;
+            case nodes::function::sin:
+                with([](ValueType value) -> ValueType { return std::sin(value); });
+                break;
+            case nodes::function::cos:
+                with([](ValueType value) -> ValueType { return std::cos(value); });
+                break;
             }
         }
 
@@ -148,6 +154,11 @@ namespace rei::ml::backend::cpu {
                 with([](ValueType one, ValueType other) -> ValueType {
                     return is_no_number(one) || other < one ? other : one;
                 });
+                break;
+            case nodes::binary::power:
+                if constexpr (std::floating_point<ValueType>) {
+                    with([](ValueType one, ValueType other) -> ValueType { return std::pow(one, other); });
+                }
                 break;
             }
         }

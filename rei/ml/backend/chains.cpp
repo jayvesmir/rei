@@ -19,19 +19,15 @@ namespace rei::ml::backend {
         using ml::detail::operation;
 
         auto word_of(const ml::detail::node& node) -> std::optional<std::uint32_t> {
-            const auto packed = [](backend::step_kind kind, auto operation) -> std::uint32_t {
-                return std::to_underlying(kind) | (std::uint32_t{std::to_underlying(operation)} << 4U);
-            };
-
             if (const auto* const unary = std::get_if<nodes::unary>(&node);
                 unary != nullptr && unary->function != nodes::function::leaky_relu) {
-                return packed(backend::step_kind::unary, unary->function);
+                return backend::word_of(backend::step_kind::unary, unary->function);
             }
             if (const auto* const binary = std::get_if<nodes::binary>(&node)) {
-                return packed(backend::step_kind::binary, *binary);
+                return backend::word_of(backend::step_kind::binary, *binary);
             }
             if (const auto* const comparison = std::get_if<nodes::comparison>(&node)) {
-                return packed(backend::step_kind::comparison, *comparison);
+                return backend::word_of(backend::step_kind::comparison, *comparison);
             }
             if (std::holds_alternative<nodes::select>(node)) {
                 return std::to_underlying(backend::step_kind::select);

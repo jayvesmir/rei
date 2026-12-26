@@ -348,6 +348,16 @@ namespace rei::ml {
         return combine("minimum", nodes::binary::minimum, left, right);
     }
 
+    auto power(const ml::operand& base, const ml::operand& exponent) -> ml::array {
+        const auto made = combine("power", nodes::binary::power, base, exponent);
+        if (!made.error() && !std::ranges::contains(detail::floating_dtypes, made.dtype())) {
+            return refused("power", {base, exponent}, ml::error_code::no_kernel, missing_kernel(made.dtype()),
+                           base.location());
+        }
+
+        return made;
+    }
+
     auto operator<(const ml::operand& left, const ml::operand& right) -> ml::array {
         return combine("less", nodes::comparison::less, left, right);
     }
@@ -395,6 +405,14 @@ namespace rei::ml {
 
     auto log(const ml::array& value, ml::precision precision, std::source_location location) -> ml::array {
         return apply({.function = nodes::function::log, .precision = precision}, value, location);
+    }
+
+    auto sin(const ml::array& value, ml::precision precision, std::source_location location) -> ml::array {
+        return apply({.function = nodes::function::sin, .precision = precision}, value, location);
+    }
+
+    auto cos(const ml::array& value, ml::precision precision, std::source_location location) -> ml::array {
+        return apply({.function = nodes::function::cos, .precision = precision}, value, location);
     }
 
     auto sqrt(const ml::array& value, std::source_location location) -> ml::array {
