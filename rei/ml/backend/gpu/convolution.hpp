@@ -22,7 +22,7 @@ namespace rei::ml::backend {
     constexpr auto largest_int = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
     constexpr auto most_products_in_int8 = largest_int / (127 * 127);
 
-    struct axis {
+    struct convolved_axis {
         std::uint32_t stride;
         std::uint32_t padding;
         std::uint32_t dilation;
@@ -33,7 +33,7 @@ namespace rei::ml::backend {
     };
 
     [[nodiscard]] auto axis_of(const nodes::convolve& node, std::size_t place, std::uint64_t taps,
-                               std::uint64_t extent) -> backend::axis;
+                               std::uint64_t extent) -> backend::convolved_axis;
     [[nodiscard]] auto largest_part(std::uint64_t whole, std::uint32_t most) noexcept -> std::uint32_t;
     [[nodiscard]] auto evenly(std::uint64_t whole, std::uint64_t most) noexcept -> std::uint64_t;
     [[nodiscard]] auto packed(backend::recorder& recorder, const backend::tensor& source)
@@ -61,17 +61,17 @@ namespace rei::ml::backend {
         -> const backend::convolution_tiling&;
     [[nodiscard]] auto pays_on_tiles(const backend::convolution_tiling& tiling, const nodes::convolve& node,
                                      const ml::array& array) -> bool;
-    auto cut(backend::recorder& recorder, const nodes::convolve& node, backend::tensor weight,
-             std::uint64_t side) -> std::expected<backend::tensor, rei::error>;
     auto convolve_in_tiles(backend::recorder& recorder, const nodes::convolve& node,
-                           const backend::convolution_tiling& tiling, std::uint32_t lanes,
-                           std::span<const backend::tensor> operands, const backend::scaling& scaling,
-                           const backend::tail& tail, const backend::tensor& result) -> backend::recorded;
+                           const backend::choice& choice, std::vector<backend::tensor> operands,
+                           const backend::scaling& scaling, const backend::tail& tail,
+                           const backend::tensor& result) -> backend::recorded;
 
     [[nodiscard]] auto slope_candidates(const backend::facts& facts, const nodes::convolve& node,
                                         const ml::array& array) -> std::vector<backend::candidate>;
+    [[nodiscard]] auto slope_tiling_of(const backend::facts& facts, const backend::choice& choice)
+        -> const backend::slope_tiling&;
     auto correlate_in_tiles(backend::recorder& recorder, const nodes::convolve& node,
-                            const backend::slope_tiling& tiling, std::uint32_t lanes,
-                            std::span<const backend::tensor> pictures, const backend::scaling& scaling,
-                            const backend::tensor& result) -> backend::recorded;
+                            const backend::choice& choice, std::span<const backend::tensor> pictures,
+                            const backend::scaling& scaling, const backend::tensor& result)
+        -> backend::recorded;
 } // namespace rei::ml::backend

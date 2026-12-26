@@ -1,12 +1,10 @@
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <iterator>
-#include <limits>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -23,7 +21,6 @@
 #include "rei/ml/backend/gpu/kernels.hpp"
 #include "rei/ml/backend/gpu/kernels/convolve.hpp"
 #include "rei/ml/backend/gpu/kernels/correlate.hpp"
-#include "rei/ml/backend/gpu/matrices.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/gpu/scaling.hpp"
@@ -31,6 +28,7 @@
 #include "rei/ml/backend/gpu/winograd.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
@@ -102,7 +100,7 @@ namespace rei::ml::backend {
     } // namespace
 
     auto axis_of(const nodes::convolve& node, std::size_t place, std::uint64_t taps, std::uint64_t extent)
-        -> backend::axis {
+        -> backend::convolved_axis {
         const auto stride = node.options.stride[place];
         const auto dilation = node.options.dilation[place];
         const auto is_transposed = node.target == nodes::role::first;
@@ -147,7 +145,8 @@ namespace rei::ml::backend {
         const auto is_converted =
             node.options.multiply_in || ml::detail::operation::of(array).inputs()[0].dtype() != dtype;
 
-        auto found = is_slope ? slope_candidates(facts, node, array) : tiled_candidates(facts, node, array);
+        auto found = is_slope ? backend::slope_candidates(facts, node, array)
+                              : backend::tiled_candidates(facts, node, array);
         if (const auto path = backend::arithmetic(facts, dtype)) {
             const auto taken =
                 is_converted || *path == ml::path::converted ? ml::path::converted : ml::path::generic;
@@ -166,8 +165,9 @@ namespace rei::ml::backend {
             const auto keeps_digits =
                 facts.prefer == ml::preference::accuracy && !is_converted && dtype == ml::dtype::float32;
             const auto& front = found.front().choice;
-            const auto wastes_tiles = !is_slope && front.path == ml::path::hardware &&
-                                      !pays_on_tiles(convolution_tiling_of(facts, front), node, array);
+            const auto wastes_tiles =
+                !is_slope && front.path == ml::path::hardware &&
+                !backend::pays_on_tiles(backend::convolution_tiling_of(facts, front), node, array);
             if (keeps_digits || wastes_tiles) {
                 std::ranges::rotate(found, std::prev(found.end()));
             }
@@ -204,26 +204,36 @@ namespace rei::ml::backend {
         }
 
         if (node.target == nodes::role::second) {
-            const auto& tiling =
-                *std::ranges::find(facts.rules.slopes, choice.variant, &slope_tiling::variant);
+            const auto& tiling = backend::slope_tiling_of(facts, choice);
             return std::format("tiles of {}, {} lanes", tiling.side, *choice.lanes);
         }
 
-        const auto& tiling = convolution_tiling_of(facts, choice);
+        const auto& tiling = backend::convolution_tiling_of(facts, choice);
         return std::format("tiles of {} in {} lines, {} lanes", tiling.side, tiling.lines, *choice.lanes);
     }
 
-    auto function_of(const backend::tail& tail) noexcept -> backend::rectifier {
-        if (!tail.function) {
-            return backend::rectifier::none;
+    auto operands_of(const backend::tail& tail, const backend::tensor& stand_in, ml::dtype dtype)
+        -> std::expected<backend::tail_operands, rei::error> {
+        const auto& [factor, addend, function] = tail;
+        auto operands = backend::tail_operands{
+            .factor = factor.value_or(stand_in),
+            .addend = addend.value_or(stand_in),
+            .function = backend::rectifier::none,
+            .leak = 0,
+        };
+        if (!function) {
+            return operands;
         }
 
-        return tail.function->function == nodes::function::relu ? backend::rectifier::relu
-                                                                : backend::rectifier::leaky_relu;
-    }
+        return backend::rounded_to(dtype, function->parameter)
+            .transform([&](double leak) -> backend::tail_operands {
+                operands.function = function->function == nodes::function::relu
+                                        ? backend::rectifier::relu
+                                        : backend::rectifier::leaky_relu;
+                operands.leak = leak;
 
-    auto leak_of(const backend::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
-        return tail.function ? backend::rounded_to(dtype, tail.function->parameter) : 0.0;
+                return operands;
+            });
     }
 
     auto takes_a_tail(const nodes::convolve& node, const backend::choice& choice, const ml::array& array)
@@ -307,13 +317,10 @@ namespace rei::ml::backend {
             }
         }
         if (result.dtype != dtype) {
-            const auto held = recorder.scratch(dtype, result.extents);
-            if (!held) {
-                return std::unexpected(held.error());
-            }
-
-            return backend::record(recorder, node, choice, operands, *held)
-                .and_then([&] -> backend::recorded { return backend::convert(recorder, *held, result); });
+            return backend::record_in(recorder, dtype, result,
+                                      [&](const backend::tensor& held) -> backend::recorded {
+                                          return backend::record(recorder, node, choice, operands, held);
+                                      });
         }
 
         auto scaling = backend::scaling{};
@@ -328,35 +335,15 @@ namespace rei::ml::backend {
         const auto is_slope = node.target == nodes::role::second;
         if (choice.path != ml::path::hardware) {
             const auto compute = [&](const backend::tensor& sums) -> backend::recorded {
-                return is_slope ? correlate_plainly(recorder, node, choice, operands, sums)
-                                : convolve_plainly(recorder, node, choice, operands, tail, sums);
+                return is_slope ? backend::correlate_plainly(recorder, node, choice, operands, sums)
+                                : backend::convolve_plainly(recorder, node, choice, operands, tail, sums);
             };
-            if (!scaling.hides_nan) {
-                return compute(result);
-            }
-
-            const auto held = recorder.scratch(dtype, result.extents);
-            if (!held) {
-                return std::unexpected(held.error());
-            }
-
-            return compute(*held).and_then(
-                [&] -> backend::recorded { return backend::convert(recorder, *held, result, scaling); });
+            return scaling.hides_nan ? backend::record_in(recorder, dtype, result, compute, scaling)
+                                     : compute(result);
         }
 
-        if (is_slope) {
-            const auto& tiling =
-                *std::ranges::find(recorder.facts().rules.slopes, choice.variant, &slope_tiling::variant);
-            return correlate_in_tiles(recorder, node, tiling, *choice.lanes, operands, scaling, result);
-        }
-
-        const auto& tiling = convolution_tiling_of(recorder.facts(), choice);
-        auto weight = cut(recorder, node, operands[1], tiling.side);
-        if (!weight) {
-            return std::unexpected(std::move(weight).error());
-        }
-        operands[1] = std::move(*weight);
-
-        return convolve_in_tiles(recorder, node, tiling, *choice.lanes, operands, scaling, tail, result);
+        return is_slope ? backend::correlate_in_tiles(recorder, node, choice, operands, scaling, result)
+                        : backend::convolve_in_tiles(recorder, node, choice, std::move(operands), scaling,
+                                                     tail, result);
     }
 } // namespace rei::ml::backend

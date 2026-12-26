@@ -27,6 +27,13 @@ namespace rei::ml::backend {
 
     enum class rectifier : std::uint32_t { none, relu, leaky_relu };
 
+    struct tail_operands {
+        backend::tensor factor;
+        backend::tensor addend;
+        backend::rectifier function;
+        double leak;
+    };
+
     [[nodiscard]] auto choose(const backend::facts& facts, const nodes::random& node, const ml::array& array)
         -> backend::chosen;
     [[nodiscard]] auto choose(const backend::facts& facts, const nodes::unary& node, const ml::array& array)
@@ -69,9 +76,8 @@ namespace rei::ml::backend {
                                 const backend::choice& choice) -> std::string;
     [[nodiscard]] auto takes_a_tail(const nodes::convolve& node, const backend::choice& choice,
                                     const ml::array& array) -> bool;
-    [[nodiscard]] auto function_of(const backend::tail& tail) noexcept -> backend::rectifier;
-    [[nodiscard]] auto leak_of(const backend::tail& tail, ml::dtype dtype)
-        -> std::expected<double, rei::error>;
+    [[nodiscard]] auto operands_of(const backend::tail& tail, const backend::tensor& stand_in,
+                                   ml::dtype dtype) -> std::expected<backend::tail_operands, rei::error>;
 
     auto record(backend::recorder& recorder, const nodes::random& node, const backend::choice& choice,
                 std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded;

@@ -223,6 +223,12 @@ namespace rei::ml::backend {
                           const backend::slice& slice, const backend::finish& finish,
                           const backend::tensor& result) -> backend::recorded {
             const auto& [seen, bias, tail, adds] = finish;
+            const auto joined = backend::operands_of(tail, source, result.dtype);
+            if (!joined) {
+                return std::unexpected(joined.error());
+            }
+
+            const auto& [factor, addend, function, leak] = *joined;
             const auto constants = together::specializations{
                 .tile = slice.side,
                 .chosen = std::to_underlying(slice.transform),
@@ -230,24 +236,13 @@ namespace rei::ml::backend {
                 .biased = bias.has_value(),
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
-                .function = std::to_underlying(backend::function_of(tail)),
+                .function = std::to_underlying(function),
                 .keeps_zeros = seen.has_value(),
             };
-            const auto leak = backend::leak_of(tail, result.dtype);
-            if (!leak) {
-                return std::unexpected(leak.error());
-            }
-
             const auto channels = source.extents[2];
-            const auto read = std::array{
-                source,
-                bias.value_or(source),
-                tail.factor.value_or(source),
-                tail.addend.value_or(source),
-                seen.value_or(source),
-            };
-            const auto& [sums, shift, factor, addend, marked] = read;
-            const auto bound_bias = recorder.bind(shift);
+            const auto shift = bias.value_or(source);
+            const auto marks = seen.value_or(source);
+            const auto bound_shift = recorder.bind(shift);
             const auto bound_factor = recorder.bind(factor);
             const auto bound_addend = recorder.bind(addend);
 
@@ -260,11 +255,11 @@ namespace rei::ml::backend {
                     .constants = constants.values(),
                 },
                 together::arrays{
-                    .source = recorder.bind(sums).range,
-                    .bias = bound_bias.range,
+                    .source = recorder.bind(source).range,
+                    .bias = bound_shift.range,
                     .scales = bound_factor.range,
                     .addend = bound_addend.range,
-                    .seen = recorder.bind(marked).range,
+                    .seen = recorder.bind(marks).range,
                     .result = recorder.bind(result).range,
                 },
                 together::constants{
@@ -278,19 +273,19 @@ namespace rei::ml::backend {
                     .across = static_cast<std::uint32_t>(slice.across),
                     .height = static_cast<std::uint32_t>(result.extents[2]),
                     .width = static_cast<std::uint32_t>(result.extents[3]),
-                    .bias = bound_bias.offset,
+                    .bias = bound_shift.offset,
                     .bias_stride = static_cast<std::uint32_t>(shift.storage.strides[0]),
                     .factor = bound_factor.offset,
                     .factor_stride = backend::strides_of(factor)[1],
                     .addend = backend::operand_of<together::operand>(addend, bound_addend),
-                    .leak = static_cast<float>(*leak),
+                    .leak = static_cast<float>(leak),
                 },
                 {
                     static_cast<std::uint32_t>(backend::parts(channels, together::local_size.width)),
                     static_cast<std::uint32_t>(backend::parts(slice.count, together::local_size.height)),
                     1,
                 },
-                read, result);
+                std::array{source, shift, factor, addend, marks}, result);
         }
 
         auto size_of(std::uint64_t points, std::uint64_t rows, std::uint64_t inner,

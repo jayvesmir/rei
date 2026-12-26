@@ -26,4 +26,16 @@ namespace rei::ml::backend {
                  const backend::scaling& scaling) -> backend::recorded;
     auto converted(backend::recorder& recorder, const backend::tensor& source, ml::dtype dtype,
                    const backend::scaling& scaling = {}) -> std::expected<backend::tensor, rei::error>;
+
+    template <typename RecordType>
+    auto record_in(backend::recorder& recorder, ml::dtype dtype, const backend::tensor& result,
+                   const RecordType& record, const backend::scaling& scaling = {}) -> backend::recorded {
+        const auto held = recorder.scratch(dtype, result.extents);
+        if (!held) {
+            return std::unexpected(held.error());
+        }
+
+        return record(*held).and_then(
+            [&] -> backend::recorded { return backend::convert(recorder, *held, result, scaling); });
+    }
 } // namespace rei::ml::backend

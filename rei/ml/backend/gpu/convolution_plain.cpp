@@ -9,7 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/convolution.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
@@ -50,7 +49,7 @@ namespace rei::ml::backend {
     auto convolve_plainly(backend::recorder& recorder, const nodes::convolve& node,
                           const backend::choice& choice, std::span<const backend::tensor> inputs,
                           const backend::tail& tail, const backend::tensor& result) -> backend::recorded {
-        auto weight = packed(recorder, inputs[1]);
+        auto weight = backend::packed(recorder, inputs[1]);
         if (!weight) {
             return std::unexpected(std::move(weight).error());
         }
@@ -61,16 +60,22 @@ namespace rei::ml::backend {
         const auto groups = node.options.groups;
         const auto taken = operands[0].extents[1] / groups;
         const auto made = result.extents[1] / groups;
-        const auto down = axis_of(node, 0, operands[1].extents[2], result.extents[2]);
-        const auto across = axis_of(node, 1, operands[1].extents[3], result.extents[3]);
+        const auto down = backend::axis_of(node, 0, operands[1].extents[2], result.extents[2]);
+        const auto across = backend::axis_of(node, 1, operands[1].extents[3], result.extents[3]);
         const auto row_of_taps = backend::parts(across.taps, across.apart);
         const auto taps = backend::parts(down.taps, down.apart) * row_of_taps;
-        const auto outputs = largest_part(made, outputs_of_a_lane);
+        const auto outputs = backend::largest_part(made, outputs_of_a_lane);
 
+        const auto joined = backend::operands_of(tail, operands[0], result.dtype);
+        if (!joined) {
+            return std::unexpected(joined.error());
+        }
+
+        const auto& [factor, addend, function, leak] = *joined;
         const auto constants = plain::specializations{
             .transposed = node.target == nodes::role::first,
             .biased = operands.size() == 3,
-            .inputs = largest_part(taken, inputs_of_a_step),
+            .inputs = backend::largest_part(taken, inputs_of_a_step),
             .outputs = outputs,
             .burst = burst_of(taps, row_of_taps),
             .rows = down.taps,
@@ -83,14 +88,9 @@ namespace rei::ml::backend {
             .apart_across = across.apart,
             .has_factor = tail.factor.has_value(),
             .has_addend = tail.addend.has_value(),
-            .function = std::to_underlying(backend::function_of(tail)),
+            .function = std::to_underlying(function),
             .adds_in_parts = choice.adds_in_parts,
         };
-        const auto leak = backend::leak_of(tail, result.dtype);
-        if (!leak) {
-            return std::unexpected(leak.error());
-        }
-
         const auto runs =
             backend::parts(result.extents[0] * down.pixels * across.pixels, plain::local_size.width);
         const auto units = std::uint64_t{down.phases} * across.phases * groups * (made / outputs);
@@ -98,8 +98,6 @@ namespace rei::ml::backend {
         const auto value = recorder.bind(operands[0]);
         const auto weights = recorder.bind(operands[1]);
         const auto bias = recorder.bind(operands.back());
-        const auto factor = tail.factor.value_or(operands[0]);
-        const auto addend = tail.addend.value_or(operands[0]);
         const auto bound_factor = recorder.bind(factor);
         const auto bound_addend = recorder.bind(addend);
 
@@ -131,7 +129,7 @@ namespace rei::ml::backend {
                 .factor = bound_factor.offset,
                 .factor_stride = backend::strides_of(factor)[1],
                 .addend = backend::operand_of<plain::operand>(addend, bound_addend),
-                .leak = std::bit_cast<std::array<std::uint32_t, 2>>(*leak),
+                .leak = std::bit_cast<std::array<std::uint32_t, 2>>(leak),
             },
             grid.groups, read, result);
     }

@@ -7,6 +7,7 @@
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels/random.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
+#include "rei/ml/backend/gpu/scaling.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -85,13 +86,9 @@ namespace rei::ml::backend {
             return draw(recorder, node, digits, result);
         }
 
-        const auto numbers = recorder.scratch(ml::dtype::float32, result.extents);
-        if (!numbers) {
-            return std::unexpected(numbers.error());
-        }
-
-        return draw(recorder, node, digits, *numbers).and_then([&] -> backend::recorded {
-            return backend::convert(recorder, *numbers, result);
-        });
+        return backend::record_in(recorder, ml::dtype::float32, result,
+                                  [&](const backend::tensor& numbers) -> backend::recorded {
+                                      return draw(recorder, node, digits, numbers);
+                                  });
     }
 } // namespace rei::ml::backend

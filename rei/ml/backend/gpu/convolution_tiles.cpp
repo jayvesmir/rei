@@ -24,7 +24,6 @@
 #include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine_types.hpp"
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml::backend {
@@ -69,7 +68,7 @@ namespace rei::ml::backend {
             std::uint32_t steps;
         };
 
-        auto reach_of(const backend::axis& axis, bool is_transposed) -> backend::reach {
+        auto reach_of(const backend::convolved_axis& axis, bool is_transposed) -> backend::reach {
             if (!is_transposed) {
                 return {
                     .taps = axis.taps,
@@ -130,12 +129,12 @@ namespace rei::ml::backend {
 
             const auto box = box_of(rows, columns, gathered);
             const auto most_boxed = std::max(tiling.largest_box.value_or(shared), box);
-            const auto subgroups = evenly(gathered ? work.units * work.phases : work.units,
-                                          std::min({
-                                              most_subgroups,
-                                              backend::subgroups_within(facts, lanes),
-                                              (shared - box) / of_a_subgroup,
-                                          }));
+            const auto subgroups = backend::evenly(gathered ? work.units * work.phases : work.units,
+                                                   std::min({
+                                                       most_subgroups,
+                                                       backend::subgroups_within(facts, lanes),
+                                                       (shared - box) / of_a_subgroup,
+                                                   }));
             const auto cover_of = [&](const backend::reach& reach, std::uint64_t pixels,
                                       std::uint64_t band) -> backend::cover {
                 const auto [cells, joined] = cells_of(reach, pixels, band, gathered);
@@ -151,8 +150,8 @@ namespace rei::ml::backend {
                 .across = cover_of(work.across, tiling.side, columns),
                 .gathered = gathered,
                 .subgroups = static_cast<std::uint32_t>(subgroups),
-                .steps = static_cast<std::uint32_t>(
-                    evenly(work.steps, std::min(shared - (subgroups * of_a_subgroup), most_boxed) / box)),
+                .steps = static_cast<std::uint32_t>(backend::evenly(
+                    work.steps, std::min(shared - (subgroups * of_a_subgroup), most_boxed) / box)),
             };
         }
 
@@ -165,55 +164,77 @@ namespace rei::ml::backend {
 
             return {backend::parts(outputs, of_a_unit) * of_a_unit, inputs, weight[2], weight[3], side, side};
         }
-    } // namespace
 
-    auto cut(backend::recorder& recorder, const nodes::convolve& node, backend::tensor weight,
-             std::uint64_t side) -> std::expected<backend::tensor, rei::error> {
-        const auto output_axis = node.target == nodes::role::first ? 1uz : 0uz;
-        const auto input_axis = 1 - output_axis;
-        const auto extents = std::ranges::to<backend::extents>(tiles_of(node, weight.extents, side));
+        auto laid_in_tiles(backend::recorder& recorder, const nodes::convolve& node, backend::tensor weight,
+                           std::uint64_t side) -> std::expected<backend::tensor, rei::error> {
+            const auto output_axis = node.target == nodes::role::first ? 1uz : 0uz;
+            const auto input_axis = 1 - output_axis;
+            const auto extents = std::ranges::to<backend::extents>(tiles_of(node, weight.extents, side));
 
-        auto whole = weight.extents;
-        whole[output_axis] = extents[0] * side;
-        whole[input_axis] = extents[1] * side;
-        if (whole != weight.extents) {
-            auto filled = backend::copied(recorder, weight, std::move(whole));
-            if (!filled) {
-                return filled;
+            auto whole = weight.extents;
+            whole[output_axis] = extents[0] * side;
+            whole[input_axis] = extents[1] * side;
+            if (whole != weight.extents) {
+                auto filled = backend::copied(recorder, weight, std::move(whole));
+                if (!filled) {
+                    return filled;
+                }
+                weight = std::move(*filled);
+                recorder.ready({&weight, 1});
             }
-            weight = std::move(*filled);
-            recorder.ready({&weight, 1});
+
+            const auto& strides = weight.storage.strides;
+            const auto outputs = strides[output_axis];
+            const auto inputs = strides[input_axis];
+            weight.extents = extents;
+            weight.storage.strides = {outputs * side, inputs * side, strides[2], strides[3], outputs, inputs};
+
+            return backend::copied(recorder, weight, extents);
         }
 
-        const auto& strides = weight.storage.strides;
-        const auto outputs = strides[output_axis];
-        const auto inputs = strides[input_axis];
-        weight.extents = extents;
-        weight.storage.strides = {outputs * side, inputs * side, strides[2], strides[3], outputs, inputs};
+        auto work_of(const nodes::convolve& node, const backend::convolved_axis& down,
+                     const backend::convolved_axis& across, std::span<const std::uint64_t> tiles)
+            -> backend::work {
+            const auto is_transposed = node.target == nodes::role::first;
+            const auto tiles_of_a_unit = std::min(tiles[0], most_tiles);
 
-        return backend::copied(recorder, weight, extents);
-    }
+            return {
+                .down = reach_of(down, is_transposed),
+                .across = reach_of(across, is_transposed),
+                .phases = std::uint64_t{down.phases} * across.phases,
+                .units = tiles[0] / tiles_of_a_unit,
+                .tiles = tiles_of_a_unit,
+                .steps = tiles[1],
+            };
+        }
+    } // namespace
 
     auto convolve_in_tiles(backend::recorder& recorder, const nodes::convolve& node,
-                           const backend::convolution_tiling& tiling, std::uint32_t lanes,
-                           std::span<const backend::tensor> operands, const backend::scaling& scaling,
-                           const backend::tail& tail, const backend::tensor& result) -> backend::recorded {
-        const auto& tiles = operands[1].extents;
+                           const backend::choice& choice, std::vector<backend::tensor> operands,
+                           const backend::scaling& scaling, const backend::tail& tail,
+                           const backend::tensor& result) -> backend::recorded {
+        const auto& tiling = backend::convolution_tiling_of(recorder.facts(), choice);
+        auto weight = laid_in_tiles(recorder, node, operands[1], tiling.side);
+        if (!weight) {
+            return std::unexpected(std::move(weight).error());
+        }
+        operands[1] = std::move(*weight);
+
+        const auto lanes = *choice.lanes;
         const auto is_transposed = node.target == nodes::role::first;
-        const auto down = axis_of(node, 0, tiles[2], result.extents[2]);
-        const auto across = axis_of(node, 1, tiles[3], result.extents[3]);
-        const auto tiles_of_a_unit = std::min(tiles[0], most_tiles);
-        const auto work = backend::work{
-            .down = reach_of(down, is_transposed),
-            .across = reach_of(across, is_transposed),
-            .phases = std::uint64_t{down.phases} * across.phases,
-            .units = tiles[0] / tiles_of_a_unit,
-            .tiles = tiles_of_a_unit,
-            .steps = tiles[1],
-        };
+        const auto& tiles = operands[1].extents;
+        const auto down = backend::axis_of(node, 0, tiles[2], result.extents[2]);
+        const auto across = backend::axis_of(node, 1, tiles[3], result.extents[3]);
+        const auto work = work_of(node, down, across, tiles);
         const auto portions = portions_of(recorder.facts(), tiling, lanes, work);
         const auto unrolled = tiling.side == 16 ? tiled_taps_of_a_burst : 1U;
 
+        const auto joined = backend::operands_of(tail, operands[0], result.dtype);
+        if (!joined) {
+            return std::unexpected(joined.error());
+        }
+
+        const auto& [factor, addend, function, leak] = *joined;
         const auto constants = tiled::specializations{
             .lanes = lanes,
             .subgroups = portions.subgroups,
@@ -239,20 +260,14 @@ namespace rei::ml::backend {
             .box_height = portions.down.cells,
             .box_width = portions.across.cells,
             .gathered = portions.gathered,
-            .burst = largest_part(portions.across.band, std::max(unrolled / portions.down.band, 1U)),
+            .burst = backend::largest_part(portions.across.band, std::max(unrolled / portions.down.band, 1U)),
             .scaled = !scaling.exponents.empty(),
             .top = scaling.top,
             .hides_nan = scaling.hides_nan,
             .has_factor = tail.factor.has_value(),
             .has_addend = tail.addend.has_value(),
-            .function = std::to_underlying(backend::function_of(tail)),
+            .function = std::to_underlying(function),
         };
-        const auto has_tail = tail.factor || tail.addend || tail.function;
-        const auto leak = backend::leak_of(tail, result.dtype);
-        if (!leak) {
-            return std::unexpected(leak.error());
-        }
-
         const auto blocks = result.extents[0] * backend::parts(down.pixels, tiling.lines) *
                             backend::parts(across.pixels, tiling.side);
         const auto turns = portions.gathered ? backend::parts(work.phases * work.units, portions.subgroups)
@@ -260,9 +275,7 @@ namespace rei::ml::backend {
         const auto grid = backend::grid_over(recorder.facts(), turns, blocks);
         const auto value = recorder.bind(operands[0]);
         const auto bias = recorder.bind(operands.back());
-        const auto exponents = scaling.exponents.empty() ? operands : std::span{scaling.exponents};
-        const auto factor = tail.factor.value_or(operands[0]);
-        const auto addend = tail.addend.value_or(operands[0]);
+        const auto exponents = scaling.exponents.empty() ? std::span{operands} : std::span{scaling.exponents};
         const auto bound_factor = recorder.bind(factor);
         const auto bound_addend = recorder.bind(addend);
         recorder.ready(exponents);
@@ -302,8 +315,8 @@ namespace rei::ml::backend {
                 .factor = bound_factor.offset,
                 .factor_stride = backend::strides_of(factor)[1],
                 .addend = backend::operand_of<tiled::operand>(addend, bound_addend),
-                .leak = static_cast<float>(*leak),
-                .stores_tiles = has_tail ? 0U : 1U,
+                .leak = static_cast<float>(leak),
+                .stores_tiles = tail.factor || tail.addend || tail.function ? 0U : 1U,
             },
             grid.groups, read, result);
     }
@@ -320,8 +333,8 @@ namespace rei::ml::backend {
         const auto result = options.multiply_in ? ml::dtype::float32 : array.dtype();
         const auto weight = inputs[1].shape().extents();
         const auto extents = array.shape().extents();
-        const auto down = axis_of(node, 0, weight[2], extents[2]);
-        const auto across = axis_of(node, 1, weight[3], extents[3]);
+        const auto down = backend::axis_of(node, 0, weight[2], extents[2]);
+        const auto across = backend::axis_of(node, 1, weight[3], extents[3]);
         const auto pixels = extents[0] * down.pixels * across.pixels;
         const auto is_transposed = node.target == nodes::role::first;
         const auto taps = backend::parts(down.taps, down.apart) * backend::parts(across.taps, across.apart);
@@ -368,8 +381,8 @@ namespace rei::ml::backend {
                        const ml::array& array) -> bool {
         const auto weight = ml::detail::operation::of(array).inputs()[1].shape().extents();
         const auto extents = array.shape().extents();
-        const auto down = axis_of(node, 0, weight[2], extents[2]);
-        const auto across = axis_of(node, 1, weight[3], extents[3]);
+        const auto down = backend::axis_of(node, 0, weight[2], extents[2]);
+        const auto across = backend::axis_of(node, 1, weight[3], extents[3]);
         const auto tiles = tiles_of(node, weight, tiling.side)[0] * down.phases * across.phases;
         const auto places =
             backend::rounded_up(down.pixels, tiling.lines) * backend::rounded_up(across.pixels, tiling.side);
