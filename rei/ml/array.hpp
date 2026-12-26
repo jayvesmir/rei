@@ -234,6 +234,10 @@ namespace rei::ml {
         -> ml::array;
     [[nodiscard]] auto take(const ml::array& table, const ml::array& indices,
                             std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto sort(const ml::array& value, std::int32_t axis,
+                            std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto argsort(const ml::array& value, std::int32_t axis,
+                               std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto convert(const ml::array& value, ml::dtype target,
                                std::source_location location = std::source_location::current()) -> ml::array;
 

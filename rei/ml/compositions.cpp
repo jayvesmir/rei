@@ -1,9 +1,7 @@
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <limits>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -51,21 +49,12 @@ namespace rei::ml {
 
         auto first_place_of(std::string_view name, const ml::array& value, std::int32_t axis,
                             std::source_location location, const auto& best_along) -> ml::array {
-            const auto along = detail::axis_in(name, value, axis, location);
+            const auto along = detail::ordered_axis_in(name, value, axis, location);
             if (!along) {
                 return along.error();
             }
-            if (!std::ranges::contains(detail::computed_dtypes, value.dtype())) {
-                return detail::refused(name, {value}, ml::error_code::no_kernel,
-                                       detail::missing_kernel(value.dtype()), location);
-            }
 
             const auto count = value.shape().extents()[*along];
-            if (count > std::numeric_limits<std::int32_t>::max()) {
-                return detail::refused(name, {value}, ml::error_code::too_large,
-                                       "int32 does not count its places", location);
-            }
-
             auto places_behind = std::vector<std::int32_t>(count);
             std::ranges::iota(places_behind | std::views::reverse, 0);
             auto extents = std::vector<std::uint64_t>(value.shape().extents().size(), 1);
