@@ -70,8 +70,8 @@ namespace rei::ml {
         concept never_pulled =
             std::same_as<NodeType, nodes::leaf> || std::same_as<NodeType, nodes::full> ||
             std::same_as<NodeType, nodes::random> || std::same_as<NodeType, nodes::comparison> ||
-            std::same_as<NodeType, nodes::slice> || std::same_as<NodeType, nodes::detach> ||
-            std::same_as<NodeType, nodes::kernel>;
+            std::same_as<NodeType, nodes::argsort> || std::same_as<NodeType, nodes::slice> ||
+            std::same_as<NodeType, nodes::detach> || std::same_as<NodeType, nodes::kernel>;
 
         template <never_pulled NodeType>
         auto pull([[maybe_unused]] const NodeType& node, [[maybe_unused]] const step& step) -> ml::array {
@@ -284,6 +284,18 @@ namespace rei::ml {
                     .is_checked = node.is_checked,
                 },
                 {slope, indices}, *slope_dtype(input.dtype()), input.shape(), step.location);
+        }
+
+        auto pull(const nodes::arrange& node, const step& step) -> ml::array {
+            if (step.slope.error()) {
+                return step.slope;
+            }
+
+            const auto& order = step.inputs[1];
+            const auto back = operation::make(nodes::argsort{.axis = node.axis}, {order}, order.dtype(),
+                                              order.shape(), step.location);
+            return operation::make(node, {step.slope, back}, step.slope.dtype(), step.slope.shape(),
+                                   step.location);
         }
 
         auto pull([[maybe_unused]] const nodes::broadcast& node, const step& step) -> ml::array {

@@ -324,7 +324,8 @@ namespace rei::ml::backend::cpu {
                     return std::unexpected(
                         rei::error{ml::error_code::no_kernel, "the CPU engine runs no shaders"});
                 } else if constexpr (std::same_as<NodeType, nodes::select> ||
-                                     std::same_as<NodeType, nodes::concatenate>) {
+                                     std::same_as<NodeType, nodes::concatenate> ||
+                                     std::same_as<NodeType, nodes::arrange>) {
                     return backend::choice{};
                 } else if constexpr (std::same_as<NodeType, nodes::convert>) {
                     return backend::choice{.path = ml::path::generic};

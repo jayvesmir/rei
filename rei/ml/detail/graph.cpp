@@ -66,9 +66,9 @@ namespace rei::ml::detail {
             "less_equal",
         });
         constexpr auto node_names = std::to_array<std::string_view>({
-            "array",   "full",      "random",   "unary",       "binary", "comparison", "select", "convert",
-            "reduce",  "matmul",    "convolve", "max_pool",    "resize", "sample",     "take",   "broadcast",
-            "reshape", "transpose", "slice",    "concatenate", "detach", "kernel",
+            "array",   "full",      "random",   "unary",     "binary", "comparison",  "select", "convert",
+            "reduce",  "matmul",    "convolve", "max_pool",  "resize", "sample",      "take",   "argsort",
+            "arrange", "broadcast", "reshape",  "transpose", "slice",  "concatenate", "detach", "kernel",
         });
 
         static_assert(function_names.size() == std::to_underlying(nodes::function::cos) + 1uz);

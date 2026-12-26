@@ -116,6 +116,7 @@ KERNELS = {
     "fold": {"float32": {}},
     "largest_exponent": {"float32": {}},
     "matmul": _SUMMED_FLOATS | {"int32": _INTEGERS["int32"]},
+    "merge": {"records": {}},
     "matrices": {
         "float16_8": _tiled("8", "half", "float", "half", "2", "4", "2"),
         "int8_8": _tiled("8", "int8_t", "int", "int", "2", "2", "1"),
@@ -157,6 +158,7 @@ KERNELS = {
     },
     "sample_positions": _NEAREST_FLOATS,
     "select": _WORDS,
+    "sort": _WORDS | {"bits64": _WORDS["bits64"] | {"WIDE": "1"}},
     "take": _WORDS,
     "take_slope": {
         "float32": {"TOTAL": "float"},

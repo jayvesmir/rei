@@ -90,6 +90,12 @@ namespace rei::ml::detail {
             nodes::role target;
             bool is_checked{false};
         };
+        struct argsort {
+            std::uint32_t axis;
+        };
+        struct arrange {
+            std::uint32_t axis;
+        };
         struct broadcast {};
         struct reshape {};
         struct transpose {
@@ -109,11 +115,12 @@ namespace rei::ml::detail {
         };
     } // namespace nodes
 
-    using node = std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary,
-                              nodes::comparison, nodes::select, nodes::convert, nodes::reduce, nodes::matmul,
-                              nodes::convolve, nodes::max_pool, nodes::resize, nodes::sample, nodes::take,
-                              nodes::broadcast, nodes::reshape, nodes::transpose, nodes::slice,
-                              nodes::concatenate, nodes::detach, nodes::kernel>;
+    using node =
+        std::variant<nodes::leaf, nodes::full, nodes::random, nodes::unary, nodes::binary, nodes::comparison,
+                     nodes::select, nodes::convert, nodes::reduce, nodes::matmul, nodes::convolve,
+                     nodes::max_pool, nodes::resize, nodes::sample, nodes::take, nodes::argsort,
+                     nodes::arrange, nodes::broadcast, nodes::reshape, nodes::transpose, nodes::slice,
+                     nodes::concatenate, nodes::detach, nodes::kernel>;
 
     using given_tensor = std::shared_ptr<ml::tensor>;
 

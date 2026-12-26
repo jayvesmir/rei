@@ -39,6 +39,7 @@ cc_library(
         "products_vectors.cpp",
         "reductions.cpp",
         "rows.cpp",
+        "sorting.cpp",
         "threads.cpp",
     ] + select({
         ":macos_arm64": [
