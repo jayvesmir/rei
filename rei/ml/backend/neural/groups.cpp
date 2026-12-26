@@ -134,7 +134,7 @@ namespace rei::ml::backend::neural {
                         if constexpr (std::same_as<NodeType, nodes::convolve>) {
                             const auto weights = operation::of(array).inputs() | std::views::drop(1);
                             const auto& options = node.options;
-                            // The neural engine rounds each term of a sum to a multiple of 2^-16, too coarse for slopes.
+                            // The neural engine rounds terms to multiples of 2^-16, too coarse for slopes.
                             const auto is_taken = is_half && !node.is_slope && !options.multiply_in &&
                                                   std::ranges::max(options.stride) <= largest_stride &&
                                                   std::ranges::max(options.dilation) <= largest_dilation &&
