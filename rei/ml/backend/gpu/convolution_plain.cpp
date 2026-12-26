@@ -168,6 +168,9 @@ namespace rei::ml::backend {
         };
 
         const auto grid = backend::grid_over(recorder.facts(), shares, chunks);
+        const auto weight = backend::words(result.extents);
+        const auto positions = backend::words(small.extents);
+        const auto pixels = backend::words(large.extents);
         const auto from_small = recorder.bind(small);
         const auto from_large = recorder.bind(large);
 
@@ -185,13 +188,13 @@ namespace rei::ml::backend {
                 .groups = options.groups,
                 .outputs = static_cast<std::uint32_t>(made),
                 .inputs = static_cast<std::uint32_t>(taken),
-                .rows = static_cast<std::uint32_t>(result.extents[2]),
-                .columns = static_cast<std::uint32_t>(result.extents[3]),
-                .pictures = static_cast<std::uint32_t>(small.extents[0]),
-                .small_height = static_cast<std::uint32_t>(small.extents[2]),
-                .small_width = static_cast<std::uint32_t>(small.extents[3]),
-                .large_height = static_cast<std::uint32_t>(large.extents[2]),
-                .large_width = static_cast<std::uint32_t>(large.extents[3]),
+                .rows = weight[2],
+                .columns = weight[3],
+                .pictures = positions[0],
+                .small_height = positions[2],
+                .small_width = positions[3],
+                .large_height = pixels[2],
+                .large_width = pixels[3],
                 .stride_down = options.stride[0],
                 .stride_across = options.stride[1],
                 .padding_down = options.padding[0],

@@ -103,6 +103,8 @@ namespace rei::ml::backend {
             const auto loop = backend::loop_over(backend::elements(laid->extents) / positions_of_a_thread,
                                                  unfold::local_size.width);
             const auto from = recorder.bind(large);
+            const auto positions = backend::words(small);
+            const auto pixels = backend::words(large.extents);
             const auto& options = window.options;
 
             return recorder
@@ -122,12 +124,12 @@ namespace rei::ml::backend {
                         .taps = static_cast<std::uint32_t>(sheets.taps),
                         .line = static_cast<std::uint32_t>(sheets.line),
                         .together = static_cast<std::uint32_t>(small[0] / sheets.count),
-                        .pictures = static_cast<std::uint32_t>(small[0]),
-                        .height = static_cast<std::uint32_t>(small[2]),
-                        .width = static_cast<std::uint32_t>(small[3]),
-                        .inputs = static_cast<std::uint32_t>(large.extents[1]),
-                        .large_height = static_cast<std::uint32_t>(large.extents[2]),
-                        .large_width = static_cast<std::uint32_t>(large.extents[3]),
+                        .pictures = positions[0],
+                        .height = positions[2],
+                        .width = positions[3],
+                        .inputs = pixels[1],
+                        .large_height = pixels[2],
+                        .large_width = pixels[3],
                         .stride_down = options.stride[0],
                         .stride_across = options.stride[1],
                         .padding_down = options.padding[0],
@@ -170,6 +172,8 @@ namespace rei::ml::backend {
             const auto lines = result.extents[0] * result.extents[1] * result.extents[2];
             const auto loop = backend::loop_over(
                 lines * backend::parts(result.extents[3], positions_of_a_thread), fold::local_size.width);
+            const auto positions = backend::words(small);
+            const auto pixels = backend::words(result.extents);
             const auto from = recorder.bind(taps);
             const auto onto = recorder.bind(result);
 
@@ -191,11 +195,11 @@ namespace rei::ml::backend {
                     .taps = static_cast<std::uint32_t>(taps.extents[1]),
                     .line = static_cast<std::uint32_t>(taps.extents[2]),
                     .together = static_cast<std::uint32_t>(small[0] / taps.extents[0]),
-                    .height = static_cast<std::uint32_t>(small[2]),
-                    .width = static_cast<std::uint32_t>(small[3]),
-                    .inputs = static_cast<std::uint32_t>(result.extents[1]),
-                    .large_height = static_cast<std::uint32_t>(result.extents[2]),
-                    .large_width = static_cast<std::uint32_t>(result.extents[3]),
+                    .height = positions[2],
+                    .width = positions[3],
+                    .inputs = pixels[1],
+                    .large_height = pixels[2],
+                    .large_width = pixels[3],
                     .padding_down = options.padding[0],
                     .padding_across = options.padding[1],
                     .dilation_down = options.dilation[0],
