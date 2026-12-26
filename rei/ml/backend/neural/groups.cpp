@@ -1,7 +1,6 @@
 #include "rei/ml/backend/neural/groups.hpp"
 
 #include <algorithm>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -30,7 +29,7 @@ namespace rei::ml::backend::neural {
         // macOS 27.3 compiles some convolutions with a dilation wrong.
         constexpr auto largest_dilation = 1U;
         // macOS 27.3 compiles some products wrong whose extents are no multiples of 32.
-        constexpr auto multiple_of_extents = std::uint64_t{32};
+        constexpr auto unit_of_extents = std::uint64_t{32};
         constexpr auto fewest_multiplications = std::uint64_t{1} << 26U;
         constexpr auto most_axes = 4uz;
 
@@ -44,10 +43,10 @@ namespace rei::ml::backend::neural {
             return std::holds_alternative<nodes::matmul>(operation::of(array).node());
         }
 
-        auto is_even_product(const ml::array& product) -> bool {
+        auto has_safe_extents(const ml::array& product) -> bool {
             return std::ranges::all_of(operation::of(product).inputs(), [](const ml::array& side) -> bool {
                 return std::ranges::all_of(side.shape().extents().last(2), [](std::uint64_t extent) -> bool {
-                    return extent % multiple_of_extents == 0;
+                    return extent % unit_of_extents == 0;
                 });
             });
         }
@@ -130,65 +129,76 @@ namespace rei::ml::backend::neural {
                 return is_sum ? _part_after(place::constants, place::sum, std::move(computed)) : std::nullopt;
             }
 
+            [[nodiscard]] static auto _layer_reading(std::vector<std::size_t> operands) -> finder::part {
+                return {.place = place::layer, .after = std::nullopt, .operands = std::move(operands)};
+            }
+
+            [[nodiscard]] auto _part_of(const nodes::convolve& node, std::size_t index) const
+                -> std::optional<finder::part> {
+                const auto& array = m_plan.order[index];
+                const auto& options = node.options;
+                // The neural engine rounds terms to multiples of 2^-16, too coarse for slopes.
+                const auto is_taken = array.dtype() == ml::dtype::float16 && !node.is_slope &&
+                                      !options.multiply_in &&
+                                      std::ranges::max(options.stride) <= largest_stride &&
+                                      std::ranges::max(options.dilation) <= largest_dilation &&
+                                      std::ranges::all_of(operation::of(array).inputs() | std::views::drop(1),
+                                                          &neural::is_weight);
+
+                return is_taken ? std::optional{_layer_reading({m_plan.steps[index].reads[0]})}
+                                : std::nullopt;
+            }
+
+            [[nodiscard]] auto _part_of(const nodes::matmul& node, std::size_t index) const
+                -> std::optional<finder::part> {
+                const auto& array = m_plan.order[index];
+                const auto is_taken = array.dtype() == ml::dtype::float16 && !node.is_slope &&
+                                      has_safe_extents(array) && neural::weight_of(array).has_value();
+
+                return is_taken ? std::optional{_layer_reading(m_plan.steps[index].reads)} : std::nullopt;
+            }
+
+            [[nodiscard]] auto _part_of(const nodes::unary& node, std::size_t index) const
+                -> std::optional<finder::part> {
+                const auto is_rectifier =
+                    node.function == nodes::function::relu || node.function == nodes::function::leaky_relu;
+
+                return is_rectifier
+                           ? _part_after(place::sum, place::rectifier, {m_plan.steps[index].reads[0]})
+                           : std::nullopt;
+            }
+
+            [[nodiscard]] auto _part_of(const nodes::max_pool& node, std::size_t index) const
+                -> std::optional<finder::part> {
+                const auto is_taken = m_plan.order[index].dtype() == ml::dtype::float16 &&
+                                      node.target == nodes::role::result &&
+                                      std::ranges::max(node.stride) <= largest_stride;
+
+                return is_taken ? _part_after(place::rectifier, place::pool, {m_plan.steps[index].reads[0]})
+                                : std::nullopt;
+            }
+
+            [[nodiscard]] auto _part_of([[maybe_unused]] const nodes::convert& node, std::size_t index) const
+                -> std::optional<finder::part> {
+                const auto read = m_plan.steps[index].reads[0];
+
+                return m_parts[read].transform([&](const finder::part& converted) -> finder::part {
+                    return {.place = converted.place, .after = converted.place, .operands = {read}};
+                });
+            }
+
             [[nodiscard]] auto _part_of(std::size_t index) const -> std::optional<finder::part> {
                 const auto& array = m_plan.order[index];
-                const auto& reads = m_plan.steps[index].reads;
-                const auto is_half = array.dtype() == ml::dtype::float16;
-                if (array.evaluated() || reads.empty() || array.shape().extents().size() > most_axes ||
-                    (!is_half && array.dtype() != ml::dtype::float32)) {
+                if (array.evaluated() || m_plan.steps[index].reads.empty() ||
+                    array.shape().extents().size() > most_axes ||
+                    (array.dtype() != ml::dtype::float16 && array.dtype() != ml::dtype::float32)) {
                     return std::nullopt;
                 }
 
                 return std::visit(
                     [&]<typename NodeType>(const NodeType& node) -> std::optional<finder::part> {
-                        if constexpr (std::same_as<NodeType, nodes::convolve>) {
-                            const auto weights = operation::of(array).inputs() | std::views::drop(1);
-                            const auto& options = node.options;
-                            // The neural engine rounds terms to multiples of 2^-16, too coarse for slopes.
-                            const auto is_taken = is_half && !node.is_slope && !options.multiply_in &&
-                                                  std::ranges::max(options.stride) <= largest_stride &&
-                                                  std::ranges::max(options.dilation) <= largest_dilation &&
-                                                  std::ranges::all_of(weights, &neural::is_weight);
-
-                            return is_taken ? std::optional{finder::part{
-                                                  .place = place::layer,
-                                                  .after = std::nullopt,
-                                                  .operands = {reads[0]},
-                                              }}
-                                            : std::nullopt;
-                        } else if constexpr (std::same_as<NodeType, nodes::matmul>) {
-                            const auto is_taken = is_half && !node.is_slope && is_even_product(array) &&
-                                                  neural::weight_of(array).has_value();
-
-                            return is_taken ? std::optional{finder::part{
-                                                  .place = place::layer,
-                                                  .after = std::nullopt,
-                                                  .operands = reads,
-                                              }}
-                                            : std::nullopt;
-                        } else if constexpr (std::same_as<NodeType, nodes::binary>) {
+                        if constexpr (requires { _part_of(node, index); }) {
                             return _part_of(node, index);
-                        } else if constexpr (std::same_as<NodeType, nodes::unary>) {
-                            const auto is_rectifier = node.function == nodes::function::relu ||
-                                                      node.function == nodes::function::leaky_relu;
-
-                            return is_rectifier ? _part_after(place::sum, place::rectifier, {reads[0]})
-                                                : std::nullopt;
-                        } else if constexpr (std::same_as<NodeType, nodes::max_pool>) {
-                            const auto is_taken = is_half && node.target == nodes::role::result &&
-                                                  std::ranges::max(node.stride) <= largest_stride;
-
-                            return is_taken ? _part_after(place::rectifier, place::pool, {reads[0]})
-                                            : std::nullopt;
-                        } else if constexpr (std::same_as<NodeType, nodes::convert>) {
-                            return m_parts[reads[0]].transform(
-                                [&](const finder::part& converted) -> finder::part {
-                                    return {
-                                        .place = converted.place,
-                                        .after = converted.place,
-                                        .operands = {reads[0]},
-                                    };
-                                });
                         } else {
                             return std::nullopt;
                         }
