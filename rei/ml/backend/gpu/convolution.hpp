@@ -64,7 +64,7 @@ namespace rei::ml::backend {
     [[nodiscard]] auto pays_on_tiles(const backend::convolution_tiling& tiling, const nodes::convolve& node,
                                      const ml::array& array) -> bool;
     auto convolve_in_tiles(backend::recorder& recorder, const nodes::convolve& node,
-                           const backend::choice& choice, std::vector<backend::tensor> operands,
+                           const backend::choice& choice, std::span<backend::tensor> operands,
                            const backend::scaling& scaling, const backend::tail& tail,
                            const backend::tensor& result) -> backend::recorded;
 

@@ -348,7 +348,6 @@ namespace rei::ml::backend {
         }
 
         return is_slope ? backend::correlate_in_tiles(recorder, node, choice, operands, scaling, result)
-                        : backend::convolve_in_tiles(recorder, node, choice, std::move(operands), scaling,
-                                                     tail, result);
+                        : backend::convolve_in_tiles(recorder, node, choice, operands, scaling, tail, result);
     }
 } // namespace rei::ml::backend
