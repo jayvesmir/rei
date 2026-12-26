@@ -24,12 +24,26 @@ namespace rei::ml::backend {
         return *places.find(operation::id_of(array));
     }
 
+    auto add_reader(std::vector<backend::read_step>& reads, std::size_t step) -> void {
+        const auto place =
+            std::ranges::lower_bound(reads, step, std::ranges::greater{}, &backend::read_step::step);
+        if (place != reads.end() && place->step == step) {
+            place->readers++;
+        } else {
+            reads.insert(place, {.step = step, .readers = 1});
+        }
+    }
+
     auto is_computed(const ml::detail::node& node) -> bool {
         return std::visit(
             []<typename NodeType>(const NodeType&) -> bool {
                 return !backend::value_node<NodeType> && !backend::view_node<NodeType>;
             },
             node);
+    }
+
+    auto is_rectifier(const nodes::unary& node) noexcept -> bool {
+        return node.function == nodes::function::relu || node.function == nodes::function::leaky_relu;
     }
 
     auto plan_of(ml::detail::walk walk) -> backend::plan {

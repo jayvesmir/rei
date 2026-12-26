@@ -72,21 +72,16 @@ namespace rei::ml::backend::neural {
                 std::vector<std::size_t> operands;
             };
 
-            struct input {
-                std::size_t step;
-                std::size_t readers;
-            };
-
             struct cut {
                 std::size_t steps;
-                std::vector<finder::input> inputs;
+                std::vector<backend::read_step> inputs;
             };
 
             const backend::plan& m_plan;
             std::vector<std::optional<finder::part>> m_parts{};
             std::vector<bool> m_is_taken;
             std::vector<std::size_t> m_steps{};
-            std::vector<finder::input> m_inputs{};
+            std::vector<backend::read_step> m_inputs{};
 
             [[nodiscard]] auto _follows(std::size_t operand, finder::place after) const -> bool {
                 return m_parts[operand] && m_parts[operand]->place <= after;
@@ -160,10 +155,7 @@ namespace rei::ml::backend::neural {
 
             [[nodiscard]] auto _part_of(const nodes::unary& node, std::size_t index) const
                 -> std::optional<finder::part> {
-                const auto is_rectifier =
-                    node.function == nodes::function::relu || node.function == nodes::function::leaky_relu;
-
-                return is_rectifier
+                return backend::is_rectifier(node)
                            ? _part_after(place::sum, place::rectifier, {m_plan.steps[index].reads[0]})
                            : std::nullopt;
             }
@@ -206,12 +198,12 @@ namespace rei::ml::backend::neural {
                     operation::of(array).node());
             }
 
-            [[nodiscard]] auto _is_open(const finder::input& input) const -> bool {
+            [[nodiscard]] auto _is_open(const backend::read_step& input) const -> bool {
                 const auto& [index, readers] = input;
                 const auto& array = m_plan.order[index];
                 const auto& step = m_plan.steps[index];
 
-                return m_parts[index] && !m_is_taken[index] && !step.held && step.readers == readers &&
+                return m_parts[index] && !m_is_taken[index] && step.is_private_to(readers) &&
                        !is_transposed_convolution(array) && !is_product(array);
             }
 
@@ -224,19 +216,9 @@ namespace rei::ml::backend::neural {
                 };
 
                 return std::ranges::all_of(m_steps, follows_its_own) &&
-                       std::ranges::all_of(m_inputs, [&](const finder::input& input) -> bool {
+                       std::ranges::all_of(m_inputs, [&](const backend::read_step& input) -> bool {
                            return m_plan.order[input.step].dtype() == ml::dtype::float16;
                        });
-            }
-
-            auto _read(std::size_t index) -> void {
-                const auto place =
-                    std::ranges::lower_bound(m_inputs, index, std::ranges::greater{}, &finder::input::step);
-                if (place != m_inputs.end() && place->step == index) {
-                    place->readers++;
-                } else {
-                    m_inputs.insert(place, {.step = index, .readers = 1});
-                }
             }
 
             auto _grow_from(std::size_t last) -> std::optional<finder::cut> {
@@ -261,8 +243,9 @@ namespace rei::ml::backend::neural {
 
                     m_steps.push_back(index);
                     m_inputs.erase(m_inputs.begin() + static_cast<std::ptrdiff_t>(i));
-                    std::ranges::for_each(part.operands,
-                                          [&](std::size_t operand) -> void { _read(operand); });
+                    for (const auto operand : part.operands) {
+                        backend::add_reader(m_inputs, operand);
+                    }
                     const auto is_better = !best || m_inputs.size() == 1 || best->inputs.size() > 1;
                     if (is_layer && is_better && _is_whole()) {
                         best = finder::cut{.steps = m_steps.size(), .inputs = m_inputs};
@@ -312,7 +295,7 @@ namespace rei::ml::backend::neural {
                 }
                 auto group = backend::group{
                     .steps = m_steps,
-                    .inputs = found->inputs | std::views::transform(&finder::input::step) |
+                    .inputs = found->inputs | std::views::transform(&backend::read_step::step) |
                               std::ranges::to<std::vector>(),
                 };
                 neural::write(m_plan, group);

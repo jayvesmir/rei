@@ -83,6 +83,10 @@ namespace rei::ml::backend {
         std::optional<backend::chain> chain{};
         std::optional<backend::sum_of_products> sum{};
         std::optional<std::size_t> group{};
+
+        [[nodiscard]] auto is_private_to(std::size_t others) const noexcept -> bool {
+            return readers == others && !held;
+        }
     };
 
     struct plan {
@@ -95,7 +99,14 @@ namespace rei::ml::backend {
         [[nodiscard]] auto index_of(const ml::array& array) const -> std::size_t;
     };
 
+    struct read_step {
+        std::size_t step;
+        std::size_t readers;
+    };
+
+    auto add_reader(std::vector<backend::read_step>& reads, std::size_t step) -> void;
     [[nodiscard]] auto is_computed(const ml::detail::node& node) -> bool;
+    [[nodiscard]] auto is_rectifier(const nodes::unary& node) noexcept -> bool;
     [[nodiscard]] auto plan_of(ml::detail::walk walk) -> backend::plan;
     [[nodiscard]] auto plan_of(std::span<const ml::array> arrays) -> backend::plan;
     [[nodiscard]] auto explained(const backend::plan& plan) -> std::vector<ml::engine_step>;

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <ranges>
 #include <utility>
@@ -43,21 +42,11 @@ namespace rei::ml::backend {
 
         class joiner {
           private:
-            struct input {
-                std::size_t step;
-                std::size_t readers;
-            };
-
             backend::plan& m_plan;
             backend::chain_limits m_limits;
             std::vector<std::size_t> m_steps{};
-            std::vector<joiner::input> m_inputs{};
-            std::vector<joiner::input> m_instead{};
-
-            [[nodiscard]] auto _is_private(const joiner::input& input) const -> bool {
-                const auto& step = m_plan.steps[input.step];
-                return step.readers == input.readers && !step.held;
-            }
+            std::vector<backend::read_step> m_inputs{};
+            std::vector<backend::read_step> m_instead{};
 
             [[nodiscard]] auto _condition_of(std::size_t index) const -> std::optional<std::size_t> {
                 const auto& node = operation::of(m_plan.order[index]).node();
@@ -89,27 +78,17 @@ namespace rei::ml::backend {
 
                 const auto condition = _condition_of(index);
                 return !condition ||
-                       (_is_private({.step = *condition, .readers = 1}) && _compares_floats(*condition));
+                       (m_plan.steps[*condition].is_private_to(1) && _compares_floats(*condition));
             }
 
             [[nodiscard]] auto _number_of(std::size_t read) const -> std::uint32_t {
-                const auto input = std::ranges::find(m_inputs, read, &joiner::input::step);
+                const auto input = std::ranges::find(m_inputs, read, &backend::read_step::step);
                 const auto number = input != m_inputs.end()
                                         ? input - m_inputs.begin()
                                         : std::ranges::lower_bound(m_steps, read) - m_steps.begin() +
                                               static_cast<std::ptrdiff_t>(m_limits.inputs);
 
                 return static_cast<std::uint32_t>(number);
-            }
-
-            auto _read_instead(std::size_t index) -> void {
-                const auto place =
-                    std::ranges::lower_bound(m_instead, index, std::ranges::greater{}, &joiner::input::step);
-                if (place != m_instead.end() && place->step == index) {
-                    place->readers++;
-                } else {
-                    m_instead.insert(place, {.step = index, .readers = 1});
-                }
             }
 
             auto _take_up(std::size_t place) -> bool {
@@ -123,12 +102,13 @@ namespace rei::ml::backend {
                 m_instead.erase(m_instead.begin() + static_cast<std::ptrdiff_t>(place));
                 for (const auto read : m_plan.steps[index].reads) {
                     if (read != condition) {
-                        _read_instead(read);
+                        backend::add_reader(m_instead, read);
                     }
                 }
                 if (condition) {
-                    std::ranges::for_each(m_plan.steps[*condition].reads,
-                                          [&](std::size_t read) -> void { _read_instead(read); });
+                    for (const auto read : m_plan.steps[*condition].reads) {
+                        backend::add_reader(m_instead, read);
+                    }
                 }
                 if (m_instead.size() > m_limits.inputs) {
                     return false;
@@ -163,8 +143,8 @@ namespace rei::ml::backend {
                     m_plan.steps[index].readers -= readers - 1;
                 }
                 auto& joined = m_plan.steps[last];
-                joined.reads =
-                    m_inputs | std::views::transform(&joiner::input::step) | std::ranges::to<std::vector>();
+                joined.reads = m_inputs | std::views::transform(&backend::read_step::step) |
+                               std::ranges::to<std::vector>();
                 joined.chain = std::move(chain);
             }
 
@@ -192,8 +172,8 @@ namespace rei::ml::backend {
                     _take_up(0);
                 }
                 for (auto i = 0uz; i < m_inputs.size();) {
-                    const auto& input = m_inputs[i];
-                    if (!_is_private(input) || !_is_joinable(input.step) || !_take_up(i)) {
+                    const auto& [index, readers] = m_inputs[i];
+                    if (!m_plan.steps[index].is_private_to(readers) || !_is_joinable(index) || !_take_up(i)) {
                         i++;
                     }
                 }
