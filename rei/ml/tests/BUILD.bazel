@@ -381,6 +381,7 @@ cc_test(
         ":support",
         "//rei/core:error",
         "//rei/ml",
+        "//rei/ml:cpu",
         "//rei/ml:engine",
         "//rei/ml:error",
         "@googletest//:gtest_main",
