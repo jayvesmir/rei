@@ -76,6 +76,15 @@ namespace rei::gpu::vk {
         }
 
         auto& scope = *self.compute;
+        if (pipeline.m_state->uses_images &&
+            (self.device->queues[self.queue]->flags & VK_QUEUE_GRAPHICS_BIT) == 0) {
+            self.fail(vk::error_code::invalid_argument,
+                      std::format("bind of {} in {}: it uses images, which stay on the graphics queue",
+                                  detail::quoted(pipeline.m_state->name, pipeline.m_state->kind),
+                                  scope.label()));
+            return;
+        }
+
         scope.pipeline = pipeline.m_state;
         scope.sets.resize(std::max(scope.sets.size(), scope.pipeline->sets.size()));
 

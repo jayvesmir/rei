@@ -24,6 +24,7 @@
 #include "spirv_reflect/spirv_reflect.h"
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk/detail/local_size.hpp"
 #include "rei/gpu/vk/detail/spirv.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
@@ -156,11 +157,8 @@ namespace rei::gpu::vk {
             });
         }
         if (state->stage == vk::shader_stage::compute) {
-            state->local_size = {
-                .width = entry->local_size.x,
-                .height = entry->local_size.y,
-                .depth = entry->local_size.z,
-            };
+            const auto size = detail::local_size_of(reflected, *entry);
+            state->local_size = {.width = size[0], .height = size[1], .depth = size[2]};
         }
 
         const auto used_bindings = std::span{entry->used_uniforms, entry->used_uniform_count};
@@ -205,6 +203,10 @@ namespace rei::gpu::vk {
                 }
             }
         }
+
+        state->constants = std::span{reflected.spec_constants, reflected.spec_constant_count} |
+                           std::views::transform(&SpvReflectSpecializationConstant::constant_id) |
+                           std::ranges::to<std::vector>();
 
         const auto used_blocks = std::span{entry->used_push_constants, entry->used_push_constant_count};
         for (const auto& block :

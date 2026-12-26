@@ -36,6 +36,10 @@ namespace rei::gpu::tests {
         if (result.error().code() != expected || !result.error().detail().contains(mentioned)) {
             return testing::AssertionFailure() << "unexpected error " << result.error();
         }
+        if (const auto file = std::string_view{result.error().location().file_name()};
+            !file.contains("rei/gpu/")) {
+            return testing::AssertionFailure() << "the error comes from " << file;
+        }
 
         return testing::AssertionSuccess();
     }

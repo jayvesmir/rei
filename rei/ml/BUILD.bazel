@@ -1,5 +1,7 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
+load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
+load("//rei/ml:vk/kernels.bzl", "KERNELS")
 
 cc_library(
     name = "error",
@@ -16,16 +18,23 @@ cc_library(
     include_prefix = "ml",
 
     srcs = [
+        "array.cpp",
         "convert.cpp",
         "dtype.cpp",
+        "gradients.cpp",
+        "graph.cpp",
         "model.cpp",
         "shape.cpp",
         "tensor.cpp",
     ],
 
     hdrs = [
+        "array.hpp",
         "convert.hpp",
+        "detail/graph.hpp",
         "dtype.hpp",
+        "engine.hpp",
+        "gradients.hpp",
         "model.hpp",
         "shape.hpp",
         "tensor.hpp",
@@ -41,18 +50,57 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+[
+    slang_spirv(
+        name = "_".join([kernel, variant, "spirv"]),
+
+        src = "vk/kernels/" + kernel + ".slang",
+        out = "vk/kernels/" + kernel + "_" + variant + ".spv",
+
+        deps = ["vk/kernels/element.slang"],
+        defines = defines,
+    )
+    for kernel, variants in KERNELS.items()
+    for variant, defines in variants.items()
+]
+
+[
+    vk_shaders(
+        name = kernel + "_kernels",
+
+        variants = {
+            variant: ":" + "_".join([kernel, variant, "spirv"])
+            for variant in variants
+        },
+
+        namespace = "rei::ml::vk::kernels::" + kernel,
+        out = "vk/kernels/" + kernel + ".hpp",
+    )
+    for kernel, variants in KERNELS.items()
+]
+
 cc_library(
     name = "vk",
     include_prefix = "ml",
 
     srcs = [
+        "vk/conversion.cpp",
+        "vk/elementwise.cpp",
+        "vk/engine.cpp",
+        "vk/matmul.cpp",
         "vk/model.cpp",
+        "vk/recorder.cpp",
+        "vk/reduction.cpp",
+        "vk/selection.cpp",
         "vk/support.cpp",
         "vk/tensor.cpp",
     ],
 
     hdrs = [
         "vk.hpp",
+        "vk/detail/kernels.hpp",
+        "vk/detail/recorder.hpp",
+        "vk/engine.hpp",
         "vk/model.hpp",
         "vk/support.hpp",
         "vk/tensor.hpp",
@@ -63,7 +111,7 @@ cc_library(
         ":ml",
         "//rei/core:error",
         "//rei/gpu:vk",
-    ],
+    ] + [":" + kernel + "_kernels" for kernel in KERNELS],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -148,8 +149,26 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto handle() const noexcept -> VkPipeline;
     };
 
+    struct specialization {
+        std::uint32_t id;
+        std::uint32_t bits{};
+
+        template <typename ValueType>
+            requires(std::is_arithmetic_v<ValueType> &&
+                     (sizeof(ValueType) == 4 || std::is_same_v<ValueType, bool>))
+        constexpr specialization(std::uint32_t constant_id, ValueType value) noexcept : id(constant_id) {
+            if constexpr (std::is_same_v<ValueType, bool>) {
+                bits = value ? 1U : 0U;
+            } else {
+                bits = std::bit_cast<std::uint32_t>(value);
+            }
+        }
+    };
+
     struct compute_pipeline_options {
         vk::shader shader;
+        std::vector<vk::specialization> specialize{};
+        std::optional<std::uint32_t> subgroup_size{};
         std::vector<vk::set_layout> sets{};
         std::uint32_t push_constant_size{};
         std::string name{};

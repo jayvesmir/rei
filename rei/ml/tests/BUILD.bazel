@@ -20,6 +20,8 @@ cc_library(
     deps = [
         "//rei/core:error",
         "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:vk",
         "@googletest//:gtest",
     ],
 
@@ -32,7 +34,9 @@ cc_test(
     size = "small",
 
     srcs = [
+        "array.cpp",
         "convert.cpp",
+        "gradients.cpp",
         "model.cpp",
         "tensor.cpp",
     ],
@@ -72,3 +76,43 @@ cc_test(
         "//conditions:default": [],
     }),
 )
+
+ENGINE_TESTS = {
+    "engine": ["engine.cpp"],
+    "kernels": [
+        "conversions.cpp",
+        "elementwise.cpp",
+        "reductions.cpp",
+    ],
+    "matmul": ["matmul.cpp"],
+    "training": ["training.cpp"],
+}
+
+[
+    cc_test(
+        name = name,
+        size = "medium",
+
+        srcs = srcs,
+
+        deps = [
+            ":support",
+            "//rei/core:error",
+            "//rei/gpu:vk",
+            "//rei/ml",
+            "//rei/ml:error",
+            "//rei/ml:vk",
+            "@magic_enum//:magic_enum",
+            "@googletest//:gtest_main",
+        ],
+
+        linkstatic = True,
+
+        cxxopts = CXXOPTS,
+        target_compatible_with = select({
+            ":linux_arm64": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+    )
+    for name, srcs in ENGINE_TESTS.items()
+]

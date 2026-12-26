@@ -39,6 +39,7 @@
 #include "rei/gpu/vk/pipeline.hpp"
 #include "rei/gpu/vk/shader.hpp"
 #include "rei/gpu/vk/swapchain.hpp"
+#include "rei/gpu/vk/timer.hpp"
 
 namespace rei::gpu::vk {
     namespace detail {
@@ -196,6 +197,7 @@ namespace rei::gpu::vk {
             VmaAllocation allocation{};
             VkDeviceMemory memory{};
             VkSwapchainKHR swapchain{};
+            VkQueryPool query_pool{};
             std::vector<VkSemaphore> semaphores;
             std::optional<vk::surface> surface;
             vk::ticket ticket{};
@@ -255,6 +257,7 @@ namespace rei::gpu::vk {
             std::vector<std::vector<std::uint32_t>> reads;
             std::uint32_t push_constant_size{};
             bool writes{};
+            bool uses_images{};
             bool adopted{};
             std::string name;
         };
@@ -316,10 +319,12 @@ namespace rei::gpu::vk {
         VmaAllocator allocator{};
         std::vector<bool> features;
         std::vector<std::string> extensions;
+        std::uint32_t timestamp_bits{};
         bool tracing{};
         bool labeling{};
         bool presenting{};
         std::vector<std::unique_ptr<vk::queue::state>> queues;
+        std::optional<std::uint32_t> compute;
         std::optional<std::uint32_t> video_decode;
         std::optional<std::uint32_t> video_encode;
 
@@ -438,6 +443,16 @@ namespace rei::gpu::vk {
         ~state();
     };
 
+    struct timer::state {
+        std::shared_ptr<vk::device::state> device;
+        VkQueryPool handle{};
+        std::uint32_t marks{};
+        std::vector<std::optional<std::uint64_t>> writers;
+        std::string name;
+
+        ~state();
+    };
+
     struct shader::state {
         std::vector<std::uint32_t> spirv;
         vk::shader_stage stage{};
@@ -446,6 +461,7 @@ namespace rei::gpu::vk {
         std::vector<detail::shader_binding> bindings;
         std::vector<detail::shader_input> inputs;
         std::vector<std::uint32_t> capabilities;
+        std::vector<std::uint32_t> constants;
         std::uint32_t push_constant_size{};
         bool writes{};
     };
@@ -574,6 +590,13 @@ namespace rei::gpu::vk {
             std::optional<std::uint32_t> released_to;
         };
 
+        struct mark {
+            std::shared_ptr<vk::timer::state> timer;
+            std::uint32_t index{};
+
+            auto operator==(const mark& other) const noexcept -> bool = default;
+        };
+
         struct bound_set {
             bool pushed{};
             std::shared_ptr<const vk::descriptor_set::state> allocated;
@@ -624,6 +647,7 @@ namespace rei::gpu::vk {
         std::vector<state::frame_use> frames;
         std::vector<state::image_use> touched;
         std::vector<state::hand_over> hand_overs;
+        std::vector<state::mark> marks;
         std::optional<state::compute_scope> compute;
         std::optional<state::render_scope> render;
         std::optional<rei::error> failure;
@@ -635,9 +659,11 @@ namespace rei::gpu::vk {
         auto operator=(const state& other) -> state& = delete;
         ~state();
 
+        auto give_marks_back() -> void;
         auto fail(std::error_code code, std::string detail) -> void;
         auto outside(std::string_view call) -> bool;
-        auto allowed(std::string_view call) -> bool;
+        auto allowed(std::string_view call,
+                     VkQueueFlags needed = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT) -> bool;
         auto inside(bool open, std::string_view call, std::string_view pass) -> bool;
 
         template <typename StateType>

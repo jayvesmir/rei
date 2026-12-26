@@ -22,6 +22,8 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
+#include "rei/gpu/tests/shaders/doubling.hpp"
+#include "rei/gpu/tests/shaders/fill.hpp"
 #include "rei/gpu/tests/shaders/halves.hpp"
 #include "rei/gpu/tests/shaders/lanes.hpp"
 #include "rei/gpu/tests/shaders/layered.hpp"
@@ -1787,5 +1789,176 @@ namespace rei::gpu::tests {
             EXPECT_GT(entry.columns, 0U);
             EXPECT_GT(entry.inner, 0U);
         }
+    }
+
+    TEST_F(vulkan, a_device_asked_for_a_compute_queue_is_made_and_says_whether_it_has_one) {
+        const auto made = vk::device::make(instance(), {.compute = true, .name = "computing"});
+        ASSERT_TRUE(made) << made.error();
+
+        const auto& raw = instance().raw();
+        auto count = std::uint32_t{};
+        raw.vkGetPhysicalDeviceQueueFamilyProperties(made->physical().handle, &count, nullptr);
+        auto families = std::vector<VkQueueFamilyProperties>(count);
+        raw.vkGetPhysicalDeviceQueueFamilyProperties(made->physical().handle, &count, families.data());
+        const auto computes_only = [](const VkQueueFamilyProperties& family) -> bool {
+            return (family.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+                   VK_QUEUE_COMPUTE_BIT;
+        };
+
+        const auto computing = made->compute_queue();
+        EXPECT_EQ(computing.has_value(), std::ranges::any_of(families, computes_only));
+        EXPECT_TRUE(!computing || computes_only(families[computing->family()]));
+        EXPECT_FALSE(device().compute_queue());
+
+        const auto queue = computing.value_or(made->queue());
+        const auto ticket = queue.submit(queue.record("either"));
+        ASSERT_TRUE(ticket) << ticket.error();
+        EXPECT_TRUE(made->wait(*ticket));
+    }
+
+    TEST_F(vulkan, work_on_the_compute_queue_is_seen_by_the_graphics_queue_after_its_ticket) {
+        const auto made = vk::device::make(instance(), {.compute = true, .name = "computing"});
+        ASSERT_TRUE(made) << made.error();
+        const auto computing = made->compute_queue();
+        if (!computing) {
+            GTEST_SKIP() << "the device has no compute queue without graphics";
+        }
+
+        const auto numbers = vk::buffer::make(
+            *made, {
+                       .size = 256 * sizeof(float),
+                       .usage = vk::buffer_usage::storage_buffer | vk::buffer_usage::transfer_src |
+                                vk::buffer_usage::transfer_dst | vk::buffer_usage::uniform_buffer |
+                                vk::buffer_usage::vertex_buffer | vk::buffer_usage::index_buffer,
+                       .name = "numbers",
+                   });
+        const auto copied = vk::buffer::make(*made, {
+                                                        .size = 256 * sizeof(float),
+                                                        .usage = vk::buffer_usage::storage_buffer |
+                                                                 vk::buffer_usage::transfer_src |
+                                                                 vk::buffer_usage::transfer_dst,
+                                                        .name = "copied",
+                                                    });
+        const auto readback = vk::buffer::make(*made, {
+                                                          .size = 256 * sizeof(float),
+                                                          .usage = vk::buffer_usage::transfer_dst,
+                                                          .host = vk::host_access::read_write,
+                                                          .name = "readback",
+                                                      });
+        const auto canvas =
+            vk::image::make(*made, {
+                                       .format = vk::format::r8g8b8a8_unorm,
+                                       .extent = {.width = 4, .height = 4},
+                                       .usage = vk::image_usage::storage | vk::image_usage::color_attachment |
+                                                vk::image_usage::transfer_dst,
+                                       .name = "canvas",
+                                   });
+        ASSERT_TRUE(numbers) << numbers.error();
+        ASSERT_TRUE(copied) << copied.error();
+        ASSERT_TRUE(readback) << readback.error();
+        ASSERT_TRUE(canvas) << canvas.error();
+
+        const auto doubling_shader = shaders::doubling::compute();
+        const auto filling_shader = shaders::fill::compute();
+        ASSERT_TRUE(doubling_shader) << doubling_shader.error();
+        ASSERT_TRUE(filling_shader) << filling_shader.error();
+        const auto buffers =
+            vk::set_layout::make(*made, {.bindings = shaders::doubling::set_0::bindings(), .pushed = true});
+        const auto images =
+            vk::set_layout::make(*made, {.bindings = shaders::fill::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(buffers) << buffers.error();
+        ASSERT_TRUE(images) << images.error();
+        const auto doubling =
+            vk::compute_pipeline::make(*made, {.shader = *doubling_shader, .sets = {*buffers}});
+        const auto filling =
+            vk::compute_pipeline::make(*made, {
+                                                  .shader = *filling_shader,
+                                                  .sets = {*images},
+                                                  .push_constant_size = sizeof(shaders::fill::constants),
+                                                  .name = "filling",
+                                              });
+        ASSERT_TRUE(doubling) << doubling.error();
+        ASSERT_TRUE(filling) << filling.error();
+        const auto timer = vk::timer::make(*made, {.marks = 1});
+        ASSERT_TRUE(timer) << timer.error();
+
+        const auto threes = std::vector<float>(256, 3.0f);
+        auto blocked = gate{*made, *computing};
+        auto work = computing->record("work");
+        work.mark(*timer, 0);
+        work.upload(*numbers, std::as_bytes(std::span{threes}));
+        {
+            auto pass = work.compute();
+            pass.bind(*doubling);
+            pass.push_descriptors(shaders::doubling::set_0{.numbers = *numbers});
+            pass.dispatch(256 / shaders::doubling::local_size.width);
+        }
+        work.barrier(
+            {{.target = *numbers, .from = vk::access::shader_write, .to = vk::access::transfer_src}});
+        work.copy(*numbers, *copied);
+        const auto worked = computing->submit(std::move(work));
+        ASSERT_TRUE(worked) << worked.error();
+        EXPECT_EQ(worked->queue, 1U);
+
+        auto show = made->queue().record("show");
+        show.copy(*copied, *readback);
+        const auto shown = made->queue().submit(std::move(show), {*worked});
+        ASSERT_TRUE(shown) << shown.error();
+        EXPECT_FALSE(made->done(*shown));
+        blocked.open();
+        ASSERT_TRUE(made->wait(*shown));
+        EXPECT_EQ(read<float>(*readback), std::vector<float>(256, 6.0f));
+
+        const auto refused = [&](const auto& record, std::string_view mentioned) -> testing::AssertionResult {
+            auto commands = computing->record();
+            record(commands);
+            return has_error(computing->submit(std::move(commands)), vk::error_code::invalid_argument,
+                             mentioned);
+        };
+        EXPECT_TRUE(refused(
+            [&](vk::commands& commands) -> void { commands.upload(*canvas, std::vector<std::byte>(64)); },
+            "upload into an image: the compute queue has no graphics"));
+        EXPECT_TRUE(refused(
+            [&](vk::commands& commands) -> void {
+                const auto pass = commands.render({.color = {{.target = *canvas}}});
+            },
+            "render: the compute queue has no graphics"));
+        EXPECT_TRUE(refused(
+            [&](vk::commands& commands) -> void {
+                auto pass = commands.compute();
+                pass.bind(*filling);
+            },
+            "bind of compute pipeline 'filling' in an unnamed compute pass: it uses images, which stay on "
+            "the "
+            "graphics queue"));
+        ASSERT_TRUE(made->wait_idle());
+    }
+
+    TEST_F(vulkan, memory_in_use_grows_by_a_new_buffer) {
+        constexpr auto size = std::uint64_t{64} << 20;
+
+        const auto& raw = instance().raw();
+        auto count = std::uint32_t{};
+        raw.vkEnumerateDeviceExtensionProperties(device().physical().handle, nullptr, &count, nullptr);
+        auto extensions = std::vector<VkExtensionProperties>(count);
+        raw.vkEnumerateDeviceExtensionProperties(device().physical().handle, nullptr, &count,
+                                                 extensions.data());
+        const auto reported =
+            std::ranges::contains(extensions, std::string_view{VK_EXT_MEMORY_BUDGET_EXTENSION_NAME},
+                                  [](const VkExtensionProperties& extension) -> std::string_view {
+                                      return extension.extensionName;
+                                  });
+        EXPECT_EQ(device().has_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME), reported);
+
+        const auto before = device().memory();
+        const auto buffer = vk::buffer::make(
+            device(), {.size = size, .usage = vk::buffer_usage::storage_buffer, .name = "large"});
+        ASSERT_TRUE(buffer) << buffer.error();
+        const auto after = device().memory();
+
+        EXPECT_GE(after.used, before.used + size);
+        EXPECT_EQ(after.size, before.size);
+        EXPECT_GT(after.budget, 0U);
+        EXPECT_LE(after.budget, after.size);
     }
 } // namespace rei::gpu::tests

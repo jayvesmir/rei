@@ -1,0 +1,59 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <initializer_list>
+#include <memory>
+#include <optional>
+#include <source_location>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/gpu/vk/buffer.hpp"
+#include "rei/gpu/vk/device.hpp"
+#include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/engine.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
+
+namespace rei::ml::vk {
+    struct engine_options {
+        bool narrow_float64{false};
+        std::string name{};
+    };
+
+    class engine {
+      private:
+        struct state;
+
+        std::shared_ptr<engine::state> m_state;
+
+        explicit engine(std::shared_ptr<engine::state> state) noexcept;
+
+      public:
+        [[nodiscard]] static auto features() -> std::vector<gpu::vk::feature>;
+        static auto make(const gpu::vk::device& device, const vk::engine_options& options = {})
+            -> std::expected<vk::engine, rei::error>;
+
+        [[nodiscard]] auto evaluate(std::initializer_list<ml::array> arrays,
+                                    std::initializer_list<gpu::vk::ticket> after = {}) const
+            -> std::expected<gpu::vk::ticket, rei::error>;
+        [[nodiscard]] auto evaluate(std::span<const ml::array> arrays,
+                                    std::initializer_list<gpu::vk::ticket> after = {}) const
+            -> std::expected<gpu::vk::ticket, rei::error>;
+        [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ml::tensor, rei::error>;
+
+        [[nodiscard]] auto wrap(std::shared_ptr<const gpu::vk::buffer> buffer, ml::dtype dtype,
+                                ml::shape shape, std::uint64_t offset = 0,
+                                std::source_location location = std::source_location::current()) const
+            -> ml::array;
+
+        [[nodiscard]] auto path(const ml::array& array) const -> std::optional<ml::path>;
+        [[nodiscard]] auto memory() const -> ml::engine_memory;
+        auto trim() const -> void;
+    };
+} // namespace rei::ml::vk

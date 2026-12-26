@@ -32,6 +32,7 @@ namespace rei::gpu::vk {
     class sampler;
     class set_layout;
     class swapchain;
+    class timer;
 
     struct ticket {
         std::uint32_t queue{};
@@ -43,6 +44,7 @@ namespace rei::gpu::vk {
         std::vector<vk::feature> prefer{};
         std::vector<std::string> extensions{};
         std::optional<vk::surface> surface{};
+        bool compute{false};
         bool video_decode{false};
         bool video_encode{false};
         std::optional<vk::physical_device> physical{};
@@ -61,6 +63,18 @@ namespace rei::gpu::vk {
         vk::scope scope;
     };
 
+    struct subgroup_sizes {
+        std::uint32_t min;
+        std::uint32_t max;
+        bool selectable;
+    };
+
+    struct memory_usage {
+        std::uint64_t size;
+        std::uint64_t budget;
+        std::uint64_t used;
+    };
+
     class device {
       private:
         friend class buffer;
@@ -74,6 +88,7 @@ namespace rei::gpu::vk {
         friend class sampler;
         friend class set_layout;
         friend class swapchain;
+        friend class timer;
 
         struct state;
 
@@ -86,10 +101,13 @@ namespace rei::gpu::vk {
             -> std::expected<vk::device, rei::error>;
 
         [[nodiscard]] auto queue() const noexcept -> vk::queue;
+        [[nodiscard]] auto compute_queue() const noexcept -> std::optional<vk::queue>;
         [[nodiscard]] auto video_decode_queue() const noexcept -> std::optional<vk::queue>;
         [[nodiscard]] auto video_encode_queue() const noexcept -> std::optional<vk::queue>;
         [[nodiscard]] auto has(vk::feature feature) const noexcept -> bool;
         [[nodiscard]] auto has_extension(std::string_view name) const noexcept -> bool;
+        [[nodiscard]] auto subgroups() const noexcept -> vk::subgroup_sizes;
+        [[nodiscard]] auto memory() const -> vk::memory_usage;
         [[nodiscard]] auto limits() const noexcept -> const VkPhysicalDeviceLimits&;
         [[nodiscard]] auto cooperative_matrices() const
             -> std::expected<std::vector<vk::cooperative_matrix_properties>, rei::error>;

@@ -11,6 +11,7 @@ namespace rei::ml {
         duplicate_name,
         unsupported_conversion,
         too_large,
+        no_kernel,
     };
 
     namespace detail {
@@ -31,6 +32,8 @@ namespace rei::ml {
                     return "no conversion between these element types";
                 case error_code::too_large:
                     return "tensor exceeds a limit";
+                case error_code::no_kernel:
+                    return "no kernel computes this with this element type";
                 }
 
                 return "unknown ml error";
@@ -44,6 +47,7 @@ namespace rei::ml {
                 case error_code::duplicate_name:
                     return std::make_error_condition(std::errc::invalid_argument);
                 case error_code::unsupported_conversion:
+                case error_code::no_kernel:
                     return std::make_error_condition(std::errc::not_supported);
                 default:
                     return {code, *this};

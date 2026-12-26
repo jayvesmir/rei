@@ -1,0 +1,86 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/gpu/vk/buffer.hpp"
+#include "rei/gpu/vk/device.hpp"
+#include "rei/gpu/vk/pipeline.hpp"
+#include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/engine.hpp"
+
+namespace rei::ml::vk::detail {
+    namespace nodes = ml::detail::nodes;
+
+    class recorder;
+
+    struct facts {
+        std::vector<gpu::vk::feature> features{};
+        std::vector<gpu::vk::cooperative_matrix_properties> matrices{};
+        gpu::vk::subgroup_sizes subgroups{};
+        std::uint64_t largest_buffer{};
+        bool narrow_float64{false};
+    };
+
+    struct storage {
+        std::uint64_t engine{};
+        std::shared_ptr<const gpu::vk::buffer> buffer{};
+        bool wrapped{false};
+        std::uint64_t offset{};
+        std::vector<std::uint64_t> strides{};
+        std::optional<ml::path> path{};
+    };
+
+    struct tensor {
+        ml::dtype dtype;
+        std::vector<std::uint64_t> extents;
+        detail::storage storage;
+    };
+
+    struct choice {
+        std::optional<ml::path> path{};
+        std::uint32_t variant{};
+        std::vector<gpu::vk::specialization> constants{};
+    };
+
+    using chosen = std::expected<detail::choice, rei::error>;
+    using recorded = std::expected<void, rei::error>;
+
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::unary& node, const ml::array& array)
+        -> detail::chosen;
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::binary& node, const ml::array& array)
+        -> detail::chosen;
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::comparison& node,
+                              const ml::array& array) -> detail::chosen;
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::select& node, const ml::array& array)
+        -> detail::chosen;
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::convert& node, const ml::array& array)
+        -> detail::chosen;
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::reduce& node, const ml::array& array)
+        -> detail::chosen;
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::matmul& node, const ml::array& array)
+        -> detail::chosen;
+
+    auto record(detail::recorder& recorder, const nodes::unary& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+    auto record(detail::recorder& recorder, const nodes::binary& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+    auto record(detail::recorder& recorder, const nodes::comparison& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+    auto record(detail::recorder& recorder, const nodes::select& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+    auto record(detail::recorder& recorder, const nodes::convert& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+    auto record(detail::recorder& recorder, const nodes::reduce& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+    auto record(detail::recorder& recorder, const nodes::matmul& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+} // namespace rei::ml::vk::detail

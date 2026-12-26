@@ -1,0 +1,392 @@
+#include <algorithm>
+#include <any>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <limits>
+#include <map>
+#include <optional>
+#include <set>
+#include <source_location>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "gtest/gtest.h"
+
+#include "rei/core/error.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/error_code.hpp"
+#include "rei/ml/gradients.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
+
+namespace rei::ml::tests {
+    namespace {
+        using detail::operation;
+        namespace nodes = detail::nodes;
+
+        constexpr auto huge = std::uint64_t{1} << 40;
+
+        auto zeros(ml::dtype dtype, ml::shape shape) -> ml::array {
+            return ml::array{*ml::tensor::make(dtype, std::move(shape))};
+        }
+
+        auto refusal(const ml::array& array) -> std::optional<std::error_code> {
+            return array.error().transform(&rei::error::code);
+        }
+    } // namespace
+
+    TEST(ml_array, shapes_broadcast_and_reductions_keep_their_axes) {
+        struct broadcast {
+            ml::shape left;
+            ml::shape right;
+            ml::shape common;
+        };
+
+        const auto table = std::array{
+            broadcast{.left = {2, 3}, .right = {2, 3}, .common = {2, 3}},
+            broadcast{.left = {2, 3}, .right = {3}, .common = {2, 3}},
+            broadcast{.left = {2, 1}, .right = {1, 3}, .common = {2, 3}},
+            broadcast{.left = {5, 1, 4}, .right = {3, 1}, .common = {5, 3, 4}},
+            broadcast{.left = {}, .right = {4}, .common = {4}},
+            broadcast{.left = {1}, .right = {1, 1}, .common = {1, 1}},
+        };
+        for (const auto& [left, right, common] : table) {
+            for (const auto& [first, second] : {std::pair{left, right}, std::pair{right, left}}) {
+                const auto made = ml::full(first, 1) + ml::full(second, 2);
+                ASSERT_FALSE(made.error()) << made.error()->detail();
+                EXPECT_EQ(made.shape(), common);
+
+                for (const auto& input : operation::of(made).inputs()) {
+                    EXPECT_EQ(input.shape(), common);
+                }
+            }
+        }
+
+        const auto mask = ml::full({2, 1, 1}, 1) > 0;
+        EXPECT_EQ(mask.dtype(), ml::dtype::boolean);
+        EXPECT_EQ(ml::select(mask, ml::full({3, 1}, 1), ml::full({4}, 0)).shape(), (ml::shape{2, 3, 4}));
+
+        const auto cube = ml::full({2, 3, 4}, 1);
+        EXPECT_EQ(ml::sum(cube).shape(), (ml::shape{1, 1, 1}));
+        EXPECT_EQ(ml::max(cube).shape(), (ml::shape{1, 1, 1}));
+        EXPECT_EQ(ml::sum(cube, {1}).shape(), (ml::shape{2, 1, 4}));
+
+        const auto folded = ml::max(cube, {-1, 0});
+        EXPECT_EQ(folded.shape(), (ml::shape{1, 3, 1}));
+        EXPECT_EQ(std::get<nodes::reduce>(operation::of(folded).node()).axes,
+                  (std::vector<std::uint32_t>{0, 2}));
+
+        EXPECT_EQ(ml::matmul(ml::full({2, 3}, 1), ml::full({3, 4}, 1)).shape(), (ml::shape{2, 4}));
+        EXPECT_EQ(ml::transpose(cube, {2, 0, -2}).shape(), (ml::shape{4, 2, 3}));
+        EXPECT_EQ(ml::reshape(cube, {6, 4}).shape(), (ml::shape{6, 4}));
+        EXPECT_EQ(ml::broadcast(cube, {5, 2, 3, 4}).shape(), (ml::shape{5, 2, 3, 4}));
+
+        const auto line = ml::full({1, 3}, 1);
+        for (const auto& same : {
+                 ml::sum(line, {0}),
+                 ml::max(line, ml::axes{}),
+                 ml::broadcast(line, {1, 3}),
+                 ml::reshape(line, {1, 3}),
+                 ml::convert(line, ml::dtype::float32),
+             }) {
+            EXPECT_EQ(operation::id_of(same), operation::id_of(line));
+        }
+    }
+
+    TEST(ml_array, a_mistake_names_the_operator_both_operands_and_the_callers_line) {
+        const auto expect = [](const ml::array& made, ml::error_code code, std::string_view text,
+                               std::source_location location = std::source_location::current()) -> void {
+            ASSERT_TRUE(made.error()) << text;
+            EXPECT_EQ(made.error()->code(), code) << text;
+            EXPECT_TRUE(made.error()->detail().starts_with(std::format("{}: ", text)))
+                << made.error()->detail();
+            EXPECT_EQ(made.error()->location().line(), location.line()) << text;
+            EXPECT_STREQ(made.error()->location().file_name(), location.file_name());
+        };
+
+        const auto two = ml::full({2}, 1);
+        const auto three = ml::full({3}, 1);
+        const auto wide = ml::full({64, 2}, 1);
+        const auto counts = ml::full({2}, 1, ml::dtype::uint8);
+
+        const auto line = std::source_location::current().line() + 1;
+        const auto mask = two > 0;
+        EXPECT_EQ(operation::of(mask).location().line(), line);
+
+        for (const auto& [made, name] : {
+                 std::pair{ml::relu(two), "relu"},
+                 std::pair{ml::minimum(two, 0), "minimum"},
+                 std::pair{two <= 0, "less_equal"},
+                 std::pair{ml::max(two), "max"},
+                 std::pair{ml::detach(two), "detach"},
+             }) {
+            EXPECT_EQ(detail::name_of(operation::of(made).node()), name);
+        }
+
+        expect(two + three, ml::error_code::shape_mismatch, "add of float32 [2] and float32 [3]");
+        expect(three > two, ml::error_code::shape_mismatch, "greater of float32 [3] and float32 [2]");
+        expect(ml::equal(1, 2), ml::error_code::invalid_argument, "equal of 1 and 2");
+        expect(-mask, ml::error_code::no_kernel, "negate of boolean [2]");
+        expect(300 - counts, ml::error_code::invalid_argument, "subtract of 300 and uint8 [2]");
+        expect(ml::tanh(counts), ml::error_code::no_kernel, "tanh of uint8 [2]");
+        expect(ml::select(mask, two, three), ml::error_code::shape_mismatch,
+               "select of boolean [2] and float32 [2] and float32 [3]");
+        expect(ml::select(two, 0, two), ml::error_code::no_kernel,
+               "select of float32 [2] and 0 and float32 [2]");
+        expect(ml::matmul(wide, wide), ml::error_code::shape_mismatch,
+               "matmul of float32 [64, 2] and float32 [64, 2]");
+        expect(ml::matmul(wide, two), ml::error_code::shape_mismatch,
+               "matmul of float32 [64, 2] and float32 [2]");
+        expect(ml::sum(wide, {2}), ml::error_code::invalid_argument, "sum of float32 [64, 2]");
+        expect(ml::sum(wide, {-3}), ml::error_code::invalid_argument, "sum of float32 [64, 2]");
+        expect(ml::max(wide, {0, -2}), ml::error_code::invalid_argument, "max of float32 [64, 2]");
+        expect(ml::transpose(wide, {0, 0}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
+        expect(ml::transpose(wide, {1}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
+        expect(ml::reshape(wide, {7}), ml::error_code::shape_mismatch, "reshape of float32 [64, 2]");
+        expect(ml::broadcast(wide, {64, 3}), ml::error_code::shape_mismatch, "broadcast of float32 [64, 2]");
+        expect(ml::broadcast(wide, {2}), ml::error_code::shape_mismatch, "broadcast of float32 [64, 2]");
+        expect(ml::full({2}, 0.5, ml::dtype::int32), ml::error_code::invalid_argument, "full of 0.5");
+        expect(ml::array{*ml::tensor::make(ml::dtype::float32, {0, 3})}, ml::error_code::invalid_argument,
+               "array of float32 [0, 3]");
+        expect(ml::matmul(ml::full({huge, 1}, 1), ml::full({1, huge}, 1)), ml::error_code::too_large,
+               "matmul of float32 [1099511627776, 1] and float32 [1, 1099511627776]");
+        expect(ml::full({huge, 1}, 1) + ml::full({1, huge}, 1), ml::error_code::too_large,
+               "add of float32 [1099511627776, 1] and float32 [1, 1099511627776]");
+    }
+
+    TEST(ml_array, the_first_error_travels_through_every_operator) {
+        const auto good = ml::full({2, 2}, 1);
+        const auto half = ml::full({3}, 1, ml::dtype::float16);
+        const auto mask = good > 0;
+        const auto broken = ml::matmul(good, ml::full({3, 2}, 1));
+        const auto other = ml::matmul(good, ml::full({5, 2}, 1));
+
+        ASSERT_TRUE(broken.error());
+        EXPECT_EQ(broken.shape(), ml::shape{});
+        EXPECT_FALSE(broken.evaluated());
+
+        const auto after_broken = std::vector{
+            -broken,
+            broken + good,
+            half + broken,
+            2 - broken,
+            broken * 2,
+            broken / other,
+            ml::maximum(half, broken),
+            ml::minimum(broken, half),
+            (broken < half),
+            (half <= broken),
+            (broken > other),
+            (1 >= broken),
+            ml::equal(broken, half),
+            ml::not_equal(half, broken),
+            ml::select(broken, other, 0),
+            ml::select(mask, broken, other),
+            ml::select(mask, half, broken),
+            ml::exp(broken),
+            ml::log(broken),
+            ml::sqrt(broken),
+            ml::reciprocal(broken),
+            ml::tanh(broken),
+            ml::sigmoid(broken),
+            ml::relu(broken),
+            ml::sum(broken),
+            ml::sum(broken, {5}),
+            ml::max(broken),
+            ml::max(broken, {5}),
+            ml::matmul(broken, other),
+            ml::matmul(half, broken),
+            ml::broadcast(broken, {0}),
+            ml::reshape(broken, {7}),
+            ml::transpose(broken, {5}),
+            ml::convert(broken, ml::dtype::boolean),
+            ml::detach(broken),
+            ml::gradients(broken, {good}).front(),
+        };
+        for (auto i = 0uz; i < after_broken.size(); i++) {
+            EXPECT_EQ(operation::id_of(after_broken[i]), operation::id_of(broken)) << i;
+        }
+        EXPECT_EQ(operation::id_of(other - broken), operation::id_of(other));
+    }
+
+    TEST(ml_array, what_no_kernel_could_compute_is_refused_at_once) {
+        const auto functions = std::set{
+            ml::dtype::float16,
+            ml::dtype::bfloat16,
+            ml::dtype::float32,
+            ml::dtype::float64,
+        };
+        const auto arithmetic = std::set{
+            ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float32, ml::dtype::float64,
+            ml::dtype::int8,    ml::dtype::uint8,    ml::dtype::int16,   ml::dtype::uint16,
+            ml::dtype::int32,   ml::dtype::uint32,   ml::dtype::int64,   ml::dtype::uint64,
+        };
+        const auto products = std::map<ml::dtype, ml::dtype>{
+            {ml::dtype::float16, ml::dtype::float16},     {ml::dtype::bfloat16, ml::dtype::bfloat16},
+            {ml::dtype::float32, ml::dtype::float32},     {ml::dtype::float64, ml::dtype::float64},
+            {ml::dtype::int8, ml::dtype::int32},          {ml::dtype::uint8, ml::dtype::uint32},
+            {ml::dtype::int16, ml::dtype::int32},         {ml::dtype::uint16, ml::dtype::uint32},
+            {ml::dtype::int32, ml::dtype::int32},         {ml::dtype::uint32, ml::dtype::uint32},
+            {ml::dtype::float8_e4m3, ml::dtype::float32}, {ml::dtype::float8_e5m2, ml::dtype::float32},
+        };
+        const auto inconvertible = std::set{ml::dtype::complex64, ml::dtype::float8_e8m0};
+
+        const auto mask = ml::full({8, 1}, 1) > 0;
+        const auto no_kernel = std::optional{make_error_code(ml::error_code::no_kernel)};
+        const auto no_conversion = std::optional{make_error_code(ml::error_code::unsupported_conversion)};
+
+        for (auto i = 0U; i <= std::to_underlying(ml::dtype::uint64); i++) {
+            const auto dtype = static_cast<ml::dtype>(i);
+            const auto name = ml::to_string(dtype);
+            const auto array = zeros(dtype, {8, 8});
+
+            if (ml::bits(dtype) < 8) {
+                EXPECT_EQ(refusal(array), no_kernel) << name;
+                continue;
+            }
+            ASSERT_EQ(refusal(array), std::nullopt) << name;
+            EXPECT_TRUE(array.evaluated()) << name;
+            EXPECT_TRUE(std::any_cast<ml::tensor>(&operation::output_of(array).value) != nullptr) << name;
+
+            const auto computed = arithmetic.contains(dtype) ? std::nullopt : no_kernel;
+            EXPECT_EQ(refusal(array + array), computed) << name;
+            EXPECT_EQ(refusal(-array), computed) << name;
+            EXPECT_EQ(refusal(array <= array), computed) << name;
+            EXPECT_EQ(refusal(ml::sum(array)), computed) << name;
+            EXPECT_EQ(refusal(ml::sqrt(array)), functions.contains(dtype) ? std::nullopt : no_kernel) << name;
+
+            const auto product = ml::matmul(array, array);
+            EXPECT_EQ(refusal(product), products.contains(dtype) ? std::nullopt : no_kernel) << name;
+            if (!product.error()) {
+                EXPECT_EQ(product.dtype(), products.at(dtype)) << name;
+            }
+
+            const auto turned = ml::reshape(ml::transpose(array, {1, 0}), {4, 16});
+            const auto moved = ml::detach(ml::select(ml::broadcast(mask, {8, 8}), array, array));
+            EXPECT_EQ(refusal(turned), std::nullopt) << name;
+            EXPECT_EQ(refusal(moved), std::nullopt) << name;
+            EXPECT_EQ(moved.dtype(), dtype) << name;
+
+            const auto same = std::optional<std::error_code>{};
+            const auto widened = ml::convert(array, ml::dtype::float32);
+            EXPECT_EQ(refusal(widened), inconvertible.contains(dtype) ? no_conversion : same) << name;
+            for (const auto target : {ml::dtype::boolean, ml::dtype::float8_e4m3, ml::dtype::complex64}) {
+                EXPECT_EQ(refusal(ml::convert(array, target)), dtype == target ? same : no_conversion)
+                    << name;
+            }
+        }
+
+        const auto small = zeros(ml::dtype::float8_e4m3, {2});
+        EXPECT_TRUE((small * small).error()->detail().contains("convert to float32 first"));
+
+        const auto is_empty = std::optional{make_error_code(ml::error_code::invalid_argument)};
+        EXPECT_EQ(refusal(zeros(ml::dtype::float32, {0, 3})), is_empty);
+        EXPECT_EQ(refusal(ml::full({3, 0}, 1)), is_empty);
+        EXPECT_EQ(refusal(ml::broadcast(ml::full({3}, 1), {0, 3})), is_empty);
+
+        const auto too_large = std::optional{make_error_code(ml::error_code::too_large)};
+        const auto one = ml::full({1}, 1);
+        EXPECT_EQ(refusal(ml::reshape(one, ml::shape{std::vector<std::uint64_t>(8, 1)})), std::nullopt);
+        EXPECT_EQ(refusal(ml::reshape(one, ml::shape{std::vector<std::uint64_t>(9, 1)})), too_large);
+        EXPECT_EQ(refusal(zeros(ml::dtype::float32, ml::shape{std::vector<std::uint64_t>(9, 1)})), too_large);
+
+        EXPECT_EQ(refusal(ml::full({(std::uint64_t{1} << 58) - 1}, 1)), std::nullopt);
+        EXPECT_EQ(refusal(ml::full({std::uint64_t{1} << 58}, 1, ml::dtype::uint8)), too_large);
+    }
+
+    TEST(ml_array, a_chain_of_100000_operations_is_dropped_without_recursion) {
+        constexpr auto length = 100'000uz;
+
+        const auto start = ml::full({1}, 1);
+        auto end = start;
+        auto middle = start;
+        for (auto i = 0uz; i < length; i++) {
+            end = end + start;
+            if (i == length / 2) {
+                middle = end;
+            }
+        }
+        EXPECT_EQ(detail::reachable(std::array{end}).size(), length + 1);
+
+        end = start;
+        auto kept = detail::reachable(std::array{middle});
+        EXPECT_EQ(kept.size(), (length / 2) + 2);
+        EXPECT_TRUE(std::ranges::is_sorted(kept, {}, &operation::id_of));
+
+        kept.clear();
+        operation::of(middle).settle({std::any{*ml::tensor::make(ml::dtype::float32, {1})}});
+        EXPECT_TRUE(middle.evaluated());
+        EXPECT_EQ(detail::reachable(std::array{middle}).size(), 1U);
+        EXPECT_EQ(operation::references_to(start), 2U);
+    }
+
+    TEST(ml_array, mixed_dtypes_are_refused_and_plain_numbers_take_the_arrays_dtype) {
+        const auto half = ml::full({4}, 1, ml::dtype::float16);
+        const auto single = ml::full({4}, 1, ml::dtype::float32);
+
+        const auto mixed = half + single;
+        ASSERT_TRUE(mixed.error());
+        EXPECT_TRUE(mixed.error()->detail().starts_with("add of float16 [4] and float32 [4]: "));
+        EXPECT_TRUE(ml::select(half > 0, half, single).error());
+        EXPECT_TRUE(ml::matmul(ml::reshape(half, {2, 2}), ml::reshape(single, {2, 2})).error());
+
+        const auto input_bits = [](const ml::array& made, std::size_t input) -> std::uint64_t {
+            return std::get<nodes::full>(operation::of(operation::of(made).inputs()[input]).node()).bits;
+        };
+        const auto scaled = half * 0.5F;
+        const auto flipped = 1 - half;
+        const auto negated = -half;
+        const auto above = half > 2;
+        EXPECT_EQ(scaled.dtype(), ml::dtype::float16);
+        EXPECT_EQ(flipped.dtype(), ml::dtype::float16);
+        EXPECT_EQ(input_bits(scaled, 1), 0x3800U);
+        EXPECT_EQ(input_bits(flipped, 0), 0x3C00U);
+        EXPECT_EQ(input_bits(negated, 0), 0x8000U);
+        EXPECT_EQ(input_bits(above, 0), 0x4000U);
+        EXPECT_EQ(std::get<nodes::comparison>(operation::of(above).node()), nodes::comparison::less);
+
+        const auto bits_of = [](ml::number auto number, ml::dtype dtype) -> std::optional<std::uint64_t> {
+            const auto made = ml::full({4}, number, dtype);
+
+            return made.error() ? std::nullopt
+                                : std::optional{std::get<nodes::full>(operation::of(made).node()).bits};
+        };
+        EXPECT_EQ(bits_of(0.1, ml::dtype::float16), 0x2E66U);
+        EXPECT_EQ(bits_of(0.1, ml::dtype::bfloat16), 0x3DCDU);
+        EXPECT_EQ(bits_of(0.1, ml::dtype::float32), 0x3DCCCCCDU);
+        EXPECT_EQ(bits_of(0.1, ml::dtype::float64), 0x3FB999999999999AU);
+        EXPECT_EQ(bits_of(-2, ml::dtype::float16), 0xC000U);
+        EXPECT_EQ(bits_of(255, ml::dtype::uint8), 0xFFU);
+        EXPECT_EQ(bits_of(2.0F, ml::dtype::uint8), 2U);
+        EXPECT_EQ(bits_of(-128, ml::dtype::int8), 0x80U);
+        EXPECT_EQ(bits_of(-1, ml::dtype::int16), 0xFFFFU);
+        EXPECT_EQ(bits_of(-2147483648.0, ml::dtype::int32), 0x80000000U);
+        EXPECT_EQ(bits_of(std::numeric_limits<std::uint64_t>::max(), ml::dtype::uint64), 0xFFFFFFFFFFFFFFFFU);
+        EXPECT_EQ(bits_of(1, ml::dtype::boolean), 1U);
+        EXPECT_EQ(bits_of(65519, ml::dtype::float16), 0x7BFFU);
+        EXPECT_EQ(bits_of(-std::numeric_limits<double>::infinity(), ml::dtype::float16), 0xFC00U);
+
+        EXPECT_EQ(bits_of(300, ml::dtype::uint8), std::nullopt);
+        EXPECT_EQ(bits_of(256.0, ml::dtype::uint8), std::nullopt);
+        EXPECT_EQ(bits_of(-1, ml::dtype::uint8), std::nullopt);
+        EXPECT_EQ(bits_of(0.5, ml::dtype::uint8), std::nullopt);
+        EXPECT_EQ(bits_of(128, ml::dtype::int8), std::nullopt);
+        EXPECT_EQ(bits_of(-129.0, ml::dtype::int8), std::nullopt);
+        EXPECT_EQ(bits_of(std::numeric_limits<std::uint64_t>::max(), ml::dtype::int64), std::nullopt);
+        EXPECT_EQ(bits_of(18446744073709551616.0, ml::dtype::uint64), std::nullopt);
+        EXPECT_EQ(bits_of(std::numeric_limits<double>::quiet_NaN(), ml::dtype::int32), std::nullopt);
+        EXPECT_EQ(bits_of(2, ml::dtype::boolean), std::nullopt);
+        EXPECT_EQ(bits_of(65520, ml::dtype::float16), std::nullopt);
+        EXPECT_EQ(bits_of(std::numeric_limits<float>::max(), ml::dtype::bfloat16), std::nullopt);
+        EXPECT_EQ(bits_of(-1e39, ml::dtype::float32), std::nullopt);
+        EXPECT_TRUE(
+            (half * 1e6F).error()->detail().starts_with("multiply of float16 [4] and 1e+06: float16"));
+    }
+} // namespace rei::ml::tests

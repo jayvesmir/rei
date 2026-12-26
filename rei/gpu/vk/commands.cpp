@@ -27,6 +27,15 @@
 
 namespace rei::gpu::vk {
     namespace {
+        constexpr auto compute_stages = detail::stages_of(VK_QUEUE_COMPUTE_BIT);
+
+        static_assert(std::ranges::all_of(std::views::iota(0U, 32U), [](std::uint32_t bit) -> bool {
+            const auto home = detail::home_of(static_cast<vk::buffer_usage>(1U << bit), vk::host_access::none,
+                                              compute_stages);
+
+            return (home.stages & ~compute_stages) == 0 && (home.stages == 0) == (home.access == 0);
+        }));
+
         auto level_size(const detail::format_info& format, vk::extent extent) noexcept -> std::uint64_t {
             const auto columns = (std::uint64_t{extent.width} + format.block.width - 1) / format.block.width;
             const auto rows = (std::uint64_t{extent.height} + format.block.height - 1) / format.block.height;
@@ -62,7 +71,8 @@ namespace rei::gpu::vk {
             };
         }
 
-        auto buffer_use(vk::access access) noexcept -> std::optional<detail::use> {
+        auto buffer_use(vk::access access, VkPipelineStageFlags2 queue_stages) noexcept
+            -> std::optional<detail::use> {
             auto use = detail::use_of(access);
             use.layout = VK_IMAGE_LAYOUT_UNDEFINED;
 
@@ -74,6 +84,9 @@ namespace rei::gpu::vk {
             case vk::access::shader_read:
             case vk::access::shader_write:
                 use.access |= VK_ACCESS_2_UNIFORM_READ_BIT;
+                if ((use.stages & queue_stages) != VK_PIPELINE_STAGE_2_NONE) {
+                    use.stages &= queue_stages;
+                }
                 return use;
             default:
                 return std::nullopt;
@@ -95,12 +108,23 @@ namespace rei::gpu::vk {
             items.push_back({.pool = pool});
         }
 
+        give_marks_back();
         device->end_commands(serial, std::nullopt, std::move(items));
+    }
+
+    auto commands::state::give_marks_back() -> void {
+        const auto lock = std::scoped_lock{device->mutex};
+        for (const auto& mark : marks) {
+            auto& writer = mark.timer->writers[mark.index];
+            if (writer == serial) {
+                writer.reset();
+            }
+        }
     }
 
     auto commands::state::fail(std::error_code code, std::string detail) -> void {
         if (!failure) {
-            failure.emplace(code, std::move(detail));
+            failure = rei::error{code, std::move(detail)};
         }
     }
 
@@ -116,13 +140,13 @@ namespace rei::gpu::vk {
         return !failure;
     }
 
-    auto commands::state::allowed(std::string_view call) -> bool {
-        constexpr auto general = VkQueueFlags{VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT};
-
+    auto commands::state::allowed(std::string_view call, VkQueueFlags needed) -> bool {
         const auto& runner = *device->queues[queue];
-        if (outside(call) && (runner.flags & general) != general) {
+        if (outside(call) && (runner.flags & needed) != needed) {
             fail(vk::error_code::invalid_argument,
-                 std::format("{}: the {} runs barriers and raw commands only", call, runner.name));
+                 (runner.flags & VK_QUEUE_COMPUTE_BIT) != 0
+                     ? std::format("{}: the {} has no graphics", call, runner.name)
+                     : std::format("{}: the {} runs barriers and raw commands only", call, runner.name));
         }
 
         return !failure;
@@ -443,7 +467,7 @@ namespace rei::gpu::vk {
     auto commands::compute(const vk::compute_options& options) -> vk::compute_pass {
         auto& self = *m_state;
 
-        if (self.allowed("compute")) {
+        if (self.allowed("compute", VK_QUEUE_COMPUTE_BIT)) {
             auto& scope = self.compute.emplace();
             scope.kind = "compute pass";
             scope.name = options.name;
@@ -463,7 +487,7 @@ namespace rei::gpu::vk {
                           std::uint64_t offset) -> void {
         auto& self = *m_state;
 
-        if (!self.allowed("upload into a buffer") ||
+        if (!self.allowed("upload into a buffer", VK_QUEUE_COMPUTE_BIT) ||
             !self.usable(destination.m_state, "upload into a buffer", "buffer")) {
             return;
         }
@@ -605,7 +629,7 @@ namespace rei::gpu::vk {
                         const vk::buffer_region& region) -> void {
         auto& self = *m_state;
 
-        if (!self.allowed("copy from a buffer") ||
+        if (!self.allowed("copy from a buffer", VK_QUEUE_COMPUTE_BIT) ||
             !self.usable(source.m_state, "copy from a buffer", "buffer") ||
             !self.usable(destination.m_state, "copy into a buffer", "buffer")) {
             return;
@@ -961,8 +985,9 @@ namespace rei::gpu::vk {
                 }
 
                 const auto& buffer = *target.m_state;
-                const auto before = buffer_use(transition.from);
-                const auto after = buffer_use(transition.to);
+                const auto stages = detail::stages_of(self.device->queues[self.queue]->flags);
+                const auto before = buffer_use(transition.from, stages);
+                const auto after = buffer_use(transition.to, stages);
                 if (!before || !after) {
                     self.fail(vk::error_code::invalid_argument,
                               std::format("barrier on {}: {} → {}, and a buffer has no such access",

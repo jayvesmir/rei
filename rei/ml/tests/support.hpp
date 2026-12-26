@@ -1,10 +1,15 @@
 #pragma once
 
+#include <algorithm>
+#include <concepts>
 #include <cstdlib>
 #include <format>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +20,12 @@
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
 #include "rei/gpu/vk.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/convert.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
+#include "rei/ml/vk/engine.hpp"
 
 namespace rei::ml::tests {
     class vulkan : public testing::Test {
@@ -82,5 +93,92 @@ namespace rei::ml::tests {
 
         [[nodiscard]] auto ready() const -> bool { return m_device.has_value(); }
         [[nodiscard]] auto device() const -> const gpu::vk::device& { return *m_device; }
+    };
+
+    class engines : public tests::vulkan {
+      private:
+        std::optional<ml::vk::engine> m_engine;
+
+      protected:
+        auto TearDown() -> void override {
+            m_engine.reset();
+            vulkan::TearDown();
+        }
+
+        auto make_engine(std::initializer_list<gpu::vk::feature> withheld = {},
+                         const ml::vk::engine_options& options = {}) -> void {
+            m_engine.reset();
+
+            auto wanted = ml::vk::engine::features();
+            std::erase_if(wanted, [&](gpu::vk::feature feature) -> bool {
+                return std::ranges::contains(withheld, feature);
+            });
+
+            make_device({.prefer = std::move(wanted), .compute = true});
+            if (!ready()) {
+                return;
+            }
+
+            auto engine = ml::vk::engine::make(device(), options);
+            ASSERT_TRUE(engine) << engine.error();
+
+            m_engine = std::move(*engine);
+        }
+
+        [[nodiscard]] auto engine() const -> const ml::vk::engine& { return *m_engine; }
+
+        template <ml::element ValueType>
+        static auto array_of(ml::dtype dtype, ml::shape shape, std::span<const ValueType> values)
+            -> ml::array {
+            auto tensor = ml::tensor::make(dtype, std::move(shape));
+            EXPECT_TRUE(tensor) << tensor.error();
+            EXPECT_EQ(tensor->template values<ValueType>()->size(), values.size());
+            std::ranges::copy(values, tensor->template values<ValueType>()->begin());
+
+            return ml::array{std::move(*tensor)};
+        }
+
+        template <ml::element ValueType>
+        [[nodiscard]] auto values_of(const ml::array& array) const -> std::vector<ValueType> {
+            const auto tensor = m_engine->read(array);
+            EXPECT_TRUE(tensor) << tensor.error();
+
+            return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
+                          : std::vector<ValueType>{};
+        }
+
+        template <typename HostType>
+        static auto numbers(ml::dtype dtype, ml::shape shape, const std::vector<HostType>& values)
+            -> ml::array {
+            if constexpr (std::same_as<HostType, double>) {
+                const auto view = ml::tensor_view::make(ml::dtype::float64, std::move(shape),
+                                                        std::as_bytes(std::span{values}));
+                return ml::array{*ml::convert(*view, dtype)};
+            } else {
+                return array_of<HostType>(dtype, std::move(shape), values);
+            }
+        }
+
+        template <typename HostType>
+        [[nodiscard]] auto read(const ml::array& array) const -> std::vector<HostType> {
+            const auto tensor = engine().read(array);
+            EXPECT_TRUE(tensor) << tensor.error();
+            if (!tensor) {
+                return {};
+            }
+
+            if constexpr (std::same_as<HostType, double>) {
+                const auto wide = ml::convert(tensor->view(), ml::dtype::float64);
+                return std::ranges::to<std::vector>(*wide->template values<double>());
+            } else {
+                return std::ranges::to<std::vector>(*tensor->template values<HostType>());
+            }
+        }
+
+        template <typename HostType>
+        [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
+            -> std::vector<HostType> {
+            return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
+        }
     };
 } // namespace rei::ml::tests

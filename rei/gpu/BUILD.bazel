@@ -48,6 +48,7 @@ cc_library(
         "vk/detail/formats.hpp",
         "vk/detail/loader.cpp",
         "vk/detail/loader.hpp",
+        "vk/detail/local_size.hpp",
         "vk/detail/spirv.hpp",
         "vk/detail/state.hpp",
 
@@ -67,6 +68,7 @@ cc_library(
         "vk/shader.cpp",
         "vk/shader_compiler.cpp",
         "vk/swapchain.cpp",
+        "vk/timer.cpp",
 
         "@rei_vk_vocabulary//:capability_table.cpp",
         "@rei_vk_vocabulary//:feature_table.cpp",
@@ -85,6 +87,7 @@ cc_library(
         "vk/raw.hpp",
         "vk/shader.hpp",
         "vk/swapchain.hpp",
+        "vk/timer.hpp",
         "vk/vocabulary.hpp",
 
         ":vk_vocabulary",
@@ -152,7 +155,10 @@ SLANG_PLATFORMS = {
 cc_binary(
     name = "vk_interface",
 
-    srcs = ["vk/tools/interface.cpp"],
+    srcs = [
+        "vk/detail/local_size.hpp",
+        "vk/tools/interface.cpp",
+    ],
 
     deps = ["@spirv_reflect"],
 
