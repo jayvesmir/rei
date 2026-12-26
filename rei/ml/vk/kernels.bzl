@@ -132,6 +132,7 @@ KERNELS = {
         "int8_16_narrow": _tiled("16", "int8_t", "int", "int", "4", "4", "4"),
         "uint8_16_narrow": _tiled("16", "uint8_t", "uint", "uint", "4", "4", "4"),
     },
+    "random": {"float32": {}},
     "reduce": _FLOATS | _INTEGERS | {
         "int8": {"ELEMENT": "widened<int8_t, int>"},
         "uint8": {"ELEMENT": "widened<uint8_t, uint>"},
@@ -143,9 +144,15 @@ KERNELS = {
     "sample": _FLOATS | {
         "float16": {"ELEMENT": "float16_nearest"},
         "scatter": {"ELEMENT": "plain<float>", "SCATTER": "1"},
+        "scatter_whole": {"ELEMENT": "plain<float>", "SCATTER": "1", "WHOLE": "1"},
     },
     "sample_positions": _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}},
     "select": _WORDS,
+    "take": _WORDS,
+    "take_slope": {
+        "float32": {"TOTAL": "float"},
+        "whole": {"TOTAL": "int64_t", "WHOLE": "1"},
+    },
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
     },

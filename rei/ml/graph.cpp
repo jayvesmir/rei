@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -33,6 +34,7 @@ namespace rei::ml::detail {
         constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / 64;
 
         constinit auto next_id = std::atomic<std::uint64_t>{};
+        constinit auto host_values = std::mutex{};
 
         constexpr auto function_names = std::to_array<std::string_view>({
             "exp",
@@ -60,24 +62,9 @@ namespace rei::ml::detail {
             "less_equal",
         });
         constexpr auto node_names = std::to_array<std::string_view>({
-            "array",
-            "full",
-            "unary",
-            "binary",
-            "comparison",
-            "select",
-            "convert",
-            "reduce",
-            "matmul",
-            "convolve",
-            "resize",
-            "sample",
-            "broadcast",
-            "reshape",
-            "transpose",
-            "slice",
-            "concatenate",
-            "detach",
+            "array",     "full",    "random",    "unary",    "binary",      "comparison", "select",
+            "convert",   "reduce",  "matmul",    "convolve", "resize",      "sample",     "take",
+            "broadcast", "reshape", "transpose", "slice",    "concatenate", "detach",
         });
 
         static_assert(function_names.size() == std::to_underlying(nodes::function::absolute) + 1uz);
@@ -95,6 +82,9 @@ namespace rei::ml::detail {
         }
         if (const auto* const comparison = std::get_if<nodes::comparison>(&node)) {
             return comparison_names[std::to_underlying(*comparison)];
+        }
+        if (const auto* const random = std::get_if<nodes::random>(&node)) {
+            return random->distribution == nodes::distribution::uniform ? "uniform" : "normal";
         }
         if (const auto* const reduce = std::get_if<nodes::reduce>(&node)) {
             return reduce->kind == nodes::reduction::sum ? "sum" : "max";
@@ -225,9 +215,16 @@ namespace rei::ml::detail {
         return m_let_go;
     }
 
+    auto operation::hold_host_values() -> std::unique_lock<std::mutex> {
+        return std::unique_lock{host_values};
+    }
+
     auto operation::settle(std::vector<std::any> values) -> void {
-        for (auto [output, value] : std::views::zip(m_outputs, values)) {
-            output.value = std::move(value);
+        {
+            const auto lock = std::scoped_lock{host_values};
+            for (auto [output, value] : std::views::zip(m_outputs, values)) {
+                std::swap(output.value, value);
+            }
         }
 
         if (!m_inputs.empty()) {

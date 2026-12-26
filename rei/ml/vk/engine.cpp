@@ -635,6 +635,7 @@ namespace rei::ml::vk {
         auto wanted = std::vector{
             gpu::vk::feature::vulkan_memory_model_device_scope,
             gpu::vk::feature::shader_buffer_float32_atomic_add_ext,
+            gpu::vk::feature::shader_buffer_int64_atomics,
         };
         for (auto i = 0U; i <= std::to_underlying(ml::dtype::uint64); i++) {
             const auto dtype = static_cast<ml::dtype>(i);

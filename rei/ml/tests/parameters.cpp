@@ -13,6 +13,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/tests.hpp"
+#include "rei/ml/adamw.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convolution.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -20,6 +21,7 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/model.hpp"
+#include "rei/ml/norm.hpp"
 #include "rei/ml/parameters.hpp"
 #include "rei/ml/tensor.hpp"
 
@@ -71,7 +73,7 @@ namespace rei::ml::tests {
 
         auto file_for(const ml::parameters& parameters) -> ml::model {
             auto model = ml::model{};
-            for (const auto& [name, array] : parameters.entries()) {
+            for (const auto& [name, array, kind] : parameters.entries()) {
                 EXPECT_TRUE(model.add(name, *ml::tensor::make(array.get().dtype(), array.get().shape())));
             }
 
@@ -160,6 +162,77 @@ namespace rei::ml::tests {
         const auto encoder = ml::assign({{"encoder", network.encoder}}, file);
         ASSERT_TRUE(encoder) << encoder.error();
         EXPECT_EQ(encoder->size(), 3U);
+    }
+
+    TEST(ml_parameters, a_part_that_is_not_there_adds_no_names) {
+        auto branch = std::optional<ml::batch_norm>{};
+        auto norm = ml::batch_norm::make(3);
+        const auto names = [&] -> std::vector<std::string> {
+            return names_of({{"branch", branch}, {"norm", norm.weight}});
+        };
+        EXPECT_EQ(names(), std::vector<std::string>{"norm"});
+
+        branch = ml::batch_norm::make(3);
+        EXPECT_EQ(names(), (std::vector<std::string>{
+                               "branch.weight",
+                               "branch.bias",
+                               "branch.running_mean",
+                               "branch.running_var",
+                               "norm",
+                           }));
+    }
+
+    TEST(ml_parameters, two_members_that_hold_one_array_are_refused_by_name) {
+        const auto made = ml::batch_norm::make(3);
+        auto first = made;
+        auto second = made;
+        const auto copied = ml::parameters{{"first", first}, {"second", second}};
+        const auto input = ml::full({2, 3}, 1);
+        const auto expect_refusal = [](const std::vector<ml::array>& arrays) -> void {
+            ASSERT_FALSE(arrays.empty());
+            ASSERT_TRUE(arrays.front().error());
+            const auto& detail = arrays.front().error()->detail();
+            EXPECT_TRUE(detail.contains("first.weight and second.weight are two members")) << detail;
+        };
+        const auto slopes = ml::gradients(ml::sum(second(first(input))), copied);
+        EXPECT_EQ(slopes.size(), 4U);
+        expect_refusal(slopes);
+        auto state = ml::adamw_state::make(copied);
+        expect_refusal(ml::adamw(copied, std::vector(4, ml::full({3}, 1)), state));
+
+        const auto twice = ml::parameters{{"first", first}, {"again", first}};
+        for (const auto& slope : ml::gradients(ml::sum(first(input)), twice)) {
+            EXPECT_FALSE(slope.error());
+        }
+    }
+
+    TEST(ml_parameters, kept_arrays_are_saved_and_get_no_slope) {
+        auto norm = ml::batch_norm::make(3);
+        const auto parameters = ml::parameters{{"norm", norm}};
+        EXPECT_EQ(names_of(parameters), (std::vector<std::string>{
+                                            "norm.weight",
+                                            "norm.bias",
+                                            "norm.running_mean",
+                                            "norm.running_var",
+                                        }));
+
+        const auto before = operation::id_of(norm.statistics.mean);
+        const auto loss = ml::sum(norm.train(ml::full({2, 3}, 1)));
+        const auto moved = operation::id_of(norm.statistics.mean);
+        EXPECT_NE(moved, before);
+
+        const auto slopes = ml::gradients(loss, parameters);
+        ASSERT_EQ(slopes.size(), 2U);
+        auto state = ml::adamw_state::make(parameters);
+        const auto changed = ml::adamw(parameters, slopes, state);
+        EXPECT_EQ(changed.size(), 6U);
+        EXPECT_TRUE(std::ranges::contains(changed, moved, &operation::id_of));
+        EXPECT_EQ(operation::id_of(norm.statistics.mean), moved);
+
+        const auto left = ml::assign(parameters, file_for(parameters));
+        ASSERT_TRUE(left) << left.error();
+        EXPECT_TRUE(left->empty());
+        EXPECT_NE(operation::id_of(norm.statistics.mean), moved);
     }
 
     TEST(ml_parameters, first_values_are_the_same_on_every_standard_library) {

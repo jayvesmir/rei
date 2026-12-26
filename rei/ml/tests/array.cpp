@@ -7,6 +7,8 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <random>
+#include <ranges>
 #include <set>
 #include <source_location>
 #include <string_view>
@@ -18,11 +20,19 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/core/tests.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/attention.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/linear.hpp"
+#include "rei/ml/loss.hpp"
+#include "rei/ml/norm.hpp"
+#include "rei/ml/pool.hpp"
+#include "rei/ml/random.hpp"
+#include "rei/ml/recurrent.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 
@@ -35,6 +45,13 @@ namespace rei::ml::tests {
 
         auto zeros(ml::dtype dtype, ml::shape shape) -> ml::array {
             return ml::array{*ml::tensor::make(dtype, std::move(shape))};
+        }
+
+        auto indices(ml::shape shape, const std::vector<std::int32_t>& values) -> ml::array {
+            auto tensor = *ml::tensor::make(ml::dtype::int32, std::move(shape));
+            std::ranges::copy(values, tensor.values<std::int32_t>()->begin());
+
+            return ml::array{std::move(tensor)};
         }
 
         auto refusal(const ml::array& array) -> std::optional<std::error_code> {
@@ -246,6 +263,158 @@ namespace rei::ml::tests {
         EXPECT_EQ(operation::id_of(ml::resize(pictures, {9, 8})), operation::id_of(pictures));
         EXPECT_EQ(operation::id_of(ml::slice(pictures, 1, {.begin = 0, .end = 6})),
                   operation::id_of(pictures));
+    }
+
+    TEST(ml_array, stacks_of_matrices_broadcast_in_front_of_their_last_two_axes) {
+        struct product {
+            ml::shape left;
+            ml::shape right;
+            ml::shape result;
+            std::size_t axes_of_the_kernel;
+        };
+
+        const auto table = std::array{
+            product{.left = {3, 4}, .right = {4, 5}, .result = {3, 5}, .axes_of_the_kernel = 2},
+            product{.left = {2, 3, 4}, .right = {4, 5}, .result = {2, 3, 5}, .axes_of_the_kernel = 2},
+            product{.left = {3, 4}, .right = {2, 4, 5}, .result = {2, 3, 5}, .axes_of_the_kernel = 3},
+            product{.left = {2, 3, 4}, .right = {2, 4, 5}, .result = {2, 3, 5}, .axes_of_the_kernel = 3},
+            product{
+                .left = {6, 1, 3, 4},
+                .right = {2, 4, 5},
+                .result = {6, 2, 3, 5},
+                .axes_of_the_kernel = 4,
+            },
+        };
+        for (const auto& [left, right, result, axes] : table) {
+            const auto made = ml::matmul(ml::full(left, 1), ml::full(right, 1));
+            ASSERT_FALSE(made.error()) << *made.error();
+            EXPECT_EQ(made.shape(), result);
+
+            const auto needed = detail::reachable(std::array{made});
+            const auto kernel = std::ranges::find_if(needed, [](const ml::array& array) -> bool {
+                return std::holds_alternative<nodes::matmul>(operation::of(array).node());
+            });
+            ASSERT_NE(kernel, needed.end());
+            EXPECT_EQ(kernel->shape().extents().size(), axes) << std::format("{}", result);
+            for (const auto& input : operation::of(*kernel).inputs()) {
+                EXPECT_EQ(input.shape().extents().size(), axes) << std::format("{}", result);
+            }
+        }
+
+        const auto refused = [](const ml::shape& left, const ml::shape& right,
+                                std::string_view wrong) -> void {
+            const auto made = ml::matmul(ml::full(left, 1), ml::full(right, 1));
+            ASSERT_TRUE(made.error());
+            EXPECT_EQ(made.error()->code(), ml::error_code::shape_mismatch);
+            EXPECT_TRUE(made.error()->detail().contains(wrong)) << made.error()->detail();
+        };
+        refused({4}, {4, 5}, "two matrices or stacks of them");
+        refused({2, 3, 4}, {2, 5, 4}, "4 columns do not fit 5 rows");
+        refused({2, 3, 4}, {3, 4, 5}, "the stacks do not broadcast");
+    }
+
+    TEST(ml_array, a_lookup_names_an_index_of_the_host_outside_its_table) {
+        const auto rows = ml::full({5, 2, 3}, 1);
+        EXPECT_EQ(ml::take(rows, indices({2, 2}, {0, 4, 4, 1})).shape(), (ml::shape{2, 2, 2, 3}));
+        EXPECT_EQ(ml::take(ml::full({5}, 1), indices({}, {4})).shape(), ml::shape{});
+
+        for (const auto outside : {5, -1, std::numeric_limits<std::int32_t>::min()}) {
+            const auto refused = ml::take(rows, indices({3}, {0, outside, 1}));
+            const auto line = std::source_location::current().line() - 1;
+            ASSERT_TRUE(refused.error()) << outside;
+            EXPECT_EQ(refused.error()->code(), ml::error_code::invalid_argument);
+            EXPECT_EQ(refused.error()->location().line(), line);
+            EXPECT_TRUE(refused.error()->detail().contains(
+                std::format("float32 [5, 2, 3] and int32 [3]: the index {} is outside the 5 rows", outside)))
+                << refused.error()->detail();
+        }
+
+        auto places = *ml::tensor::make(ml::dtype::uint32, {2});
+        for (const auto outside : {5U, std::numeric_limits<std::uint32_t>::max()}) {
+            places.values<std::uint32_t>()->back() = outside;
+            const auto refused = ml::take(rows, ml::array{places});
+            ASSERT_TRUE(refused.error()) << outside;
+            EXPECT_TRUE(refused.error()->detail().contains(
+                std::format("uint32 [2]: the index {} is outside the 5 rows", outside)))
+                << refused.error()->detail();
+        }
+
+        const auto computed = ml::convert(ml::full({3}, 9), ml::dtype::uint32);
+        EXPECT_FALSE(ml::take(rows, computed).error());
+        EXPECT_EQ(refusal(ml::take(rows, ml::full({3}, 1))), make_error_code(ml::error_code::no_kernel));
+        EXPECT_EQ(refusal(ml::take(ml::full({}, 1), computed)),
+                  make_error_code(ml::error_code::shape_mismatch));
+    }
+
+    TEST(ml_array, every_step_of_a_composed_operator_stands_at_the_callers_line) {
+        const auto value = ml::full({4, 6}, 1);
+        const auto pictures = ml::full({2, 4, 6, 6}, 1);
+        const auto numbers = indices({4}, {0, 5, 1, 2});
+        const auto cell = ml::recurrent_shape{.inputs = 6, .outputs = 3};
+        const auto state = ml::full({4, 3}, 1);
+        auto random = std::mt19937{7};
+        const auto lstm = ml::lstm::make(random, cell);
+        const auto gru = ml::gru::make(random, cell);
+        const auto linear = ml::linear::make(random, {.inputs = 6, .outputs = 2});
+        auto norm = ml::batch_norm::make(4);
+        const auto given = detail::reachable(std::vector{
+            value,
+            pictures,
+            numbers,
+            state,
+            lstm.input_weight,
+            lstm.state_weight,
+            lstm.input_bias,
+            lstm.state_bias,
+            gru.input_weight,
+            gru.state_weight,
+            gru.input_bias,
+            gru.state_bias,
+            linear.weight,
+            *linear.bias,
+            norm.weight,
+            norm.bias,
+            norm.statistics.mean,
+            norm.statistics.variance,
+        });
+
+        const auto line = std::source_location::current().line();
+        const auto results = std::vector<ml::array>{
+            ml::gelu(value),
+            ml::softmax(value, 1),
+            ml::log_softmax(value, 1),
+            ml::pad(value, 0, {.before = 1, .after = 2}, 3),
+            ml::pixel_shuffle(pictures, 2),
+            ml::max_pool(pictures, {.window = {3, 3}, .stride = {{2, 2}}, .padding = {1, 1}}),
+            ml::average_pool(pictures),
+            ml::normalize(value, {1}),
+            norm(pictures),
+            norm.train(pictures),
+            ml::group_norm::make(4, 2)(pictures),
+            ml::layer_norm::make(6)(value),
+            ml::rms_norm::make(6)(value),
+            ml::cross_entropy(value, numbers),
+            ml::binary_cross_entropy(value, value),
+            ml::dropout(value, {7}, 0.5),
+            ml::attention(value, value, value, ml::causal_mask(4)),
+            linear(value),
+            lstm(value, {.output = state, .cell = state}).cell,
+            gru(value, state),
+        };
+        for (auto i = 0uz; i < results.size(); i++) {
+            ASSERT_FALSE(results[i].error()) << results[i].error()->detail();
+            for (const auto& array : detail::reachable(std::array{results[i]})) {
+                if (std::ranges::contains(given, operation::id_of(array), &operation::id_of)) {
+                    continue;
+                }
+
+                const auto location = operation::of(array).location();
+                EXPECT_TRUE(std::string_view{location.file_name()}.ends_with("tests/array.cpp"))
+                    << i << ": " << detail::name_of(operation::of(array).node()) << " at "
+                    << location.file_name() << ':' << location.line();
+                EXPECT_GT(location.line(), line);
+            }
+        }
     }
 
     TEST(ml_array, the_first_error_travels_through_every_operator) {

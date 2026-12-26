@@ -26,6 +26,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
+#include "rei/ml/detail/composition.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
@@ -34,21 +35,13 @@
 
 namespace rei::ml {
     namespace {
+        using detail::computed_dtypes;
+        using detail::floating_dtypes;
+        using detail::missing_kernel;
+        using detail::missing_number;
         using detail::operation;
+        using detail::refused;
         namespace nodes = detail::nodes;
-
-        constexpr auto floating_dtypes = std::array{
-            ml::dtype::float16,
-            ml::dtype::bfloat16,
-            ml::dtype::float32,
-            ml::dtype::float64,
-        };
-
-        constexpr auto computed_dtypes = std::array{
-            ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float32, ml::dtype::float64,
-            ml::dtype::int8,    ml::dtype::uint8,    ml::dtype::int16,   ml::dtype::uint16,
-            ml::dtype::int32,   ml::dtype::uint32,   ml::dtype::int64,   ml::dtype::uint64,
-        };
 
         constexpr auto convolved_dtypes = std::array{
             ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float32,     ml::dtype::float64,
@@ -61,35 +54,6 @@ namespace rei::ml {
         };
 
         constexpr auto largest_picture = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
-
-        auto refused(std::string_view name, std::initializer_list<ml::operand> operands, ml::error_code code,
-                     std::string_view reason, std::source_location location) -> ml::array {
-            const auto described = [](const ml::operand& operand) -> std::string {
-                if (const auto* const array = std::get_if<ml::array>(&operand.value())) {
-                    return std::format("{} {}", array->dtype(), array->shape());
-                }
-
-                return std::visit([](auto number) -> std::string { return std::format("{}", number); },
-                                  std::get<detail::plain_number>(operand.value()));
-            };
-
-            return operation::failed(rei::error{
-                code,
-                std::format("{} of {}: {}", name,
-                            operands | std::views::transform(described) |
-                                std::views::join_with(std::string_view{" and "}) |
-                                std::ranges::to<std::string>(),
-                            reason),
-                location,
-            });
-        }
-
-        auto missing_kernel(ml::dtype dtype) -> std::string {
-            const auto exact_in_float32 = ml::bits(dtype) <= 16 && dtype != ml::dtype::float8_e8m0;
-
-            return std::format("no kernel computes it in {}{}", dtype,
-                               exact_in_float32 ? ", convert to float32 first, which loses nothing" : "");
-        }
 
         template <std::integral TargetType>
         auto held(detail::plain_number value) -> std::optional<std::uint64_t> {
@@ -227,8 +191,7 @@ namespace rei::ml {
                                encode(std::get<detail::plain_number>(operand.value()), *dtype)) {
                     arrays.push_back(operation::make(nodes::full{*bits}, {}, *dtype, *shape, location));
                 } else {
-                    return refuse(ml::error_code::invalid_argument,
-                                  std::format("{} does not hold the number", *dtype));
+                    return refuse(ml::error_code::invalid_argument, missing_number(*dtype));
                 }
 
                 if (arrays.back().error()) {
@@ -274,13 +237,12 @@ namespace rei::ml {
         auto resolved(const ml::axes& axes, std::size_t rank) -> std::optional<std::vector<std::uint32_t>> {
             auto result = std::vector<std::uint32_t>{};
             for (const auto axis : axes) {
-                const auto counted = axis < 0 ? axis + static_cast<std::int64_t>(rank) : std::int64_t{axis};
-                if (counted < 0 || std::cmp_greater_equal(counted, rank) ||
-                    std::ranges::contains(result, counted)) {
+                const auto found = detail::axis_of(axis, rank);
+                if (!found || std::ranges::contains(result, *found)) {
                     return std::nullopt;
                 }
 
-                result.push_back(static_cast<std::uint32_t>(counted));
+                result.push_back(static_cast<std::uint32_t>(*found));
             }
 
             return result;
@@ -709,15 +671,75 @@ namespace rei::ml {
 
         const auto rows = left.shape().extents();
         const auto columns = right.shape().extents();
-        if (rows.size() != 2 || columns.size() != 2) {
-            return refuse(ml::error_code::shape_mismatch, "it takes two matrices");
-        }
-        if (rows[1] != columns[0]) {
-            return refuse(ml::error_code::shape_mismatch,
-                          std::format("{} columns do not fit {} rows", rows[1], columns[0]));
+        if (rows.size() < 2 || columns.size() < 2) {
+            return refuse(ml::error_code::shape_mismatch, "it takes two matrices or stacks of them");
         }
 
-        return operation::make(nodes::matmul{}, {left, right}, *dtype, {rows[0], columns[1]}, location);
+        const auto inner = rows.back();
+        const auto width = columns.back();
+        if (inner != columns[columns.size() - 2]) {
+            return refuse(ml::error_code::shape_mismatch,
+                          std::format("{} columns do not fit {} rows", inner, columns[columns.size() - 2]));
+        }
+        if (rows.size() == 2 && columns.size() == 2) {
+            return operation::make(nodes::matmul{}, {left, right}, *dtype, {rows[0], width}, location);
+        }
+
+        const auto height = rows[rows.size() - 2];
+        const auto stack =
+            common_shape(ml::shape{std::ranges::to<std::vector>(rows.first(rows.size() - 2))},
+                         ml::shape{std::ranges::to<std::vector>(columns.first(columns.size() - 2))});
+        if (!stack) {
+            return refuse(ml::error_code::shape_mismatch, "the stacks do not broadcast");
+        }
+
+        const auto stacked = [&](std::uint64_t down, std::uint64_t across) -> ml::shape {
+            auto extents = std::ranges::to<std::vector>(stack->extents());
+            extents.append_range(std::array{down, across});
+            return ml::shape{std::move(extents)};
+        };
+        if (columns.size() == 2) {
+            const auto joined = ml::reshape(left, {*left.shape().elements() / inner, inner}, location);
+            return ml::reshape(ml::matmul(joined, right, location), stacked(height, width), location);
+        }
+
+        return operation::make(nodes::matmul{},
+                               {
+                                   ml::broadcast(left, stacked(height, inner), location),
+                                   ml::broadcast(right, stacked(inner, width), location),
+                               },
+                               *dtype, stacked(height, width), location);
+    }
+
+    auto take(const ml::array& table, const ml::array& indices, std::source_location location) -> ml::array {
+        if (table.error()) {
+            return table;
+        }
+        if (indices.error()) {
+            return indices;
+        }
+
+        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            return refused("take", {table, indices}, code, reason, location);
+        };
+        if (indices.dtype() != ml::dtype::int32 && indices.dtype() != ml::dtype::uint32) {
+            return refuse(ml::error_code::no_kernel, "an index is int32 or uint32");
+        }
+
+        const auto rows = table.shape().extents();
+        if (rows.empty()) {
+            return refuse(ml::error_code::shape_mismatch, "one number has no rows");
+        }
+        const auto [is_checked, outside] = detail::check_indices(indices, rows[0]);
+        if (outside) {
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("the index {} is outside the {} rows", *outside, rows[0]));
+        }
+
+        auto extents = std::ranges::to<std::vector>(indices.shape().extents());
+        extents.append_range(rows.subspan(1));
+        return operation::make(nodes::take{.target = nodes::role::result, .is_checked = is_checked},
+                               {table, indices}, table.dtype(), ml::shape{std::move(extents)}, location);
     }
 
     auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)
@@ -876,8 +898,8 @@ namespace rei::ml {
             const auto number =
                 std::visit([&](auto plain) -> ml::operand { return ml::operand{plain, location}; }, value);
 
-            return refused("full", {number}, ml::error_code::invalid_argument,
-                           std::format("{} does not hold the number", dtype), location);
+            return refused("full", {number}, ml::error_code::invalid_argument, missing_number(dtype),
+                           location);
         }
 
         return operation::make(nodes::full{*bits}, {}, dtype, std::move(shape), location);

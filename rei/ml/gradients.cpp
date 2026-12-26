@@ -18,6 +18,7 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/optimizer.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
@@ -65,6 +66,11 @@ namespace rei::ml {
         }
 
         auto pull([[maybe_unused]] const nodes::full& node, [[maybe_unused]] const step& step)
+            -> std::optional<ml::array> {
+            return std::nullopt;
+        }
+
+        auto pull([[maybe_unused]] const nodes::random& node, [[maybe_unused]] const step& step)
             -> std::optional<ml::array> {
             return std::nullopt;
         }
@@ -166,9 +172,12 @@ namespace rei::ml {
 
         auto pull([[maybe_unused]] const nodes::matmul& node, const step& step) -> std::optional<ml::array> {
             const auto is_left = step.input == 0;
+            const auto rank = step.result.shape().extents().size();
+            auto order = std::views::iota(0, static_cast<std::int32_t>(rank)) | std::ranges::to<ml::axes>();
+            std::swap(order[rank - 2], order[rank - 1]);
             const auto other =
                 ml::transpose(ml::convert(step.inputs[is_left ? 1 : 0], step.slope.dtype(), step.location),
-                              {1, 0}, step.location);
+                              order, step.location);
 
             return is_left ? ml::matmul(step.slope, other, step.location)
                            : ml::matmul(other, step.slope, step.location);
@@ -217,6 +226,41 @@ namespace rei::ml {
             const auto& positions = step.inputs[1];
             return step.input == 0 ? pull_role(node, step, {positions})
                                    : pull_role(node, step, {step.inputs[0], positions});
+        }
+
+        auto inside_the_table(const step& step, std::uint64_t rows) -> ml::array {
+            const auto& indices = step.inputs[1];
+            auto extents = std::ranges::to<std::vector>(indices.shape().extents());
+            extents.resize(step.slope.shape().extents().size(), 1);
+            const auto places = step.here(ml::reshape(indices, ml::shape{std::move(extents)}, step.location));
+            const auto none = ml::operand{0, step.location};
+
+            const auto from_zero = indices.dtype() == ml::dtype::int32
+                                       ? ml::select(places < 0, none, step.slope)
+                                       : ml::array{step.slope};
+            return rows > std::numeric_limits<std::int32_t>::max()
+                       ? from_zero
+                       : ml::select(places < rows, from_zero, none);
+        }
+
+        auto pull(const nodes::take& node, const step& step) -> std::optional<ml::array> {
+            if (step.slope.error()) {
+                return step.slope;
+            }
+
+            const auto is_lookup = node.target == nodes::role::result;
+            const auto& input = step.inputs[0];
+            const auto& indices = step.inputs[1];
+            const auto slope = is_lookup && !node.is_checked
+                                   ? inside_the_table(step, input.shape().extents()[0])
+                                   : step.slope;
+
+            return operation::make(
+                nodes::take{
+                    .target = is_lookup ? nodes::role::first : nodes::role::result,
+                    .is_checked = node.is_checked,
+                },
+                {slope, indices}, *slope_dtype(input.dtype()), input.shape(), step.location);
         }
 
         auto pull([[maybe_unused]] const nodes::broadcast& node, const step& step)
@@ -467,7 +511,14 @@ namespace rei::ml {
 
     auto gradients(const ml::array& loss, const ml::parameters& parameters, std::source_location location)
         -> std::vector<ml::array> {
-        const auto arrays = parameters.entries() |
+        const auto trained = parameters.trained();
+        if (const auto shared = detail::shared_by_two(trained); shared && !loss.error()) {
+            return {trained.size(),
+                    operation::failed(rei::error{ml::error_code::invalid_argument,
+                                                 std::format("gradients: {}", *shared), location})};
+        }
+
+        const auto arrays = trained |
                             std::views::transform([](const ml::parameters::entry& entry) -> const ml::array& {
                                 return entry.array;
                             }) |

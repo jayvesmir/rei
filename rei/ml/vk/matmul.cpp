@@ -8,6 +8,7 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -23,6 +24,7 @@
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/matrices.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/copy.hpp"
 #include "rei/ml/vk/kernels/matmul.hpp"
 #include "rei/ml/vk/kernels/matrices.hpp"
@@ -32,17 +34,27 @@ namespace rei::ml::vk::detail {
         namespace matmul = kernels::matmul;
         namespace matrices = kernels::matrices;
 
+        constexpr auto rank_id = 0U;
+
         constexpr auto lanes_id = 0U;
         constexpr auto width_id = 1U;
         constexpr auto band_id = 2U;
         constexpr auto left_by_columns_id = 3U;
         constexpr auto right_by_columns_id = 4U;
+        constexpr auto stacked_id = 5U;
 
         constexpr auto cells_of_a_thread = std::uint64_t{4};
         constexpr auto smallest_tiled_extent = std::uint64_t{32};
         constexpr auto tile_alignment = std::uint64_t{16};
 
+        struct layers_in_memory {
+            std::uint64_t left;
+            std::uint64_t right;
+            std::uint64_t result;
+        };
+
         struct product_size {
+            detail::layers_in_memory layers;
             std::uint64_t rows;
             std::uint64_t columns;
             std::uint64_t inner;
@@ -197,6 +209,47 @@ namespace rei::ml::vk::detail {
             },
         };
 
+        auto size_of(std::span<const std::uint64_t> left, std::span<const std::uint64_t> result) noexcept
+            -> detail::product_size {
+            const auto stack = result.first(result.size() - 2);
+            const auto layers = detail::elements(stack);
+            return {
+                .layers = {.left = layers, .right = layers, .result = layers},
+                .rows = result[stack.size()],
+                .columns = result.back(),
+                .inner = left.back(),
+            };
+        }
+
+        auto is_one_matrix(const ml::array& stack) -> bool {
+            if (stack.evaluated()) {
+                return false;
+            }
+
+            const auto& source = ml::detail::operation::of(stack);
+            const auto front = stack.shape().extents().size() - 2;
+            if (const auto* const turned = std::get_if<nodes::transpose>(&source.node())) {
+                return std::ranges::all_of(turned->order | std::views::take(front),
+                                           [&](std::uint32_t axis) -> bool { return axis < front; }) &&
+                       is_one_matrix(source.inputs()[0]);
+            }
+            if (!std::holds_alternative<nodes::broadcast>(source.node())) {
+                return false;
+            }
+
+            const auto given = source.inputs()[0].shape().extents();
+            return given.size() <= 2 || detail::elements(given.first(given.size() - 2)) == 1;
+        }
+
+        auto size_of(const ml::array& product) -> detail::product_size {
+            const auto operands = ml::detail::operation::of(product).inputs();
+            auto size = size_of(operands[0].shape().extents(), product.shape().extents());
+            size.layers.left = is_one_matrix(operands[0]) ? 1 : size.layers.left;
+            size.layers.right = is_one_matrix(operands[1]) ? 1 : size.layers.right;
+
+            return size;
+        }
+
         auto block_of_a_group(const detail::tiling& tiling, std::uint32_t subgroups) noexcept
             -> detail::block {
             return {
@@ -209,6 +262,7 @@ namespace rei::ml::vk::detail {
         auto in_whole_blocks(const detail::product_size& size, const detail::block& block) noexcept
             -> detail::product_size {
             return {
+                .layers = size.layers,
                 .rows = parts(size.rows, block.rows) * block.rows,
                 .columns = parts(size.columns, block.columns) * block.columns,
                 .inner = parts(size.inner, block.inner) * block.inner,
@@ -217,12 +271,12 @@ namespace rei::ml::vk::detail {
 
         auto fits(const detail::facts& facts, const detail::tiling& tiling, const detail::product_size& size,
                   ml::dtype result) -> bool {
-            const auto [rows, columns, inner] =
+            const auto [layers, rows, columns, inner] =
                 in_whole_blocks(size, block_of_a_group(tiling, tiling.subgroups));
             const auto largest = std::max({
-                rows * inner * ml::bits(tiling.dtype) / 8,
-                inner * columns * ml::bits(tiling.dtype) / 8,
-                rows * columns * ml::bits(result) / 8,
+                layers.left * rows * inner * ml::bits(tiling.dtype) / 8,
+                layers.right * inner * columns * ml::bits(tiling.dtype) / 8,
+                layers.result * rows * columns * ml::bits(result) / 8,
             });
 
             return largest <= facts.largest_buffer;
@@ -260,17 +314,41 @@ namespace rei::ml::vk::detail {
         auto multiply(detail::recorder& recorder, const detail::choice& choice,
                       std::span<const detail::tensor> operands, const detail::tensor& result)
             -> detail::recorded {
+            const auto size = size_of(operands[0].extents, result.extents);
+            const auto stacks = operands |
+                                std::views::transform([](detail::tensor operand) -> detail::tensor {
+                                    operand.extents.resize(operand.extents.size() - 2);
+                                    operand.storage.strides.resize(operand.extents.size());
+
+                                    return operand;
+                                }) |
+                                std::ranges::to<std::vector>();
+            const auto layout = detail::merged(stacks);
+
+            auto constants = choice.constants;
+            if (size.layers.result > 1) {
+                constants.emplace_back(rank_id, static_cast<std::uint32_t>(layout.extents.size()));
+            }
             const auto pipeline = detail::pipeline_of<matmul::set_0, matmul::constants>(
-                recorder, "matmul", static_cast<matmul::variant>(choice.variant), choice.constants);
+                recorder, "matmul", static_cast<matmul::variant>(choice.variant), constants);
             if (!pipeline) {
                 return std::unexpected(pipeline.error());
             }
 
             const auto left = recorder.bind(operands[0]);
             const auto right = recorder.bind(operands[1]);
-            const auto across = parts(result.extents[1], matmul::local_size.width * cells_of_a_thread);
-            const auto down = parts(result.extents[0], matmul::local_size.height * cells_of_a_thread);
-            const auto grid = grid_over(recorder.device(), down, across);
+            const auto across = parts(size.columns, matmul::local_size.width * cells_of_a_thread);
+            const auto down = parts(size.rows, matmul::local_size.height * cells_of_a_thread);
+            const auto grid = grid_over(recorder.device(), size.layers.result * down, across);
+            const auto placed = [](const detail::tensor& operand,
+                                   const detail::binding& bound) -> matmul::operand {
+                const auto& strides = operand.storage.strides;
+                return {
+                    .offset = bound.offset,
+                    .row = static_cast<std::uint32_t>(strides[strides.size() - 2]),
+                    .column = static_cast<std::uint32_t>(strides.back()),
+                };
+            };
 
             auto& pass = recorder.pass(operands, result);
             pass.bind(*pipeline);
@@ -280,39 +358,58 @@ namespace rei::ml::vk::detail {
                 .result = recorder.bind(result).range,
             });
             pass.push_constants(matmul::constants{
-                .rows = static_cast<std::uint32_t>(result.extents[0]),
-                .inner = static_cast<std::uint32_t>(operands[0].extents[1]),
-                .columns = static_cast<std::uint32_t>(result.extents[1]),
+                .rows = static_cast<std::uint32_t>(size.rows),
+                .inner = static_cast<std::uint32_t>(size.inner),
+                .columns = static_cast<std::uint32_t>(size.columns),
                 .row = grid.row,
                 .across = static_cast<std::uint32_t>(across),
-                .left =
-                    {
-                        .offset = left.offset,
-                        .row = static_cast<std::uint32_t>(operands[0].storage.strides[0]),
-                        .column = static_cast<std::uint32_t>(operands[0].storage.strides[1]),
-                    },
-                .right =
-                    {
-                        .offset = right.offset,
-                        .row = static_cast<std::uint32_t>(operands[1].storage.strides[0]),
-                        .column = static_cast<std::uint32_t>(operands[1].storage.strides[1]),
-                    },
+                .left = placed(operands[0], left),
+                .right = placed(operands[1], right),
+                .blocks = static_cast<std::uint32_t>(down * across),
+                .layers = static_cast<std::uint32_t>(size.layers.result),
+                .extents = detail::words(layout.extents),
+                .left_layers = {.offset = left.offset, .strides = detail::words(layout.strides[0])},
+                .right_layers = {.offset = right.offset, .strides = detail::words(layout.strides[1])},
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
             return {};
         }
 
+        auto with_sides(std::vector<std::uint64_t> extents, std::uint64_t rows, std::uint64_t columns)
+            -> std::vector<std::uint64_t> {
+            extents[extents.size() - 2] = rows;
+            extents.back() = columns;
+
+            return extents;
+        }
+
         auto turned(detail::tensor tensor) -> detail::tensor {
-            std::ranges::reverse(tensor.extents);
-            std::ranges::reverse(tensor.storage.strides);
+            const auto rows = tensor.extents.size() - 2;
+            std::swap(tensor.extents[rows], tensor.extents[rows + 1]);
+            std::swap(tensor.storage.strides[rows], tensor.storage.strides[rows + 1]);
 
             return tensor;
         }
 
+        auto without_repeats(detail::tensor operand) -> detail::tensor {
+            auto& extents = operand.extents;
+            auto& strides = operand.storage.strides;
+            const auto front = static_cast<std::ptrdiff_t>(extents.size() - 2);
+            const auto steps = detail::steps_of(operand);
+            if (std::ranges::all_of(steps | std::views::take(front),
+                                    [](std::uint32_t step) -> bool { return step == 0; })) {
+                extents.erase(extents.begin(), extents.begin() + front);
+                strides.erase(strides.begin(), strides.begin() + front);
+            }
+
+            return operand;
+        }
+
         auto filled_up(detail::recorder& recorder, const detail::tensor& source, std::uint64_t rows,
                        std::uint64_t columns) -> std::expected<detail::tensor, rei::error> {
-            if (source.storage.strides[0] < source.storage.strides[1]) {
+            const auto& strides = source.storage.strides;
+            if (strides[strides.size() - 2] < strides.back()) {
                 auto filled = filled_up(recorder, turned(source), columns, rows);
                 if (filled) {
                     filled = turned(std::move(*filled));
@@ -321,14 +418,15 @@ namespace rei::ml::vk::detail {
                 return filled;
             }
 
+            auto whole = with_sides(source.extents, rows, columns);
+            const auto layout = detail::merged({&source, 1});
             const auto bound = recorder.bind(source);
-            if (source.extents == std::vector{rows, columns} &&
-                source.storage.strides == std::vector{columns, std::uint64_t{1}} && bound.offset == 0 &&
-                bound.range.offset % tile_alignment == 0) {
+            if (source.extents == whole && layout.extents.size() == 1 && layout.strides[0][0] == 1 &&
+                bound.offset == 0 && bound.range.offset % tile_alignment == 0) {
                 return source;
             }
 
-            auto padded = recorder.scratch(source.dtype, {rows, columns});
+            auto padded = recorder.scratch(source.dtype, std::move(whole));
             if (padded) {
                 if (auto copied = detail::copy(recorder, source, *padded); !copied) {
                     return std::unexpected(std::move(copied).error());
@@ -346,29 +444,27 @@ namespace rei::ml::vk::detail {
             const auto lanes = choice.constants[lanes_id].bits;
             const auto subgroups = choice.constants[width_id].bits / lanes;
             const auto block = block_of_a_group(tiling, subgroups);
-            const auto [rows, columns, inner] = in_whole_blocks(
-                {
-                    .rows = result.extents[0],
-                    .columns = result.extents[1],
-                    .inner = operands[0].extents[1],
-                },
-                block);
+            const auto [layers, rows, columns, inner] =
+                in_whole_blocks(size_of(operands[0].extents, result.extents), block);
             const auto down = rows / block.rows;
             const auto across = columns / block.columns;
 
-            auto left = filled_up(recorder, operands[0], rows, inner);
+            auto left = filled_up(recorder, without_repeats(operands[0]), rows, inner);
             if (!left) {
                 return std::unexpected(std::move(left).error());
             }
-            auto right = filled_up(recorder, operands[1], inner, columns);
+            auto right = filled_up(recorder, without_repeats(operands[1]), inner, columns);
             if (!right) {
                 return std::unexpected(std::move(right).error());
             }
 
             const auto tiled = std::array{std::move(*left), std::move(*right)};
             auto constants = choice.constants;
-            constants.emplace_back(left_by_columns_id, tiled[0].storage.strides[0] == 1);
-            constants.emplace_back(right_by_columns_id, tiled[1].storage.strides[0] == 1);
+            constants.emplace_back(left_by_columns_id, tiled[0].storage.strides.back() != 1);
+            constants.emplace_back(right_by_columns_id, tiled[1].storage.strides.back() != 1);
+            if (layers.result > 1) {
+                constants.emplace_back(stacked_id, true);
+            }
 
             const auto pipeline = detail::pipeline_of<matrices::set_0, matrices::constants>(
                 recorder, "matrices", variant, constants, lanes);
@@ -376,18 +472,24 @@ namespace rei::ml::vk::detail {
                 return std::unexpected(pipeline.error());
             }
 
-            const auto whole = result.extents == std::vector{rows, columns};
+            const auto extents = with_sides(result.extents, rows, columns);
+            const auto whole = result.extents == extents;
             auto product = result;
             if (!whole) {
                 recorder.ready(tiled);
-                auto padded = recorder.scratch(result.dtype, {rows, columns});
+                auto padded = recorder.scratch(result.dtype, extents);
                 if (!padded) {
                     return std::unexpected(std::move(padded).error());
                 }
                 product = std::move(*padded);
             }
 
-            const auto grid = grid_over(recorder.device(), down, across);
+            const auto step_of = [](const detail::tensor& operand) -> std::uint32_t {
+                const auto& sides = operand.extents;
+                return sides.size() == 2 ? 0
+                                         : static_cast<std::uint32_t>(sides[sides.size() - 2] * sides.back());
+            };
+            const auto grid = grid_over(recorder.device(), layers.result * down, across);
             auto& pass = recorder.pass(tiled, product);
             pass.bind(*pipeline);
             pass.push_descriptors(matrices::set_0{
@@ -401,6 +503,10 @@ namespace rei::ml::vk::detail {
                 .row = grid.row,
                 .across = static_cast<std::uint32_t>(across),
                 .down = static_cast<std::uint32_t>(down),
+                .layers = static_cast<std::uint32_t>(layers.result),
+                .left_step = step_of(tiled[0]),
+                .right_step = step_of(tiled[1]),
+                .result_step = static_cast<std::uint32_t>(rows * columns),
             });
             pass.dispatch(grid.groups[0], grid.groups[1], grid.groups[2]);
 
@@ -418,11 +524,7 @@ namespace rei::ml::vk::detail {
                 const ml::array& array) -> detail::chosen {
         const auto operands = ml::detail::operation::of(array).inputs();
         const auto dtype = operands[0].dtype();
-        const auto size = product_size{
-            .rows = array.shape().extents()[0],
-            .columns = array.shape().extents()[1],
-            .inner = operands[0].shape().extents()[1],
-        };
+        const auto size = size_of(array);
 
         if (size.inner > std::numeric_limits<std::uint32_t>::max()) {
             return std::unexpected(rei::error{
@@ -468,14 +570,19 @@ namespace rei::ml::vk::detail {
                 continue;
             }
 
-            auto widened = recorder.scratch(result.dtype, operand.extents);
+            auto once = operand;
+            for (const auto [extent, stride] : std::views::zip(once.extents, once.storage.strides)) {
+                extent = stride == 0 ? 1 : extent;
+            }
+            auto widened = detail::converted(recorder, once, result.dtype);
             if (!widened) {
                 return std::unexpected(std::move(widened).error());
             }
-            if (auto converted = detail::convert(recorder, operand, *widened); !converted) {
-                return converted;
+            for (const auto [extent, stride] : std::views::zip(once.extents, widened->storage.strides)) {
+                stride = extent == 1 ? 0 : stride;
             }
-            operand = std::move(*widened);
+            operand.dtype = result.dtype;
+            operand.storage = std::move(widened->storage);
         }
 
         return multiply(recorder, choice, operands, result);

@@ -87,10 +87,19 @@ ENGINE_TESTS = {
         "elementwise.cpp",
         "reductions.cpp",
     ],
+    "layers": ["layers.cpp"],
+    "lookups": ["lookups.cpp"],
     "matmul": ["matmul.cpp"],
     "optimizer": ["optimizer.cpp"],
     "pictures": ["pictures.cpp"],
+    "random": ["random.cpp"],
+    "sequences": ["sequences.cpp"],
     "training": ["training.cpp"],
+}
+
+REFERENCES = {
+    name: "data/layers.safetensors"
+    for name in ["layers", "lookups", "matmul", "random", "sequences"]
 }
 
 [
@@ -101,8 +110,8 @@ ENGINE_TESTS = {
         shard_count = 6 if name == "convolution" else None,
 
         srcs = srcs,
-        data = ["data/reference.safetensors"],
-        env = {"ML_REFERENCE": "$(rootpath data/reference.safetensors)"},
+        data = [REFERENCES.get(name, "data/reference.safetensors")],
+        env = {"ML_REFERENCE": "$(rootpath " + REFERENCES.get(name, "data/reference.safetensors") + ")"},
 
         deps = [
             ":support",

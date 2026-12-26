@@ -15,6 +15,7 @@ struct sizes {
     uint source_width;
     operand source;
     operand positions;
+    float unit;
 }
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
@@ -23,7 +24,11 @@ typealias kind = ELEMENT;
 
 StructuredBuffer<kind.stored> source;
 StructuredBuffer<float> positions;
+#if defined(WHOLE)
+RWStructuredBuffer<int64_t> result;
+#else
 RWStructuredBuffer<kind.stored> result;
+#endif
 
 static const uint lanes_across = 16u;
 static const uint lanes_down = 4u;
@@ -111,7 +116,14 @@ void sample(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint self
         [unroll]
         for (uint j = 0u; j < 4u; j++) {
             if (shares[i][j] != 0.0) {
-                InterlockedAdd(result[corner + i * plane + j / 2u * side + j % 2u], shares[i][j]);
+                const uint onto = corner + i * plane + j / 2u * side + j % 2u;
+#if defined(WHOLE)
+                if (isfinite(shares[i][j])) {
+                    InterlockedAdd(result[onto], int64_t(rint(shares[i][j] * pushed.unit)));
+                }
+#else
+                InterlockedAdd(result[onto], shares[i][j]);
+#endif
             }
         }
     }

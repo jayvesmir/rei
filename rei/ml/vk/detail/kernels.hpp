@@ -55,6 +55,8 @@ namespace rei::ml::vk::detail {
     using chosen = std::expected<detail::choice, rei::error>;
     using recorded = std::expected<void, rei::error>;
 
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::random& node, const ml::array& array)
+        -> detail::chosen;
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::unary& node, const ml::array& array)
         -> detail::chosen;
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::binary& node, const ml::array& array)
@@ -75,9 +77,13 @@ namespace rei::ml::vk::detail {
         -> detail::chosen;
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::sample& node, const ml::array& array)
         -> detail::chosen;
+    [[nodiscard]] auto choose(const detail::facts& facts, const nodes::take& node, const ml::array& array)
+        -> detail::chosen;
     [[nodiscard]] auto choose(const detail::facts& facts, const nodes::concatenate& node,
                               const ml::array& array) -> detail::chosen;
 
+    auto record(detail::recorder& recorder, const nodes::random& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
     auto record(detail::recorder& recorder, const nodes::unary& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
     auto record(detail::recorder& recorder, const nodes::binary& node, const detail::choice& choice,
@@ -97,6 +103,8 @@ namespace rei::ml::vk::detail {
     auto record(detail::recorder& recorder, const nodes::resize& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
     auto record(detail::recorder& recorder, const nodes::sample& node, const detail::choice& choice,
+                std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
+    auto record(detail::recorder& recorder, const nodes::take& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;
     auto record(detail::recorder& recorder, const nodes::concatenate& node, const detail::choice& choice,
                 std::span<const detail::tensor> inputs, const detail::tensor& result) -> detail::recorded;

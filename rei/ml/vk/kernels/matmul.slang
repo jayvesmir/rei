@@ -1,5 +1,7 @@
 import rei.ml.vk.kernels.element;
 
+[vk::constant_id(0)] const uint rank = 0u;
+
 struct operand {
     uint offset;
     uint row;
@@ -14,6 +16,11 @@ struct sizes {
     uint across;
     operand left;
     operand right;
+    uint blocks;
+    uint layers;
+    uint extents[max_rank];
+    placement left_layers;
+    placement right_layers;
 }
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
@@ -30,11 +37,18 @@ static const uint block = 4u;
 [shader("compute")]
 [numthreads(side, side, 1)]
 void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
-    const uint order = group.y * pushed.row + group.x;
+    const uint number = group.y * pushed.row + group.x;
+    const uint layer = rank > 0u ? number / pushed.blocks : 0u;
+    const uint order = number - layer * pushed.blocks;
     const uint top = (order / pushed.across * side + thread.y) * block;
     const uint start = (order % pushed.across * side + thread.x) * block;
-    if (top >= pushed.rows || start >= pushed.columns) {
+    if (top >= pushed.rows || start >= pushed.columns || (rank > 0u && layer >= pushed.layers)) {
         return;
+    }
+
+    pair from = { pushed.left.offset, pushed.right.offset };
+    if (rank > 0u) {
+        from = place(layer, rank, pushed.extents, pushed.left_layers, pushed.right_layers);
     }
 
     kind.value sums[block][block];
@@ -52,12 +66,12 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         [ForceUnroll]
         for (uint i = 0u; i < block; i++) {
             const uint row = min(top + i, pushed.rows - 1u);
-            lefts[i] = kind.widen(left[pushed.left.offset + row * pushed.left.row + k * pushed.left.column]);
+            lefts[i] = kind.widen(left[from.first + row * pushed.left.row + k * pushed.left.column]);
         }
         [ForceUnroll]
         for (uint j = 0u; j < block; j++) {
             const uint column = min(start + j, pushed.columns - 1u);
-            rights[j] = kind.widen(right[pushed.right.offset + k * pushed.right.row + column * pushed.right.column]);
+            rights[j] = kind.widen(right[from.second + k * pushed.right.row + column * pushed.right.column]);
         }
 
         [ForceUnroll]
@@ -69,12 +83,13 @@ void matmul(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         }
     }
 
+    const uint onto = layer * pushed.rows * pushed.columns;
     [ForceUnroll]
     for (uint i = 0u; i < block; i++) {
         [ForceUnroll]
         for (uint j = 0u; j < block; j++) {
             if (top + i < pushed.rows && start + j < pushed.columns) {
-                result[(top + i) * pushed.columns + start + j] = kind.narrow(sums[i][j]);
+                result[onto + (top + i) * pushed.columns + start + j] = kind.narrow(sums[i][j]);
             }
         }
     }

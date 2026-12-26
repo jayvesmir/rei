@@ -25,7 +25,9 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/model.hpp"
+#include "rei/ml/norm.hpp"
 #include "rei/ml/parameters.hpp"
+#include "rei/ml/sgd.hpp"
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
@@ -46,6 +48,20 @@ namespace {
 
         [[nodiscard]] auto parameters() -> ml::parameters {
             return {{"first", first}, {"bias", bias}, {"second", second}};
+        }
+    };
+
+    struct normalized_network {
+        ml::array first;
+        ml::batch_norm norm;
+        ml::array second;
+
+        [[nodiscard]] auto train(const ml::array& inputs) -> ml::array {
+            return ml::matmul(ml::tanh(norm.train(ml::matmul(inputs, first))), second);
+        }
+
+        [[nodiscard]] auto parameters() -> ml::parameters {
+            return {{"first", first}, {"norm", norm}, {"second", second}};
         }
     };
 
@@ -106,9 +122,46 @@ namespace {
             return losses;
         }
 
+        template <typename StateType> auto expect_steady_steps(const auto& optimize) const -> void {
+            auto random = std::mt19937{7};
+            auto network = ::normalized_network{
+                .first = _drawn(random, 2, 16),
+                .norm = ml::batch_norm::make(16),
+                .second = _drawn(random, 16, 1),
+            };
+            auto state = StateType::make(network.parameters());
+
+            auto held = ml::parameters{{"state", state}, {"network", network}};
+            auto used = std::vector<std::uint64_t>{};
+            for (auto step = 1; step <= 200; step++) {
+                const auto inputs = _drawn(random, 32, 2);
+                const auto difference = network.train(inputs) - ml::sum(inputs * inputs, {1});
+                const auto loss = ml::mean(difference * difference);
+                const auto slopes = ml::gradients(loss, network.parameters());
+
+                auto wanted = optimize(network.parameters(), slopes, state);
+                ASSERT_EQ(wanted.size(), held.entries().size());
+                for (const auto& [given, entry] : std::views::zip(wanted, held.entries())) {
+                    ASSERT_EQ(operation::id_of(given), operation::id_of(entry.array)) << entry.name;
+                }
+
+                wanted.push_back(loss);
+                const auto done = engine().evaluate(wanted);
+                ASSERT_TRUE(done) << done.error();
+                for (const auto& entry : held.entries()) {
+                    ASSERT_TRUE(entry.array.get().evaluated()) << entry.name;
+                }
+                if (step == 20 || step == 200) {
+                    EXPECT_TRUE(device().wait(*done));
+                    used.push_back(engine().memory().used);
+                }
+            }
+            EXPECT_EQ(used.front(), used.back());
+        }
+
         [[nodiscard]] auto saved(training& run) const -> std::vector<std::byte> {
             auto file = ml::model{};
-            for (const auto& [name, array] : run.parameters().entries()) {
+            for (const auto& [name, array, kind] : run.parameters().entries()) {
                 EXPECT_TRUE(file.add(name, *engine().read(array)));
             }
 
@@ -233,6 +286,23 @@ namespace {
             before = arrays();
             check({of_weight, of_bias}, ml::error_code::shape_mismatch);
         }
+    }
+
+    TEST_F(ml_optimizer, a_step_gives_back_the_running_statistics) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        using slopes = std::vector<ml::array>;
+        expect_steady_steps<ml::adamw_state>([](const ml::parameters& parameters, const slopes& slopes,
+                                                ml::adamw_state& state) -> std::vector<ml::array> {
+            return ml::adamw(parameters, slopes, state, {.rate = 1e-2});
+        });
+        expect_steady_steps<ml::sgd_state>([](const ml::parameters& parameters, const slopes& slopes,
+                                              ml::sgd_state& state) -> std::vector<ml::array> {
+            return ml::sgd(parameters, slopes, state);
+        });
     }
 
     TEST_F(ml_optimizer, a_run_saved_at_step_100_goes_on_exactly) {

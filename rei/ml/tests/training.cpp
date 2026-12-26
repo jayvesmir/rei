@@ -24,6 +24,8 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/norm.hpp"
+#include "rei/ml/pool.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/engine.hpp"
@@ -98,6 +100,9 @@ namespace {
             const auto picture = constant({2, 2, 4, 3}, -3.0F) * 0.25F;
             const auto features = constant({2, 4, 3, 2}, -3.0F) * 0.25F;
             const auto positions = constant({2, 2, 2, 3}, -0.9375F);
+            const auto stack = constant({2, 3, 4}, -1.5F);
+            const auto places =
+                array_of<std::int32_t>(ml::dtype::int32, {2, 3}, std::array{0, 3, 1, 1, 3, 3});
 
             return {
                 {
@@ -217,6 +222,26 @@ namespace {
                     .output = [=](operand input) -> ml::array { return squared(ml::matmul(other, input)); },
                 },
                 {
+                    .name = "matmul of a stack and a matrix",
+                    .shape = {4, 2},
+                    .output = [=](operand input) -> ml::array { return squared(ml::matmul(stack, input)); },
+                },
+                {
+                    .name = "matmul of two stacks from the left",
+                    .shape = {3, 1, 2, 3},
+                    .output = [=](operand input) -> ml::array { return squared(ml::matmul(input, stack)); },
+                },
+                {
+                    .name = "matmul of a matrix and a stack from the left",
+                    .shape = {2, 3},
+                    .output = [=](operand input) -> ml::array { return squared(ml::matmul(input, stack)); },
+                },
+                {
+                    .name = "matmul of two stacks from the right",
+                    .shape = {2, 4, 2},
+                    .output = [=](operand input) -> ml::array { return squared(ml::matmul(stack, input)); },
+                },
+                {
                     .name = "broadcast of one number",
                     .shape = {},
                     .output = [=](operand input) -> ml::array {
@@ -312,6 +337,27 @@ namespace {
                         return squared(ml::sample(ml::slice(picture, 3, {.begin = 0, .end = 2}), input));
                     },
                 },
+                {
+                    .name = "take",
+                    .shape = {4, 3},
+                    .scatters = true,
+                    .output = [=](operand input) -> ml::array { return squared(ml::take(input, places)); },
+                },
+                {
+                    .name = "max_pool with windows that overlap",
+                    .shape = {1, 2, 4, 3},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::max_pool(input, {
+                                                               .window = {3, 3},
+                                                               .stride = {{2, 2}},
+                                                               .padding = {1, 1},
+                                                           }));
+                    },
+                },
+                {
+                    .name = "normalize",
+                    .output = [](operand input) -> ml::array { return ml::normalize(input, {-1}); },
+                },
             };
         }
 
@@ -399,7 +445,8 @@ namespace {
             return;
         }
 
-        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
+                          device().has(gpu::vk::feature::shader_buffer_int64_atomics);
         auto differentiated = std::set<std::string_view>{};
         for (const auto& rule : rules()) {
             if (!rule.scatters || adds) {
@@ -416,7 +463,7 @@ namespace {
         }
 
         constexpr auto split_by_name = 3uz;
-        constexpr auto without_a_rule = 4uz;
+        constexpr auto without_a_rule = 5uz;
         EXPECT_EQ(differentiated.size(),
                   magic_enum::enum_count<nodes::function>() + magic_enum::enum_count<nodes::binary>() +
                       magic_enum::enum_count<nodes::reduction>() + std::variant_size_v<ml::detail::node> -
@@ -462,7 +509,8 @@ namespace {
             return;
         }
 
-        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext) ||
+                          device().has(gpu::vk::feature::shader_buffer_int64_atomics);
         for (const auto& rule : rules()) {
             if (rule.scatters && !adds) {
                 continue;
