@@ -412,6 +412,7 @@ namespace rei::ml::backend::metal {
         m_facts.largest_buffer = m_limits.bound;
         m_facts.narrow_float64 = options.narrow_float64;
         m_facts.prefer = options.prefer;
+        m_facts.matrix_units = options.matrices;
     }
 
     auto device::make(const gpu::metal::device& native, const ml::metal::engine_options& options)
@@ -509,7 +510,8 @@ namespace rei::ml::backend::metal {
     }
 
     auto device::join(backend::plan& plan) const -> void {
-        if (m_neural && m_facts.prefer == ml::preference::speed) {
+        if (m_neural && m_facts.prefer == ml::preference::speed &&
+            m_facts.matrix_units == ml::matrix_units::where_faster) {
             neural::find_groups(plan);
             for (auto i = 0uz; i < plan.groups.size(); i++) {
                 auto& group = plan.groups[i];

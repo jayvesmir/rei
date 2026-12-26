@@ -180,6 +180,7 @@ namespace rei::ml::backend::vk {
         facts.most_groups = std::to_array(limits.maxComputeWorkGroupCount);
         facts.narrow_float64 = options.narrow_float64;
         facts.prefer = options.prefer;
+        facts.matrix_units = options.matrices;
         auto table = options.tuning
                          .transform([&](const ml::vk::tuning& tuning) -> vk::table {
                              return vk::table_of(facts, tuning, native.physical().name);

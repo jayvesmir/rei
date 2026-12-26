@@ -498,7 +498,7 @@ namespace rei::ml::backend {
             .path = ml::path::generic,
             .variant = std::to_underlying(matmul::variant::float32),
         };
-        if (facts.prefer != ml::preference::plain && whole != tiled.end()) {
+        if (facts.matrix_units != ml::matrix_units::never && whole != tiled.end()) {
             choice = whole->choice;
         }
         choice.adds_in_parts = adds_in_parts;

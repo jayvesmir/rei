@@ -99,8 +99,8 @@ namespace rei::ml::backend {
             return found == candidates.end() ? candidates.front().choice : found->choice;
         };
 
-        const auto takes_matrices = facts.prefer == ml::preference::matrices;
-        if (takes_matrices || facts.prefer == ml::preference::plain) {
+        if (facts.matrix_units != ml::matrix_units::where_faster) {
+            const auto takes_matrices = facts.matrix_units == ml::matrix_units::wherever_possible;
             return first_that([&](const backend::candidate& each) -> bool {
                 return (each.choice.path == ml::path::hardware) == takes_matrices;
             });

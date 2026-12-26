@@ -76,6 +76,7 @@ namespace rei::ml::backend {
         std::array<std::uint32_t, 3> most_groups{};
         bool narrow_float64{false};
         ml::preference prefer{ml::preference::speed};
+        ml::matrix_units matrix_units{ml::matrix_units::where_faster};
         backend::rules rules{};
         std::unordered_map<std::string, backend::tuned_kernel> tuned{};
     };

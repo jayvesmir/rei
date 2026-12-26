@@ -17,7 +17,8 @@
 
 namespace rei::ml {
     enum class path : std::uint8_t { hardware, generic, converted };
-    enum class preference : std::uint8_t { speed, accuracy, matrices, plain };
+    enum class preference : std::uint8_t { speed, accuracy };
+    enum class matrix_units : std::uint8_t { where_faster, wherever_possible, never };
 
     using wait_handler = std::function<auto(std::expected<void, rei::error> ended)->void>;
     using read_handler = std::function<auto(std::expected<ml::tensor, rei::error> value)->void>;

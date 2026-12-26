@@ -28,6 +28,7 @@ namespace rei::ml::metal {
         bool narrow_float64{false};
         bool fuse{true};
         ml::preference prefer{ml::preference::speed};
+        ml::matrix_units matrices{ml::matrix_units::where_faster};
         std::optional<std::uint64_t> memory_limit{};
         bool overwrite_freed{false};
         bool neural_engine{false};

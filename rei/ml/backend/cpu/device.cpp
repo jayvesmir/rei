@@ -72,14 +72,9 @@ namespace rei::ml::backend::cpu {
         }
 
         auto products_for(ml::preference prefer) -> cpu::product_options {
-            switch (prefer) {
-            case ml::preference::accuracy:
-                return {.sums = cpu::sums::in_float64};
-            case ml::preference::plain:
-                return {.units = {}};
-            default:
-                return {};
-            }
+            return {
+                .sums = prefer == ml::preference::accuracy ? cpu::sums::in_float64 : cpu::sums::in_float32,
+            };
         }
 
         auto name_with(const cpu::matrix_units& units) -> std::string {
