@@ -110,6 +110,14 @@ namespace rei::ml::backend {
                (layout.strides.front().front() == 1 || layout.extents.front() == 1);
     }
 
+    auto turned(backend::tensor stack) -> backend::tensor {
+        const auto rows = stack.extents.size() - 2;
+        std::swap(stack.extents[rows], stack.extents[rows + 1]);
+        std::swap(stack.storage.strides[rows], stack.storage.strides[rows + 1]);
+
+        return stack;
+    }
+
     auto tensor_of(const ml::array& array) -> backend::tensor {
         return {
             .dtype = array.dtype(),

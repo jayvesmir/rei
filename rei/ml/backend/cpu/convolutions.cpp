@@ -28,6 +28,7 @@
 #include "rei/ml/backend/cpu/types.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 
@@ -45,10 +46,6 @@ namespace rei::ml::backend::cpu {
 
         auto extents_of(const auto& view) -> extents {
             return {view.extents[0], view.extents[1], view.extents[2], view.extents[3]};
-        }
-
-        constexpr auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
-            return (whole + part - 1) / part;
         }
 
         auto reading_axis(const ml::convolution_options& options, std::size_t which, std::uint64_t taps,
@@ -74,7 +71,7 @@ namespace rei::ml::backend::cpu {
             auto made = axis{
                 .first = first,
                 .apart = options.stride[which],
-                .count = parts(pixels - first, options.stride[which]),
+                .count = backend::parts(pixels - first, options.stride[which]),
                 .step = 1,
                 .taps = {},
             };
@@ -223,7 +220,7 @@ namespace rei::ml::backend::cpu {
 
                 const auto at_once = positions_of_a_block(std::max<std::uint64_t>(terms, 1), positions,
                                                           columns.count, positions);
-                const auto blocks = parts(positions, at_once);
+                const auto blocks = backend::parts(positions, at_once);
                 const auto paint_block = [&](std::uint64_t task) -> void {
                     const auto group = task / blocks;
                     const auto first = task % blocks * at_once;
@@ -283,7 +280,7 @@ namespace rei::ml::backend::cpu {
                 -> std::vector<ValueType> {
                 const auto [pictures, channels, height, width] = extents_of(m_inputs[1]);
                 const auto pixels = pictures * height * width;
-                const auto step = parts(pixels, pixels_of_a_centre);
+                const auto step = backend::parts(pixels, pixels_of_a_centre);
                 auto centres = std::vector<ValueType>(channels);
                 for (auto channel = std::uint64_t{}; channel < channels; channel++) {
                     auto sum = 0.0;
@@ -340,14 +337,14 @@ namespace rei::ml::backend::cpu {
                                                 std::array{std::span<const std::uint64_t>{steps}});
 
                 const auto at_once = positions_of_a_block(terms, positions, small[3], most_terms);
-                const auto blocks = parts(positions, at_once);
+                const auto blocks = backend::parts(positions, at_once);
                 const auto sums_of_a_part = made * terms;
                 const auto parts_of_a_group =
                     groups >= most_parts_of_a_slope
                         ? 1
                         : std::clamp(most_totals_of_a_slope / (groups * sums_of_a_part), std::uint64_t{1},
                                      std::min(blocks, most_parts_of_a_slope));
-                const auto blocks_of_a_part = parts(blocks, parts_of_a_group);
+                const auto blocks_of_a_part = backend::parts(blocks, parts_of_a_group);
                 const auto held_sums =
                     hwy::AllocateAligned<double>(groups * parts_of_a_group * sums_of_a_part);
                 const auto sums = std::span{held_sums.get(), groups * parts_of_a_group * sums_of_a_part};
@@ -390,7 +387,7 @@ namespace rei::ml::backend::cpu {
                     };
                     const auto for_each_output = [&](const auto& walk) -> void {
                         cpu::in_parts(
-                            m_pool, made, parts(cpu::elements_of_a_part, terms),
+                            m_pool, made, backend::parts(cpu::elements_of_a_part, terms),
                             [&](std::uint64_t from, std::uint64_t many) -> void {
                                 for (auto output = from; output < from + many; output++) {
                                     walk(output, own.subspan(output * terms, terms),
@@ -505,7 +502,7 @@ namespace rei::ml::backend::cpu {
                 auto bias = std::vector<addend>{};
                 if (m_inputs.size() > 2) {
                     const auto layout = cpu::merged(m_inputs[2].extents, std::array{m_inputs[2].strides});
-                    bias.resize(cpu::elements(m_inputs[2].extents));
+                    bias.resize(backend::elements(m_inputs[2].extents));
                     cpu::read<addend>(m_inputs[2], layout, 0, 0, bias);
                 }
 
@@ -573,7 +570,7 @@ namespace rei::ml::backend::cpu {
         };
 
         auto narrowed_through(ml::dtype narrow, const cpu::view& view, cpu::thread_pool& pool) -> narrowed {
-            const auto count = cpu::elements(view.extents);
+            const auto count = backend::elements(view.extents);
             const auto layout = cpu::merged(view.extents, std::array{view.strides});
             auto held = hwy::AllocateAligned<float>(count);
             const auto values = std::span{held.get(), count};
@@ -581,7 +578,7 @@ namespace rei::ml::backend::cpu {
                 const auto first = block * cpu::most_at_once;
                 return values.subspan(first, std::min<std::uint64_t>(count - first, cpu::most_at_once));
             };
-            const auto blocks = parts(count, cpu::most_at_once);
+            const auto blocks = backend::parts(count, cpu::most_at_once);
             auto largest = std::vector<float>(blocks);
             pool.run(blocks, [&](std::uint64_t block) -> void {
                 const auto numbers = block_of(block);
@@ -608,14 +605,13 @@ namespace rei::ml::backend::cpu {
                 });
             }
 
-            auto strides = std::vector<std::uint64_t>(view.extents.size());
-            auto stride = std::uint64_t{1};
-            for (auto axis = strides.size(); axis > 0; axis--) {
-                strides[axis - 1] = stride;
-                stride *= view.extents[axis - 1];
-            }
             return {
-                .operand = {.held = std::move(held), .values = values, .strides = std::move(strides)},
+                .operand =
+                    {
+                        .held = std::move(held),
+                        .values = values,
+                        .strides = std::ranges::to<std::vector>(backend::dense_strides(view.extents)),
+                    },
                 .is_finite = is_finite,
             };
         }

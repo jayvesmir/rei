@@ -13,6 +13,7 @@
 
 #include "rei/ml/backend/cpu/products_apple.hpp"
 #include "rei/ml/backend/cpu/sides.hpp"
+#include "rei/ml/backend/memory.hpp"
 
 namespace rei::ml::backend::cpu {
     namespace {
@@ -35,10 +36,6 @@ namespace rei::ml::backend::cpu {
             panels right;
             std::uint64_t turns;
         };
-
-        constexpr auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
-            return (whole + part - 1) / part;
-        }
 
         template <typename ValueType> constexpr auto values_of_a_word = sizeof(float) / sizeof(ValueType);
 
@@ -219,7 +216,7 @@ namespace rei::ml::backend::cpu {
         auto gather(const cpu::side<ValueType>& side, std::uint64_t lines, std::uint64_t first_word,
                     std::uint64_t inner, float* panel) -> void {
             constexpr auto of_a_word = values_of_a_word<ValueType>;
-            const auto words = parts(inner, of_a_word);
+            const auto words = backend::parts(inner, of_a_word);
             std::fill(panel + (first_word * lines_of_a_panel), panel + (words * lines_of_a_panel), 0.0F);
             for (auto turn = first_word * of_a_word; turn < inner; turn++) {
                 for (auto line = std::uint64_t{}; line < lines; line++) {
@@ -233,7 +230,7 @@ namespace rei::ml::backend::cpu {
         template <typename ValueType>
         auto lay_out(const cpu::side<ValueType>& side, std::uint64_t lines, std::uint64_t inner, float* into)
             -> void {
-            const auto words = parts(inner, values_of_a_word<ValueType>);
+            const auto words = backend::parts(inner, values_of_a_word<ValueType>);
             for (auto first = std::uint64_t{}; first < lines; first += lines_of_a_panel) {
                 const auto many = std::min(lines - first, lines_of_a_panel);
                 const auto from = side.from(first, 0);
@@ -255,7 +252,7 @@ namespace rei::ml::backend::cpu {
             if constexpr (std::same_as<ValueType, float>) {
                 const auto paying = side.inner_step < words_of_a_wide_row ? uses_that_pay_a_copy
                                                                           : uses_that_pay_a_copy_of_wide_rows;
-                if (side.line_step == 1 && parts(other_lines, lines_of_a_panel) < paying) {
+                if (side.line_step == 1 && backend::parts(other_lines, lines_of_a_panel) < paying) {
                     return {
                         .first = side.values.data(),
                         .turn_step = side.inner_step,
@@ -268,7 +265,7 @@ namespace rei::ml::backend::cpu {
             return {
                 .first = held,
                 .turn_step = lines_of_a_panel,
-                .panel_step = parts(inner, values_of_a_word<ValueType>) * lines_of_a_panel,
+                .panel_step = backend::parts(inner, values_of_a_word<ValueType>) * lines_of_a_panel,
             };
         }
 
@@ -276,8 +273,8 @@ namespace rei::ml::backend::cpu {
         auto multiply(std::span<const cpu::sides<ValueType>> pairs, const cpu::totals<TotalType>& totals)
             -> void {
             constexpr auto of_a_word = values_of_a_word<ValueType>;
-            const auto rows = parts(totals.rows, lines_of_a_panel) * lines_of_a_panel;
-            const auto columns = parts(totals.columns, lines_of_a_panel) * lines_of_a_panel;
+            const auto rows = backend::rounded_up(totals.rows, lines_of_a_panel);
+            const auto columns = backend::rounded_up(totals.columns, lines_of_a_panel);
             const auto held = hwy::AllocateAligned<float>(words_of_a_chunk * (rows + columns));
             auto runs = std::vector<run>{};
             auto words = std::uint64_t{};
@@ -299,7 +296,7 @@ namespace rei::ml::backend::cpu {
                         .left = panels_of(left.from(0, turn), totals.rows, totals.columns, turns, held_left),
                         .right =
                             panels_of(right.from(0, turn), totals.columns, totals.rows, turns, held_right),
-                        .turns = parts(turns, of_a_word),
+                        .turns = backend::parts(turns, of_a_word),
                     });
                     turn += turns;
                     words += runs.back().turns;

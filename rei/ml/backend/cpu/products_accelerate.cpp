@@ -12,6 +12,7 @@
 #include "rei/ml/backend/cpu/sides.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
+#include "rei/ml/backend/memory.hpp"
 
 namespace rei::ml::backend::cpu {
     namespace {
@@ -119,7 +120,7 @@ namespace rei::ml::backend::cpu {
                                     into.data(), row_step);
                     }
                 };
-                cpu::in_parts(pool, totals.rows, (totals.rows + parts - 1) / parts, multiply_rows);
+                cpu::in_parts(pool, totals.rows, backend::parts(totals.rows, parts), multiply_rows);
                 kept = 1;
             }
         }

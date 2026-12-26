@@ -19,6 +19,7 @@
 #include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 
@@ -160,7 +161,7 @@ namespace rei::ml::backend::cpu {
                                             std::array{std::span<const std::uint64_t>{steps}});
 
             const auto at_once = std::min<std::uint64_t>(value.at_once(), cpu::most_at_once);
-            const auto blocks = (positions + at_once - 1) / at_once;
+            const auto blocks = backend::parts(positions, at_once);
             const auto pool_block = [&](std::uint64_t block, std::span<ValueType> held) -> void {
                 const auto channel = block / blocks;
                 const auto first = block % blocks * at_once;

@@ -24,7 +24,6 @@ namespace rei::ml::backend::cpu {
 
     [[nodiscard]] auto merged(std::span<const std::uint64_t> extents,
                               std::span<const std::span<const std::uint64_t>> strides) -> cpu::layout;
-    [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto index_of(const cpu::layout& layout, std::uint64_t element) noexcept -> cpu::per_axis;
     [[nodiscard]] auto place_of(const cpu::layout& layout, std::size_t operand,
                                 const cpu::per_axis& index) noexcept -> std::uint64_t;

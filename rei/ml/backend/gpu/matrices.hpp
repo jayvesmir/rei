@@ -43,7 +43,6 @@ namespace rei::ml::backend {
         bool pinned;
     };
 
-    [[nodiscard]] auto turned(backend::tensor stack) -> backend::tensor;
     [[nodiscard]] auto multiplies(const backend::facts& facts, std::uint32_t side, ml::dtype element,
                                   ml::dtype total, ml::dtype result) -> bool;
     [[nodiscard]] auto tiled_candidate(std::string_view kernel, std::uint32_t variant, std::uint32_t lanes)

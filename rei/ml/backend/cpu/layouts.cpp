@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -37,10 +36,6 @@ namespace rei::ml::backend::cpu {
         }
 
         return result;
-    }
-
-    auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t {
-        return std::accumulate(extents.begin(), extents.end(), std::uint64_t{1}, std::multiplies{});
     }
 
     auto index_of(const cpu::layout& layout, std::uint64_t element) noexcept -> cpu::per_axis {

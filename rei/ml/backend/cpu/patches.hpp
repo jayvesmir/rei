@@ -10,6 +10,7 @@
 
 #include "rei/ml/backend/cpu/threads.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
+#include "rei/ml/backend/memory.hpp"
 
 namespace rei::ml::backend::cpu {
     struct tap {
@@ -35,7 +36,7 @@ namespace rei::ml::backend::cpu {
     [[nodiscard]] inline auto positions_inside(const cpu::axis& axis, const cpu::tap& tap,
                                                std::uint64_t pixels) -> cpu::range {
         const auto first_from = [&](std::int64_t pixel) -> std::uint64_t {
-            return pixel <= 0 ? 0 : (static_cast<std::uint64_t>(pixel) + axis.step - 1) / axis.step;
+            return pixel <= 0 ? 0 : backend::parts(static_cast<std::uint64_t>(pixel), axis.step);
         };
         const auto begin = std::min(first_from(-tap.offset), axis.count);
         const auto end = std::min(first_from(static_cast<std::int64_t>(pixels) - tap.offset), axis.count);

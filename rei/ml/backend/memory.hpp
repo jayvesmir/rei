@@ -69,6 +69,11 @@ namespace rei::ml::backend {
         return ((value + unit - 1) / unit) * unit;
     }
 
+    [[nodiscard]] constexpr auto rounded_down(std::uint64_t value, std::uint64_t unit) noexcept
+        -> std::uint64_t {
+        return value / unit * unit;
+    }
+
     [[nodiscard]] constexpr auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
         return (whole + part - 1) / part;
     }
@@ -83,5 +88,6 @@ namespace rei::ml::backend {
         -> std::uint64_t;
     [[nodiscard]] auto merged(std::span<const backend::tensor> operands) -> backend::layout;
     [[nodiscard]] auto contiguous(const backend::tensor& tensor) -> bool;
+    [[nodiscard]] auto turned(backend::tensor stack) -> backend::tensor;
     [[nodiscard]] auto tensor_of(const ml::array& array) -> backend::tensor;
 } // namespace rei::ml::backend

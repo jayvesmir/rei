@@ -145,14 +145,6 @@ namespace rei::ml::backend::cpu {
             };
         }
 
-        auto turned(backend::tensor matrix) -> backend::tensor {
-            const auto last = matrix.extents.size() - 1;
-            std::swap(matrix.extents[last - 1], matrix.extents[last]);
-            std::swap(matrix.storage.strides[last - 1], matrix.storage.strides[last]);
-
-            return matrix;
-        }
-
         auto add_products(const backend::work& work, const cpu::product_options& options,
                           cpu::thread_pool& pool) -> void {
             auto sides = std::vector<backend::tensor>{};
@@ -160,8 +152,8 @@ namespace rei::ml::backend::cpu {
             for (auto i = 0uz; i < work.sum.size(); i++) {
                 const auto& left = work.reads[2 * i];
                 const auto& right = work.reads[(2 * i) + 1];
-                sides.push_back(work.sum[i].is_turned ? turned(right) : left);
-                sides.push_back(work.sum[i].is_turned ? turned(left) : right);
+                sides.push_back(work.sum[i].is_turned ? backend::turned(right) : left);
+                sides.push_back(work.sum[i].is_turned ? backend::turned(left) : right);
             }
 
             auto pairs = std::vector<cpu::factors>{};
@@ -245,7 +237,7 @@ namespace rei::ml::backend::cpu {
             return view_of(known->straight);
         }
 
-        const auto size = cpu::elements(turned.extents) * ml::bits(turned.dtype) / 8;
+        const auto size = backend::elements(turned.extents) * ml::bits(turned.dtype) / 8;
         auto bytes = hwy::AllocateAligned<std::byte>(size);
         auto straight = backend::tensor{
             .dtype = turned.dtype,
@@ -314,8 +306,8 @@ namespace rei::ml::backend::cpu {
     device::device(std::size_t threads, ml::preference prefer)
         : m_pool(std::make_unique<cpu::thread_pool>(threads)), m_products(products_for(prefer)),
           m_limits({
-              .bound = memory_of_the_machine() / backend::memory_unit * backend::memory_unit,
-              .allocated = memory_of_the_machine() / backend::memory_unit * backend::memory_unit,
+              .bound = backend::rounded_down(memory_of_the_machine(), backend::memory_unit),
+              .allocated = backend::rounded_down(memory_of_the_machine(), backend::memory_unit),
               .computes_at_once = true,
           }),
           m_name(name_with(m_products.units)) {}
@@ -411,7 +403,7 @@ namespace rei::ml::backend::cpu {
                     if (is_lookup) {
                         return backend::choice{};
                     }
-                    if (cpu::elements(inputs[0].shape().extents()) > most_shares) {
+                    if (backend::elements(inputs[0].shape().extents()) > most_shares) {
                         return refused(ml::error_code::too_large,
                                        std::format("a kernel counts {} elements at most", most_shares));
                     }
