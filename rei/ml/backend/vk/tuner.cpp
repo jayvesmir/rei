@@ -461,6 +461,82 @@ namespace rei::ml::backend::vk {
                 });
         }
 
+        auto leave_out(const ml::array& array, const std::string& name, const rei::error& error,
+                       ml::vk::tuning_report& report) -> std::expected<void, rei::error> {
+            const auto is_too_large = does_not_fit(error);
+            if (!is_too_large && error.code() != std::errc::timed_out) {
+                return std::unexpected(ml::detail::error_of(array, error));
+            }
+
+            report.not_reached.push_back(is_too_large ? std::format("{}: {}", name, error.detail()) : name);
+            return {};
+        }
+
+        auto comparable(const session& session, const ml::array& array, const std::string& name,
+                        std::vector<backend::candidate> candidates, ml::vk::tuning_report& report)
+            -> std::vector<backend::candidate> {
+            const auto is_tunable = can_be_compared(array, candidates.front());
+            std::erase_if(candidates, [&](const backend::candidate& each) -> bool {
+                const auto is_left_out = !can_be_compared(array, each);
+                if (is_left_out) {
+                    report.not_reached.push_back(std::format("{} by {}: its sums are too long to be compared",
+                                                             name, describe(session, array, each)));
+                }
+
+                return is_left_out;
+            });
+
+            return is_tunable ? std::move(candidates) : std::vector<backend::candidate>{};
+        }
+
+        auto matches_in(session& session, std::span<const ml::array> arrays,
+                        const vk::candidate_source& candidates_of, ml::vk::tuning_report& report)
+            -> std::expected<std::vector<match>, rei::error> {
+            auto known = std::unordered_set<std::string>{};
+            auto matches = std::vector<match>{};
+            for (const auto& array : ml::detail::reachable(arrays)) {
+                if (array.evaluated()) {
+                    continue;
+                }
+
+                auto candidates = candidates_of(session.device.facts(), array);
+                if (candidates.size() < 2) {
+                    continue;
+                }
+                const auto name = backend::operation_of(array);
+                if (!known.insert(name).second) {
+                    continue;
+                }
+                candidates = comparable(session, array, name, std::move(candidates), report);
+                if (candidates.size() < 2) {
+                    continue;
+                }
+                if (session.is_over(share_of_the_checks)) {
+                    report.not_reached.push_back(name);
+                    continue;
+                }
+
+                auto contenders = check(session, array, name, std::move(candidates), report);
+                if (!contenders) {
+                    if (auto left_out = leave_out(array, name, contenders.error(), report); !left_out) {
+                        return std::unexpected(std::move(left_out).error());
+                    }
+                } else if (!contenders->empty()) {
+                    matches.push_back({.array = array, .name = name, .contenders = std::move(*contenders)});
+                }
+            }
+
+            return matches;
+        }
+
+        auto measure_or_leave_out(session& session, match& match, duration to_settle,
+                                  ml::vk::tuning_report& report) -> std::expected<void, rei::error> {
+            return measure(session, match, to_settle)
+                .or_else([&](const rei::error& error) -> std::expected<void, rei::error> {
+                    return leave_out(match.array, match.name, error, report);
+                });
+        }
+
         auto judge(const session& session, const match& match, ml::vk::tuning_report& report)
             -> std::expected<void, rei::error> {
             const auto [chosen, built_in_time, chosen_time] =
@@ -537,75 +613,27 @@ namespace rei::ml::backend::vk {
         };
         auto report = ml::vk::tuning_report{};
         report.tuning.device = device.physical().name;
-        const auto leave_out = [&](const ml::array& array, const std::string& name,
-                                   const rei::error& error) -> std::expected<void, rei::error> {
-            if (error.code() != std::errc::timed_out && !does_not_fit(error)) {
-                return std::unexpected(ml::detail::error_of(array, error));
-            }
 
-            report.not_reached.push_back(does_not_fit(error) ? std::format("{}: {}", name, error.detail())
-                                                             : name);
-            return {};
-        };
-
-        auto known = std::unordered_set<std::string>{};
-        auto matches = std::vector<match>{};
-        for (const auto& array : ml::detail::reachable(arrays)) {
-            if (array.evaluated()) {
-                continue;
-            }
-
-            auto found = candidates(session.device.facts(), array);
-            if (found.size() < 2) {
-                continue;
-            }
-            const auto name = backend::operation_of(array);
-            if (!known.insert(name).second) {
-                continue;
-            }
-            const auto is_tunable = can_be_compared(array, found.front());
-            std::erase_if(found, [&](const backend::candidate& each) -> bool {
-                const auto is_left_out = !can_be_compared(array, each);
-                if (is_left_out) {
-                    report.not_reached.push_back(std::format("{} by {}: its sums are too long to be compared",
-                                                             name, vk::describe(session, array, each)));
-                }
-
-                return is_left_out;
-            });
-            if (!is_tunable || found.size() < 2) {
-                continue;
-            }
-            if (session.is_over(share_of_the_checks)) {
-                report.not_reached.push_back(name);
-                continue;
-            }
-
-            auto contenders = check(session, array, name, std::move(found), report);
-            if (!contenders) {
-                if (auto left_out = leave_out(array, name, contenders.error()); !left_out) {
-                    return std::unexpected(std::move(left_out).error());
-                }
-            } else if (!contenders->empty()) {
-                matches.push_back({.array = array, .name = name, .contenders = std::move(*contenders)});
-            }
+        auto matches = matches_in(session, arrays, candidates, report);
+        if (!matches) {
+            return std::unexpected(std::move(matches).error());
         }
 
         auto to_settle = std::min(time_to_warm_up, session.limit * share_of_the_warm_up);
-        for (auto& each : matches) {
+        for (auto& each : *matches) {
             if (session.is_over(share_of_the_first_races)) {
                 report.not_reached.push_back(each.name);
                 continue;
             }
 
-            const auto measured = measure(session, each, std::exchange(to_settle, time_to_settle));
+            auto measured =
+                measure_or_leave_out(session, each, std::exchange(to_settle, time_to_settle), report);
             if (!measured) {
-                if (auto left_out = leave_out(each.array, each.name, measured.error()); !left_out) {
-                    return std::unexpected(std::move(left_out).error());
-                }
+                return std::unexpected(std::move(measured).error());
             }
         }
-        for (auto& each : matches) {
+
+        for (auto& each : *matches) {
             const auto winner = each.rounds.empty() ? 0 : vk::verdict_on(each.rounds, rules.margin).chosen;
             if (winner == 0) {
                 continue;
@@ -613,14 +641,12 @@ namespace rei::ml::backend::vk {
 
             each.contenders = {each.contenders.front(), each.contenders[winner]};
             each.rounds.clear();
-            const auto confirmed = measure(session, each, time_to_settle);
-            if (!confirmed) {
-                if (auto left_out = leave_out(each.array, each.name, confirmed.error()); !left_out) {
-                    return std::unexpected(std::move(left_out).error());
-                }
+            if (auto confirmed = measure_or_leave_out(session, each, time_to_settle, report); !confirmed) {
+                return std::unexpected(std::move(confirmed).error());
             }
         }
-        for (const auto& each : matches) {
+
+        for (const auto& each : *matches) {
             if (each.rounds.empty()) {
                 continue;
             }
