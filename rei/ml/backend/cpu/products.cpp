@@ -160,6 +160,33 @@ namespace rei::ml::backend::cpu {
             }
         }
 
+        template <typename FactorType> struct held_factors {
+            cpu::operand<FactorType> left;
+            cpu::operand<FactorType> right;
+            std::uint64_t inner;
+
+            [[nodiscard]] auto sides_at(std::uint64_t left_place, std::uint64_t right_place) const
+                -> cpu::sides<FactorType> {
+                const auto front = left.strides.size() - 2;
+
+                return {
+                    .left =
+                        {
+                            .values = left.values.subspan(left_place),
+                            .line_step = left.strides[front],
+                            .inner_step = left.strides[front + 1],
+                        },
+                    .right =
+                        {
+                            .values = right.values.subspan(right_place),
+                            .line_step = right.strides[front + 1],
+                            .inner_step = right.strides[front],
+                        },
+                    .inner = inner,
+                };
+            }
+        };
+
         template <typename FactorType, typename TotalType>
         auto multiply_stacks(cpu::unit unit, std::span<const cpu::factors> pairs,
                              const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
@@ -167,18 +194,21 @@ namespace rei::ml::backend::cpu {
             const auto rows = result.extents[front];
             const auto columns = result.extents[front + 1];
 
-            auto held = std::vector<std::array<cpu::operand<FactorType>, 2>>{};
+            auto held = std::vector<held_factors<FactorType>>{};
             auto strides = std::vector{result.strides.first(front)};
             auto products = std::uint64_t{};
             for (const auto& [left, right] : pairs) {
-                held.push_back(
-                    {cpu::operand_of<FactorType>(left, pool), cpu::operand_of<FactorType>(right, pool)});
-                products += rows * columns * left.extents[front + 1];
+                const auto inner = left.extents[front + 1];
+                held.push_back({
+                    .left = cpu::operand_of<FactorType>(left, pool),
+                    .right = cpu::operand_of<FactorType>(right, pool),
+                    .inner = inner,
+                });
+                products += rows * columns * inner;
             }
-            for (const auto& sides : held) {
-                for (const auto& side : sides) {
-                    strides.push_back(std::span{side.strides}.first(front));
-                }
+            for (const auto& [left, right, inner] : held) {
+                strides.push_back(std::span{left.strides}.first(front));
+                strides.push_back(std::span{right.strides}.first(front));
             }
             const auto stack = cpu::merged(result.extents.first(front), strides);
             const auto layers = backend::elements(result.extents.first(front));
@@ -191,23 +221,9 @@ namespace rei::ml::backend::cpu {
             const auto multiply_layer = [&](std::uint64_t layer) -> void {
                 const auto index = cpu::index_of(stack, layer);
                 auto sides = std::vector<cpu::sides<FactorType>>{};
-                for (auto pair = 0uz; pair < pairs.size(); pair++) {
-                    const auto& [left, right] = held[pair];
-                    sides.push_back({
-                        .left =
-                            {
-                                .values = left.values.subspan(cpu::place_of(stack, (2 * pair) + 1, index)),
-                                .line_step = left.strides[front],
-                                .inner_step = left.strides[front + 1],
-                            },
-                        .right =
-                            {
-                                .values = right.values.subspan(cpu::place_of(stack, (2 * pair) + 2, index)),
-                                .line_step = right.strides[front + 1],
-                                .inner_step = right.strides[front],
-                            },
-                        .inner = pairs[pair].left.extents[front + 1],
-                    });
+                for (auto pair = 0uz; pair < held.size(); pair++) {
+                    sides.push_back(held[pair].sides_at(cpu::place_of(stack, (2 * pair) + 1, index),
+                                                        cpu::place_of(stack, (2 * pair) + 2, index)));
                 }
 
                 auto target = result;
