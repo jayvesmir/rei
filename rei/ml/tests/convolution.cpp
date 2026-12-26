@@ -268,7 +268,7 @@ namespace {
 
         auto make_engine_on(bool matrices) -> void {
             if (matrices) {
-                make_engine({}, {.prefer = ml::preference::matrices});
+                make_engine({}, {.matrices = ml::matrix_units::wherever_possible});
             } else {
                 make_engine({without::matrices});
             }

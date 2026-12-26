@@ -36,7 +36,8 @@ namespace rei::ml::tests {
             return {
                 .narrow_float64 = options.narrow_float64,
                 .fuse = options.fuse,
-                .prefer = m_has_matrices ? options.prefer : ml::preference::plain,
+                .prefer = options.prefer,
+                .matrices = m_has_matrices ? options.matrices : ml::matrix_units::never,
                 .memory_limit = options.memory_limit,
                 .overwrite_freed = options.overwrite_freed,
                 .neural_engine = std::getenv("REI_ML_TESTS_NEURAL_ENGINE") != nullptr,

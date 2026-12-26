@@ -481,7 +481,7 @@ namespace {
         auto accurate = facts;
         accurate.prefer = ml::preference::accuracy;
         auto on_tiles = facts;
-        on_tiles.prefer = ml::preference::matrices;
+        on_tiles.matrix_units = ml::matrix_units::wherever_possible;
         for (const auto& [given, fills] : {
                  std::pair{outline{
                                .name = "9 outputs",

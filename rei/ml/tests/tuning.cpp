@@ -55,8 +55,10 @@ namespace gpu = rei::gpu;
 namespace {
     namespace backend = ml::backend;
     namespace kernels = ml::backend::kernels;
+    using ml::matrix_units;
     using ml::preference;
     using ml::tests::chosen;
+    using ml::tests::engine_options;
     using ml::tests::rdna4;
 
     struct operation {
@@ -400,17 +402,18 @@ namespace {
         ASSERT_EQ(elsewhere.unused.size(), 1U);
         EXPECT_TRUE(elsewhere.unused[0].contains("this card"));
         EXPECT_TRUE(elsewhere.unused[0].contains("that card"));
-        for (const auto& [prefer, name] : {
-                 std::pair{preference::accuracy, "accuracy"},
-                 std::pair{preference::matrices, "matrices"},
-                 std::pair{preference::plain, "plain compute"},
+        for (const auto& [prefer, matrices, reason] : {
+                 std::tuple{preference::accuracy, matrix_units::where_faster, "prefers accuracy"},
+                 std::tuple{preference::speed, matrix_units::wherever_possible, "wherever it can"},
+                 std::tuple{preference::speed, matrix_units::never, "takes no matrices"},
              }) {
             auto facts = rdna4();
             facts.prefer = prefer;
+            facts.matrix_units = matrices;
             const auto unwanted = backend::vk::table_of(facts, given, "this card");
             EXPECT_TRUE(unwanted.choices.empty());
             ASSERT_EQ(unwanted.unused.size(), 1U);
-            EXPECT_TRUE(unwanted.unused[0].contains(name)) << unwanted.unused[0];
+            EXPECT_TRUE(unwanted.unused[0].contains(reason)) << unwanted.unused[0];
         }
         EXPECT_TRUE(backend::vk::table_of(rdna4(), {}, "that card").unused.empty());
 
@@ -573,7 +576,7 @@ namespace {
         EXPECT_DOUBLE_EQ(even_a_slower_one.chosen_time, 130);
     }
 
-    TEST_F(ml_tuning, the_preference_decides_where_both_kinds_run) {
+    TEST_F(ml_tuning, the_options_decide_where_both_kinds_run) {
         make_engine();
         if (!ready()) {
             return;
@@ -582,14 +585,18 @@ namespace {
         for (const auto dtype : built_matrices()) {
             SCOPED_TRACE(ml::to_string(dtype));
             auto results = std::vector<std::vector<std::vector<std::byte>>>{};
-            for (const auto prefer :
-                 {preference::speed, preference::matrices, preference::plain, preference::accuracy}) {
-                make_engine({}, {.prefer = prefer});
+            for (const auto& options : {
+                     engine_options{},
+                     engine_options{.matrices = matrix_units::wherever_possible},
+                     engine_options{.matrices = matrix_units::never},
+                     engine_options{.prefer = preference::accuracy},
+                 }) {
+                make_engine({}, options);
                 auto& given = results.emplace_back();
                 for (const auto& [name, array, is_small] : operations_in(dtype)) {
                     SCOPED_TRACE(name);
-                    const auto takes_matrices =
-                        prefer == preference::matrices || (prefer != preference::plain && !is_small);
+                    const auto takes_matrices = options.matrices == matrix_units::wherever_possible ||
+                                                (options.matrices == matrix_units::where_faster && !is_small);
                     EXPECT_EQ(path_of(array) == ml::path::hardware, takes_matrices);
 
                     const auto read = engine().read(array);
@@ -602,20 +609,21 @@ namespace {
             EXPECT_EQ(results[3], results[2]);
         }
 
-        make_engine({}, {.prefer = preference::matrices});
+        make_engine({}, {.matrices = matrix_units::wherever_possible});
         EXPECT_EQ(path_of(ml::matmul(ml::full({64, 64}, 1), ml::full({64, 64}, 1))), ml::path::generic);
         EXPECT_EQ(path_of(ml::convolve(whole_numbers(ml::dtype::float16, {1, 4, 9, 9}),
                                        whole_numbers(ml::dtype::float16, {4, 2, 3, 3}), std::nullopt,
                                        {.groups = 2})),
                   ml::path::generic);
 
-        for (const auto& [prefer, kernel] : {
-                 std::pair{preference::speed, "winograd"},
-                 std::pair{preference::matrices, "winograd"},
-                 std::pair{preference::plain, "winograd"},
-                 std::pair{preference::accuracy, "convolve"},
+        for (const auto& [prefer, matrices, kernel] : {
+                 std::tuple{preference::speed, matrix_units::where_faster, "winograd"},
+                 std::tuple{preference::speed, matrix_units::wherever_possible, "winograd"},
+                 std::tuple{preference::speed, matrix_units::never, "winograd"},
+                 std::tuple{preference::accuracy, matrix_units::where_faster, "convolve"},
+                 std::tuple{preference::accuracy, matrix_units::never, "convolve"},
              }) {
-            make_engine({}, {.prefer = prefer});
+            make_engine({}, {.prefer = prefer, .matrices = matrices});
             EXPECT_EQ(
                 product_step_of(engine(), ml::convolve(zeros({1, 64, 9, 9}, ml::dtype::float32),
                                                        zeros({64, 64, 3, 3}, ml::dtype::float32), {}, {}))

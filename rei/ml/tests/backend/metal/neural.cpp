@@ -704,8 +704,8 @@ namespace {
         const auto weight = drawn(random, weights_of_a_layer, 0.1);
         for (const auto& options : {
                  ml::metal::engine_options{.prefer = ml::preference::accuracy},
-                 ml::metal::engine_options{.prefer = ml::preference::matrices},
-                 ml::metal::engine_options{.prefer = ml::preference::plain},
+                 ml::metal::engine_options{.matrices = ml::matrix_units::wherever_possible},
+                 ml::metal::engine_options{.matrices = ml::matrix_units::never},
                  ml::metal::engine_options{.fuse = false},
              }) {
             make_engines(options);

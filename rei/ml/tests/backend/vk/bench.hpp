@@ -177,6 +177,7 @@ namespace rei::ml::tests {
                 .narrow_float64 = options.narrow_float64,
                 .fuse = options.fuse,
                 .prefer = options.prefer,
+                .matrices = options.matrices,
                 .memory_limit = options.memory_limit,
                 .overwrite_freed = options.overwrite_freed,
             };
