@@ -28,6 +28,8 @@
 #include "rei/ml/cpu.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
+#include "rei/ml/gradients.hpp"
+#include "rei/ml/linear.hpp"
 #include "rei/ml/metal.hpp"
 #include "rei/ml/norm.hpp"
 #include "rei/ml/pool.hpp"
@@ -199,9 +201,9 @@ namespace {
             _add([=](const arrays& before,
                      const arrays& given) -> ml::array { return computed(before[from], given); },
                  shape,
-                 std::format("{} {} by {} stride {} groups {}{}{}", is_turned ? "turned" : "conv", from,
-                             m_made.given[weight].shape(), options.stride[0], options.groups,
-                             bias ? " bias" : "", has_computed_weights ? " computed" : ""));
+                 std::format("{} {} by {} stride {} dilation {} groups {}{}{}", is_turned ? "turned" : "conv",
+                             from, m_made.given[weight].shape(), options.stride[0], options.dilation[0],
+                             options.groups, bias ? " bias" : "", has_computed_weights ? " computed" : ""));
 
             return m_shapes.size() - 1;
         }
@@ -261,7 +263,7 @@ namespace {
 
         [[nodiscard]] auto made() -> network {
             _begin({_from(1, 2), 16 * _from(4, 8), 16 * _from(5, 8), 16 * _from(5, 8)});
-            _add_a_layer(0);
+            _add_one_layer(0, 16 * _from(4, 8), 3, false, {.padding = {1, 1}}, false);
             auto layers = 1;
             for (auto left = _from(3, 12); left > 0; left--) {
                 const auto from = _pick();
@@ -600,6 +602,32 @@ namespace {
             EXPECT_EQ(steps_there(layer_of(picture, trained)), 0);
         }
 
+        const auto matrix = [&](double bound) -> ml::tensor { return drawn(random, {512, 512}, bound); };
+        const auto dense = ml::linear{.weight = ml::array{matrix(0.1)}, .bias = std::nullopt};
+        for (const auto expected : {0, 0, 1}) {
+            const auto made = dense(ml::array{matrix(1)});
+            EXPECT_EQ(steps_there(made), expected);
+            evaluate(made);
+        }
+
+        const auto rows = matrix(1);
+        const auto untrained = std::array{matrix(0.1), matrix(0.1)};
+        const auto trained_by = [&](const ml::metal::engine& engine) -> std::vector<std::byte> {
+            const auto given = ml::array{rows};
+            auto weights = arrays_of(untrained);
+            for (auto i = 0; i < 3; i++) {
+                const auto hidden = ml::relu(ml::linear{.weight = weights[0], .bias = std::nullopt}(given));
+                const auto made = ml::linear{.weight = weights[1], .bias = std::nullopt}(hidden);
+                const auto slopes = ml::gradients(ml::mean(made * made), weights);
+                weights = {weights[0] - slopes[0], weights[1] - slopes[1]};
+                EXPECT_EQ(steps_there(engine, weights), 0);
+                EXPECT_TRUE(engine.evaluate(weights));
+            }
+
+            return bytes_in(engine, ml::concatenate(weights, 0));
+        };
+        EXPECT_TRUE(trained_by(neural()) == trained_by(metal()));
+
         const auto buffer = std::make_shared<const gpu::metal::buffer>(
             *gpu::metal::buffer::make(device(), {.size = first.shape().elements().value() * 2}));
         const auto wrapped = neural().wrap(buffer, ml::dtype::float16, weights_of_a_layer);
@@ -625,7 +653,7 @@ namespace {
         const auto products_of = [](const ml::array& matrix, std::uint64_t count) -> arrays {
             return std::views::iota(std::uint64_t{0}, count) |
                    std::views::transform([&](std::uint64_t more) -> ml::array {
-                       return ml::matmul(matrix, ml::slice(matrix, 1, {.begin = 0, .end = 256 + more}));
+                       return ml::matmul(ml::slice(matrix, 0, {.begin = 0, .end = 256 + more}), matrix);
                    }) |
                    std::ranges::to<std::vector>();
         };

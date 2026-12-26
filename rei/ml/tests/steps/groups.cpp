@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -23,6 +24,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
+#include "rei/ml/gradients.hpp"
 #include "rei/ml/norm.hpp"
 #include "rei/ml/pool.hpp"
 #include "rei/ml/shape.hpp"
@@ -255,7 +257,7 @@ namespace {
                  },
                  {
                      .name = "a dilation of 2",
-                     .expected = {"convolve"},
+                     .expected = {},
                      .made = [&] -> ml::array {
                          return ml::convolve(picture(), weight(), std::nullopt,
                                              {.padding = {2, 2}, .dilation = {2, 2}});
@@ -356,6 +358,36 @@ namespace {
                      },
                  },
                  {
+                     .name = "a matrix product of two computed sides",
+                     .expected = {},
+                     .made = [&] -> ml::array { return ml::matmul(ml::tanh(matrix()), ml::tanh(matrix())); },
+                 },
+                 {
+                     .name = "a weight that is turned twice",
+                     .expected = {},
+                     .made = [&] -> ml::array {
+                         const auto turned = ml::transpose(matrix(), {1, 0});
+                         return ml::matmul(matrix(), ml::transpose(turned, {1, 0}));
+                     },
+                 },
+                 {
+                     .name = "the slope behind a frozen convolution",
+                     .expected = {"convolve"},
+                     .made = [] -> ml::array {
+                         const auto given = picture();
+                         return ml::gradients(ml::sum(ml::tanh(layer(given))), {given}).front();
+                     },
+                 },
+                 {
+                     .name = "the slope behind a frozen product",
+                     .expected = {"matmul"},
+                     .made = [&] -> ml::array {
+                         const auto given = matrix();
+                         const auto value = ml::matmul(given, matrix());
+                         return ml::gradients(ml::sum(ml::tanh(value)), {given}).front();
+                     },
+                 },
+                 {
                      .name = "a product between convolutions",
                      .expected = {"convolve", "matmul", "convolve"},
                      .made = [] -> ml::array { return layer(ml::matmul(layer(picture()), picture())); },
@@ -367,12 +399,22 @@ namespace {
             EXPECT_EQ(groups_of(planned(result)), expected);
         }
 
-        const auto turned = ml::transpose(matrix(), {1, 0});
-        const auto product = ml::matmul(matrix(), turned);
-        const auto with_a_turned_side = planned(product);
-        ASSERT_EQ(with_a_turned_side.groups.size(), 1U);
-        EXPECT_TRUE(std::ranges::contains(with_a_turned_side.groups.front().inputs,
-                                          with_a_turned_side.index_of(turned)));
+        const auto trained = matrix();
+        const auto given = matrix();
+        for (const auto& [left, right] : {
+                 std::array{given, trained},
+                 std::array{given, ml::transpose(trained, {1, 0})},
+                 std::array{ml::transpose(given, {1, 0}), trained},
+                 std::array{ml::tanh(given), trained},
+                 std::array{trained, ml::tanh(given)},
+             }) {
+            const auto plan = planned(ml::matmul(left, right));
+            ASSERT_EQ(groups_of(plan), names{"matmul"});
+            const auto& group = plan.groups.front();
+            EXPECT_EQ(group.origins, std::format("#{}", operation::id_of(trained)));
+            EXPECT_TRUE(std::ranges::is_permutation(group.inputs,
+                                                    std::array{plan.index_of(left), plan.index_of(right)}));
+        }
 
         const auto with_every_tail = [](const ml::array& result) -> backend::plan {
             auto plan = planned(result);
