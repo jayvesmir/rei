@@ -76,10 +76,6 @@ namespace rei::ml::backend::cpu {
         [[nodiscard]] auto threads() const noexcept -> std::size_t { return m_pool->threads(); }
 
         [[nodiscard]] static auto memory_of(const cpu::block& block) noexcept -> backend::memory;
-        [[nodiscard]] static auto write(cpu::block& block, std::span<const std::byte> content)
-            -> std::expected<void, rei::error>;
-        [[nodiscard]] static auto read(const backend::memory& memory, std::uint64_t offset,
-                                       std::span<std::byte> into) -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto limits() const noexcept -> backend::limits { return m_limits; }
         [[nodiscard]] static auto allocate(std::uint64_t size, backend::use use)

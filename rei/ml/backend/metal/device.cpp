@@ -472,18 +472,6 @@ namespace rei::ml::backend::metal {
         };
     }
 
-    auto device::write(device::allocation& allocation, std::span<const std::byte> content)
-        -> std::expected<void, rei::error> {
-        std::ranges::copy(content, allocation.buffer->bytes().begin());
-        return {};
-    }
-
-    auto device::read(const backend::memory& memory, std::uint64_t offset, std::span<std::byte> into)
-        -> std::expected<void, rei::error> {
-        std::ranges::copy(memory.bytes.subspan(offset, into.size()), into.begin());
-        return {};
-    }
-
     auto device::allocate(std::uint64_t size, backend::use use) const
         -> std::expected<device::allocation, rei::error> {
         const auto may_be_requested =

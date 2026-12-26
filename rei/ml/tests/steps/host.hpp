@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -145,16 +144,6 @@ namespace rei::ml::tests {
                 .size = memory->size(),
                 .bytes = *memory,
             };
-        }
-        [[nodiscard]] static auto write(tests::host_memory& memory, std::span<const std::byte> content)
-            -> std::expected<void, rei::error> {
-            std::ranges::copy(content, memory->begin());
-            return {};
-        }
-        [[nodiscard]] static auto read(const backend::memory& memory, std::uint64_t offset,
-                                       std::span<std::byte> into) -> std::expected<void, rei::error> {
-            std::ranges::copy(memory.bytes.subspan(offset, into.size()), into.begin());
-            return {};
         }
 
         [[nodiscard]] auto limits() const noexcept -> backend::limits { return m_limits; }

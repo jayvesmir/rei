@@ -305,18 +305,6 @@ namespace rei::ml::backend::cpu {
         };
     }
 
-    auto device::write(cpu::block& block, std::span<const std::byte> content)
-        -> std::expected<void, rei::error> {
-        std::ranges::copy(content, block.bytes.get());
-        return {};
-    }
-
-    auto device::read(const backend::memory& memory, std::uint64_t offset, std::span<std::byte> into)
-        -> std::expected<void, rei::error> {
-        std::ranges::copy(memory.bytes.subspan(offset, into.size()), into.begin());
-        return {};
-    }
-
     auto device::allocate(std::uint64_t size, [[maybe_unused]] backend::use use)
         -> std::expected<cpu::block, rei::error> {
         auto bytes = hwy::AllocateAligned<std::byte>(size);

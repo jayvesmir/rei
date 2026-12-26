@@ -211,9 +211,16 @@ namespace rei::ml::backend {
             return std::unexpected(lease.error());
         }
 
-        return m_device.write((*lease)->allocation, content).transform([&] -> backend::memory {
-            return _memory_of(*lease);
-        });
+        auto memory = _memory_of(*lease);
+        if constexpr (backend::moves_bytes<DeviceType>) {
+            if (auto written = DeviceType::write((*lease)->allocation, content); !written) {
+                return std::unexpected(std::move(written).error());
+            }
+        } else {
+            std::ranges::copy(content, memory.bytes.begin());
+        }
+
+        return memory;
     }
 
     template <backend::allocates_memory DeviceType>

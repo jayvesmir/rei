@@ -47,16 +47,23 @@ namespace rei::ml::backend {
     concept allocates_memory =
         std::movable<typename DeviceType::allocation> && std::copyable<typename DeviceType::ticket> &&
         requires(const DeviceType& device, DeviceType::allocation& allocation,
-                 const DeviceType::ticket& ticket, std::uint64_t size, std::span<const std::byte> content) {
+                 const DeviceType::ticket& ticket, std::uint64_t size) {
             { make_error_code(DeviceType::out_of_memory) } -> std::same_as<std::error_code>;
             { DeviceType::memory_of(allocation) } -> std::same_as<backend::memory>;
             { device.limits() } -> std::same_as<backend::limits>;
             {
                 device.allocate(size, backend::use::arrays)
             } -> std::same_as<std::expected<typename DeviceType::allocation, rei::error>>;
-            { device.write(allocation, content) } -> std::same_as<std::expected<void, rei::error>>;
             { device.done(ticket) } -> std::same_as<bool>;
             { device.collect() } -> std::same_as<void>;
+        };
+
+    template <typename DeviceType>
+    concept moves_bytes =
+        requires(DeviceType::allocation& allocation, std::span<const std::byte> content,
+                 const backend::memory& memory, std::uint64_t offset, std::span<std::byte> into) {
+            { DeviceType::write(allocation, content) } -> std::same_as<std::expected<void, rei::error>>;
+            { DeviceType::read(memory, offset, into) } -> std::same_as<std::expected<void, rei::error>>;
         };
 
     template <typename RecordingType>
@@ -88,8 +95,7 @@ namespace rei::ml::backend {
         std::default_initializable<typename DeviceType::ticket> &&
         requires(DeviceType& device, const DeviceType& asked, const ml::array& array, backend::plan& plan,
                  backend::lender lender, DeviceType::recording recording, const DeviceType::ticket& ticket,
-                 std::span<const typename DeviceType::ticket> after, const backend::memory& memory,
-                 std::uint64_t offset, std::span<std::byte> into) {
+                 std::span<const typename DeviceType::ticket> after) {
             { asked.choose(array) } -> std::same_as<backend::chosen>;
             { asked.join(plan) } -> std::same_as<void>;
             {
@@ -99,6 +105,5 @@ namespace rei::ml::backend {
                 device.submit(std::move(recording), after)
             } -> std::same_as<std::expected<typename DeviceType::ticket, rei::error>>;
             { asked.wait(ticket) } -> std::same_as<std::expected<void, rei::error>>;
-            { asked.read(memory, offset, into) } -> std::same_as<std::expected<void, rei::error>>;
         };
 } // namespace rei::ml::backend

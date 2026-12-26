@@ -197,10 +197,6 @@ namespace rei::ml::backend::metal {
         auto leave_neural_engine() -> rei::error;
 
         [[nodiscard]] static auto memory_of(const device::allocation& allocation) noexcept -> backend::memory;
-        [[nodiscard]] static auto write(device::allocation& allocation, std::span<const std::byte> content)
-            -> std::expected<void, rei::error>;
-        [[nodiscard]] static auto read(const backend::memory& memory, std::uint64_t offset,
-                                       std::span<std::byte> into) -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto limits() const noexcept -> backend::limits { return m_limits; }
         [[nodiscard]] auto allocate(std::uint64_t size, backend::use use) const

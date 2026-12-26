@@ -170,7 +170,8 @@ namespace rei::ml::backend::vk {
         auto collect() const -> void;
     };
 
-    static_assert(backend::runs_steps<vk::device> && backend::records_uploads<vk::recording>);
+    static_assert(backend::runs_steps<vk::device> && backend::moves_bytes<vk::device> &&
+                  backend::records_uploads<vk::recording>);
 
     [[nodiscard]] auto limits_of(const gpu::vk::device& device) -> backend::limits;
     [[nodiscard]] auto facts_of(std::span<const gpu::vk::feature> features,

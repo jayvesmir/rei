@@ -252,10 +252,16 @@ namespace rei::ml::backend {
                 m_pool->finished(submission.number);
 
                 auto made = ml::tensor::make(dtype, shape);
-                if (made) {
+                if (!made) {
+                    return made;
+                }
+                if constexpr (backend::moves_bytes<DeviceType>) {
                     if (auto read = DeviceType::read(memory, offset, made->bytes()); !read) {
                         return std::unexpected(std::move(read).error());
                     }
+                } else {
+                    std::ranges::copy(memory.bytes.subspan(offset, made->bytes().size()),
+                                      made->bytes().begin());
                 }
 
                 return made;
