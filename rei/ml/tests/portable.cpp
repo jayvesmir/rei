@@ -108,6 +108,10 @@ namespace {
         EXPECT_NEAR(learned[1], -3, off);
         EXPECT_NEAR(values_of(engine(), bias).front(), 1, off);
 
+        const auto saved = engine().read({{"weight", weight}, {"bias", bias}});
+        ASSERT_TRUE(saved) << saved.error();
+        EXPECT_TRUE(std::ranges::equal(*saved->find("weight")->get().values<float>(), learned));
+
         const auto whole = ml::convert(targets, ml::dtype::int8);
         EXPECT_EQ(values_of<std::int8_t>(engine(), whole + whole), (std::vector<std::int8_t>{4, -8, 12, 0}));
     }

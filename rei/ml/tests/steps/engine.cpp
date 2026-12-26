@@ -21,6 +21,8 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/model.hpp"
+#include "rei/ml/parameters.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/checks.hpp"
@@ -112,6 +114,36 @@ namespace {
             return checks::values_of(engine(), array);
         }
     };
+
+    TEST_F(ml_steps, parameters_are_evaluated_together_and_read_under_their_names) {
+        make_engine(in_turn);
+        const auto shared = floats({2}, {1, 2}) + floats({2}, {3, 4});
+        auto weight = shared * shared;
+        auto average = shared + shared;
+        auto given = floats({3}, {7, 8, 9});
+
+        const auto model = engine().read({
+            {"weight", weight},
+            {"norm.average", average, ml::parameters::kind::kept},
+            {"given", given},
+        });
+        ASSERT_TRUE(model) << model.error();
+        EXPECT_EQ(host().submissions.size(), 1U);
+        ASSERT_EQ(model->entries().size(), 3U);
+        for (const auto& [name, array] :
+             {std::pair{"weight", weight}, std::pair{"norm.average", average}, std::pair{"given", given}}) {
+            const auto found = model->find(name);
+            ASSERT_TRUE(found) << name;
+            EXPECT_TRUE(std::ranges::equal(*found->get().values<float>(), values_of(array))) << name;
+        }
+
+        auto broken = weight + given;
+        const auto refused = engine().read({{"weight", weight}, {"broken", broken}});
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().detail(), broken.error()->detail());
+        EXPECT_TRUE(
+            has_error(engine().read({{"one", weight}, {"one", average}}), ml::error_code::duplicate_name));
+    }
 
     TEST_F(ml_steps, a_device_that_computes_at_once_reads_tensors_where_they_lie) {
         make_engine(at_once);
