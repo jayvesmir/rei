@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <ranges>

@@ -7,6 +7,7 @@
 #include <expected>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rei/core/error.hpp"

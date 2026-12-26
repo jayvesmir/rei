@@ -6,7 +6,7 @@
 #include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
-#include "rei/ml/backend/plan.hpp"
+#include "rei/ml/detail/graph.hpp"
 
 namespace rei::ml::backend {
     using shader_runner =

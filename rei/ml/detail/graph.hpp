@@ -22,6 +22,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::detail {
     inline constexpr auto max_rank = 8uz;

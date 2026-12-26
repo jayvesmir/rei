@@ -45,7 +45,6 @@
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/tails.hpp"
 #include "rei/ml/backend/work.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"

@@ -17,6 +17,7 @@
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/tails.hpp"
+#include "rei/ml/detail/graph.hpp"
 
 namespace rei::ml::backend {
     constexpr auto largest_int = std::uint64_t{std::numeric_limits<std::int32_t>::max()};

@@ -23,6 +23,7 @@
 #include "rei/ml/model.hpp"
 #include "rei/ml/norm.hpp"
 #include "rei/ml/parameters.hpp"
+#include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml::tests {

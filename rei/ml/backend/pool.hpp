@@ -11,7 +11,6 @@
 #include <optional>
 #include <ranges>
 #include <span>
-#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>

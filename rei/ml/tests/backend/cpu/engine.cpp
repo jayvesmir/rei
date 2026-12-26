@@ -33,6 +33,7 @@
 #include "rei/ml/backend/work.hpp"
 #include "rei/ml/cpu/engine.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/kernel.hpp"
