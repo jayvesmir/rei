@@ -2,10 +2,12 @@
 
 #include <array>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <source_location>
 #include <span>
 #include <utility>
@@ -18,33 +20,13 @@
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml {
-    namespace detail {
-        class operation;
-    } // namespace detail
-
-    class array {
-      private:
-        friend class detail::operation;
-
-        std::shared_ptr<detail::operation> m_source;
-        std::uint32_t m_output;
-
-        array(std::shared_ptr<detail::operation> source, std::uint32_t output) noexcept;
-
-      public:
-        array(ml::tensor value, std::source_location location = std::source_location::current());
-
-        [[nodiscard]] auto dtype() const noexcept -> ml::dtype;
-        [[nodiscard]] auto shape() const noexcept -> const ml::shape&;
-        [[nodiscard]] auto error() const noexcept -> const std::optional<rei::error>&;
-        [[nodiscard]] auto evaluated() const noexcept -> bool;
-    };
-
     template <typename ValueType>
     concept number =
         (std::integral<ValueType> || std::floating_point<ValueType>) && !std::same_as<ValueType, bool>;
 
     namespace detail {
+        class operation;
+
         using plain_number = std::variant<std::int64_t, std::uint64_t, double>;
 
         template <ml::number NumberType> constexpr auto plain(NumberType value) noexcept -> plain_number {
@@ -56,7 +38,48 @@ namespace rei::ml {
                 return static_cast<std::uint64_t>(value);
             }
         }
+
+        struct listed_number {
+            detail::plain_number value;
+
+            template <ml::number NumberType>
+            constexpr listed_number(NumberType number) noexcept : value(detail::plain(number)) {}
+        };
     } // namespace detail
+
+    class array {
+      private:
+        friend class detail::operation;
+
+        std::shared_ptr<detail::operation> m_source;
+        std::uint32_t m_output;
+
+        array(std::shared_ptr<detail::operation> source, std::uint32_t output) noexcept;
+
+        static auto _make(ml::shape shape, ml::dtype dtype, std::span<const std::byte> numbers,
+                          std::source_location location) -> ml::array;
+
+      public:
+        array(ml::tensor value, std::source_location location = std::source_location::current());
+
+        [[nodiscard]] static auto make(ml::shape shape, std::initializer_list<detail::listed_number> numbers,
+                                       ml::dtype dtype = ml::dtype::float32,
+                                       std::source_location location = std::source_location::current())
+            -> ml::array;
+        template <std::ranges::contiguous_range RangeType>
+            requires std::ranges::sized_range<RangeType> && ml::element<std::ranges::range_value_t<RangeType>>
+        [[nodiscard]] static auto make(ml::shape shape, const RangeType& numbers,
+                                       std::source_location location = std::source_location::current())
+            -> ml::array {
+            return _make(std::move(shape), detail::dtype_of<std::ranges::range_value_t<RangeType>>,
+                         std::as_bytes(std::span{numbers}), location);
+        }
+
+        [[nodiscard]] auto dtype() const noexcept -> ml::dtype;
+        [[nodiscard]] auto shape() const noexcept -> const ml::shape&;
+        [[nodiscard]] auto error() const noexcept -> const std::optional<rei::error>&;
+        [[nodiscard]] auto evaluated() const noexcept -> bool;
+    };
 
     class operand {
       private:

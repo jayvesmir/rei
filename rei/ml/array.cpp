@@ -119,6 +119,14 @@ namespace rei::ml {
             return bits;
         }
 
+        auto unwritten(std::string_view name, detail::plain_number value, ml::dtype dtype,
+                       std::source_location location) -> ml::array {
+            const auto number =
+                std::visit([&](auto plain) -> ml::operand { return ml::operand{plain, location}; }, value);
+
+            return refused(name, {number}, ml::error_code::invalid_argument, missing_number(dtype), location);
+        }
+
         struct aligned_operands {
             std::vector<ml::array> arrays;
             ml::shape shape;
@@ -256,6 +264,37 @@ namespace rei::ml {
         if (!error()) {
             operation::output_of(*this).value = std::make_shared<ml::tensor>(std::move(value));
         }
+    }
+
+    auto array::_make(ml::shape shape, ml::dtype dtype, std::span<const std::byte> numbers,
+                      std::source_location location) -> ml::array {
+        const auto count = numbers.size() * 8 / ml::bits(dtype);
+        if (shape.elements() != count) {
+            return operation::failed(rei::error{
+                ml::error_code::shape_mismatch,
+                std::format("make of {} {}: {} numbers do not fill it", dtype, shape, count),
+                location,
+            });
+        }
+
+        auto bytes = std::vector<std::byte>(numbers.begin(), numbers.end());
+        return {*ml::tensor::make(dtype, std::move(shape), std::move(bytes)), location};
+    }
+
+    auto array::make(ml::shape shape, std::initializer_list<detail::listed_number> numbers, ml::dtype dtype,
+                     std::source_location location) -> ml::array {
+        const auto width = std::size_t{ml::bits(dtype)} / 8;
+        auto bytes = std::vector<std::byte>{};
+        for (const auto& number : numbers) {
+            const auto bits = encode(number.value, dtype);
+            if (!bits) {
+                return unwritten("make", number.value, dtype, location);
+            }
+
+            bytes.append_range(std::as_bytes(std::span{&*bits, 1}).first(width));
+        }
+
+        return _make(std::move(shape), dtype, bytes, location);
     }
 
     auto array::dtype() const noexcept -> ml::dtype {
@@ -499,11 +538,7 @@ namespace rei::ml {
                       std::source_location location) -> ml::array {
         const auto bits = encode(value, dtype);
         if (!bits) {
-            const auto number =
-                std::visit([&](auto plain) -> ml::operand { return ml::operand{plain, location}; }, value);
-
-            return refused("full", {number}, ml::error_code::invalid_argument, missing_number(dtype),
-                           location);
+            return unwritten("full", value, dtype, location);
         }
 
         return operation::make(nodes::full{*bits}, {}, dtype, std::move(shape), location);

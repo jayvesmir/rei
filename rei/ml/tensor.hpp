@@ -68,6 +68,18 @@ namespace rei::ml {
     }
 
     namespace detail {
+        template <ml::element ValueType> inline constexpr auto dtype_of = ml::dtype::float32;
+        template <> inline constexpr auto dtype_of<double> = ml::dtype::float64;
+        template <> inline constexpr auto dtype_of<std::int8_t> = ml::dtype::int8;
+        template <> inline constexpr auto dtype_of<std::uint8_t> = ml::dtype::uint8;
+        template <> inline constexpr auto dtype_of<std::int16_t> = ml::dtype::int16;
+        template <> inline constexpr auto dtype_of<std::uint16_t> = ml::dtype::uint16;
+        template <> inline constexpr auto dtype_of<std::int32_t> = ml::dtype::int32;
+        template <> inline constexpr auto dtype_of<std::uint32_t> = ml::dtype::uint32;
+        template <> inline constexpr auto dtype_of<std::int64_t> = ml::dtype::int64;
+        template <> inline constexpr auto dtype_of<std::uint64_t> = ml::dtype::uint64;
+        template <> inline constexpr auto dtype_of<std::complex<float>> = ml::dtype::complex64;
+
         [[nodiscard]] auto byte_size(ml::dtype dtype, const ml::shape& shape)
             -> std::expected<std::uint64_t, rei::error>;
     } // namespace detail

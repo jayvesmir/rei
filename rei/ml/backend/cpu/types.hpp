@@ -3,18 +3,10 @@
 #include <cstdint>
 
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend::cpu {
-    template <typename ValueType> inline constexpr auto dtype_of = ml::dtype::float32;
-    template <> inline constexpr auto dtype_of<double> = ml::dtype::float64;
-    template <> inline constexpr auto dtype_of<std::int8_t> = ml::dtype::int8;
-    template <> inline constexpr auto dtype_of<std::uint8_t> = ml::dtype::uint8;
-    template <> inline constexpr auto dtype_of<std::int16_t> = ml::dtype::int16;
-    template <> inline constexpr auto dtype_of<std::uint16_t> = ml::dtype::uint16;
-    template <> inline constexpr auto dtype_of<std::int32_t> = ml::dtype::int32;
-    template <> inline constexpr auto dtype_of<std::uint32_t> = ml::dtype::uint32;
-    template <> inline constexpr auto dtype_of<std::int64_t> = ml::dtype::int64;
-    template <> inline constexpr auto dtype_of<std::uint64_t> = ml::dtype::uint64;
+    using ml::detail::dtype_of;
 
     template <typename CallType> auto in_words_of(ml::dtype dtype, const CallType& call) -> decltype(auto) {
         switch (ml::bits(dtype)) {
