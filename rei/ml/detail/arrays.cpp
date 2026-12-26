@@ -15,7 +15,7 @@ namespace rei::ml::detail {
     located::located(ml::array array, std::source_location location) noexcept
         : ml::operand(std::move(array), location) {}
 
-    located::operator const ml::array&() const noexcept {
+    located::operator ml::array() const {
         return std::get<ml::array>(value());
     }
 

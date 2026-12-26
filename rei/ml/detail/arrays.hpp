@@ -12,7 +12,7 @@ namespace rei::ml::detail {
       public:
         located(ml::array array, std::source_location location) noexcept;
 
-        [[nodiscard]] operator const ml::array&() const noexcept;
+        [[nodiscard]] operator ml::array() const;
     };
 
     [[nodiscard]] auto operator-(const detail::located& value) -> detail::located;
