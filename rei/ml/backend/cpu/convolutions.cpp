@@ -440,31 +440,6 @@ namespace rei::ml::backend::cpu {
                 return held;
             }
 
-            [[nodiscard]] auto _places_of(const phase& phase) const -> cpu::layout {
-                const auto& [rows, columns] = phase;
-                const auto onto = cpu::four_of(m_result.extents);
-                const auto strides = cpu::four_of(m_result.strides);
-
-                return cpu::by_channels(
-                    {onto[0], onto[1], rows.count, columns.count},
-                    {strides[0], strides[1], strides[2] * rows.apart, strides[3] * columns.apart});
-            }
-
-            [[nodiscard]] auto _target_of(const phase& phase) const -> cpu::writable_view {
-                const auto& [rows, columns] = phase;
-                const auto corner =
-                    (rows.first * m_result.strides[2]) + (columns.first * m_result.strides[3]);
-                auto target = m_result;
-                target.bytes = m_result.bytes.subspan(corner * ml::bits(m_result.dtype) / 8);
-
-                return target;
-            }
-
-            [[nodiscard]] auto _is_dense(const cpu::operand<ValueType>& weight) const -> bool {
-                const auto dense = backend::dense_strides(m_kernel);
-                return m_reads && std::ranges::equal(weight.strides, dense);
-            }
-
             template <typename SumType>
             static auto _store_block(const canvas& canvas, std::uint64_t group, std::uint64_t first,
                                      std::uint64_t count, std::span<SumType> sums) -> void {
@@ -528,18 +503,28 @@ namespace rei::ml::backend::cpu {
 
                 auto held_factors = cpu::scratch<ValueType>{};
                 auto factors = weight.values;
-                if (terms > 0 && !_is_dense(weight)) {
+                const auto is_dense =
+                    m_reads && std::ranges::equal(weight.strides, backend::dense_strides(m_kernel));
+                if (terms > 0 && !is_dense) {
                     held_factors = _factors_of(weight, phase, taken, made);
                     factors = {held_factors.get(), groups * made * terms};
                 }
 
                 const auto at_once = positions_of_a_block(std::max<std::uint64_t>(terms, 1), positions,
                                                           phase[1].count, positions);
+                const auto& [rows, columns] = phase;
+                const auto onto = cpu::four_of(m_result.extents);
+                const auto strides = cpu::four_of(m_result.strides);
+                const auto corner = (rows.first * strides[2]) + (columns.first * strides[3]);
+                auto target = m_result;
+                target.bytes = m_result.bytes.subspan(corner * ml::bits(m_result.dtype) / 8);
                 const auto canvas = convolution::canvas{
                     .factors = factors,
                     .bias = bias,
-                    .places = _places_of(phase),
-                    .target = _target_of(phase),
+                    .places = cpu::by_channels(
+                        {onto[0], onto[1], rows.count, columns.count},
+                        {strides[0], strides[1], strides[2] * rows.apart, strides[3] * columns.apart}),
+                    .target = target,
                     .taken = taken,
                     .made = made,
                     .terms = terms,
