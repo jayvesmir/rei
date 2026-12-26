@@ -514,9 +514,10 @@ namespace {
     TEST_F(ml_elementwise, powers_and_waves_of_numbers_at_the_ends_are_those_of_c) {
         constexpr auto infinity = std::numeric_limits<float>::infinity();
         constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
-        const auto ends =
-            std::vector{0.0F, -0.0F, 1.0F,  -1.0F,  0.5F,   -0.5F,   2.0F,     -2.0F,     3.0F,     -3.0F,
-                        2.5F, -2.5F, 1e30F, -1e30F, 1e-30F, 0x1p24F, infinity, -infinity, no_number};
+        const auto ends = std::vector{
+            0.0F, -0.0F, 1.0F,  -1.0F,  0.5F,   -0.5F,   2.0F,     -2.0F,     3.0F,      -3.0F,
+            2.5F, -2.5F, 1e30F, -1e30F, 1e-30F, 0x1p24F, infinity, -infinity, no_number,
+        };
         const auto count = ends.size();
 
         make_engine();

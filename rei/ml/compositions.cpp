@@ -67,7 +67,7 @@ namespace rei::ml {
             }
 
             auto places_behind = std::vector<std::int32_t>(count);
-            std::iota(places_behind.rbegin(), places_behind.rend(), 0);
+            std::ranges::iota(places_behind | std::views::reverse, 0);
             auto extents = std::vector<std::uint64_t>(value.shape().extents().size(), 1);
             extents[*along] = count;
 

@@ -136,7 +136,7 @@ namespace rei::ml {
                 return is_left ? ml::select(left < right, slope, zero)
                                : ml::select(left < right, zero, slope);
             case nodes::binary::power:
-                return is_left ? ml::select(ml::equal(right, zero), zero,
+                return is_left ? ml::select(ml::equal(zero, right), zero,
                                             slope * (right * ml::power(left, right - step.here(1))))
                                : ml::select(
                                      ml::equal(left, zero), zero,
