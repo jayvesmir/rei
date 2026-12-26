@@ -75,15 +75,6 @@ namespace {
         }
 
         [[nodiscard]] auto engine() const -> const ml::engine& { return *m_engine; }
-
-        template <ml::element ValueType = float>
-        static auto values_of(const ml::engine& engine, const ml::array& array) -> std::vector<ValueType> {
-            const auto tensor = engine.read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-
-            return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
-                          : std::vector<ValueType>{};
-        }
     };
 
     TEST_F(ml_portable, a_program_that_names_no_backend_trains) {

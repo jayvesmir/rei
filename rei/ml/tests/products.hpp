@@ -1,19 +1,13 @@
 #pragma once
 
 #include <algorithm>
-#include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <random>
-#include <span>
 #include <vector>
 
-#include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/shape.hpp"
-#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::tests::products {
     using numbers = std::vector<std::int64_t>;
@@ -99,35 +93,5 @@ namespace rei::ml::tests::products {
         }
 
         return result;
-    }
-
-    inline auto tensor_of(ml::dtype dtype, const ml::shape& shape, const numbers& values) -> ml::tensor {
-        switch (dtype) {
-        case ml::dtype::float16:
-        case ml::dtype::bfloat16:
-        case ml::dtype::float32:
-        case ml::dtype::float64: {
-            const auto doubles = std::vector<double>(values.begin(), values.end());
-            const auto view =
-                ml::tensor_view::make(ml::dtype::float64, shape, std::as_bytes(std::span{doubles}));
-            return *ml::convert(*view, dtype);
-        }
-        default:
-            break;
-        }
-
-        auto tensor = *ml::tensor::make(dtype, shape);
-        const auto width = tensor.bytes().size() / values.size();
-        for (auto i = 0uz; i < values.size(); i++) {
-            auto bits = static_cast<std::uint64_t>(values[i]);
-            if (dtype == ml::dtype::float8_e4m3) {
-                bits = std::array{0xC0U, 0xB8U, 0x00U, 0x38U, 0x40U}[bits + 2];
-            } else if (dtype == ml::dtype::float8_e5m2) {
-                bits = std::array{0xC0U, 0xBCU, 0x00U, 0x3CU, 0x40U}[bits + 2];
-            }
-            std::memcpy(&tensor.bytes()[i * width], &bits, width);
-        }
-
-        return tensor;
     }
 } // namespace rei::ml::tests::products

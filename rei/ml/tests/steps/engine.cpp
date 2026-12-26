@@ -95,13 +95,6 @@ namespace {
         [[nodiscard]] auto host() const -> ml::tests::host& { return *m_host; }
         [[nodiscard]] auto engine() -> engine_with_guests& { return *m_engine; }
 
-        static auto counted(std::uint64_t count, float first) -> std::vector<float> {
-            return std::views::iota(std::uint64_t{0}, count) |
-                   std::views::transform(
-                       [&](std::uint64_t index) -> float { return first + static_cast<float>(index); }) |
-                   std::ranges::to<std::vector>();
-        }
-
         static auto tensor_in(const ml::array& array) -> std::optional<std::span<const std::byte>> {
             const auto* const tensor =
                 std::any_cast<ml::detail::given_tensor>(&operation::output_of(array).value);
@@ -116,9 +109,7 @@ namespace {
         }
 
         [[nodiscard]] auto values_of(const ml::array& array) -> std::vector<float> {
-            const auto read = engine().read(array);
-            EXPECT_TRUE(read) << read.error();
-            return read ? std::ranges::to<std::vector>(*read->values<float>()) : std::vector<float>{};
+            return checks::values_of(engine(), array);
         }
     };
 

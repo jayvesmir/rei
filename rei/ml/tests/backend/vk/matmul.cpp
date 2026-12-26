@@ -2,7 +2,6 @@
 #include <array>
 #include <cstddef>
 #include <format>
-#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -27,16 +26,17 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/products.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/tests/tensors.hpp"
 
 namespace ml = rei::ml;
 
 namespace {
     namespace backend = ml::backend;
     namespace kernels = ml::backend::kernels;
+    using ml::tests::tensor_of;
     using ml::tests::products::exact_range_of;
     using ml::tests::products::extents;
     using ml::tests::products::problem_of;
-    using ml::tests::products::tensor_of;
     using ml::tests::products::turned;
 
     class ml_vk_matmul : public ml::tests::engines {

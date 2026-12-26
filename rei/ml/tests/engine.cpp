@@ -38,13 +38,6 @@ namespace {
 
     constexpr auto mebibyte = std::uint64_t{1024 * 1024};
 
-    auto counted(std::size_t count, float first = 0.0F) -> std::vector<float> {
-        return std::views::iota(0uz, count) | std::views::transform([&](std::size_t index) -> float {
-                   return first + static_cast<float>(index);
-               }) |
-               std::ranges::to<std::vector>();
-    }
-
     auto mapped(std::vector<float> values, const std::function<auto(float)->float>& change)
         -> std::vector<float> {
         std::ranges::transform(values, values.begin(), change);

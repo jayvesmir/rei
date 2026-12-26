@@ -10,8 +10,11 @@ cc_library(
     hdrs = [
         "background.hpp",
         "checks.hpp",
+        "convolutions.hpp",
+        "custom.hpp",
         "products.hpp",
         "support.hpp",
+        "tensors.hpp",
     ],
 
     deps = [
@@ -22,7 +25,7 @@ cc_library(
     ],
 
     cxxopts = CXXOPTS,
-    visibility = ["//rei/ml/tests:__subpackages__"],
+    visibility = ["//rei/ml:__subpackages__"],
 )
 
 cc_library(

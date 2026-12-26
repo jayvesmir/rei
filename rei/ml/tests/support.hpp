@@ -35,18 +35,11 @@ namespace rei::ml::tests {
             open(withheld, chosen);
         }
 
-        template <ml::element ValueType>
-        static auto values_of(const engine_type& engine, const ml::array& array) -> std::vector<ValueType> {
-            const auto tensor = engine.read(array);
-            EXPECT_TRUE(tensor) << tensor.error();
-
-            return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
-                          : std::vector<ValueType>{};
-        }
+        using checks::values_of;
 
         template <ml::element ValueType>
         [[nodiscard]] auto values_of(const ml::array& array) const -> std::vector<ValueType> {
-            return values_of<ValueType>(engine(), array);
+            return checks::values_of<ValueType>(engine(), array);
         }
 
         template <typename HostType>

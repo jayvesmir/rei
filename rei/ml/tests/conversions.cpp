@@ -28,11 +28,14 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/tests/tensors.hpp"
 
 namespace ml = rei::ml;
 
 namespace {
+    using ml::tests::tensor_of_words;
     using ml::tests::without;
+    using ml::tests::words_of;
 
     using words = std::vector<std::uint64_t>;
 
@@ -58,26 +61,6 @@ namespace {
                std::ranges::contains(unsigned_integers, dtype);
     }
 
-    auto tensor_of(ml::dtype dtype, ml::shape shape, const words& values) -> ml::tensor {
-        auto tensor = *ml::tensor::make(dtype, std::move(shape));
-        const auto width = ml::bits(dtype) / 8;
-        for (auto i = 0uz; i < values.size(); i++) {
-            std::memcpy(&tensor.bytes()[i * width], &values[i], width);
-        }
-
-        return tensor;
-    }
-
-    auto words_of(const ml::tensor& tensor) -> words {
-        const auto width = ml::bits(tensor.dtype()) / 8;
-        auto values = words(tensor.elements());
-        for (auto i = 0uz; i < values.size(); i++) {
-            std::memcpy(&values[i], &tensor.bytes()[i * width], width);
-        }
-
-        return values;
-    }
-
     auto rounded_to_odd(std::uint64_t value) -> double {
         const auto dropped = std::max(0, std::bit_width(value) - std::numeric_limits<double>::digits);
         const auto kept = value >> dropped;
@@ -99,7 +82,7 @@ namespace {
             }
         }
         if (is_integer(target)) {
-            return tensor_of(target, source.shape(), values);
+            return tensor_of_words(target, source.shape(), values);
         }
 
         for (auto& value : values) {
@@ -110,7 +93,7 @@ namespace {
             value = std::bit_cast<std::uint64_t>(negative ? -number : number);
         }
 
-        return *ml::convert(tensor_of(ml::dtype::float64, source.shape(), values).view(), target);
+        return *ml::convert(tensor_of_words(ml::dtype::float64, source.shape(), values).view(), target);
     }
 
     auto floats_on_the_host(const ml::tensor& source, ml::dtype target) -> ml::tensor {
@@ -142,7 +125,7 @@ namespace {
             }
         }
 
-        return tensor_of(target, source.shape(), values);
+        return tensor_of_words(target, source.shape(), values);
     }
 
     auto drawn_bits(std::mt19937_64& random, std::uint64_t width) -> std::uint64_t {
@@ -161,7 +144,7 @@ namespace {
             values[i] = i % 2 == 0 ? value : 0 - value;
         }
 
-        return tensor_of(dtype, {32, 128}, values);
+        return tensor_of_words(dtype, {32, 128}, values);
     }
 
     auto drawn_floats(std::mt19937_64& random, ml::dtype dtype) -> ml::tensor {
@@ -177,14 +160,14 @@ namespace {
             values[i] = (random() << 63U) | (exponent << 52U) | mantissa;
         }
 
-        return *ml::convert(tensor_of(ml::dtype::float64, {32, 128}, values).view(), dtype);
+        return *ml::convert(tensor_of_words(ml::dtype::float64, {32, 128}, values).view(), dtype);
     }
 
     auto drawn(std::mt19937_64& random, ml::dtype dtype) -> ml::tensor {
         if (ml::bits(dtype) == 8) {
-            return tensor_of(dtype, {8, 32},
-                             std::views::iota(std::uint64_t{0}, std::uint64_t{256}) |
-                                 std::ranges::to<std::vector>());
+            return tensor_of_words(dtype, {8, 32},
+                                   std::views::iota(std::uint64_t{0}, std::uint64_t{256}) |
+                                       std::ranges::to<std::vector>());
         }
 
         return is_integer(dtype) ? drawn_integers(random, dtype) : drawn_floats(random, dtype);
@@ -259,7 +242,8 @@ namespace {
                 SCOPED_TRACE(std::format("wrapped, {} elements before the buffer's end", behind));
                 const auto wrapped = wrapped_from_the_second_element(values, behind);
                 expect_the_hosts_bits(ml::transpose(wrapped, {1, 0}),
-                                      tensor_of(from, {columns, rows}, turned), std::span{others}.last(1));
+                                      tensor_of_words(from, {columns, rows}, turned),
+                                      std::span{others}.last(1));
             }
         }
 
@@ -445,7 +429,7 @@ namespace {
             [&]<typename HostType>(ml::dtype dtype) -> void { check_comparisons<HostType>(dtype); });
 
         constexpr auto fragile_bits = std::uint64_t{0x7FF0'0001'7F81'0001};
-        const auto asked = tensor_of(ml::dtype::boolean, {3, 1}, {1, 0, 2});
+        const auto asked = tensor_of_words(ml::dtype::boolean, {3, 1}, {1, 0, 2});
         const auto condition = wrapped_from_the_second_element(asked);
         for (auto i = 0U; i <= std::to_underlying(ml::dtype::uint64); i++) {
             const auto dtype = static_cast<ml::dtype>(i);
@@ -459,9 +443,9 @@ namespace {
             std::ranges::iota(ones, fragile_bits);
             std::ranges::iota(others, fragile_bits + ones.size());
 
-            const auto if_true = wrapped_from_the_second_element(tensor_of(dtype, {2, 3, 4}, ones));
-            const auto if_false =
-                ml::transpose(wrapped_from_the_second_element(tensor_of(dtype, {4, 3}, others)), {1, 0});
+            const auto if_true = wrapped_from_the_second_element(tensor_of_words(dtype, {2, 3, 4}, ones));
+            const auto if_false = ml::transpose(
+                wrapped_from_the_second_element(tensor_of_words(dtype, {4, 3}, others)), {1, 0});
             const auto picked = ml::select(condition, if_true, if_false);
             EXPECT_EQ(engine().path(picked), std::nullopt);
 
@@ -472,7 +456,7 @@ namespace {
             }
             const auto read = engine().read(picked);
             ASSERT_TRUE(read) << read.error();
-            EXPECT_EQ(words_of(*read), words_of(tensor_of(dtype, {2, 3, 4}, expected)));
+            EXPECT_EQ(words_of(*read), words_of(tensor_of_words(dtype, {2, 3, 4}, expected)));
         }
 
         make_engine({without::float16, without::float64}, {.narrow_float64 = true});

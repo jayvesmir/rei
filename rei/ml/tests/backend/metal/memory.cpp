@@ -1,5 +1,4 @@
 #include <cstdint>
-#include <numeric>
 #include <stop_token>
 #include <thread>
 #include <vector>
@@ -22,13 +21,8 @@ namespace {
             return;
         }
 
-        const auto counted_from = [](float first) -> std::vector<float> {
-            auto numbers = std::vector<float>(side * side);
-            std::iota(numbers.begin(), numbers.end(), first);
-            return numbers;
-        };
         EXPECT_TRUE(overtakes_long_work([&](std::uint32_t length) -> bool {
-            auto value = floats({side, side}, counted_from(0.0F));
+            auto value = floats({side, side}, counted(side * side));
             for (auto i = 0; i < steps; i++) {
                 value = ml::transpose(value, {1, 0}) + 1.0F;
             }
@@ -37,7 +31,7 @@ namespace {
             engine().trim();
             EXPECT_EQ(engine().memory().spare, 0U);
             const auto is_ahead = submitted && !device().done(*submitted);
-            EXPECT_TRUE(values_of<float>(value) == counted_from(static_cast<float>(steps)));
+            EXPECT_TRUE(values_of<float>(value) == counted(side * side, static_cast<float>(steps)));
 
             return is_ahead;
         }));

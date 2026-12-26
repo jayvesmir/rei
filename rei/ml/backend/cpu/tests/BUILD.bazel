@@ -29,6 +29,7 @@ cc_library(
             ":support",
             "//rei/ml",
             "//rei/ml/backend/cpu",
+            "//rei/ml/tests:support",
             "@googletest//:gtest_main",
             "@highway//:hwy",
         ],

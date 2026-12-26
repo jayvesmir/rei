@@ -56,7 +56,7 @@ namespace rei::ml::tests {
                 });
         }
 
-        template <ml::element ValueType> auto values_of(const ml::tensor& tensor) -> std::vector<ValueType> {
+        template <ml::element ValueType> auto values_in(const ml::tensor& tensor) -> std::vector<ValueType> {
             return tensor.values<ValueType>().value_or(std::span<const ValueType>{}) |
                    std::ranges::to<std::vector>();
         }
@@ -218,8 +218,8 @@ namespace rei::ml::tests {
             const auto alone = decode(device(), *pipeline, view, view.descriptor(0), *own);
             ASSERT_TRUE(whole) << tensor.name << ": " << whole.error();
             ASSERT_TRUE(alone) << tensor.name << ": " << alone.error();
-            EXPECT_EQ(values_of<float>(*whole), tensor.values) << tensor.name << " through its whole buffer";
-            EXPECT_EQ(values_of<float>(*alone), tensor.values) << tensor.name << " through its own range";
+            EXPECT_EQ(values_in<float>(*whole), tensor.values) << tensor.name << " through its whole buffer";
+            EXPECT_EQ(values_in<float>(*alone), tensor.values) << tensor.name << " through its own range";
         }
     }
 
@@ -293,7 +293,7 @@ namespace rei::ml::tests {
         const auto bits_words = vk::read(device(), bits_view);
         ASSERT_TRUE(typed_words) << typed_words.error();
         ASSERT_TRUE(bits_words) << bits_words.error();
-        EXPECT_EQ(values_of<std::uint32_t>(*typed_words), expected);
-        EXPECT_EQ(values_of<std::uint32_t>(*bits_words), expected);
+        EXPECT_EQ(values_in<std::uint32_t>(*typed_words), expected);
+        EXPECT_EQ(values_in<std::uint32_t>(*bits_words), expected);
     }
 } // namespace rei::ml::tests
