@@ -84,6 +84,7 @@ namespace rei::ml::backend {
 
     [[nodiscard]] auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error>;
+    [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> backend::extents;
     [[nodiscard]] auto strides_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents)

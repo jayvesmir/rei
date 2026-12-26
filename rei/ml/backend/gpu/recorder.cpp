@@ -19,12 +19,10 @@
 #include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/memory.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend {
     namespace {
@@ -236,21 +234,6 @@ namespace rei::ml::backend {
         }
 
         return backend::words(strides);
-    }
-
-    auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error> {
-        if (number == 0) {
-            return number;
-        }
-
-        const auto given =
-            ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
-
-        return ml::convert(*given, dtype)
-            .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
-                return ml::convert(rounded.view(), ml::dtype::float64);
-            })
-            .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
     }
 
     auto loop_over(std::uint64_t count, std::uint32_t local_size) -> backend::loop {

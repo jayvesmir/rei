@@ -122,7 +122,6 @@ namespace rei::ml::backend {
 
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, ml::detail::max_rank>;
-    [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto strides_of(const backend::tensor& tensor)
         -> std::array<std::uint32_t, ml::detail::max_rank>;
     [[nodiscard]] auto is_in_place(const backend::tensor& source, const backend::tensor& result) -> bool;

@@ -12,9 +12,11 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend {
     auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
@@ -29,6 +31,21 @@ namespace rei::ml::backend {
         }
 
         return bytes;
+    }
+
+    auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error> {
+        if (number == 0) {
+            return number;
+        }
+
+        const auto given =
+            ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
+
+        return ml::convert(*given, dtype)
+            .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
+                return ml::convert(rounded.view(), ml::dtype::float64);
+            })
+            .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
     }
 
     auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t {

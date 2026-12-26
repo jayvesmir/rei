@@ -22,7 +22,6 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/tensor.hpp"
@@ -93,11 +92,7 @@ namespace rei::ml::backend::neural {
         }
 
         auto as_half(double number) -> std::string {
-            const auto given =
-                ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
-            const auto half = ml::convert(*given, ml::dtype::float16);
-            const auto wide = ml::convert(half->view(), ml::dtype::float64);
-            const auto rounded = wide->values<double>()->front();
+            const auto rounded = *backend::rounded_to(ml::dtype::float16, number);
 
             return std::format("{}0x{:a}", std::signbit(rounded) ? "-" : "", std::abs(rounded));
         }
