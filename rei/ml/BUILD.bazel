@@ -213,6 +213,7 @@ cc_library(
         "backend/awaiter.hpp",
         "backend/chains.hpp",
         "backend/engine.hpp",
+        "backend/evaluation.hpp",
         "backend/memory.hpp",
         "backend/neural/groups.hpp",
         "backend/neural/text.hpp",
