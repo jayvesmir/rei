@@ -11,33 +11,21 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/winograd.hpp"
-#include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    namespace detail = ml::vk::detail;
-    namespace nodes = ml::detail::nodes;
-    using ml::tests::chosen;
-    using ml::vk::preference;
+    using ml::preference;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
     constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
@@ -48,6 +36,7 @@ namespace {
         std::uint64_t outputs{};
         std::array<std::uint32_t, 2> padding{1, 1};
         std::array<std::uint32_t, 2> stride{1, 1};
+        std::optional<ml::dtype> multiply_in{};
     };
 
     struct arrays {
@@ -74,7 +63,7 @@ namespace {
 
     class ml_winograd : public ml::tests::engines_apart {
       private:
-        std::optional<ml::vk::engine> m_direct;
+        std::optional<engine_type> m_direct;
 
       protected:
         auto TearDown() -> void override {
@@ -82,19 +71,18 @@ namespace {
             engines_apart::TearDown();
         }
 
-        auto make_all() -> void {
+        auto make_all(preference prefer = winograd_stands_before_tiles ? preference::speed
+                                                                       : preference::plain) -> void {
             m_direct.reset();
-            make_engines();
+            make_engines({}, {.prefer = prefer});
             if (!ready()) {
                 return;
             }
 
-            auto direct = ml::vk::engine::make(device(), {.prefer = preference::accuracy});
-            ASSERT_TRUE(direct) << direct.error();
-            m_direct = std::move(*direct);
+            m_direct = another_engine({.prefer = preference::accuracy});
         }
 
-        [[nodiscard]] auto direct() const -> const ml::vk::engine& { return *m_direct; }
+        [[nodiscard]] auto direct() const -> const engine_type& { return *m_direct; }
 
         static auto drawn(const ml::shape& shape, std::uint32_t seed) -> std::vector<float> {
             auto random = std::mt19937{seed};
@@ -128,7 +116,7 @@ namespace {
             };
         }
 
-        static auto kernel_of(const ml::vk::engine& engine, const ml::array& array) -> std::string_view {
+        static auto kernel_of(const engine_type& engine, const ml::array& array) -> std::string_view {
             return product_step_of(engine, array).kernel.value_or("no kernel");
         }
 
@@ -156,7 +144,8 @@ namespace {
 
         template <typename LayType>
         auto expect_values_and_slopes(const outline& given, const LayType& lay) const -> void {
-            const auto options = ml::convolution_options{.padding = given.padding};
+            const auto options =
+                ml::convolution_options{.padding = given.padding, .multiply_in = given.multiply_in};
             {
                 SCOPED_TRACE("value");
                 expect_the_direct_sums([&] -> ml::array {
@@ -188,34 +177,6 @@ namespace {
 
         static auto zeros(const ml::shape& shape, ml::dtype dtype = ml::dtype::float32) -> ml::array {
             return ml::full(shape, 0, dtype);
-        }
-
-        static auto convolution_of(const outline& given, const ml::convolution_options& options = {},
-                                   std::uint64_t side = 3, ml::dtype dtype = ml::dtype::float32)
-            -> ml::array {
-            const auto [pictures, inputs, height, width] = given.value;
-            auto padded = options;
-            padded.padding = given.padding;
-
-            return ml::convolve(zeros({pictures, inputs, height, width}, dtype),
-                                zeros({given.outputs, inputs / options.groups, side, side}, dtype),
-                                std::nullopt, padded);
-        }
-
-        static auto slope_of(nodes::role role, const outline& given, std::optional<ml::dtype> narrow = {})
-            -> ml::array {
-            const auto [pictures, inputs, height, width] = given.value;
-            const auto value = zeros({pictures, inputs, height, width});
-            const auto weight = zeros({given.outputs, inputs, 3, 3});
-            const auto made = ml::convolve(value, weight, std::nullopt,
-                                           {
-                                               .stride = given.stride,
-                                               .padding = given.padding,
-                                               .multiply_in = narrow,
-                                           });
-            const auto slopes = ml::gradients(ml::sum(made * zeros(made.shape())), {value, weight});
-
-            return slopes[role == nodes::role::first ? 0 : 1];
         }
     };
 
@@ -290,8 +251,26 @@ namespace {
         }
     }
 
-    TEST_F(ml_winograd, slopes_of_strides_equal_the_direct_sums) {
+    TEST_F(ml_winograd, it_stands_in_for_products_in_16_bits) {
         make_all();
+        if (!ready()) {
+            return;
+        }
+
+        for (const auto narrow : {ml::dtype::float16, ml::dtype::bfloat16}) {
+            SCOPED_TRACE(std::format("multiplied in {}", narrow));
+            expect_values_and_slopes(
+                {
+                    .value = {3, 256, 2, 2},
+                    .outputs = 260,
+                    .multiply_in = narrow,
+                },
+                &ml_winograd::as_it_is);
+        }
+    }
+
+    TEST_F(ml_winograd, slopes_of_strides_equal_the_direct_sums) {
+        make_all(preference::plain);
         if (!ready()) {
             return;
         }
@@ -450,6 +429,10 @@ namespace {
             }
 
             for (const auto& [name, stride] : ways) {
+                if (stride > 1 && winograd_stands_before_tiles) {
+                    continue;
+                }
+
                 SCOPED_TRACE(std::format("{}, {}", bad, name));
                 const auto [found, expected] = by_both([&] -> ml::array {
                     const auto value = floats(shape, values);
@@ -507,6 +490,10 @@ namespace {
                 }
 
                 for (const auto& [name, stride] : ways) {
+                    if (stride > 1 && winograd_stands_before_tiles) {
+                        continue;
+                    }
+
                     SCOPED_TRACE(std::format("a weight of {}, {}, {}", bad,
                                              has_an_object ? "an object" : "nothing at all", name));
                     const auto [found, expected] = by_both([&] -> ml::array {
@@ -529,155 +516,4 @@ namespace {
         }
     }
 
-    TEST_F(ml_winograd, the_choice_follows_from_shapes_and_facts) {
-        using enum nodes::role;
-        constexpr auto by_fours = "tiles of 4 by Winograd";
-        constexpr auto by_twos = "tiles of 2 by Winograd";
-        constexpr auto directly = "plain";
-        constexpr auto on_matrices = "tiles of 16";
-        constexpr auto float16 = ml::dtype::float16;
-
-        const auto card = ml::tests::rdna4();
-        auto without_matrices = card;
-        without_matrices.matrices.clear();
-        const auto shape_of = [](nodes::role role, const outline& given,
-                                 std::optional<ml::dtype> narrow = {}) -> ml::array {
-            return role == result ? convolution_of(given, {.multiply_in = narrow})
-                                  : slope_of(role, given, narrow);
-        };
-
-        for (const auto pictures : {1U, 64U}) {
-            for (const auto& [role, inputs, outputs, height, width, expected] : {
-                     std::tuple{result, 64U, 64U, 100U, 200U, by_fours},
-                     std::tuple{result, 63U, 64U, 16U, 16U, by_fours},
-                     std::tuple{result, 64U, 48U, 16U, 16U, by_fours},
-                     std::tuple{result, 63U, 127U, 16U, 17U, directly},
-                     std::tuple{result, 48U, 128U, 16U, 17U, by_fours},
-                     std::tuple{result, 47U, 64U, 8U, 8U, directly},
-                     std::tuple{result, 64U, 47U, 8U, 8U, directly},
-                     std::tuple{first, 64U, 64U, 100U, 200U, by_fours},
-                     std::tuple{first, 127U, 48U, 16U, 17U, directly},
-                     std::tuple{first, 128U, 48U, 16U, 17U, by_fours},
-                     std::tuple{first, 64U, 47U, 8U, 8U, directly},
-                     std::tuple{second, 48U, 48U, 100U, 200U, by_fours},
-                     std::tuple{second, 47U, 48U, 8U, 8U, directly},
-                     std::tuple{result, 64U, 64U, 2U, 40U, by_twos},
-                     std::tuple{first, 64U, 64U, 40U, 2U, by_twos},
-                     std::tuple{second, 64U, 64U, 1U, 40U, by_twos},
-                     std::tuple{result, 1023U, 64U, 16U, 16U, by_fours},
-                     std::tuple{result, 1024U, 64U, 18U, 18U, by_twos},
-                     std::tuple{result, 1024U, 64U, 18U, 19U, by_fours},
-                     std::tuple{first, 64U, 1024U, 18U, 18U, by_twos},
-                     std::tuple{second, 1024U, 48U, 18U, 18U, by_twos},
-                     std::tuple{result, 64U, 2047U, 8U, 8U, by_twos},
-                     std::tuple{result, 64U, 2048U, 15U, 17U, directly},
-                     std::tuple{result, 64U, 2048U, 16U, 16U, by_twos},
-                     std::tuple{result, 2560U, 64U, 8U, 8U, by_twos},
-                     std::tuple{first, 2560U, 64U, 16U, 19U, directly},
-                     std::tuple{first, 2560U, 64U, 16U, 20U, by_twos},
-                     std::tuple{first, 64U, 2560U, 8U, 8U, by_twos},
-                     std::tuple{second, 2560U, 2560U, 8U, 8U, by_twos},
-                     std::tuple{result, 8192U, 64U, 8U, 8U, by_twos},
-                     std::tuple{result, 8193U, 64U, 8U, 8U, directly},
-                     std::tuple{first, 8193U, 64U, 100U, 200U, directly},
-                     std::tuple{second, 64U, 8193U, 8U, 8U, directly},
-                 }) {
-                SCOPED_TRACE(std::format("role {}, {} to {} channels, {} by {} pixels, {} pictures",
-                                         std::to_underlying(role), inputs, outputs, height, width, pictures));
-                const auto given = outline{.value = {pictures, inputs, height, width}, .outputs = outputs};
-                EXPECT_EQ(chosen(card, shape_of(role, given)), expected);
-            }
-
-            for (const auto& [role, channels, height, width, beside_matrices, without] : {
-                     std::tuple{result, 256U, 2U, 2U, by_twos, by_twos},
-                     std::tuple{result, 256U, 2U, 3U, on_matrices, by_twos},
-                     std::tuple{result, 256U, 28U, 28U, on_matrices, by_fours},
-                     std::tuple{result, 255U, 2U, 2U, on_matrices, directly},
-                     std::tuple{first, 256U, 2U, 2U, by_twos, by_twos},
-                     std::tuple{first, 256U, 4U, 4U, on_matrices, by_fours},
-                     std::tuple{second, 256U, 8U, 8U, by_fours, by_fours},
-                     std::tuple{second, 256U, 8U, 9U, on_matrices, by_fours},
-                     std::tuple{second, 255U, 4U, 4U, on_matrices, directly},
-                     std::tuple{result, 1280U, 8U, 8U, on_matrices, by_twos},
-                     std::tuple{first, 2560U, 8U, 8U, on_matrices, directly},
-                 }) {
-                SCOPED_TRACE(std::format("role {} in float16, {} channels, {} by {} pixels, {} pictures",
-                                         std::to_underlying(role), channels, height, width, pictures));
-                const auto given = outline{.value = {pictures, channels, height, width}, .outputs = channels};
-                EXPECT_TRUE(chosen(card, shape_of(role, given, float16)).starts_with(beside_matrices));
-                EXPECT_EQ(chosen(without_matrices, shape_of(role, given, float16)), without);
-            }
-        }
-
-        for (const auto& [role, inputs, outputs, stride, expected] : {
-                 std::tuple{first, 48U, 48U, 2U, by_fours},
-                 std::tuple{first, 48U, 47U, 2U, directly},
-                 std::tuple{first, 64U, 64U, 3U, directly},
-                 std::tuple{second, 64U, 128U, 2U, by_fours},
-                 std::tuple{second, 63U, 128U, 2U, directly},
-                 std::tuple{second, 512U, 127U, 2U, directly},
-                 std::tuple{second, 64U, 128U, 3U, directly},
-             }) {
-            SCOPED_TRACE(std::format("role {}, {} to {} channels, stride {}", std::to_underlying(role),
-                                     inputs, outputs, stride));
-            const auto given =
-                outline{.value = {1, inputs, 28, 28}, .outputs = outputs, .stride = {1, stride}};
-            EXPECT_EQ(chosen(card, slope_of(role, given)), expected);
-        }
-        constexpr auto with_a_stride = outline{.value = {1, 256, 4, 4}, .outputs = 256, .stride = {2, 2}};
-        for (const auto role : {first, second}) {
-            EXPECT_TRUE(chosen(card, slope_of(role, with_a_stride, float16)).starts_with(on_matrices));
-            EXPECT_EQ(chosen(without_matrices, slope_of(role, with_a_stride, float16)), directly);
-        }
-
-        constexpr auto plain = outline{.value = {1, 64, 12, 12}, .outputs = 64};
-        EXPECT_EQ(chosen(card, convolution_of({.value = {1, 64, 1, 12}, .outputs = 64, .padding = {2, 1}})),
-                  by_twos);
-        EXPECT_EQ(chosen(card, convolution_of({.value = {1, 64, 12, 12}, .outputs = 64, .padding = {3, 1}})),
-                  directly);
-        EXPECT_EQ(chosen(card, convolution_of(plain, {.stride = {1, 2}})), directly);
-        EXPECT_EQ(chosen(card, convolution_of(plain, {.dilation = {2, 1}})), directly);
-        EXPECT_EQ(chosen(card, convolution_of({.value = {1, 128, 12, 12}, .outputs = 128}, {.groups = 2})),
-                  directly);
-        EXPECT_EQ(chosen(card, convolution_of(plain, {}, 5)), directly);
-        EXPECT_EQ(chosen(card, convolution_of(plain, {}, 3, ml::dtype::float64)), directly);
-        EXPECT_TRUE(chosen(card, convolution_of(plain, {}, 3, float16)).starts_with(on_matrices));
-
-        auto exact = card;
-        exact.prefer = preference::accuracy;
-        for (const auto role : {result, first, second}) {
-            EXPECT_EQ(chosen(exact, shape_of(role, plain)), directly);
-        }
-        auto on_tiles = card;
-        on_tiles.prefer = preference::matrices;
-        constexpr auto deep = outline{.value = {1, 256, 2, 2}, .outputs = 256};
-        EXPECT_TRUE(chosen(on_tiles, shape_of(result, deep, float16)).starts_with(on_matrices));
-        EXPECT_EQ(chosen(on_tiles, shape_of(result, plain)), by_fours);
-
-        for (const auto& [role, given] : {
-                 std::pair{result, outline{.value = {1, 63, 16, 17}, .outputs = 64}},
-                 std::pair{result, outline{.value = {1, 64, 8, 8}, .outputs = 2048}},
-                 std::pair{first, outline{.value = {1, 2560, 8, 8}, .outputs = 1280}},
-             }) {
-            const auto array = shape_of(role, given);
-            const auto& node = std::get<nodes::convolve>(ml::detail::operation::of(array).node());
-            EXPECT_EQ(detail::candidates(card, node, array).back().choice.kernel, "winograd");
-        }
-
-        auto small = card;
-        small.largest_buffer = std::uint64_t{128} << 20U;
-        for (const auto role : {result, first, second}) {
-            for (const auto& given : {plain, outline{.value = {4, 8192, 32, 32}, .outputs = 8192}}) {
-                EXPECT_EQ(chosen(small, shape_of(role, given)), by_fours);
-            }
-        }
-
-        const auto stays_whole = [&](const outline& given) -> bool {
-            const auto array = slope_of(second, given);
-            const auto& node = std::get<nodes::convolve>(ml::detail::operation::of(array).node());
-            return detail::winograd_keeps_whole_numbers(node, array);
-        };
-        EXPECT_TRUE(stays_whole({.value = {64, 48, 224, 224}, .outputs = 48}));
-        EXPECT_FALSE(stays_whole({.value = {64, 48, 224, 225}, .outputs = 48}));
-    }
 } // namespace

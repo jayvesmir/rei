@@ -1,7 +1,49 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("//rei:copts.bzl", "CXXOPTS")
-load("//rei/gpu:vk/shaders.bzl", "slang_spirv", "vk_shaders")
-load("//rei/ml:vk/kernels.bzl", "KERNELS")
+load("//rei/gpu:metal/shaders.bzl", "metal_shaders")
+load("//rei/gpu:vk/shaders.bzl", "kernel_interface", "slang_spirv", "spirv_table")
+load("//rei/ml:backend/gpu/kernels.bzl", "KERNELS")
+load("//rei/ml:backend/metal/kernels.bzl", "METAL_MODULES")
+
+string_flag(
+    name = "backend",
+    build_setting_default = "auto",
+    values = [
+        "auto",
+        "vk",
+        "metal",
+        "cpu",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "auto",
+    flag_values = {":backend": "auto"},
+)
+
+config_setting(
+    name = "auto_macos",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "auto"},
+)
+
+config_setting(
+    name = "on_vk",
+    flag_values = {":backend": "vk"},
+)
+
+config_setting(
+    name = "on_metal",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":backend": "metal"},
+)
+
+config_setting(
+    name = "on_cpu",
+    flag_values = {":backend": "cpu"},
+)
 
 cc_library(
     name = "error",
@@ -31,7 +73,7 @@ cc_library(
         "detail/places.cpp",
         "detail/refusals.cpp",
         "dtype.cpp",
-        "engine.cpp",
+        "engine_types.cpp",
         "gradients.cpp",
         "kernel.cpp",
         "linear.cpp",
@@ -61,7 +103,7 @@ cc_library(
         "detail/refusals.hpp",
         "detail/threefry.hpp",
         "dtype.hpp",
-        "engine.hpp",
+        "engine_types.hpp",
         "gradients.hpp",
         "kernel.hpp",
         "linear.hpp",
@@ -91,13 +133,13 @@ cc_library(
     slang_spirv(
         name = "_".join([kernel, variant, "spirv"]),
 
-        src = "vk/kernels/" + kernel + ".slang",
-        out = "vk/kernels/" + kernel + "_" + variant + ".spv",
+        src = "backend/gpu/kernels/" + kernel + ".slang",
+        out = "backend/gpu/kernels/" + kernel + "_" + variant + ".spv",
 
         deps = [
-            "vk/kernels/element.slang",
-            "vk/kernels/pictures.slang",
-            "vk/kernels/winograd.slang",
+            "backend/gpu/kernels/element.slang",
+            "backend/gpu/kernels/pictures.slang",
+            "backend/gpu/kernels/winograd.slang",
         ],
         defines = defines,
     )
@@ -106,64 +148,167 @@ cc_library(
 ]
 
 [
-    vk_shaders(
-        name = kernel + "_kernels",
+    kernel_interface(
+        name = kernel + "_interface",
 
         variants = {
             variant: ":" + "_".join([kernel, variant, "spirv"])
             for variant in variants
         },
 
-        namespace = "rei::ml::vk::kernels::" + kernel,
-        out = "vk/kernels/" + kernel + ".hpp",
+        namespace = "rei::ml::backend::kernels::" + kernel,
+        words = "rei::ml::backend",
+        include = "rei/ml/backend/gpu/dispatch.hpp",
+        out = "backend/gpu/kernels/" + kernel + ".hpp",
     )
     for kernel, variants in KERNELS.items()
 ]
+
+spirv_table(
+    name = "kernels_spirv",
+
+    modules = {
+        kernel + "/" + variant: ":" + "_".join([kernel, variant, "spirv"])
+        for kernel, variants in KERNELS.items()
+        for variant in variants
+    },
+
+    namespace = "rei::ml::backend::vk",
+    include = "rei/ml/backend/vk/shaders.hpp",
+    out = "backend/vk/modules.cpp",
+)
+
+metal_shaders(
+    name = "kernels_metal",
+
+    modules = METAL_MODULES,
+
+    namespace = "rei::ml::backend::metal::kernels",
+    out = "backend/metal/texts.hpp",
+
+    visibility = ["//rei/ml/tests:__pkg__"],
+)
+
+cc_library(
+    name = "backend_core",
+    include_prefix = "ml",
+
+    srcs = [
+        "backend/awaiter.cpp",
+        "backend/chains.cpp",
+        "backend/engine.cpp",
+        "backend/memory.cpp",
+        "backend/places.cpp",
+        "backend/plan.cpp",
+        "backend/sums.cpp",
+        "backend/tails.cpp",
+        "backend/waiting.cpp",
+    ],
+
+    hdrs = [
+        "backend/awaiter.hpp",
+        "backend/chains.hpp",
+        "backend/engine.hpp",
+        "backend/memory.hpp",
+        "backend/places.hpp",
+        "backend/plan.hpp",
+        "backend/pool.hpp",
+        "backend/small_vector.hpp",
+        "backend/sums.hpp",
+        "backend/tails.hpp",
+        "backend/waiting.hpp",
+        "backend/work.hpp",
+    ],
+
+    deps = [
+        ":error",
+        ":ml",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei:__subpackages__"],
+)
+
+cc_library(
+    name = "backend_gpu",
+    include_prefix = "ml",
+
+    srcs = [
+        "backend/gpu/chain.cpp",
+        "backend/gpu/choices.cpp",
+        "backend/gpu/conversion.cpp",
+        "backend/gpu/convolution.cpp",
+        "backend/gpu/custom.cpp",
+        "backend/gpu/dispatch.cpp",
+        "backend/gpu/elementwise.cpp",
+        "backend/gpu/lookup.cpp",
+        "backend/gpu/matmul.cpp",
+        "backend/gpu/matrices.cpp",
+        "backend/gpu/max_pool.cpp",
+        "backend/gpu/pictures.cpp",
+        "backend/gpu/random.cpp",
+        "backend/gpu/recorder.cpp",
+        "backend/gpu/reduction.cpp",
+        "backend/gpu/scatter.cpp",
+        "backend/gpu/selection.cpp",
+        "backend/gpu/steps.cpp",
+        "backend/gpu/unfold.cpp",
+        "backend/gpu/winograd.cpp",
+    ],
+
+    hdrs = [
+        "backend/gpu/chain.hpp",
+        "backend/gpu/choices.hpp",
+        "backend/gpu/custom.hpp",
+        "backend/gpu/dispatch.hpp",
+        "backend/gpu/facts.hpp",
+        "backend/gpu/kernels.hpp",
+        "backend/gpu/matrices.hpp",
+        "backend/gpu/recorder.hpp",
+        "backend/gpu/rules.hpp",
+        "backend/gpu/scaling.hpp",
+        "backend/gpu/scatter.hpp",
+        "backend/gpu/steps.hpp",
+        "backend/gpu/unfold.hpp",
+        "backend/gpu/winograd.hpp",
+    ] + [":" + kernel + "_interface" for kernel in KERNELS],
+
+    deps = [
+        ":backend_core",
+        ":error",
+        ":ml",
+        "//rei/core:error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei:__subpackages__"],
+)
 
 cc_library(
     name = "vk",
     include_prefix = "ml",
 
     srcs = [
-        "vk/chain.cpp",
-        "vk/choices.cpp",
-        "vk/conversion.cpp",
-        "vk/convolution.cpp",
-        "vk/custom.cpp",
-        "vk/elementwise.cpp",
+        "backend/vk/custom.cpp",
+        "backend/vk/device.cpp",
+        "backend/vk/rules.cpp",
+        "backend/vk/shaders.cpp",
+        "backend/vk/tuned.cpp",
+        "backend/vk/tuner.cpp",
         "vk/engine.cpp",
-        "vk/lookup.cpp",
-        "vk/matmul.cpp",
-        "vk/matrices.cpp",
-        "vk/max_pool.cpp",
-        "vk/memory.cpp",
         "vk/model.cpp",
-        "vk/pictures.cpp",
-        "vk/random.cpp",
-        "vk/recorder.cpp",
-        "vk/reduction.cpp",
-        "vk/scatter.cpp",
-        "vk/selection.cpp",
         "vk/support.cpp",
-        "vk/tail.cpp",
         "vk/tensor.cpp",
-        "vk/tuner.cpp",
-        "vk/winograd.cpp",
+
+        ":kernels_spirv",
     ],
 
     hdrs = [
+        "backend/vk/device.hpp",
+        "backend/vk/shaders.hpp",
+        "backend/vk/tuned.hpp",
         "vk.hpp",
-        "vk/detail/chain.hpp",
-        "vk/detail/choices.hpp",
-        "vk/detail/kernels.hpp",
-        "vk/detail/matrices.hpp",
-        "vk/detail/memory.hpp",
-        "vk/detail/recorder.hpp",
-        "vk/detail/scaling.hpp",
-        "vk/detail/scatter.hpp",
-        "vk/detail/small_vector.hpp",
-        "vk/detail/tail.hpp",
-        "vk/detail/winograd.hpp",
         "vk/engine.hpp",
         "vk/model.hpp",
         "vk/support.hpp",
@@ -172,11 +317,160 @@ cc_library(
     ],
 
     deps = [
+        ":backend_core",
+        ":backend_gpu",
         ":error",
         ":ml",
         "//rei/core:error",
         "//rei/gpu:vk",
-    ] + [":" + kernel + "_kernels" for kernel in KERNELS],
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "metal_rules",
+    include_prefix = "ml",
+
+    hdrs = ["backend/metal/rules.hpp"],
+
+    deps = [
+        ":backend_gpu",
+        ":ml",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml:__subpackages__"],
+)
+
+cc_library(
+    name = "metal",
+    include_prefix = "ml",
+
+    srcs = [
+        "backend/metal/custom.cpp",
+        "backend/metal/device.cpp",
+        "backend/metal/rules.cpp",
+        "backend/metal/shaders.cpp",
+        "metal/engine.cpp",
+    ],
+
+    hdrs = [
+        "backend/metal/device.hpp",
+        "backend/metal/shaders.hpp",
+        "metal.hpp",
+        "metal/engine.hpp",
+    ],
+
+    deps = [
+        ":backend_core",
+        ":backend_gpu",
+        ":error",
+        ":kernels_metal",
+        ":metal_rules",
+        ":ml",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "cpu",
+    include_prefix = "ml",
+
+    srcs = ["cpu/engine.cpp"],
+
+    hdrs = [
+        "cpu.hpp",
+        "cpu/engine.hpp",
+    ],
+
+    deps = [
+        ":backend_core",
+        ":error",
+        ":ml",
+        "//rei/core:error",
+        "//rei/ml/backend/cpu",
+        "//rei/ml/backend/cpu:device",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "open_vk",
+    include_prefix = "rei/ml/backend",
+    strip_include_prefix = "backend/vk",
+
+    srcs = ["backend/vk/open.cpp"],
+    hdrs = [
+        "backend/vk/native.hpp",
+        "backend/vk/open.hpp",
+    ],
+
+    deps = [
+        ":ml",
+        ":vk",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "open_metal",
+    include_prefix = "rei/ml/backend",
+    strip_include_prefix = "backend/metal",
+
+    srcs = ["backend/metal/open.cpp"],
+    hdrs = [
+        "backend/metal/native.hpp",
+        "backend/metal/open.hpp",
+    ],
+
+    deps = [
+        ":metal",
+        ":ml",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "engine",
+    include_prefix = "ml",
+
+    srcs = ["engine.cpp"],
+    hdrs = ["engine.hpp"],
+
+    deps = [
+        ":backend_core",
+        ":ml",
+        "//rei/core:error",
+    ] + select(
+        {
+            ":auto": [":open_vk"],
+            ":auto_macos": [":open_metal"],
+            ":on_vk": [":open_vk"],
+            ":on_metal": [":open_metal"],
+            ":on_cpu": ["//rei/ml/backend/cpu:open"],
+        },
+        no_match_error = "--@rei//rei/ml:backend: metal runs on macOS only, this system has vk and cpu",
+    ),
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

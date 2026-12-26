@@ -8,6 +8,7 @@
 #include <source_location>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "rei/core/error.hpp"
@@ -18,7 +19,7 @@
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/tuning.hpp"
@@ -27,7 +28,7 @@ namespace rei::ml::vk {
     struct engine_options {
         bool narrow_float64{false};
         bool fuse{true};
-        vk::preference prefer{vk::preference::speed};
+        ml::preference prefer{ml::preference::speed};
         std::optional<vk::tuning> tuning{};
         std::optional<std::uint64_t> memory_limit{};
         bool overwrite_freed{false};
@@ -44,6 +45,8 @@ namespace rei::ml::vk {
         explicit engine(std::shared_ptr<engine::state> state) noexcept;
 
       public:
+        using ticket = gpu::vk::ticket;
+
         [[nodiscard]] static auto features() -> std::vector<gpu::vk::feature>;
         static auto make(const gpu::vk::device& device, const vk::engine_options& options = {})
             -> std::expected<vk::engine, rei::error>;
@@ -54,7 +57,11 @@ namespace rei::ml::vk {
         [[nodiscard]] auto evaluate(std::span<const ml::array> arrays,
                                     std::initializer_list<gpu::vk::ticket> after = {}) const
             -> std::expected<gpu::vk::ticket, rei::error>;
+        [[nodiscard]] auto wait(engine::ticket ticket) const -> std::expected<void, rei::error>;
+        auto wait(engine::ticket ticket, ml::wait_handler then) const -> void;
+        [[nodiscard]] auto done(engine::ticket ticket) const noexcept -> bool;
         [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ml::tensor, rei::error>;
+        auto read(const ml::array& array, ml::read_handler then) const -> void;
 
         [[nodiscard]] auto wrap(std::shared_ptr<const gpu::vk::buffer> buffer, ml::dtype dtype,
                                 ml::shape shape, std::uint64_t offset = 0,
@@ -74,6 +81,7 @@ namespace rei::ml::vk {
         [[nodiscard]] auto explain(std::span<const ml::array> arrays) const
             -> std::expected<std::vector<ml::engine_step>, rei::error>;
         [[nodiscard]] auto unused_tuning() const -> std::vector<std::string>;
+        [[nodiscard]] auto device_name() const -> std::string_view;
         [[nodiscard]] auto memory() const -> ml::engine_memory;
         auto trim() const -> void;
     };

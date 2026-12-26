@@ -238,10 +238,11 @@ namespace rei::ml::tests {
     TEST(ml_parameters, first_values_are_the_same_on_every_standard_library) {
         const auto network = made_network();
         const auto& layer = network.encoder.layers[0];
-        const auto* const weight = std::any_cast<ml::tensor>(&operation::output_of(layer.weight).value);
+        const auto* const weight =
+            std::any_cast<detail::given_tensor>(&operation::output_of(layer.weight).value);
         ASSERT_NE(weight, nullptr);
 
-        const auto values = *weight->values<float>();
+        const auto values = *(*weight)->values<float>();
         for (const auto value : values) {
             EXPECT_LE(std::abs(value), 0.4082483F);
         }
@@ -271,10 +272,11 @@ namespace rei::ml::tests {
         check(forward, ml::convolve(pictures, forward.weight, forward.bias, options));
         check(transposed, ml::convolve_transposed(pictures, transposed.weight, transposed.bias, options));
 
-        const auto* const weight = std::any_cast<ml::tensor>(&operation::output_of(transposed.weight).value);
+        const auto* const weight =
+            std::any_cast<detail::given_tensor>(&operation::output_of(transposed.weight).value);
         ASSERT_NE(weight, nullptr);
         const auto largest =
-            std::ranges::max(*weight->values<float>() |
+            std::ranges::max(*(*weight)->values<float>() |
                              std::views::transform([](float value) -> float { return std::abs(value); }));
         EXPECT_LE(largest, 1 / std::sqrt(27.0F));
         EXPECT_GT(largest, 0.9F / std::sqrt(27.0F));

@@ -1,0 +1,132 @@
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/gpu/vk/device.hpp"
+#include "rei/gpu/vk/pipeline.hpp"
+#include "rei/gpu/vk/shader.hpp"
+#include "rei/gpu/vk/vocabulary.hpp"
+#include "rei/ml/backend/gpu/custom.hpp"
+#include "rei/ml/backend/gpu/dispatch.hpp"
+#include "rei/ml/backend/memory.hpp"
+#include "rei/ml/backend/vk/device.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/error_code.hpp"
+#include "rei/ml/kernel.hpp"
+
+namespace rei::ml::backend::vk {
+    namespace {
+        constexpr auto fewest_pushed_descriptors = 32U;
+
+        auto misfit_of(const gpu::vk::device& device, const gpu::vk::shader& shader, std::size_t inputs,
+                       std::size_t outputs) -> std::optional<std::string> {
+            const auto& limits = device.limits();
+            const auto most_arrays =
+                std::min(fewest_pushed_descriptors, limits.maxPerStageDescriptorStorageBuffers);
+            if (inputs + outputs > most_arrays) {
+                return std::format("it has {} arrays, and the device takes {} at most", inputs + outputs,
+                                   most_arrays);
+            }
+
+            const auto [width, height, depth] = shader.local_size();
+            if (!std::ranges::equal(std::array{width, height, depth}, limits.maxComputeWorkGroupSize,
+                                    std::ranges::less_equal{}) ||
+                std::uint64_t{width} * height * depth > limits.maxComputeWorkGroupInvocations) {
+                return std::format("its shader has {} x {} x {} threads in a work group, and the device runs "
+                                   "{} at most, {} along the axes",
+                                   width, height, depth, limits.maxComputeWorkGroupInvocations,
+                                   std::span{limits.maxComputeWorkGroupSize});
+            }
+
+            if (shader.shared_memory() > limits.maxComputeSharedMemorySize) {
+                return std::format("its shader shares {} bytes in a work group, and the device has {}",
+                                   shader.shared_memory(), limits.maxComputeSharedMemorySize);
+            }
+
+            const auto bindings = shader.bindings();
+            for (const auto& [set, binding, type, count, writable, name] : bindings) {
+                if (set != 0 || binding >= inputs + outputs) {
+                    return std::format("its shader uses set {} binding {} ('{}'), and its arrays are the "
+                                       "bindings 0 to {} of set 0",
+                                       set, binding, name, inputs + outputs - 1);
+                }
+                if (type != gpu::vk::descriptor_type::storage_buffer || count != 1) {
+                    return std::format("binding {} ('{}') of its shader is not one storage buffer", binding,
+                                       name);
+                }
+                if (writable && binding < inputs) {
+                    return std::format("its shader may write input {} ('{}')", binding, name);
+                }
+            }
+            for (auto i = inputs; i < inputs + outputs; i++) {
+                const auto writes = [&](const gpu::vk::shader_binding& each) -> bool {
+                    return each.binding == i && each.writable;
+                };
+                if (std::ranges::none_of(bindings, writes)) {
+                    return std::format("its shader does not write output {}, binding {}", i - inputs, i);
+                }
+            }
+
+            return std::nullopt;
+        }
+
+        auto pipeline_of(vk::target& target, const ml::kernel& kernel, std::size_t inputs,
+                         std::size_t outputs) -> std::expected<vk::known_pipeline, rei::error> {
+            const auto source = std::visit(
+                [](const auto& held) -> std::span<const std::byte> { return std::as_bytes(std::span{held}); },
+                kernel.source);
+            auto name = std::format("own {} {} {} {} {}", inputs, outputs, kernel.constants.size(),
+                                    kernel.entry_point.size(), kernel.entry_point);
+            name += std::string_view{reinterpret_cast<const char*>(source.data()), source.size()};
+
+            auto& device = target.device();
+            return device.pipeline(name, [&] -> std::expected<gpu::vk::compute_pipeline_options, rei::error> {
+                auto shader = device.compiler().load(source, kernel.entry_point);
+                if (!shader) {
+                    return std::unexpected(std::move(shader).error());
+                }
+                if (auto misfit = misfit_of(device.native(), *shader, inputs, outputs)) {
+                    return std::unexpected(rei::error{ml::error_code::invalid_argument, std::move(*misfit)});
+                }
+
+                auto set = vk::layout_of(device.native(), inputs + outputs);
+                if (!set) {
+                    return std::unexpected(std::move(set).error());
+                }
+
+                return gpu::vk::compute_pipeline_options{
+                    .shader = std::move(*shader),
+                    .sets = {std::move(*set)},
+                    .push_constant_size = static_cast<std::uint32_t>(kernel.constants.size()),
+                    .name = kernel.name,
+                };
+            });
+        }
+    } // namespace
+
+    auto record(vk::recording& recording, const nodes::kernel& node, std::span<const backend::tensor> inputs,
+                std::span<const backend::tensor> results) -> backend::recorded {
+        auto& target = recording.target();
+        const auto& kernel = *node.kernel;
+
+        return backend::record(recording.recorder(), node, inputs, results,
+                               [&](std::span<const backend::bound_memory> arrays) -> backend::recorded {
+                                   return pipeline_of(target, kernel, inputs.size(), results.size())
+                                       .transform([&](const gpu::vk::compute_pipeline& pipeline) -> void {
+                                           target.run(pipeline, arrays, kernel.constants, kernel.groups);
+                                       });
+                               });
+    }
+} // namespace rei::ml::backend::vk

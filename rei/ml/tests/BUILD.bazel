@@ -8,13 +8,34 @@ cc_library(
     testonly = True,
 
     hdrs = [
-        "devices.hpp",
+        "background.hpp",
+        "checks.hpp",
+        "products.hpp",
         "support.hpp",
     ],
 
     deps = [
         "//rei/core:error",
         "//rei/formats:safetensors",
+        "//rei/ml",
+        "@googletest//:gtest",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml/tests:__subpackages__"],
+)
+
+cc_library(
+    name = "bench_vk",
+    testonly = True,
+    include_prefix = "rei/ml/tests",
+    strip_include_prefix = "backend/vk",
+
+    hdrs = ["backend/vk/bench.hpp"],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/ml",
         "//rei/ml:vk",
@@ -23,6 +44,72 @@ cc_library(
 
     cxxopts = CXXOPTS,
     visibility = ["//rei/ml/tests:__subpackages__"],
+)
+
+cc_library(
+    name = "bench_cpu",
+    testonly = True,
+    include_prefix = "rei/ml/tests",
+    strip_include_prefix = "backend/cpu",
+
+    hdrs = ["backend/cpu/bench.hpp"],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:cpu",
+        "//rei/ml/backend/cpu",
+        "@googletest//:gtest",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "bench_metal",
+    testonly = True,
+    include_prefix = "rei/ml/tests",
+    strip_include_prefix = "backend/metal",
+
+    hdrs = ["backend/metal/bench.hpp"],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/ml",
+        "//rei/ml:metal",
+        "@googletest//:gtest",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_library(
+    name = "devices",
+    testonly = True,
+
+    hdrs = [
+        "devices.hpp",
+        "dispatches.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:metal_rules",
+        "//rei/ml:vk",
+        "@googletest//:gtest",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
 )
 
 cc_test(
@@ -50,13 +137,66 @@ cc_test(
 )
 
 cc_test(
+    name = "choices",
+    size = "small",
+
+    srcs = [
+        "choices/convolution.cpp",
+        "choices/matmul.cpp",
+        "choices/scatter.cpp",
+        "choices/winograd.cpp",
+    ],
+
+    deps = [
+        ":devices",
+        ":support",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:backend_core",
+        "//rei/ml:backend_gpu",
+        "//rei/ml:error",
+        "//rei/ml:vk",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
+    name = "steps",
+    size = "small",
+
+    srcs = [
+        "steps/engine.cpp",
+        "steps/host.hpp",
+        "steps/plans.cpp",
+        "steps/recorder.cpp",
+        "steps/sums.cpp",
+        "steps/waiting.cpp",
+    ],
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:backend_core",
+        "//rei/ml:backend_gpu",
+        "@googletest//:gtest_main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_test(
     name = "vk",
     size = "small",
 
     srcs = ["vk.cpp"],
 
     deps = [
-        ":support",
+        ":bench_vk",
         "//rei/core:error",
         "//rei/gpu:vk",
         "//rei/ml",
@@ -89,6 +229,7 @@ cc_test(
     },
 
     deps = [
+        ":bench_vk",
         ":support",
         "//rei/core:error",
         "//rei/gpu:vk",
@@ -99,6 +240,147 @@ cc_test(
         "//rei/ml/tests/shaders:same",
         "//rei/ml/tests/shaders:warp",
         "//rei/ml/tests/shaders:warp_slopes",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = SHADER_COMPILER,
+)
+
+cc_test(
+    name = "custom_metal",
+    size = "small",
+
+    srcs = ["backend/metal/custom.cpp"],
+
+    data = ["//rei/ml/tests/shaders:divide.slang"],
+
+    env = {
+        "MTL_DEBUG_LAYER": "1",
+        "REI_GPU_VK_SDK": VULKAN_SDK,
+        "REI_ML_TESTS_DIVIDE_SLANG": "$(rootpath //rei/ml/tests/shaders:divide.slang)",
+    },
+
+    deps = [
+        ":bench_metal",
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/ml",
+        "//rei/ml:error",
+        "//rei/ml:metal",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
+    name = "shaders_metal",
+    size = "medium",
+
+    srcs = ["backend/metal/shaders.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:metal",
+        "//rei/gpu/tests:metal_text_check",
+        "//rei/ml:kernels_metal",
+        "//rei/ml:metal",
+        "//rei/ml:vk",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+cc_test(
+    name = "engines",
+    size = "medium",
+
+    srcs = ["engines.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        ":bench_metal",
+        ":support",
+        "//rei/core:error",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:cpu",
+        "//rei/ml:vk",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = ["@platforms//os:macos"],
+)
+
+config_setting(
+    name = "cpu_on_linux_arm64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+    flag_values = {"//rei/ml:backend": "cpu"},
+)
+
+cc_test(
+    name = "portable",
+    size = "small",
+
+    srcs = ["portable.cpp"],
+
+    env = {"MTL_DEBUG_LAYER": "1"},
+
+    deps = [
+        ":support",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:engine",
+        "//rei/ml:error",
+        "@googletest//:gtest_main",
+    ],
+
+    linkstatic = True,
+
+    cxxopts = CXXOPTS,
+    target_compatible_with = select({
+        ":cpu_on_linux_arm64": [],
+        "//rei:linux_arm64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_test(
+    name = "tuning",
+    size = "medium",
+    timeout = "long",
+
+    srcs = ["tuning.cpp"],
+
+    deps = [
+        ":bench_vk",
+        ":devices",
+        ":support",
+        "//rei/gpu:vk",
+        "//rei/ml",
+        "//rei/ml:tuning",
+        "//rei/ml:vk",
         "@googletest//:gtest_main",
     ],
 
@@ -127,8 +409,45 @@ ENGINE_TESTS = {
     "sequences": ["sequences.cpp"],
     "tails": ["tails.cpp"],
     "training": ["training.cpp"],
-    "tuning": ["tuning.cpp"],
     "winograd": ["winograd.cpp"],
+}
+
+BACKENDS = {
+    "cpu": {
+        "deps": [
+            ":bench_cpu",
+            "//rei/ml:cpu",
+            "//rei/ml/backend/cpu:device",
+        ],
+        "env": {},
+        "without": [
+            "tails",
+            "winograd",
+        ],
+        "compatible_with": [],
+    },
+    "metal": {
+        "deps": [
+            ":bench_metal",
+            "//rei/gpu:metal",
+            "//rei/gpu/tests:stand_ins",
+            "//rei/ml:metal",
+        ],
+        "env": {"MTL_DEBUG_LAYER": "1"},
+        "without": [],
+        "compatible_with": ["@platforms//os:macos"],
+    },
+    "vk": {
+        "deps": [
+            ":bench_vk",
+            "//rei/gpu:vk",
+            "//rei/ml:vk",
+            "//rei/ml/tests/shaders:divide",
+        ],
+        "env": {},
+        "without": [],
+        "compatible_with": SHADER_COMPILER,
+    },
 }
 
 REFERENCES = {
@@ -138,33 +457,36 @@ REFERENCES = {
 
 [
     cc_test(
-        name = name,
+        name = "_".join([name, backend]),
         size = "medium",
-        timeout = "long" if name == "convolution" else None,
+        timeout = "long",
         shard_count = 6 if name == "convolution" else None,
 
-        srcs = srcs,
+        srcs = srcs + glob(
+            ["/".join(["backend", backend, src]) for src in srcs],
+            allow_empty = True,
+        ),
         data = [REFERENCES.get(name, "data/reference.safetensors")],
-        env = {"ML_REFERENCE": "$(rootpath " + REFERENCES.get(name, "data/reference.safetensors") + ")"},
+        env = settings["env"] | {
+            "ML_REFERENCE": "$(rootpath " + REFERENCES.get(name, "data/reference.safetensors") + ")",
+        },
 
         deps = [
             ":support",
             "//rei/core:error",
             "//rei/formats:safetensors",
-            "//rei/gpu:vk",
             "//rei/ml",
             "//rei/ml:error",
-            "//rei/ml:vk",
             "@magic_enum//:magic_enum",
             "@googletest//:gtest_main",
-        ] + ([
-            "//rei/ml/tests/shaders:divide",
-        ] if name == "memory" else []) + (["//rei/ml:tuning"] if name == "tuning" else []),
+        ] + settings["deps"],
 
         linkstatic = True,
 
         cxxopts = CXXOPTS,
-        target_compatible_with = SHADER_COMPILER,
+        target_compatible_with = settings["compatible_with"],
     )
     for name, srcs in ENGINE_TESTS.items()
+    for backend, settings in BACKENDS.items()
+    if name not in settings["without"]
 ]

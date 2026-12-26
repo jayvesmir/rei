@@ -408,7 +408,7 @@ namespace rei::ml {
     array::array(ml::tensor value, std::source_location location)
         : array(operation::make(nodes::leaf{}, {}, value.dtype(), value.shape(), location)) {
         if (!error()) {
-            operation::output_of(*this).value = std::move(value);
+            operation::output_of(*this).value = std::make_shared<ml::tensor>(std::move(value));
         }
     }
 

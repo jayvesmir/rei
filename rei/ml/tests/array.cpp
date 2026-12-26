@@ -564,7 +564,8 @@ namespace rei::ml::tests {
             }
             ASSERT_EQ(refusal(array), std::nullopt) << name;
             EXPECT_TRUE(array.evaluated()) << name;
-            EXPECT_TRUE(std::any_cast<ml::tensor>(&operation::output_of(array).value) != nullptr) << name;
+            EXPECT_TRUE(std::any_cast<detail::given_tensor>(&operation::output_of(array).value) != nullptr)
+                << name;
 
             const auto computed = arithmetic.contains(dtype) ? std::nullopt : no_kernel;
             EXPECT_EQ(refusal(array + array), computed) << name;

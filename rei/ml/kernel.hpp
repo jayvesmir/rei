@@ -27,10 +27,14 @@ namespace rei::ml {
                            std::span<const ml::array> slopes)
                           ->std::vector<std::optional<ml::array>>>;
 
+    enum class shader_language : std::uint8_t { slang, metal };
+
     struct kernel {
         std::variant<std::vector<std::uint32_t>, std::string> source;
+        ml::shader_language language{ml::shader_language::slang};
         std::string entry_point{};
         std::array<std::uint32_t, 3> groups{1, 1, 1};
+        std::optional<std::array<std::uint32_t, 3>> threads{};
         std::vector<std::byte> constants{};
         ml::kernel_gradient gradient{};
         std::string name{"kernel"};

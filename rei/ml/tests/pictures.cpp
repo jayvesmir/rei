@@ -20,25 +20,21 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/scatter.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    using gpu::vk::feature;
     using ml::detail::operation;
     using ml::detail::nodes::role;
+    using ml::tests::without;
     namespace nodes = ml::detail::nodes;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
@@ -50,14 +46,13 @@ namespace {
       protected:
         auto make_engine_on(ml::path path) -> void {
             if (path != ml::path::hardware) {
-                make_engine(
-                    {feature::shader_float16, feature::shader_float64, feature::shader_buffer_int64_atomics},
-                    {.narrow_float64 = true});
+                make_engine({without::float16, without::float64, without::int64_sums},
+                            {.narrow_float64 = true});
                 return;
             }
 
             make_engine();
-            if (ready() && !device().has(feature::shader_float64)) {
+            if (ready() && !computes(ml::dtype::float64)) {
                 make_engine({}, {.narrow_float64 = true});
             }
         }
@@ -65,11 +60,11 @@ namespace {
         [[nodiscard]] auto path_of(ml::dtype dtype) const -> ml::path {
             switch (dtype) {
             case ml::dtype::float16:
-                return device().has(feature::shader_float16) ? ml::path::hardware : ml::path::generic;
+                return computes(ml::dtype::float16) ? ml::path::hardware : ml::path::generic;
             case ml::dtype::bfloat16:
                 return ml::path::generic;
             case ml::dtype::float64:
-                return device().has(feature::shader_float64) ? ml::path::hardware : ml::path::converted;
+                return computes(ml::dtype::float64) ? ml::path::hardware : ml::path::converted;
             default:
                 return ml::path::hardware;
             }
@@ -349,7 +344,7 @@ namespace {
             const auto adds = path_of_sums();
 
             for (const auto dtype : ml::detail::floating_dtypes) {
-                const auto is_converted = dtype == ml::dtype::float64;
+                const auto is_converted = dtype == ml::dtype::float64 && !has_every_kernel_in_float64;
                 const auto scatters = adds && (!is_converted || path_of(dtype) == ml::path::converted);
                 const auto expect_slopes = [&](std::span<const ml::array> slopes, const ml::array& of_value,
                                                const ml::array& of_positions) -> void {
@@ -526,7 +521,8 @@ namespace {
         if (path_of_sums()) {
             const auto picture = numbers<double>(ml::dtype::float64, {1, 1, 2, 2}, {1, 2, 5, 6});
             const auto scattered = slopes_of(picture, picture, ml::full({1, 2, 2, 2}, 0.5F))[0];
-            EXPECT_EQ(engine().path(scattered), ml::path::converted);
+            EXPECT_EQ(engine().path(scattered),
+                      has_every_kernel_in_float64 ? *path_of_sums() : ml::path::converted);
             EXPECT_EQ(read<double>(scattered), (std::vector<double>{3.5, 3.5, 3.5, 3.5}));
         }
     }
@@ -585,8 +581,6 @@ namespace {
     }
 
     TEST_F(ml_pictures, a_device_that_cannot_add_up_a_slope_refuses_it) {
-        constexpr auto whole = feature::shader_buffer_int64_atomics;
-        constexpr auto floating = feature::shader_buffer_float32_atomic_add_ext;
         const auto expect_slopes = [&](std::optional<ml::path> path) -> void {
             const auto picture = numbers<double>(ml::dtype::float32, {1, 1, 2, 2}, {1, 2, 5, 6});
             const auto place = ml::full({1, 2, 1, 1}, 0.5F);
@@ -600,34 +594,25 @@ namespace {
             }
         };
 
-        make_engine({floating});
+        for (const auto withheld : {without::float32_sums, without::int64_sums}) {
+            make_engine({withheld});
+            if (!ready()) {
+                return;
+            }
+            expect_slopes(path_of_sums());
+        }
+        make_engine({without::float32_sums, without::int64_sums});
         if (!ready()) {
             return;
         }
-        expect_slopes(path_of_sums());
-        make_engine({whole});
-        expect_slopes(path_of_sums());
-        make_engine({whole, floating});
-        expect_slopes(std::nullopt);
-        make_engine({feature::vulkan_memory_model_device_scope});
-        expect_slopes(std::nullopt);
 
-        auto facts = ml::vk::detail::facts{
-            .features = {whole, floating, feature::shader_int64},
-            .largest_buffer = 800,
-        };
-        const auto chosen = [&](std::uint64_t elements) -> ml::vk::detail::summing {
-            return *ml::vk::detail::choose_summing(facts, "", ml::dtype::float32, elements, 200);
-        };
-        EXPECT_EQ(chosen(100), ml::vk::detail::summing::whole);
-        EXPECT_EQ(chosen(101), ml::vk::detail::summing::floating);
-        const auto refused = ml::vk::detail::choose_summing(facts, "a sum", ml::dtype::float32, 1, 201);
-        EXPECT_TRUE(has_error(refused, ml::error_code::too_large));
-        EXPECT_TRUE(std::ranges::contains(ml::vk::engine::features(), whole));
-        facts.features.pop_back();
-        EXPECT_EQ(chosen(100), ml::vk::detail::summing::floating);
+        expect_slopes(path_of_sums());
 
-        make_engine({feature::shader_int16});
+        make_engine({without::int16});
+        if (!ready()) {
+            return;
+        }
+
         const auto half = ml::full({1, 1, 2, 2}, 1, ml::dtype::float16);
         const auto place = ml::full({1, 2, 1, 1}, 0.5F);
         for (const auto& made : {ml::resize(half, {3, 5}), ml::sample(half, place)}) {

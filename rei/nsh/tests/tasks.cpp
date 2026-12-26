@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <concepts>
+#include <coroutine>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -34,6 +35,14 @@ namespace rei::nsh::tests {
                                           decltype([] -> std::expected<void, rei::error> { return {}; })>);
     static_assert(!std::constructible_from<nsh::failure_handler, decltype([](std::int32_t) -> void {})>);
     static_assert(!std::copy_constructible<nsh::spawned> && std::move_constructible<nsh::spawned>);
+
+    template <typename Waited>
+    concept awaited_by_a_task = requires(nsh::task::promise_type& promise, Waited waited) {
+        promise.await_transform(std::move(waited));
+    };
+    static_assert(awaited_by_a_task<decltype(nsh::next_frame())> &&
+                  awaited_by_a_task<std::expected<bool, rei::error>>);
+    static_assert(!awaited_by_a_task<std::suspend_always>);
 
     class token {
       private:

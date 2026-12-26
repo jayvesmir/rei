@@ -281,20 +281,30 @@ namespace {
         return mirrored;
     }
 
-    auto read(pipeline_shaders& program, const std::string& file, std::span<const std::string_view> wanted)
-        -> std::expected<void, std::string> {
+    auto words_in(const std::string& file) -> std::expected<std::vector<std::uint32_t>, std::string> {
         auto source = std::ifstream{file, std::ios::binary};
         const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{source}, {}};
         if (!source.is_open() || source.bad() || bytes.empty() || bytes.size() % sizeof(std::uint32_t) != 0) {
             return std::unexpected(std::format("{}: can't read a whole number of SPIR-V words", file));
         }
 
-        auto& words = program.modules.emplace_back(bytes.size() / sizeof(std::uint32_t));
+        auto words = std::vector<std::uint32_t>(bytes.size() / sizeof(std::uint32_t));
         std::memcpy(words.data(), bytes.data(), bytes.size());
 
+        return words;
+    }
+
+    auto read(pipeline_shaders& program, const std::string& file, std::span<const std::string_view> wanted)
+        -> std::expected<void, std::string> {
+        auto found = words_in(file);
+        if (!found) {
+            return std::unexpected(std::move(found).error());
+        }
+        const auto& words = program.modules.emplace_back(std::move(*found));
+
         auto reflected = SpvReflectShaderModule{};
-        const auto result = spvReflectCreateShaderModule2(SPV_REFLECT_MODULE_FLAG_NO_COPY, bytes.size(),
-                                                          words.data(), &reflected);
+        const auto result = spvReflectCreateShaderModule2(
+            SPV_REFLECT_MODULE_FLAG_NO_COPY, std::span{words}.size_bytes(), words.data(), &reflected);
         const auto module = std::unique_ptr<SpvReflectShaderModule, decltype(&spvReflectDestroyShaderModule)>{
             &reflected, spvReflectDestroyShaderModule};
         if (result != SPV_REFLECT_RESULT_SUCCESS) {
@@ -659,12 +669,82 @@ namespace {
         return {};
     }
 
+    template <typename... ValueTypes>
+    auto add_line(std::string& text, std::format_string<ValueTypes...> line, ValueTypes&&... values) -> void {
+        std::format_to(std::back_inserter(text), line, std::forward<ValueTypes>(values)...);
+        text += '\n';
+    }
+
+    auto add_variants(std::string& text, std::span<const std::string_view> variants) -> void {
+        add_line(text, "    enum class variant : std::uint32_t {{");
+        for (const auto name : variants) {
+            add_line(text, "        {},", name);
+        }
+        add_line(text, "    }};");
+    }
+
+    auto add_module(std::string& text, std::string_view declared, std::span<const std::uint32_t> words)
+        -> void {
+        add_line(text, "\n    {} = std::array<std::uint32_t, {}>{{", declared, words.size());
+        for (auto i = 0uz; i < words.size(); i++) {
+            std::format_to(std::back_inserter(text), "{}{:#010x},{}", i % 8 == 0 ? "        " : " ", words[i],
+                           i % 8 == 7 || i + 1 == words.size() ? "\n" : "");
+        }
+        add_line(text, "    }};");
+    }
+
+    auto add_struct(std::string& text, std::string_view name, const std::vector<constant>& members) -> void {
+        auto end = std::uint32_t{};
+        auto paddings = std::uint32_t{};
+        const auto pad = [&](std::uint32_t until) -> void {
+            if (until > end) {
+                add_line(text, "        std::array<std::byte, {}> padding_{}{{}};", until - end, paddings++);
+                end = until;
+            }
+        };
+
+        add_line(text, "\n    struct {} {{", name);
+        for (const auto& member : members) {
+            pad(member.offset);
+            add_line(text, "        {} {};", member.type, member.name);
+            end = member.offset + member.size;
+        }
+        pad((end + 3) / 4 * 4);
+        add_line(text, "    }};\n");
+
+        add_line(text, "    static_assert(sizeof({}) == {});", name, lay_out(members).size);
+        for (const auto& member : members) {
+            add_line(text, "    static_assert(offsetof({}, {}) == {});", name, member.name, member.offset);
+        }
+    }
+
+    auto add_structs(std::string& text, const pipeline_shaders& program) -> void {
+        for (const auto& mirrored : program.structures) {
+            add_struct(text, mirrored.name, mirrored.members);
+        }
+        if (program.constants) {
+            add_struct(text, "constants", *program.constants);
+        }
+    }
+
+    auto add_specializations(std::string& text, const pipeline_shaders& program, std::string_view value,
+                             std::string_view values) -> void {
+        add_line(text, "\n    struct specializations {{");
+        for (const auto& constant : program.specializations | std::views::values) {
+            add_line(text, "        {} {}{{{}}};", constant.type, constant.name, constant.value);
+        }
+        add_line(text, "\n        [[nodiscard]] auto values() const -> {} {{\n            return {{", values);
+        for (const auto& [constant_id, constant] : program.specializations) {
+            add_line(text, "                {}{{{}U, {}}},", value, constant_id, constant.name);
+        }
+        add_line(text, "            }};\n        }}\n    }};");
+    }
+
     auto write(const pipeline_shaders& program, std::string_view name_space) -> std::string {
         auto header = std::string{};
         const auto line = [&]<typename... ValueTypes>(std::format_string<ValueTypes...> text,
                                                       ValueTypes&&... values) -> void {
-            std::format_to(std::back_inserter(header), text, std::forward<ValueTypes>(values)...);
-            header += '\n';
+            add_line(header, text, std::forward<ValueTypes>(values)...);
         };
 
         const auto has_variants = !program.variants.empty();
@@ -691,11 +771,8 @@ namespace {
         line("namespace {} {{", name_space);
         line("    namespace vk = rei::gpu::vk;");
         if (has_variants) {
-            line("\n    enum class variant : std::uint32_t {{");
-            for (const auto name : program.variants) {
-                line("        {},", name);
-            }
-            line("    }};");
+            line("");
+            add_variants(header, program.variants);
         }
 
         const auto spirv_name = [&](std::size_t module) -> std::string {
@@ -707,13 +784,7 @@ namespace {
             return program.modules.size() == 1 ? "spirv" : std::format("{}_spirv", first->stage);
         };
         for (const auto& [index, words] : std::views::zip(std::views::iota(0uz), program.modules)) {
-            line("\n    inline constexpr auto {} = std::array<std::uint32_t, {}>{{", spirv_name(index),
-                 words.size());
-            for (auto i = 0uz; i < words.size(); i++) {
-                std::format_to(std::back_inserter(header), "{}{:#010x},{}", i % 8 == 0 ? "        " : " ",
-                               words[i], i % 8 == 7 || i + 1 == words.size() ? "\n" : "");
-            }
-            line("    }};");
+            add_module(header, std::format("inline constexpr auto {}", spirv_name(index)), words);
         }
 
         for (const auto& point : program.entries) {
@@ -767,48 +838,9 @@ namespace {
             line("    }}");
         }
 
-        const auto mirror_struct = [&](std::string_view name, const std::vector<constant>& members) -> void {
-            auto end = std::uint32_t{};
-            auto paddings = std::uint32_t{};
-            const auto pad = [&](std::uint32_t until) -> void {
-                if (until > end) {
-                    line("        std::array<std::byte, {}> padding_{}{{}};", until - end, paddings++);
-                    end = until;
-                }
-            };
-
-            line("\n    struct {} {{", name);
-            for (const auto& member : members) {
-                pad(member.offset);
-                line("        {} {};", member.type, member.name);
-                end = member.offset + member.size;
-            }
-            pad((end + 3) / 4 * 4);
-            line("    }};\n");
-
-            line("    static_assert(sizeof({}) == {});", name, lay_out(members).size);
-            for (const auto& member : members) {
-                line("    static_assert(offsetof({}, {}) == {});", name, member.name, member.offset);
-            }
-        };
-
-        for (const auto& mirrored : program.structures) {
-            mirror_struct(mirrored.name, mirrored.members);
-        }
-        if (program.constants) {
-            mirror_struct("constants", *program.constants);
-        }
+        add_structs(header, program);
         if (!program.specializations.empty()) {
-            line("\n    struct specializations {{");
-            for (const auto& constant : program.specializations | std::views::values) {
-                line("        {} {}{{{}}};", constant.type, constant.name, constant.value);
-            }
-            line("\n        [[nodiscard]] auto values() const -> std::vector<vk::specialization> {{\n        "
-                 "    return {{");
-            for (const auto& [constant_id, constant] : program.specializations) {
-                line("                vk::specialization{{{}U, {}}},", constant_id, constant.name);
-            }
-            line("            }};\n        }}\n    }};");
+            add_specializations(header, program, "vk::specialization", "std::vector<vk::specialization>");
         }
 
         for (const auto& [set, bindings] : program.sets) {
@@ -861,21 +893,174 @@ namespace {
 
         return header;
     }
+
+    struct vocabulary {
+        std::string_view name_space;
+        std::string_view header;
+    };
+
+    auto write_interface(const pipeline_shaders& program, std::string_view name_space,
+                         const vocabulary& words) -> std::expected<std::string, std::string> {
+        if (program.entries.size() != 1 || program.entries.front().stage != "compute") {
+            return std::unexpected("a kernel is one compute shader");
+        }
+
+        auto arrays = std::vector<std::string_view>{};
+        for (const auto& [set, bindings] : program.sets) {
+            for (const auto& [number, bound] : bindings) {
+                if (set != 0 || number != arrays.size() || bound.kind.type != "storage_buffer" ||
+                    bound.count != 1) {
+                    return std::unexpected(
+                        std::format("set {} binding {} is {} '{}', and the arrays of a kernel are storage "
+                                    "buffers, the bindings of set 0 counted from 0",
+                                    set, number, bound.kind.type, bound.name));
+                }
+                arrays.push_back(bound.name);
+            }
+        }
+
+        auto header = std::string{};
+        const auto line = [&]<typename... ValueTypes>(std::format_string<ValueTypes...> text,
+                                                      ValueTypes&&... values) -> void {
+            add_line(header, text, std::forward<ValueTypes>(values)...);
+        };
+
+        line("#pragma once\n");
+        for (const std::string_view include : {"array", "bit", "cstddef", "cstdint"}) {
+            line("#include <{}>", include);
+        }
+        line("\n#include \"{}\"\n", words.header);
+        line("namespace {} {{", name_space);
+        add_variants(header, program.variants);
+
+        const auto& [width, height, depth] = program.local_size;
+        line(
+            "\n    inline constexpr auto local_size = {}::threads{{.width = {}, .height = {}, .depth = {}}};",
+            words.name_space, width, height, depth);
+        add_structs(header, program);
+        add_specializations(
+            header, program, std::format("{}::constant", words.name_space),
+            std::format("std::array<{}::constant, {}>", words.name_space, program.specializations.size()));
+
+        line("\n    struct arrays {{");
+        for (const auto name : arrays) {
+            line("        {}::bound_memory {};", words.name_space, name);
+        }
+        line("\n        [[nodiscard]] auto listed() const -> std::array<{}::bound_memory, {}> {{",
+             words.name_space, arrays.size());
+        line("            return {{{}}};",
+             arrays | std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>());
+        line("        }}\n    }};");
+        line("}} // namespace {}", name_space);
+
+        return header;
+    }
+
+    struct kernel {
+        std::string_view name;
+        std::vector<std::string_view> variants;
+        std::vector<std::vector<std::uint32_t>> modules;
+    };
+
+    auto write_table(std::span<const kernel> kernels, std::string_view name_space, std::string_view include)
+        -> std::string {
+        auto source = std::string{};
+        const auto line = [&]<typename... ValueTypes>(std::format_string<ValueTypes...> text,
+                                                      ValueTypes&&... values) -> void {
+            add_line(source, text, std::forward<ValueTypes>(values)...);
+        };
+
+        line("#include \"{}\"\n", include);
+        for (const std::string_view header : {"array", "cstdint", "span", "string_view"}) {
+            line("#include <{}>", header);
+        }
+        line("\nnamespace {} {{\n    namespace {{", name_space);
+        for (const auto& [name, variants, modules] : kernels) {
+            line("    namespace {} {{", name);
+            for (const auto& [variant, words] : std::views::zip(variants, modules)) {
+                add_module(source, std::format("constexpr auto {}", variant), words);
+            }
+            line("\n    constexpr auto modules = std::array<std::span<const std::uint32_t>, {}>{{{}}};",
+                 variants.size(),
+                 variants | std::views::join_with(std::string_view{", "}) | std::ranges::to<std::string>());
+            line("    }} // namespace {}\n", name);
+        }
+        line("    }} // namespace\n");
+
+        line("    auto modules_of(std::string_view kernel) noexcept");
+        line("        -> std::span<const std::span<const std::uint32_t>> {{");
+        for (const auto& each : kernels) {
+            line("        if (kernel == \"{0}\") {{\n            return {0}::modules;\n        }}",
+                 each.name);
+        }
+        line("\n        return {{}};\n    }}\n}} // namespace {}", name_space);
+
+        return source;
+    }
+
+    auto program_of(std::span<const std::string> files, std::span<const std::string_view> variants,
+                    std::span<const std::string_view> wanted)
+        -> std::expected<pipeline_shaders, std::string> {
+        auto program = pipeline_shaders{};
+        for (auto i = 0uz; i < files.size(); i++) {
+            auto variant = pipeline_shaders{};
+            auto done = read(variants.empty() ? program : variant, files[i], wanted);
+            if (done && !variants.empty()) {
+                done = add_variant(program, variants[i], std::move(variant));
+            }
+            if (!done) {
+                return std::unexpected(std::move(done).error());
+            }
+        }
+
+        for (const auto name : wanted) {
+            if (!std::ranges::contains(program.entries, name, &entry::name)) {
+                return std::unexpected(std::format("no module has an entry point '{}'", name));
+            }
+        }
+
+        return program;
+    }
+
+    auto table_of(std::vector<kernel> kernels, std::span<const std::string> files)
+        -> std::expected<std::vector<kernel>, std::string> {
+        for (auto& [name, variants, modules] : kernels) {
+            for (const auto& file : files.first(variants.size())) {
+                auto words = words_in(file);
+                if (!words) {
+                    return std::unexpected(std::move(words).error());
+                }
+                modules.push_back(std::move(*words));
+            }
+            files = files.subspan(variants.size());
+        }
+
+        return kernels;
+    }
 } // namespace
 
 auto main(int argc, char** argv) -> int {
+    constexpr auto options = std::to_array<std::string_view>({
+        "--namespace",
+        "--output",
+        "--entry",
+        "--variant",
+        "--words",
+        "--include",
+        "--kernel",
+    });
     const auto arguments = std::span{argv, static_cast<std::size_t>(argc)}.subspan(1) |
                            std::ranges::to<std::vector<std::string_view>>();
 
     auto name_space = std::string_view{};
     auto output = std::string{};
+    auto words = vocabulary{};
     auto wanted = std::vector<std::string_view>{};
     auto variants = std::vector<std::string_view>{};
+    auto kernels = std::vector<kernel>{};
     auto files = std::vector<std::string>{};
     for (auto i = 0uz; i < arguments.size(); i++) {
-        const auto option = arguments[i] == "--namespace" || arguments[i] == "--output" ||
-                            arguments[i] == "--entry" || arguments[i] == "--variant";
-        if (!option) {
+        if (!std::ranges::contains(options, arguments[i])) {
             files.emplace_back(arguments[i]);
             continue;
         }
@@ -891,42 +1076,55 @@ auto main(int argc, char** argv) -> int {
             output = arguments[i];
         } else if (arguments[i - 1] == "--entry") {
             wanted.push_back(arguments[i]);
+        } else if (arguments[i - 1] == "--words") {
+            words.name_space = arguments[i];
+        } else if (arguments[i - 1] == "--include") {
+            words.header = arguments[i];
+        } else if (arguments[i - 1] == "--kernel") {
+            kernels.push_back({.name = arguments[i], .variants = {}, .modules = {}});
         } else {
             variants.push_back(arguments[i]);
+            if (!kernels.empty()) {
+                kernels.back().variants.push_back(arguments[i]);
+            }
         }
     }
 
-    const auto paired = variants.empty() || variants.size() == files.size();
-    if (name_space.empty() || output.empty() || files.empty() || !paired) {
+    const auto in_words = !words.name_space.empty() || !kernels.empty();
+    const auto paired = (variants.empty() && !in_words) || variants.size() == files.size();
+    if (name_space.empty() || output.empty() || files.empty() || !paired ||
+        in_words != !words.header.empty()) {
         std::println(stderr, "usage: interface --namespace NAME --output HEADER [--entry NAME]... "
-                             "(MODULE.spv... | (--variant NAME MODULE.spv)...)");
+                             "(MODULE.spv... | (--variant NAME MODULE.spv)...)\n"
+                             "       interface --namespace NAME --output HEADER --words NAMESPACE "
+                             "--include HEADER (--variant NAME MODULE.spv)...\n"
+                             "       interface --namespace NAME --output SOURCE --include HEADER "
+                             "(--kernel NAME (--variant NAME MODULE.spv)...)...");
         return 1;
     }
 
-    auto program = pipeline_shaders{};
-    for (auto i = 0uz; i < files.size(); i++) {
-        auto variant = pipeline_shaders{};
-        auto done = read(variants.empty() ? program : variant, files[i], wanted);
-        if (done && !variants.empty()) {
-            done = add_variant(program, variants[i], std::move(variant));
+    const auto written = [&] -> std::expected<std::string, std::string> {
+        if (!kernels.empty()) {
+            return table_of(std::move(kernels), files)
+                .transform([&](const std::vector<kernel>& table) -> std::string {
+                    return write_table(table, name_space, words.header);
+                });
         }
-        if (!done) {
-            std::println(stderr, "error: {}", done.error());
-            return 1;
-        }
+
+        return program_of(files, variants, wanted)
+            .and_then([&](const pipeline_shaders& program) -> std::expected<std::string, std::string> {
+                return in_words ? write_interface(program, name_space, words) : write(program, name_space);
+            });
+    }();
+    if (!written) {
+        std::println(stderr, "error: {}", written.error());
+        return 1;
     }
 
-    for (const auto name : wanted) {
-        if (!std::ranges::contains(program.entries, name, &entry::name)) {
-            std::println(stderr, "error: no module has an entry point '{}'", name);
-            return 1;
-        }
-    }
-
-    auto header = std::ofstream{output, std::ios::binary};
-    header << write(program, name_space);
-    header.close();
-    if (header.fail()) {
+    auto file = std::ofstream{output, std::ios::binary};
+    file << *written;
+    file.close();
+    if (file.fail()) {
         std::println(stderr, "error: can't write {}", output);
         return 1;
     }

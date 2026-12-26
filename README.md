@@ -31,6 +31,7 @@ For a complete list of packages please look inside the [rei](rei/) directory.
 - [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect)
 - [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools)
 - [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers)
+- [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross)
 - [Slang](https://github.com/shader-slang/slang)
 - [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator)
 - [aws-lc](https://github.com/aws/aws-lc)

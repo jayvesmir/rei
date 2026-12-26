@@ -80,7 +80,7 @@ namespace rei::ml::detail {
 
     auto check_indices(const ml::array& indices, std::uint64_t count) -> detail::index_check {
         const auto lock = operation::hold_host_values();
-        const auto* const host = std::any_cast<ml::tensor>(&operation::output_of(indices).value);
+        const auto* const host = std::any_cast<detail::given_tensor>(&operation::output_of(indices).value);
         if (host == nullptr) {
             return {};
         }
@@ -92,12 +92,12 @@ namespace rei::ml::detail {
 
             return found == values.end() ? std::nullopt : std::optional{std::int64_t{*found}};
         };
-        const auto numbers = host->values<std::int32_t>();
+        const auto numbers = (*host)->values<std::int32_t>();
 
         return {
             .is_done = true,
             .outside =
-                numbers ? first_outside(*numbers) : host->values<std::uint32_t>().and_then(first_outside),
+                numbers ? first_outside(*numbers) : (*host)->values<std::uint32_t>().and_then(first_outside),
         };
     }
 

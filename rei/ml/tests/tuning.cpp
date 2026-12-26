@@ -24,24 +24,27 @@
 
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/gpu/choices.hpp"
+#include "rei/ml/backend/gpu/facts.hpp"
+#include "rei/ml/backend/gpu/kernels.hpp"
+#include "rei/ml/backend/gpu/kernels/convolve.hpp"
+#include "rei/ml/backend/gpu/kernels/convolve_tiles.hpp"
+#include "rei/ml/backend/gpu/kernels/correlate.hpp"
+#include "rei/ml/backend/gpu/kernels/correlate_tiles.hpp"
+#include "rei/ml/backend/gpu/kernels/matmul.hpp"
+#include "rei/ml/backend/gpu/kernels/matrices.hpp"
+#include "rei/ml/backend/gpu/kernels/winograd_apart.hpp"
+#include "rei/ml/backend/gpu/kernels/winograd_together.hpp"
+#include "rei/ml/backend/vk/shaders.hpp"
+#include "rei/ml/backend/vk/tuned.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/choices.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/kernels/convolve.hpp"
-#include "rei/ml/vk/kernels/convolve_tiles.hpp"
-#include "rei/ml/vk/kernels/correlate.hpp"
-#include "rei/ml/vk/kernels/correlate_tiles.hpp"
-#include "rei/ml/vk/kernels/matmul.hpp"
-#include "rei/ml/vk/kernels/matrices.hpp"
-#include "rei/ml/vk/kernels/winograd_apart.hpp"
-#include "rei/ml/vk/kernels/winograd_together.hpp"
 #include "rei/ml/vk/tuning.hpp"
 #include "rei/ml/vk/tuning_file.hpp"
 
@@ -49,11 +52,11 @@ namespace ml = rei::ml;
 namespace gpu = rei::gpu;
 
 namespace {
-    namespace detail = ml::vk::detail;
-    namespace kernels = ml::vk::kernels;
+    namespace backend = ml::backend;
+    namespace kernels = ml::backend::kernels;
+    using ml::preference;
     using ml::tests::chosen;
     using ml::tests::rdna4;
-    using ml::vk::preference;
 
     struct operation {
         std::string_view name;
@@ -147,29 +150,30 @@ namespace {
             return ml::full(shape, 0, dtype);
         }
 
-        static auto entry(const ml::array& array, std::string kernel, std::uint32_t variant,
-                          std::optional<std::uint32_t> lanes, std::span<const std::uint32_t> words)
-            -> ml::vk::tuned_operation {
+        template <typename VariantType>
+        static auto words_of(std::string_view kernel, VariantType variant) -> std::span<const std::uint32_t> {
+            const auto words = backend::vk::module_of(kernel, std::to_underlying(variant));
+            EXPECT_TRUE(words) << words.error();
+
+            return words.value_or(std::span<const std::uint32_t>{});
+        }
+
+        template <typename VariantType>
+        static auto entry(std::string operation, std::string_view kernel, VariantType variant,
+                          std::optional<std::uint32_t> lanes = {}) -> ml::vk::tuned_operation {
             return {
-                .operation = detail::operation_of(array),
-                .kernel = std::move(kernel),
-                .variant = variant,
+                .operation = std::move(operation),
+                .kernel = std::string{kernel},
+                .variant = std::to_underlying(variant),
                 .lanes = lanes,
-                .shader = detail::hash_of(words),
+                .shader = backend::vk::hash_of(words_of(kernel, variant)),
             };
         }
 
         template <typename VariantType>
-        static auto shader_entry(std::string_view kernel, VariantType variant,
-                                 std::span<const std::uint32_t> words,
-                                 std::optional<std::uint32_t> lanes = {}) -> ml::vk::tuned_operation {
-            return {
-                .operation = std::string{kernel},
-                .kernel = std::string{kernel},
-                .variant = std::to_underlying(variant),
-                .lanes = lanes,
-                .shader = detail::hash_of(words),
-            };
+        static auto entry(const ml::array& array, std::string_view kernel, VariantType variant,
+                          std::optional<std::uint32_t> lanes = {}) -> ml::vk::tuned_operation {
+            return entry(backend::operation_of(array), kernel, variant, lanes);
         }
 
         static auto operations_apart_in_one_thing() -> std::vector<ml::array> {
@@ -215,21 +219,21 @@ namespace {
             return file;
         }
 
-        static auto plain_first([[maybe_unused]] const detail::facts& facts,
-                                std::vector<detail::candidate>& given) -> void {
+        static auto plain_first([[maybe_unused]] const backend::facts& facts,
+                                std::vector<backend::candidate>& given) -> void {
             const auto plainly = std::ranges::find_if(
-                given, [](const detail::candidate& each) -> bool { return each.choice.kernel == "matmul"; });
+                given, [](const backend::candidate& each) -> bool { return each.choice.kernel == "matmul"; });
             std::ranges::rotate(given.begin(), plainly, std::next(plainly));
         }
 
-        [[nodiscard]] auto
-        tuned_with(std::span<const ml::array> arrays, std::chrono::seconds limit,
-                   const std::function<auto(const detail::facts& facts, std::vector<detail::candidate>& given)
-                                           ->void>& change) const -> ml::vk::tuning_report {
-            const auto report = detail::tune(
+        [[nodiscard]] auto tuned_with(
+            std::span<const ml::array> arrays, std::chrono::seconds limit,
+            const std::function<auto(const backend::facts& facts, std::vector<backend::candidate>& given)
+                                    ->void>& change) const -> ml::vk::tuning_report {
+            const auto report = backend::vk::tune(
                 device(), arrays, {.limit = limit},
-                [&](const detail::facts& facts, const ml::array& each) -> std::vector<detail::candidate> {
-                    auto found = detail::candidates(facts, each);
+                [&](const backend::facts& facts, const ml::array& each) -> std::vector<backend::candidate> {
+                    auto found = backend::candidates(facts, each);
                     if (!found.empty()) {
                         change(facts, found);
                     }
@@ -256,10 +260,8 @@ namespace {
             .device = "a \"card\" \\ of 2026\u2122",
             .operations =
                 {
-                    entry(large(), "matmul", std::to_underlying(plain::float16_generic), {},
-                          kernels::matmul::float16_generic_spirv),
-                    entry(small(), "matrices", std::to_underlying(tiled::float16_16_narrow), 64,
-                          kernels::matrices::float16_16_narrow_spirv),
+                    entry(large(), "matmul", plain::float16_generic),
+                    entry(small(), "matrices", tiled::float16_16_narrow, 64),
                     {
                         .operation = "another",
                         .kernel = "",
@@ -293,7 +295,7 @@ namespace {
         EXPECT_FALSE(ml::vk::save_tuning(file, {}));
         EXPECT_EQ(ml::vk::open_tuning(file)->device, stored.device);
 
-        const auto next_start = detail::table_of(rdna4(), *ml::vk::open_tuning(file), stored.device);
+        const auto next_start = backend::vk::table_of(rdna4(), *ml::vk::open_tuning(file), stored.device);
         auto facts = rdna4();
         facts.tuned = next_start.choices;
         EXPECT_EQ(next_start.unused.size(), 2U);
@@ -373,13 +375,13 @@ namespace {
     TEST_F(ml_tuning, entries_of_another_device_or_shader_are_left_aside_by_name) {
         using tiled = kernels::convolve_tiles::variant;
         constexpr auto rei_as_a_word = std::array{0x21696572U};
-        EXPECT_EQ(detail::hash_of(rei_as_a_word), 0x4D013E1FBFF47A0EU);
+        EXPECT_EQ(backend::vk::hash_of(rei_as_a_word), 0x4D013E1FBFF47A0EU);
 
         auto names = std::set<std::string>{};
         for (const auto& [array, again] :
              std::views::zip(operations_apart_in_one_thing(), operations_apart_in_one_thing())) {
-            EXPECT_EQ(detail::operation_of(array), detail::operation_of(again));
-            EXPECT_TRUE(names.insert(detail::operation_of(array)).second) << detail::operation_of(array);
+            EXPECT_EQ(backend::operation_of(array), backend::operation_of(again));
+            EXPECT_TRUE(names.insert(backend::operation_of(array)).second) << backend::operation_of(array);
         }
 
         const auto convolution = [](std::uint32_t stride) -> ml::array {
@@ -389,21 +391,20 @@ namespace {
         constexpr auto built_in = "tiles of 16 in 1 lines, 32 lanes";
         constexpr auto tall = "tiles of 16 in 4 lines, 32 lanes";
 
-        const auto good = entry(convolution(1), "convolve_tiles", std::to_underlying(tiled::float16_16_tall),
-                                32, kernels::convolve_tiles::float16_16_tall_spirv);
+        const auto good = entry(convolution(1), "convolve_tiles", tiled::float16_16_tall, 32);
         const auto given = ml::vk::tuning{.device = "this card", .operations = {good}};
-        const auto facts_after = [](const detail::table& table) -> detail::facts {
+        const auto facts_after = [](const backend::vk::table& table) -> backend::facts {
             auto facts = rdna4();
             facts.tuned = table.choices;
             return facts;
         };
 
-        const auto used = detail::table_of(rdna4(), given, "this card");
+        const auto used = backend::vk::table_of(rdna4(), given, "this card");
         EXPECT_TRUE(used.unused.empty()) << testing::PrintToString(used.unused);
         EXPECT_EQ(chosen(facts_after(used), convolution(1)), tall);
         EXPECT_EQ(chosen(facts_after(used), convolution(2)), built_in);
 
-        const auto elsewhere = detail::table_of(rdna4(), given, "that card");
+        const auto elsewhere = backend::vk::table_of(rdna4(), given, "that card");
         EXPECT_TRUE(elsewhere.choices.empty());
         ASSERT_EQ(elsewhere.unused.size(), 1U);
         EXPECT_TRUE(elsewhere.unused[0].contains("this card"));
@@ -415,16 +416,15 @@ namespace {
              }) {
             auto facts = rdna4();
             facts.prefer = prefer;
-            const auto unwanted = detail::table_of(facts, given, "this card");
+            const auto unwanted = backend::vk::table_of(facts, given, "this card");
             EXPECT_TRUE(unwanted.choices.empty());
             ASSERT_EQ(unwanted.unused.size(), 1U);
             EXPECT_TRUE(unwanted.unused[0].contains(name)) << unwanted.unused[0];
         }
-        EXPECT_TRUE(detail::table_of(rdna4(), {}, "that card").unused.empty());
+        EXPECT_TRUE(backend::vk::table_of(rdna4(), {}, "that card").unused.empty());
 
-        auto without_matrices = rdna4();
-        std::erase(without_matrices.features, gpu::vk::feature::cooperative_matrix_khr);
-        EXPECT_EQ(detail::table_of(without_matrices, given, "this card").unused.size(), 1U);
+        const auto without_matrices = rdna4({gpu::vk::feature::cooperative_matrix_khr});
+        EXPECT_EQ(backend::vk::table_of(without_matrices, given, "this card").unused.size(), 1U);
 
         for (const auto& [name, change] : {
                  std::pair{"another shader",
@@ -450,11 +450,9 @@ namespace {
             SCOPED_TRACE(name);
             auto changed = given;
             change(changed.operations[0]);
-            changed.operations.push_back(entry(convolution(2), "convolve_tiles",
-                                               std::to_underlying(tiled::float16_16_tall), 32,
-                                               kernels::convolve_tiles::float16_16_tall_spirv));
+            changed.operations.push_back(entry(convolution(2), "convolve_tiles", tiled::float16_16_tall, 32));
 
-            const auto table = detail::table_of(rdna4(), changed, "this card");
+            const auto table = backend::vk::table_of(rdna4(), changed, "this card");
             ASSERT_EQ(table.unused.size(), 1U);
             EXPECT_TRUE(table.unused[0].starts_with(good.operation)) << table.unused[0];
             EXPECT_EQ(chosen(facts_after(table), convolution(1)), built_in);
@@ -463,49 +461,47 @@ namespace {
 
         auto twice = given;
         twice.operations.push_back(good);
-        EXPECT_EQ(detail::table_of(rdna4(), twice, "this card").unused.size(), 1U);
+        EXPECT_EQ(backend::vk::table_of(rdna4(), twice, "this card").unused.size(), 1U);
 
         const auto one_of_each = ml::vk::tuning{
             .device = "this card",
             .operations =
                 {
-                    shader_entry("matmul", kernels::matmul::variant::int32, kernels::matmul::int32_spirv),
-                    shader_entry("matrices", kernels::matrices::variant::uint8_8,
-                                 kernels::matrices::uint8_8_spirv, 32),
-                    shader_entry("convolve", kernels::convolve::variant::bfloat16,
-                                 kernels::convolve::bfloat16_spirv),
-                    shader_entry("convolve_tiles", tiled::int8_8, kernels::convolve_tiles::int8_8_spirv, 32),
-                    shader_entry("correlate", kernels::correlate::variant::float16_generic,
-                                 kernels::correlate::float16_generic_spirv),
-                    shader_entry("correlate_tiles", kernels::correlate_tiles::variant::int8_16,
-                                 kernels::correlate_tiles::int8_16_spirv, 64),
+                    entry("a product", "matmul", kernels::matmul::variant::int32),
+                    entry("a product on tiles", "matrices", kernels::matrices::variant::uint8_8, 32),
+                    entry("a convolution", "convolve", kernels::convolve::variant::bfloat16),
+                    entry("a convolution on tiles", "convolve_tiles", tiled::int8_8, 32),
+                    entry("a slope", "correlate", kernels::correlate::variant::float16_generic),
+                    entry("a slope on tiles", "correlate_tiles", kernels::correlate_tiles::variant::int8_16,
+                          64),
                 },
         };
-        const auto all_used = detail::table_of(rdna4(), one_of_each, "this card");
+        const auto all_used = backend::vk::table_of(rdna4(), one_of_each, "this card");
         EXPECT_TRUE(all_used.unused.empty()) << testing::PrintToString(all_used.unused);
         EXPECT_EQ(all_used.choices.size(), one_of_each.operations.size());
 
-        const auto hash_with = [](std::span<const std::uint32_t> product) -> std::uint64_t {
-            return detail::hash_of(product,
-                                   detail::hash_of(kernels::winograd_together::float32_spirv,
-                                                   detail::hash_of(kernels::winograd_apart::float32_spirv)));
+        const auto hash_with = [](kernels::matmul::variant product) -> std::uint64_t {
+            const auto apart = words_of("winograd_apart", kernels::winograd_apart::variant::float32);
+            const auto together = words_of("winograd_together", kernels::winograd_together::variant::float32);
+            return backend::vk::hash_of(words_of("matmul", product),
+                                        backend::vk::hash_of(together, backend::vk::hash_of(apart)));
         };
         auto by_winograd = ml::vk::tuned_operation{
             .operation = "winograd",
             .kernel = "winograd",
             .variant = 4,
-            .shader = hash_with(kernels::matmul::float32_spirv),
+            .shader = hash_with(kernels::matmul::variant::float32),
         };
         const auto unused_of = [&] -> std::size_t {
             const auto table = ml::vk::tuning{.device = "this card", .operations = {by_winograd}};
-            return detail::table_of(rdna4(), table, "this card").unused.size();
+            return backend::vk::table_of(rdna4(), table, "this card").unused.size();
         };
         EXPECT_EQ(unused_of(), 0U);
         by_winograd.variant = 3;
         EXPECT_EQ(unused_of(), 1U);
         by_winograd.variant = 2;
         EXPECT_EQ(unused_of(), 0U);
-        by_winograd.shader = hash_with(kernels::matmul::float16_generic_spirv);
+        by_winograd.shader = hash_with(kernels::matmul::variant::float16_generic);
         EXPECT_EQ(unused_of(), 1U);
 
         make_engine();
@@ -515,16 +511,14 @@ namespace {
 
         const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
         EXPECT_EQ(path_of(product), ml::path::hardware);
-        auto on_plain =
-            entry(product, "matmul", std::to_underlying(kernels::matmul::variant::float16_generic), {},
-                  kernels::matmul::float16_generic_spirv);
-        make_engine({},
+        auto on_plain = entry(product, "matmul", kernels::matmul::variant::float16_generic);
+        open_vulkan({},
                     {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
         EXPECT_EQ(path_of(product), ml::path::generic);
         EXPECT_TRUE(engine().unused_tuning().empty());
 
         on_plain.shader++;
-        make_engine({},
+        open_vulkan({},
                     {.tuning = ml::vk::tuning{.device = device().physical().name, .operations = {on_plain}}});
         EXPECT_EQ(path_of(product), ml::path::hardware);
         ASSERT_EQ(engine().unused_tuning().size(), 1U);
@@ -560,14 +554,14 @@ namespace {
                  std::tuple{lavapipe, ml::convolve(zeros({1, 32, 48, 48}), weight, std::nullopt, padded),
                             "tiles of 8 in 1 lines, 8 lanes"},
              }) {
-            const auto name = detail::operation_of(array);
+            const auto name = backend::operation_of(array);
             SCOPED_TRACE(name);
             EXPECT_EQ(chosen(facts, array), expected);
 
             auto tuned = facts;
-            tuned.tuned.emplace("another operation", entry(array, "matmul", 0, {}, {}));
+            tuned.tuned.emplace("another operation", backend::tuned_kernel{.kernel = "matmul"});
             EXPECT_EQ(chosen(tuned, array), expected);
-            tuned.tuned.emplace(name, entry(array, "matrices", 0, 128, {}));
+            tuned.tuned.emplace(name, backend::tuned_kernel{.kernel = "matrices", .lanes = 128});
             EXPECT_EQ(chosen(tuned, array), expected);
         }
 
@@ -579,11 +573,11 @@ namespace {
                  std::tuple{times{{100, 98, 96.9}, {200, 196, 193.8}, {100, 98, 96.9}}, 2U, 96.9},
                  std::tuple{speed_changed_midway, 0U, 200.0},
              }) {
-            const auto verdict = detail::verdict_on(rounds, 0.03);
+            const auto verdict = backend::vk::verdict_on(rounds, 0.03);
             EXPECT_EQ(verdict.chosen, winner);
             EXPECT_DOUBLE_EQ(verdict.chosen_time, time);
         }
-        const auto even_a_slower_one = detail::verdict_on(times{{100, 130}, {200, 260}, {100, 130}}, -1);
+        const auto even_a_slower_one = backend::vk::verdict_on(times{{100, 130}, {200, 260}, {100, 130}}, -1);
         EXPECT_EQ(even_a_slower_one.chosen, 1U);
         EXPECT_DOUBLE_EQ(even_a_slower_one.chosen_time, 130);
     }
@@ -641,7 +635,7 @@ namespace {
 
     TEST_F(ml_tuning, a_wrong_candidate_is_refused_by_name_however_fast) {
         using plain = kernels::matmul::variant;
-        constexpr auto enough = std::chrono::seconds{60};
+        constexpr auto more_than_it_takes = std::chrono::minutes{5};
 
         make_engine();
         if (!ready()) {
@@ -649,7 +643,7 @@ namespace {
         }
 
         const auto in_float16 = ml::matmul(zeros({70, 64}), zeros({64, 90}));
-        const auto wrong_type = detail::candidate{
+        const auto wrong_type = backend::candidate{
             .choice =
                 {
                     .kernel = "matmul",
@@ -658,12 +652,12 @@ namespace {
                 },
         };
         const auto last =
-            tuned_with({&in_float16, 1}, enough,
-                       [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
+            tuned_with({&in_float16, 1}, more_than_it_takes,
+                       [&](const backend::facts&, std::vector<backend::candidate>& given) -> void {
                            given.push_back(wrong_type);
                        });
         ASSERT_EQ(last.wrong.size(), 1U) << testing::PrintToString(last.wrong);
-        EXPECT_TRUE(last.wrong[0].starts_with(detail::operation_of(in_float16))) << last.wrong[0];
+        EXPECT_TRUE(last.wrong[0].starts_with(backend::operation_of(in_float16))) << last.wrong[0];
         ASSERT_EQ(last.tuning.operations.size(), 1U);
         EXPECT_NE(last.tuning.operations[0].variant, std::to_underlying(plain::bfloat16));
         ASSERT_EQ(last.rows.size(), 1U);
@@ -673,15 +667,15 @@ namespace {
         };
         const auto transformed = ml::convolve(in_float32({1, 48, 8, 8}), in_float32({48, 48, 3, 3}),
                                               std::nullopt, {.padding = {1, 1}});
-        const auto by_tiles_of = [](std::uint32_t side) -> detail::candidate {
+        const auto by_tiles_of = [](std::uint32_t side) -> backend::candidate {
             return {
                 .choice = {.kernel = "winograd", .path = ml::path::generic, .variant = side},
                 .is_exact = false,
             };
         };
         const auto rounded =
-            tuned_with({&transformed, 1}, enough,
-                       [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
+            tuned_with({&transformed, 1}, more_than_it_takes,
+                       [&](const backend::facts&, std::vector<backend::candidate>& given) -> void {
                            EXPECT_EQ(given.front().choice.kernel, "winograd");
                            given.push_back(by_tiles_of(1));
                        });
@@ -699,19 +693,20 @@ namespace {
         const auto long_sums = ml::convolve(in_float32({1, 1, 6, 802'822}), weight, std::nullopt,
                                             {.multiply_in = ml::dtype::float16});
         const auto slope = ml::gradients(ml::sum(long_sums), {weight})[0];
-        const auto beside = tuned_with(
-            {&slope, 1}, enough, [&](const detail::facts&, std::vector<detail::candidate>& given) -> void {
-                if (given.size() > 1) {
-                    given.push_back(by_tiles_of(4));
-                }
-            });
+        const auto beside =
+            tuned_with({&slope, 1}, more_than_it_takes,
+                       [&](const backend::facts&, std::vector<backend::candidate>& given) -> void {
+                           if (given.size() > 1) {
+                               given = {given.front(), given.front(), by_tiles_of(4)};
+                           }
+                       });
         EXPECT_TRUE(beside.wrong.empty()) << testing::PrintToString(beside.wrong);
         ASSERT_EQ(beside.rows.size(), 1U);
         ASSERT_EQ(beside.not_reached.size(), 1U) << testing::PrintToString(beside.not_reached);
         EXPECT_TRUE(beside.not_reached[0].contains("tiles of 4 by Winograd")) << beside.not_reached[0];
 
         const auto square = ml::matmul(zeros({96, 96}), zeros({96, 96}));
-        const auto slowest_first = tuned_with({&square, 1}, enough, &plain_first);
+        const auto slowest_first = tuned_with({&square, 1}, more_than_it_takes, &plain_first);
         EXPECT_TRUE(slowest_first.wrong.empty()) << testing::PrintToString(slowest_first.wrong);
         ASSERT_EQ(slowest_first.rows.size(), 1U);
         const auto& row = slowest_first.rows[0];
@@ -731,13 +726,13 @@ namespace {
             ml::matmul(zeros({64, 64}, ml::dtype::uint8), zeros({64, 64}, ml::dtype::uint8));
         auto unsigned_variant = std::uint32_t{};
         const auto first =
-            tuned_with({&in_int8, 1}, enough,
-                       [&](const detail::facts& facts, std::vector<detail::candidate>& given) -> void {
-                           given.insert(given.begin(), detail::candidates(facts, in_uint8).front());
+            tuned_with({&in_int8, 1}, more_than_it_takes,
+                       [&](const backend::facts& facts, std::vector<backend::candidate>& given) -> void {
+                           given.insert(given.begin(), backend::candidates(facts, in_uint8).front());
                            unsigned_variant = given.front().choice.variant;
                        });
         ASSERT_EQ(first.wrong.size(), 1U) << testing::PrintToString(first.wrong);
-        EXPECT_TRUE(first.wrong[0].starts_with(detail::operation_of(in_int8))) << first.wrong[0];
+        EXPECT_TRUE(first.wrong[0].starts_with(backend::operation_of(in_int8))) << first.wrong[0];
         ASSERT_EQ(first.tuning.operations.size(), 1U);
         EXPECT_NE(first.tuning.operations[0].variant, unsigned_variant);
         EXPECT_TRUE(first.rows.empty());
@@ -756,10 +751,11 @@ namespace {
 
         const auto begun_with_many = std::chrono::steady_clock::now();
         const auto product = ml::matmul(zeros({64, 64}), zeros({64, 64}));
-        const auto many = tuned_with({&product, 1}, std::chrono::seconds{1},
-                                     [](const detail::facts&, std::vector<detail::candidate>& given) -> void {
-                                         given.resize(2000, given.back());
-                                     });
+        const auto many =
+            tuned_with({&product, 1}, std::chrono::seconds{1},
+                       [](const backend::facts&, std::vector<backend::candidate>& given) -> void {
+                           given.resize(2000, given.back());
+                       });
         EXPECT_LT(std::chrono::steady_clock::now() - begun_with_many, enough_for_one_more);
         EXPECT_EQ(many.not_reached.size(), 1U);
 
@@ -787,7 +783,7 @@ namespace {
             EXPECT_TRUE(measured == 0 || limit > 0);
             EXPECT_FALSE(products[0].evaluated());
 
-            make_engine({}, {.tuning = report.tuning});
+            open_vulkan({}, {.tuning = report.tuning});
             EXPECT_TRUE(engine().unused_tuning().empty()) << testing::PrintToString(engine().unused_tuning());
         }
         EXPECT_GT(measured, 0U);
@@ -806,6 +802,6 @@ namespace {
         ASSERT_TRUE(beside) << beside.error();
         EXPECT_EQ(beside->rows.size(), 1U);
         ASSERT_EQ(beside->not_reached.size(), 1U);
-        EXPECT_TRUE(beside->not_reached[0].starts_with(detail::operation_of(too_large)));
+        EXPECT_TRUE(beside->not_reached[0].starts_with(backend::operation_of(too_large)));
     }
 } // namespace

@@ -49,23 +49,30 @@ slang_spirv = rule(
     },
 )
 
+def _module_of(variant, target):
+    files = target[DefaultInfo].files.to_list()
+    if len(files) != 1:
+        fail("variant '%s' is %s with %d files, and a variant is one SPIR-V module" %
+             (variant, target.label, len(files)))
+
+    return files[0]
+
 def _vk_interface_impl(ctx):
     arguments = ctx.actions.args()
     arguments.add("--namespace", ctx.attr.namespace)
     arguments.add("--output", ctx.outputs.out)
+    if ctx.attr.words:
+        arguments.add("--words", ctx.attr.words)
+        arguments.add("--include", ctx.attr.include)
     arguments.add_all(ctx.attr.entry_points, before_each = "--entry")
     arguments.add_all(ctx.files.srcs)
 
     modules = list(ctx.files.srcs)
     for variant, target in ctx.attr.variants.items():
-        files = target[DefaultInfo].files.to_list()
-        if len(files) != 1:
-            fail("variant '%s' is %s with %d files, and a variant is one SPIR-V module" %
-                 (variant, target.label, len(files)))
-
+        module = _module_of(variant, target)
         arguments.add("--variant", variant)
-        arguments.add(files[0])
-        modules.append(files[0])
+        arguments.add(module)
+        modules.append(module)
 
     ctx.actions.run(
         executable = ctx.executable._tool,
@@ -85,10 +92,84 @@ _vk_interface = rule(
         "variants": attr.string_keyed_label_dict(allow_files = True),
         "entry_points": attr.string_list(),
         "namespace": attr.string(mandatory = True),
+        "words": attr.string(),
+        "include": attr.string(),
         "out": attr.output(mandatory = True),
         "_tool": attr.label(default = "//rei/gpu:vk_interface", executable = True, cfg = "exec"),
     },
 )
+
+def _spirv_table_impl(ctx):
+    arguments = ctx.actions.args()
+    arguments.add("--namespace", ctx.attr.namespace)
+    arguments.add("--include", ctx.attr.include)
+    arguments.add("--output", ctx.outputs.out)
+
+    modules = []
+    kernels = {}
+    for name, target in ctx.attr.modules.items():
+        kernel, variant = name.split("/")
+        if kernel not in kernels:
+            kernels[kernel] = True
+            arguments.add("--kernel", kernel)
+
+        module = _module_of(name, target)
+        arguments.add("--variant", variant)
+        arguments.add(module)
+        modules.append(module)
+
+    ctx.actions.run(
+        executable = ctx.executable._tool,
+        arguments = [arguments],
+        inputs = modules,
+        outputs = [ctx.outputs.out],
+        mnemonic = "SpirvTable",
+        progress_message = "Generating the table of modules %{output}",
+    )
+
+    return [DefaultInfo(files = depset([ctx.outputs.out]))]
+
+spirv_table = rule(
+    implementation = _spirv_table_impl,
+    doc = """Generates a C++ source with the SPIR-V of many kernels, the counterpart of kernel_interface.
+
+    It defines modules_of(kernel) in the given namespace, which gives the kernel's modules in the order of its
+    variants, and nothing for a name it does not hold. The header `include` declares that function. modules
+    names each module "kernel/variant", the variants of one kernel in a row.""",
+    attrs = {
+        "modules": attr.string_keyed_label_dict(allow_files = True, mandatory = True),
+        "namespace": attr.string(mandatory = True),
+        "include": attr.string(mandatory = True),
+        "out": attr.output(mandatory = True),
+        "_tool": attr.label(default = "//rei/gpu:vk_interface", executable = True, cfg = "exec"),
+    },
+)
+
+def kernel_interface(name, variants, namespace, words, include, out, **kwargs):
+    """Generates a C++ header with the interface of one compute shader, for code that no graphics API is part of.
+
+    What vk_shaders writes, without the SPIR-V and without rei::gpu::vk: the enum class variant, local_size, the
+    push constants and the specialization constants as structs, and a struct arrays with a member per storage
+    buffer, listed() in the order of the bindings. Their types come from the caller.
+
+    Args:
+        name: the target's name. It holds the header, to be listed in a cc_library.
+        variants: a SPIR-V module for each name, as vk_shaders takes them.
+        namespace: the header's namespace.
+        words: the namespace of the types threads, constant and bound_memory.
+        include: the header that declares them.
+        out: the header's path in the package.
+        **kwargs: passed to the target, for visibility, tags and target_compatible_with.
+    """
+    _vk_interface(
+        name = name,
+        variants = variants,
+        namespace = namespace,
+        words = words,
+        include = include,
+        out = out,
+        **kwargs
+    )
 
 def vk_shaders(name, srcs = [], variants = {}, entry_points = [], namespace = None, out = None, **kwargs):
     """Generates a C++ header with one pipeline's shaders and their typed interface.

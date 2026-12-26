@@ -20,20 +20,20 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
+    using ml::tests::without;
+
     using words = std::vector<std::uint64_t>;
 
     constexpr auto signed_integers = std::array{
@@ -263,7 +263,11 @@ namespace {
             }
         }
 
-        make_engine({gpu::vk::feature::shader_int8});
+        make_engine({without::int8});
+        if (!ready()) {
+            return;
+        }
+
         const auto bytes = drawn(random, ml::dtype::int8);
         expect_the_hosts_bits(ml::array{bytes}, bytes, std::array{ml::dtype::float32});
         const auto to_bytes = ml::convert(ml::array{bytes}, ml::dtype::uint8);
@@ -471,12 +475,19 @@ namespace {
             EXPECT_EQ(words_of(*read), words_of(tensor_of(dtype, {2, 3, 4}, expected)));
         }
 
-        make_engine({gpu::vk::feature::shader_float16, gpu::vk::feature::shader_float64},
-                    {.narrow_float64 = true});
+        make_engine({without::float16, without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         check_comparisons<double>(ml::dtype::float16);
         check_comparisons<double>(ml::dtype::float64, ml::path::converted);
 
-        make_engine({gpu::vk::feature::shader_int8});
+        make_engine({without::int8});
+        if (!ready()) {
+            return;
+        }
+
         const auto numbers = ml::full({3, 1}, 1.0F);
         for (const auto& needs_bytes :
              {ml::equal(numbers, numbers), ml::select(ml::array{asked}, numbers, numbers)}) {

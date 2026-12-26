@@ -1,0 +1,144 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//rei:copts.bzl", "CXXOPTS")
+
+EXACT = select({
+    "@platforms//os:windows": ["/fp:precise"],
+    "//conditions:default": ["-ffp-contract=off"],
+})
+
+config_setting(
+    name = "macos_arm64",
+
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "linux_x64",
+
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+cc_library(
+    name = "cpu",
+
+    srcs = [
+        "blocks.cpp",
+        "chains.cpp",
+        "conversions.cpp",
+        "convolutions.cpp",
+        "layouts.cpp",
+        "loops.cpp",
+        "pictures.cpp",
+        "products.cpp",
+        "products_vectors.cpp",
+        "reductions.cpp",
+        "rows.cpp",
+        "threads.cpp",
+    ] + select({
+        ":macos_arm64": [
+            "products_accelerate.cpp",
+            "products_sme.cpp",
+        ],
+        ":linux_x64": ["products_amx.cpp"],
+        "//conditions:default": [],
+    }),
+
+    hdrs = [
+        "blocks.hpp",
+        "chains.hpp",
+        "conversions.hpp",
+        "convolutions.hpp",
+        "layouts.hpp",
+        "loops.hpp",
+        "patches.hpp",
+        "pictures.hpp",
+        "products.hpp",
+        "products_amx.hpp",
+        "products_apple.hpp",
+        "products_vectors.hpp",
+        "reductions.hpp",
+        "rows.hpp",
+        "sides.hpp",
+        "targets.hpp",
+        "threads.hpp",
+        "types.hpp",
+        "values.hpp",
+        "views.hpp",
+    ],
+
+    deps = [
+        "//rei/ml",
+        "//rei/ml:backend_core",
+        "@highway//:hwy",
+        "@highway//:math",
+    ],
+
+    linkopts = select({
+        ":macos_arm64": ["-Wl,-framework,Accelerate"],
+        "//conditions:default": [],
+    }),
+
+    local_defines = select({
+        ":macos_arm64": [
+            "ACCELERATE_NEW_LAPACK",
+            "ACCELERATE_LAPACK_ILP64",
+        ],
+        "//conditions:default": [],
+    }),
+
+    # Highway's Bazel target declares its functions dllimport under MSVC, although it is linked statically.
+    defines = ["HWY_DLLEXPORT="],
+    copts = EXACT,
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml:__subpackages__"],
+)
+
+cc_library(
+    name = "device",
+
+    srcs = ["device.cpp"],
+    hdrs = ["device.hpp"],
+
+    deps = [
+        ":cpu",
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:backend_core",
+        "//rei/ml:error",
+        "@highway//:hwy",
+    ],
+
+    local_defines = select({
+        "@platforms//os:windows": ["NOMINMAX"],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml:__subpackages__"],
+)
+
+cc_library(
+    name = "open",
+    include_prefix = "rei/ml/backend",
+
+    srcs = ["open.cpp"],
+    hdrs = [
+        "native.hpp",
+        "open.hpp",
+    ],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/ml",
+        "//rei/ml:cpu",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/ml:__pkg__"],
+)

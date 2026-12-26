@@ -14,7 +14,6 @@
 
 #include "rei/core/error.hpp"
 #include "rei/formats/safetensors.hpp"
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/adamw.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -28,7 +27,6 @@
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 namespace safetensors = rei::formats::safetensors;
 
 namespace {
@@ -135,7 +133,7 @@ namespace {
                     ASSERT_TRUE(entry.array.get().evaluated()) << entry.name;
                 }
                 if (step == 20 || step == 200) {
-                    EXPECT_TRUE(device().wait(*done));
+                    EXPECT_TRUE(engine().wait(*done));
                     used.push_back(engine().memory().used);
                 }
             }
@@ -177,7 +175,7 @@ namespace {
 
         for (const auto& [dtype, tolerance] :
              {std::pair{ml::dtype::float32, 1e-6}, std::pair{ml::dtype::float64, 1e-14}}) {
-            if (dtype == ml::dtype::float64 && !device().has(gpu::vk::feature::shader_float64)) {
+            if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                 continue;
             }
 

@@ -14,27 +14,25 @@
 #include <utility>
 #include <vector>
 
+#include "magic_enum/magic_enum.hpp"
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/random.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    using gpu::vk::feature;
     using ml::detail::operation;
+    using ml::tests::without;
     namespace nodes = ml::detail::nodes;
 
     constexpr auto wide = std::uint64_t{2049};
@@ -126,7 +124,11 @@ namespace {
                 << i;
         }
 
-        make_engine({feature::shader_int8});
+        make_engine({without::int8});
+        if (!ready()) {
+            return;
+        }
+
         const auto places = array_of<std::int32_t>(ml::dtype::int32, {1}, std::array{1});
         EXPECT_TRUE(
             has_error(engine().evaluate({ml::take(ml::array{bytes}, places)}), ml::error_code::no_kernel));
@@ -160,19 +162,19 @@ namespace {
     }
 
     TEST_F(ml_lookups, slopes_equal_pytorch_on_every_path) {
-        for (const auto withheld :
-             {feature::shader_buffer_float32_atomic_add_ext, feature::shader_buffer_int64_atomics}) {
-            SCOPED_TRACE(std::format("without {}", gpu::vk::to_string(withheld)));
+        for (const auto withheld : {without::float32_sums, without::int64_sums}) {
+            SCOPED_TRACE(std::format("without {}", magic_enum::enum_name(withheld)));
             make_engine({withheld}, {.narrow_float64 = true});
             if (!ready()) {
-                return;
+                continue;
             }
             if (!path_of_sums()) {
                 continue;
             }
 
             for (const auto dtype : ml::detail::floating_dtypes) {
-                const auto path = dtype == ml::dtype::float64 ? ml::path::converted : *path_of_sums();
+                const auto is_converted = dtype == ml::dtype::float64 && !has_every_kernel_in_float64;
+                const auto path = is_converted ? ml::path::converted : *path_of_sums();
 
                 for (const auto index : {0U, 1U, 2U}) {
                     SCOPED_TRACE(std::format("lookup {} in {}", index, dtype));
@@ -237,33 +239,12 @@ namespace {
         }
     }
 
-    TEST_F(ml_lookups, how_a_slope_is_added_up_follows_from_the_table_and_the_indices) {
-        const auto facts = ml::vk::detail::facts{
-            .features =
-                {
-                    feature::shader_buffer_int64_atomics,
-                    feature::shader_buffer_float32_atomic_add_ext,
-                    feature::shader_int64,
-                },
-            .largest_buffer = 800,
-        };
-        const auto chosen = [&](std::uint64_t rows, std::uint64_t count) -> ml::vk::detail::chosen {
-            const auto indices = ml::full({count}, 0, ml::dtype::int32);
-            const auto added = slope_of(ml::full({count}, 1), indices, {rows});
-            return ml::vk::detail::choose(facts, nodes::take{.target = nodes::role::first}, added);
-        };
-        EXPECT_EQ(chosen(100, 200)->path, ml::path::hardware);
-        EXPECT_EQ(chosen(101, 200)->path, ml::path::generic);
-        EXPECT_TRUE(has_error(chosen(1, 201), ml::error_code::too_large));
-    }
-
     TEST_F(ml_lookups, an_index_outside_the_table_gives_zeros_and_adds_nothing) {
-        for (const auto withheld :
-             {feature::shader_buffer_float32_atomic_add_ext, feature::shader_buffer_int64_atomics}) {
-            SCOPED_TRACE(std::format("without {}", gpu::vk::to_string(withheld)));
+        for (const auto withheld : {without::float32_sums, without::int64_sums}) {
+            SCOPED_TRACE(std::format("without {}", magic_enum::enum_name(withheld)));
             make_engine({withheld});
             if (!ready()) {
-                return;
+                continue;
             }
 
             const auto table = numbers<double>(ml::dtype::float32, {3, 2}, {1, 2, 3, 4, 5, 6});
@@ -288,7 +269,12 @@ namespace {
             const auto of_the_host = array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{-1, 1});
             EXPECT_TRUE(ml::take(table, of_the_host).error());
             ASSERT_TRUE(engine().evaluate({of_the_host + 1}));
-            EXPECT_EQ(read<double>(ml::take(table, of_the_host)), (std::vector<double>{0, 0, 3, 4}));
+            const auto after_an_evaluation = ml::take(table, of_the_host);
+            if (computes_at_once) {
+                EXPECT_TRUE(after_an_evaluation.error());
+            } else {
+                EXPECT_EQ(read<double>(after_an_evaluation), (std::vector<double>{0, 0, 3, 4}));
+            }
 
             const auto of_three = numbers<double>(ml::dtype::float32, {3, 1}, {1, 2, 3});
             const auto slope_through = [&](const ml::array& places, double far) -> ml::array {
@@ -326,6 +312,10 @@ namespace {
             }
         }
 
+        if (!ready()) {
+            return;
+        }
+
         const auto last = on_the_gpu(ml::dtype::int32, {0x7FFFFFFF, -2, -1});
         const auto row = ml::full({1}, 7);
         constexpr auto most_rows = std::uint64_t{1} << 31U;
@@ -336,7 +326,7 @@ namespace {
     }
 
     TEST_F(ml_lookups, a_device_without_atomics_refuses_the_slope) {
-        make_engine({feature::shader_buffer_int64_atomics, feature::shader_buffer_float32_atomic_add_ext});
+        make_engine({without::int64_sums, without::float32_sums});
         if (!ready()) {
             return;
         }

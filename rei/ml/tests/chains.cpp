@@ -17,24 +17,23 @@
 #include "magic_enum/magic_enum.hpp"
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/chains.hpp"
+#include "rei/ml/backend/memory.hpp"
+#include "rei/ml/backend/places.hpp"
+#include "rei/ml/backend/plan.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/chain.hpp"
-#include "rei/ml/vk/detail/memory.hpp"
-#include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    namespace detail = ml::vk::detail;
+    namespace backend = ml::backend;
     namespace nodes = ml::detail::nodes;
     using ml::detail::operation;
 
@@ -405,16 +404,17 @@ namespace {
                 .in_place = false,
             },
         };
-        constexpr auto limits = detail::buffer_limits{.bound = 1U << 24U, .allocated = 1U << 24U};
+        constexpr auto limits = backend::limits{.bound = 1U << 24U, .allocated = 1U << 24U};
+        constexpr auto of_a_chain = backend::chain_limits{.axes = 4, .inputs = 8, .steps = 16};
         for (const auto& [name, made, in_place] : cases) {
             SCOPED_TRACE(name);
             const auto result = made(drawn({64, 64}));
-            auto plan = detail::plan_of({&result, 1});
-            detail::join_chains(plan);
+            auto plan = backend::plan_of({&result, 1});
+            backend::join_chains(plan, of_a_chain);
             const auto chain = std::ranges::find_if(
-                plan.steps, [](const detail::step& step) -> bool { return step.chain.has_value(); });
+                plan.steps, [](const backend::step& step) -> bool { return step.chain.has_value(); });
             ASSERT_NE(chain, plan.steps.end());
-            const auto memory = detail::plan_memory(plan, limits);
+            const auto memory = backend::plan_memory(plan, limits);
             ASSERT_TRUE(memory) << memory.error();
             const auto& place = memory->places[static_cast<std::size_t>(chain - plan.steps.begin())];
             EXPECT_EQ(place->region == memory->places.front()->region, in_place);
@@ -532,7 +532,8 @@ namespace {
             },
             {
                 .name = "a step that is folded",
-                .steps = {"multiply add", "convolve add relu", "multiply add"},
+                .steps = joins_tails ? names{"multiply add", "convolve add relu", "multiply add"}
+                                     : names{"multiply add", "convolve", "add relu multiply add"},
                 .made = [] -> ml::array {
                     const auto value = (drawn({1, 2, 4, 5}) * 2) + 1;
                     const auto convolved = ml::convolve(value, drawn({3, 2, 1, 1}), std::nullopt);
@@ -574,7 +575,7 @@ namespace {
                 },
             },
         };
-        if (device().has(gpu::vk::feature::shader_float64)) {
+        if (computes(ml::dtype::float64)) {
             const auto made = [] -> ml::array { return ml::sum(drawn({4, 5}, ml::dtype::float64) * 2, {0}); };
             const auto last = made();
             EXPECT_EQ(steps_of(engine(), last), (names{"multiply", "sum"}));

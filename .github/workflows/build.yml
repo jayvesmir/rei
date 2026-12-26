@@ -215,6 +215,17 @@ jobs:
       - name: Test
         run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} ${{ env.SOUND_TEST_FLAGS }} //rei/...
 
+      - name: Test the portable ml engine on the CPU
+        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} --//rei/ml:backend=cpu //rei/ml/tests:portable
+
+      - name: Test the portable ml engine on Vulkan
+        if: ${{ matrix.os == 'macos' }}
+        run: bazel test --test_output=all --nocache_test_results ${{ env.VULKAN_TEST_FLAGS }} --//rei/ml:backend=vk //rei/ml/tests:portable
+
+      - name: Check that Linux does not fetch SPIRV-Cross
+        if: ${{ matrix.os == 'linux' }}
+        run: test ! -e "$(bazel info output_base)/external/+http_archive+spirv_cross"
+
       - name: Install GTK 4
         if: ${{ matrix.os == 'linux' && !env.ACT }}
         run: |

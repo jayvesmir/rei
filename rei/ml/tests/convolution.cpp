@@ -4,13 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <format>
 #include <iostream>
 #include <limits>
 #include <optional>
 #include <random>
 #include <ranges>
-#include <source_location>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,32 +20,18 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
-#include "rei/ml/error_code.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
-#include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/kernels.hpp"
-#include "rei/ml/vk/detail/recorder.hpp"
-#include "rei/ml/vk/engine.hpp"
-#include "rei/ml/vk/kernels/convolve.hpp"
-#include "rei/ml/vk/kernels/convolve_tiles.hpp"
-#include "rei/ml/vk/kernels/correlate.hpp"
-#include "rei/ml/vk/kernels/correlate_tiles.hpp"
-#include "rei/ml/vk/support.hpp"
-#include "rei/ml/vk/tuning.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    using gpu::vk::component_type;
-    using gpu::vk::feature;
     using ml::detail::nodes::role;
+    using ml::tests::without;
 
     constexpr auto infinity = std::numeric_limits<double>::infinity();
     constexpr auto no_number = std::numeric_limits<double>::quiet_NaN();
@@ -293,59 +279,6 @@ namespace {
                                        : ml::convolve(value, weight, bias, given.options);
         }
 
-        static constexpr auto large = outline{
-            .name = "2048 pixels",
-            .value = {1, 3, 32, 64},
-            .weight = {5, 3, 3, 3},
-            .options = {.padding = {1, 1}},
-        };
-
-        static auto choose(const ml::vk::detail::facts& facts, ml::dtype dtype, const outline& given)
-            -> ml::vk::detail::chosen {
-            const auto zeros = [&](const std::array<std::uint64_t, 4>& extents) -> ml::array {
-                return ml::detail::operation::make(ml::detail::nodes::full{.bits = 0}, {}, dtype,
-                                                   {extents[0], extents[1], extents[2], extents[3]},
-                                                   std::source_location::current());
-            };
-            const auto node = ml::detail::nodes::convolve{
-                .target = given.is_transposed ? role::first : role::result,
-                .options = given.options,
-            };
-            return ml::vk::detail::choose(facts, node,
-                                          convolved(
-                                              {
-                                                  .is_transposed = given.is_transposed,
-                                                  .options = given.options,
-                                              },
-                                              zeros(given.value), zeros(given.weight), {}));
-        }
-
-        static auto choose_slope(const ml::vk::detail::facts& facts, ml::dtype dtype, const ml::shape& made,
-                                 const ml::shape& given, const ml::convolution_options& options)
-            -> ml::vk::detail::chosen {
-            const auto node = ml::detail::nodes::convolve{.target = role::second, .options = options};
-            const auto weight = ml::shape{made.extents()[1], given.extents()[1] / options.groups, 3, 3};
-            return ml::vk::detail::choose(
-                facts, node,
-                ml::detail::operation::make(node, {ml::full(made, 0, dtype), ml::full(given, 0, dtype)},
-                                            dtype, weight, std::source_location::current()));
-        }
-
-        static auto expect_choice(const ml::vk::detail::chosen& chosen, ml::path path, auto variant,
-                                  std::optional<std::uint32_t> lanes) -> void {
-            ASSERT_TRUE(chosen) << chosen.error();
-            EXPECT_EQ(chosen->path, path);
-            EXPECT_EQ(chosen->variant, std::to_underlying(variant));
-            EXPECT_EQ(chosen->lanes, lanes);
-        }
-
-        static auto lists_both_sizes() -> ml::vk::detail::facts {
-            auto facts = ml::tests::lavapipe();
-            facts.matrices.append_range(ml::tests::rdna4().matrices);
-
-            return facts;
-        }
-
         static auto behind_others(const ml::array& value) -> ml::array {
             const auto others = ml::slice(value, 0, {.begin = 0, .end = 1});
             const auto longer = ml::concatenate({others, value}, 0);
@@ -381,15 +314,31 @@ namespace {
             return result;
         }
 
+        auto make_engine_on(bool matrices) -> void {
+            if (matrices) {
+                make_engine({}, {.prefer = ml::preference::matrices});
+            } else {
+                make_engine({without::matrices});
+            }
+        }
+
         [[nodiscard]] auto path_of(ml::dtype dtype, const problem& given) const -> ml::path {
             const auto narrow = given.options.multiply_in;
-            if (device().has(feature::cooperative_matrix_khr) && given.options.groups == 1 &&
-                std::ranges::max(given.options.stride) < (1U << 28U) &&
+            if (given.options.groups == 1 && std::ranges::max(given.options.stride) < (1U << 28U) &&
                 std::ranges::contains(built_matrices(), narrow.value_or(dtype))) {
                 return ml::path::hardware;
             }
 
-            return narrow || ml::bits(dtype) == 8 ? ml::path::converted : ml::path::generic;
+            return plain_path_of(dtype, given);
+        }
+
+        static auto plain_path_of(ml::dtype dtype, const problem& given) -> ml::path {
+            return given.options.multiply_in || ml::bits(dtype) == 8 ? ml::path::converted
+                                                                     : ml::path::generic;
+        }
+
+        [[nodiscard]] auto path_of_a_weights_slope(ml::dtype dtype, const problem& given) const -> ml::path {
+            return tiles_slopes_of_weights ? path_of(dtype, given) : plain_path_of(dtype, given);
         }
 
         auto expect(const ml::array& result, const std::vector<double>& values, ml::path path) const -> void {
@@ -450,11 +399,13 @@ namespace {
             const auto bias = given.bias.transform([&](const std::vector<double>& values) -> ml::array {
                 return numbers<double>(dtype, {values.size()}, values);
             });
+            const auto path_of_the_weights =
+                path == ml::path::hardware ? path_of_a_weights_slope(dtype, given) : path;
             const auto expect_slopes = [&](const problem& expected, const ml::array& from,
                                            const ml::array& factor, const auto& loss_of) -> void {
                 const auto result = convolved(given, from, factor, bias);
                 const auto slopes = ml::gradients(loss_of(result), {factor, from, bias.value_or(from)});
-                expect(slopes[0], expected.weight_slope.values, path);
+                expect(slopes[0], expected.weight_slope.values, path_of_the_weights);
                 expect(slopes[1], expected.value_slope.values, path);
                 if (bias) {
                     EXPECT_EQ(read<double>(slopes[2]), rounded<double>(dtype, expected.bias_slope));
@@ -499,7 +450,7 @@ namespace {
         }));
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -515,7 +466,7 @@ namespace {
                          ml::dtype::float8_e4m3,
                          ml::dtype::float8_e5m2,
                      }) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -536,7 +487,11 @@ namespace {
                    path_of(ml::dtype::int8, wrapped));
         }
 
-        make_engine({feature::shader_float64}, {.narrow_float64 = true});
+        make_engine({without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         for (auto index = 0uz; index < problems.size(); index++) {
             SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
             check(ml::dtype::float64, problems[index], ml::path::converted);
@@ -554,14 +509,14 @@ namespace {
         }
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
 
             for (auto index = 0uz; index < problems.size(); index++) {
                 for (const auto dtype : ml::detail::floating_dtypes) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -581,7 +536,11 @@ namespace {
             }
         }
 
-        make_engine({feature::shader_float64}, {.narrow_float64 = true});
+        make_engine({without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         for (auto index = 0uz; index < problems.size(); index++) {
             SCOPED_TRACE(std::format("case {} in a narrowed float64", index));
             check_slopes(ml::dtype::float64, problems[index], ml::path::converted);
@@ -603,7 +562,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -634,7 +593,7 @@ namespace {
         constexpr auto rows = std::uint64_t{68};
         constexpr auto of_a_step = std::uint64_t{4};
 
-        make_engine({}, {.prefer = ml::vk::preference::accuracy});
+        make_engine({}, {.prefer = ml::preference::accuracy});
         if (!ready()) {
             return;
         }
@@ -728,7 +687,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -742,7 +701,7 @@ namespace {
                          std::pair{ml::dtype::float32, ml::dtype::int8},
                          std::pair{ml::dtype::float64, ml::dtype::float16},
                      }) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -789,7 +748,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -800,7 +759,7 @@ namespace {
                          std::tuple{ml::dtype::float32, no_number, no_number},
                          std::tuple{ml::dtype::float64, 1e300, infinity},
                      }) {
-                    if (dtype == ml::dtype::float64 && !device().has(feature::shader_float64)) {
+                    if (dtype == ml::dtype::float64 && !computes(ml::dtype::float64)) {
                         continue;
                     }
 
@@ -839,7 +798,8 @@ namespace {
                         const auto slopes =
                             ml::gradients(ml::sum(result * array_of(dtype, problem.slope)), {weight, from});
                         expect(result, problem.result.values, path_of(dtype, problem));
-                        expect(slopes[0], problem.weight_slope.values, path_of(dtype, problem));
+                        expect(slopes[0], problem.weight_slope.values,
+                               path_of_a_weights_slope(dtype, problem));
                         expect(slopes[1], problem.value_slope.values, path_of(dtype, problem));
                     }
                 }
@@ -943,7 +903,7 @@ namespace {
             },
         };
 
-        make_engine();
+        make_engine_on(true);
         if (!ready()) {
             return;
         }
@@ -952,8 +912,7 @@ namespace {
             GTEST_SKIP() << "the device lists no matrices in a shape that was built";
         }
 
-        const auto has_sixteen = std::ranges::contains(*device().cooperative_matrices(), 16U,
-                                                       &gpu::vk::cooperative_matrix_properties::rows);
+        const auto has_sixteen = side_of_matrices() >= 16;
         for (const auto& outline : outlines) {
             const auto given = drawn(outline);
             const auto is_first = outline.name == outlines.front().name;
@@ -981,375 +940,6 @@ namespace {
         }
     }
 
-    TEST_F(ml_convolution, the_choice_follows_from_the_facts_alone) {
-        using tiled = ml::vk::kernels::convolve_tiles::variant;
-        using plain = ml::vk::kernels::convolve::variant;
-
-        const auto rdna4 = ml::tests::rdna4();
-        constexpr auto small = outline{
-            .name = "2016 pixels",
-            .value = {1, 3, 32, 63},
-            .weight = {5, 3, 3, 3},
-            .options = {.padding = {1, 1}},
-        };
-        for (const auto& [dtype, low, tall, without_matrices] : {
-                 std::tuple{ml::dtype::float16, tiled::float16_16, tiled::float16_16_tall,
-                            plain::float16_generic},
-                 std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16, tiled::bfloat16_16_tall,
-                            plain::bfloat16},
-                 std::tuple{ml::dtype::float8_e4m3, tiled::float8_e4m3_16, tiled::float8_e4m3_16_tall,
-                            plain::float32},
-                 std::tuple{ml::dtype::float8_e5m2, tiled::float8_e5m2_16, tiled::float8_e5m2_16_tall,
-                            plain::float32},
-                 std::tuple{ml::dtype::int8, tiled::int8_16, tiled::int8_16_tall, plain::int32},
-                 std::tuple{ml::dtype::uint8, tiled::uint8_16, tiled::uint8_16_tall, plain::int32},
-             }) {
-            SCOPED_TRACE(ml::to_string(dtype));
-            const auto off_matrices = ml::bits(dtype) == 8 ? ml::path::converted : ml::path::generic;
-            for (const auto& [given, variant, lanes] : {
-                     std::tuple{small, low, 32U},
-                     std::tuple{large, tall, 64U},
-                     std::tuple{outline{
-                                    .name = "2048 pixels in a batch",
-                                    .value = {8, 3, 16, 16},
-                                    .weight = {5, 3, 1, 1},
-                                },
-                                tall, 64U},
-                     std::tuple{outline{
-                                    .name = "a stride",
-                                    .value = {1, 3, 128, 128},
-                                    .weight = {5, 3, 3, 3},
-                                    .options = {.stride = {1, 2}},
-                                },
-                                low, 32U},
-                     std::tuple{outline{
-                                    .name = "2048 pixels of each phase",
-                                    .is_transposed = true,
-                                    .value = {1, 3, 32, 64},
-                                    .weight = {3, 5, 4, 4},
-                                    .options = {.stride = {2, 2}, .padding = {1, 1}},
-                                },
-                                tall, 64U},
-                     std::tuple{outline{
-                                    .name = "fewer pixels of each phase",
-                                    .is_transposed = true,
-                                    .value = {1, 3, 32, 63},
-                                    .weight = {3, 5, 4, 4},
-                                    .options = {.stride = {2, 2}, .padding = {1, 1}},
-                                },
-                                low, 32U},
-                 }) {
-                SCOPED_TRACE(given.name);
-                expect_choice(choose(rdna4, dtype, given), ml::path::hardware, variant, {lanes});
-            }
-
-            auto needed = std::ranges::to<std::vector>(*ml::vk::matrix_features(dtype));
-            needed.push_back(feature::vulkan_memory_model_device_scope);
-            for (const auto missing : needed) {
-                SCOPED_TRACE(std::to_underlying(missing));
-                auto without = rdna4;
-                std::erase(without.features, missing);
-                const auto chosen = choose(without, dtype, large);
-                EXPECT_TRUE(!chosen || chosen->path == off_matrices);
-            }
-
-            auto unscoped = rdna4;
-            std::erase(unscoped.features, feature::vulkan_memory_model_device_scope);
-            expect_choice(choose(unscoped, dtype, large), off_matrices, without_matrices, {});
-            auto unlisted = rdna4;
-            unlisted.matrices.clear();
-            expect_choice(choose(unlisted, dtype, large), off_matrices, without_matrices, {});
-            const auto two_groups = outline{
-                .value = {1, 6, 32, 64},
-                .weight = {4, 3, 3, 3},
-                .options = {.groups = 2},
-            };
-            expect_choice(choose(rdna4, dtype, two_groups), off_matrices, without_matrices, {});
-        }
-
-        for (const auto axis : {0uz, 1uz}) {
-            auto given = outline{
-                .is_transposed = true,
-                .value = {1, 3, 1, 1},
-                .weight = {3, 5, 4, 4},
-            };
-            given.options.stride[axis] = (1U << 28U) - 1;
-            expect_choice(choose(rdna4, ml::dtype::float16, given), ml::path::hardware, tiled::float16_16,
-                          {32});
-            given.options.stride[axis]++;
-            expect_choice(choose(rdna4, ml::dtype::float16, given), ml::path::generic, plain::float16_generic,
-                          {});
-        }
-
-        for (const auto& [outputs, tiles] : {std::pair{16U, 1U}, std::pair{17U, 2U}, std::pair{33U, 4U}}) {
-            SCOPED_TRACE(outputs);
-            const auto given = outline{
-                .value = {1, 5, 8, 8},
-                .weight = {outputs, 5, 3, 3},
-            };
-            for (const auto dtype : {ml::dtype::float16, ml::dtype::int8}) {
-                auto facts = rdna4;
-                facts.largest_buffer = std::uint64_t{tiles} * 3 * 3 * 16 * 16 * ml::bits(dtype) / 8;
-                EXPECT_EQ(choose(facts, dtype, given)->path, ml::path::hardware);
-                facts.largest_buffer--;
-                EXPECT_NE(choose(facts, dtype, given)->path, ml::path::hardware);
-            }
-        }
-
-        auto narrow = rdna4;
-        narrow.subgroups = {.min = 32, .max = 32, .selectable = false};
-        expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::hardware, tiled::float16_16_tall,
-                      {32});
-        narrow.subgroups = {.min = 8, .max = 32, .selectable = false};
-        expect_choice(choose(narrow, ml::dtype::float16, large), ml::path::generic, plain::float16_generic,
-                      {});
-
-        const auto lavapipe = ml::tests::lavapipe();
-        expect_choice(choose(lavapipe, ml::dtype::float16, large), ml::path::hardware, tiled::float16_8, {8});
-        expect_choice(choose(lavapipe, ml::dtype::bfloat16, large), ml::path::generic, plain::bfloat16, {});
-        expect_choice(choose(lavapipe, ml::dtype::int8, large), ml::path::hardware, tiled::int8_8, {8});
-        expect_choice(choose(lavapipe, ml::dtype::uint8, large), ml::path::hardware, tiled::uint8_8, {8});
-        const auto both_sizes = lists_both_sizes();
-        for (const auto& [dtype, variant] : {
-                 std::pair{ml::dtype::float16, tiled::float16_16},
-                 std::pair{ml::dtype::int8, tiled::int8_16},
-                 std::pair{ml::dtype::uint8, tiled::uint8_16},
-             }) {
-            expect_choice(choose(both_sizes, dtype, small), ml::path::hardware, variant, {8});
-        }
-
-        expect_choice(choose(rdna4, ml::dtype::float32, large), ml::path::generic, plain::float32, {});
-        expect_choice(choose(rdna4, ml::dtype::float64, large), ml::path::generic, plain::float64, {});
-        expect_choice(choose({.narrow_float64 = true}, ml::dtype::float64, large), ml::path::converted,
-                      plain::float64_narrowed, {});
-
-        auto endless = large;
-        endless.options.padding = {1, std::numeric_limits<std::int32_t>::max()};
-        EXPECT_TRUE(has_error(choose({}, ml::dtype::float64, large), ml::error_code::no_kernel));
-        EXPECT_TRUE(has_error(choose(rdna4, ml::dtype::float32, endless), ml::error_code::too_large));
-    }
-
-    TEST_F(ml_convolution, the_choice_follows_from_the_type_that_is_multiplied_in) {
-        using tiled = ml::vk::kernels::convolve_tiles::variant;
-        using plain = ml::vk::kernels::convolve::variant;
-
-        const auto rdna4 = ml::tests::rdna4();
-        const auto lavapipe = ml::tests::lavapipe();
-        const auto both_sizes = lists_both_sizes();
-        for (const auto& [narrow, tall, of_eight] : {
-                 std::tuple{ml::dtype::float16, tiled::float16_16_tall_to_float32,
-                            std::optional{tiled::float16_8_to_float32}},
-                 std::tuple{ml::dtype::bfloat16, tiled::bfloat16_16_tall_to_float32, std::optional<tiled>{}},
-                 std::tuple{ml::dtype::float8_e4m3, tiled::float8_e4m3_16_tall, std::optional<tiled>{}},
-                 std::tuple{ml::dtype::float8_e5m2, tiled::float8_e5m2_16_tall, std::optional<tiled>{}},
-                 std::tuple{ml::dtype::int8, tiled::int8_16_tall_to_float32,
-                            std::optional{tiled::int8_8_to_float32}},
-             }) {
-            auto multiplied = large;
-            multiplied.options.multiply_in = narrow;
-            for (const auto dtype : {ml::dtype::float32, ml::dtype::float64}) {
-                SCOPED_TRACE(std::format("{} in {}", dtype, narrow));
-                expect_choice(choose(rdna4, dtype, multiplied), ml::path::hardware, tall, {64});
-                const auto on_eight = choose(lavapipe, dtype, multiplied);
-                of_eight ? expect_choice(on_eight, ml::path::hardware, *of_eight, {8})
-                         : expect_choice(on_eight, ml::path::converted, plain::float32, {});
-                expect_choice(choose(both_sizes, dtype, multiplied), ml::path::hardware, tall, {8});
-
-                auto unlisted = rdna4;
-                unlisted.matrices.clear();
-                expect_choice(choose(unlisted, dtype, multiplied), ml::path::converted, plain::float32, {});
-                EXPECT_TRUE(has_error(choose({}, dtype, multiplied), ml::error_code::no_kernel));
-            }
-
-            if (ml::bits(narrow) == 8) {
-                auto wordless = rdna4;
-                std::erase(wordless.features, feature::storage_buffer16_bit_access);
-                EXPECT_TRUE(
-                    has_error(choose(wordless, ml::dtype::float16, multiplied), ml::error_code::no_kernel));
-            }
-        }
-        for (const auto& [given, fits] : {
-                 std::pair{outline{
-                               .name = "132,618 products",
-                               .value = {1, 138, 31, 31},
-                               .weight = {1, 138, 31, 31},
-                           },
-                           true},
-                 std::pair{outline{
-                               .name = "133,579 products",
-                               .value = {1, 139, 31, 31},
-                               .weight = {1, 139, 31, 31},
-                           },
-                           false},
-                 std::pair{outline{
-                               .name = "133,144 products in one of four phases",
-                               .is_transposed = true,
-                               .value = {1, 979, 1, 1},
-                               .weight = {979, 1, 16, 33},
-                               .options = {.stride = {2, 2}},
-                           },
-                           true},
-                 std::pair{outline{
-                               .name = "133,145 products in one of four phases",
-                               .is_transposed = true,
-                               .value = {1, 859, 1, 1},
-                               .weight = {859, 1, 9, 62},
-                               .options = {.stride = {2, 2}},
-                           },
-                           false},
-             }) {
-            SCOPED_TRACE(given.name);
-            auto multiplied = given;
-            multiplied.options.multiply_in = ml::dtype::int8;
-            const auto chosen = choose(rdna4, ml::dtype::float32, multiplied);
-            fits ? expect_choice(chosen, ml::path::hardware, tiled::int8_16_to_float32, {32})
-                 : expect_choice(chosen, ml::path::converted, plain::float32, {});
-            multiplied.options.multiply_in = ml::dtype::float8_e5m2;
-            EXPECT_EQ(choose(rdna4, ml::dtype::float32, multiplied)->path, ml::path::hardware);
-            EXPECT_EQ(choose(rdna4, ml::dtype::int8, given)->path, ml::path::hardware);
-        }
-    }
-
-    TEST_F(ml_convolution, the_choice_for_a_weights_slope_follows_from_the_facts) {
-        using summed_tiles = ml::vk::kernels::correlate_tiles::variant;
-        using summed = ml::vk::kernels::correlate::variant;
-
-        const auto rdna4 = ml::tests::rdna4();
-        const auto lavapipe = ml::tests::lavapipe();
-        const auto both_sizes = lists_both_sizes();
-        for (const auto& [dtype, narrow, tiled_slope, plain_slope] : {
-                 std::tuple{ml::dtype::float16, std::optional<ml::dtype>{}, summed_tiles::float16_16,
-                            summed::float16_generic},
-                 std::tuple{ml::dtype::bfloat16, std::optional<ml::dtype>{}, summed_tiles::bfloat16_16,
-                            summed::bfloat16},
-                 std::tuple{ml::dtype::float32, std::optional{ml::dtype::float16}, summed_tiles::float16_16,
-                            summed::float32},
-                 std::tuple{ml::dtype::float64, std::optional{ml::dtype::bfloat16}, summed_tiles::bfloat16_16,
-                            summed::float32},
-                 std::tuple{ml::dtype::float32, std::optional{ml::dtype::float8_e4m3},
-                            summed_tiles::float8_e4m3_16, summed::float32},
-                 std::tuple{ml::dtype::float16, std::optional{ml::dtype::float8_e5m2},
-                            summed_tiles::float8_e5m2_16, summed::float32},
-                 std::tuple{ml::dtype::float32, std::optional{ml::dtype::int8}, summed_tiles::int8_16,
-                            summed::float32},
-             }) {
-            SCOPED_TRACE(std::format("the slope of a weight in {}", dtype));
-            const auto off_matrices = narrow ? ml::path::converted : ml::path::generic;
-            const auto choose_in = [&](const ml::vk::detail::facts& facts,
-                                       std::uint32_t groups) -> ml::vk::detail::chosen {
-                return choose_slope(facts, dtype, {2, 18, 6, 7}, {2, 34, 8, 9},
-                                    {.groups = groups, .multiply_in = narrow});
-            };
-            expect_choice(choose_in(rdna4, 1), ml::path::hardware, tiled_slope, {64});
-            expect_choice(choose_in(rdna4, 2), off_matrices, plain_slope, {});
-            auto unscoped = rdna4;
-            std::erase(unscoped.features, feature::vulkan_memory_model_device_scope);
-            expect_choice(choose_in(unscoped, 1), off_matrices, plain_slope, {});
-            auto unsummed = rdna4;
-            std::erase_if(unsummed.matrices,
-                          [](const gpu::vk::cooperative_matrix_properties& matrix) -> bool {
-                              return matrix.addend == component_type::float32;
-                          });
-            expect_choice(choose_in(unsummed, 1), off_matrices, plain_slope, {});
-
-            auto exact = rdna4;
-            exact.largest_buffer = std::uint64_t{32} * 48 * 3 * 3 * 4;
-            expect_choice(choose_in(exact, 1), ml::path::hardware, tiled_slope, {64});
-            exact.largest_buffer--;
-            expect_choice(choose_in(exact, 1), off_matrices, plain_slope, {});
-        }
-        for (const auto& [narrow, of_eight, of_sixteen] : {
-                 std::tuple{ml::dtype::float16, summed_tiles::float16_8, summed_tiles::float16_16},
-                 std::tuple{ml::dtype::int8, summed_tiles::int8_8, summed_tiles::int8_16},
-             }) {
-            SCOPED_TRACE(ml::to_string(narrow));
-            for (const auto& [facts, variant] :
-                 {std::pair{lavapipe, of_eight}, std::pair{both_sizes, of_sixteen}}) {
-                expect_choice(choose_slope(facts, ml::dtype::float32, {2, 18, 6, 7}, {2, 34, 8, 9},
-                                           {.multiply_in = narrow}),
-                              ml::path::hardware, variant, {8});
-            }
-        }
-        for (const auto& [narrow, chunks] :
-             {std::pair{ml::dtype::float8_e4m3, 1U}, std::pair{ml::dtype::int8, 26U}}) {
-            SCOPED_TRACE(std::format("840,000 positions in {}", narrow));
-            auto facts = rdna4;
-            facts.largest_buffer = std::uint64_t{chunks} * 32 * 48 * 3 * 3 * 4;
-            const auto choose_in = [&] -> ml::vk::detail::chosen {
-                return choose_slope(facts, ml::dtype::float32, {2, 18, 600, 700}, {2, 34, 602, 702},
-                                    {.multiply_in = narrow});
-            };
-            EXPECT_EQ(choose_in()->path, ml::path::hardware);
-            facts.largest_buffer--;
-            EXPECT_EQ(choose_in()->path, ml::path::converted);
-        }
-        auto four_lanes = rdna4;
-        four_lanes.subgroups = {.min = 4, .max = 4, .selectable = false};
-        expect_choice(choose_slope(four_lanes, ml::dtype::float16, {2, 40, 6, 7}, {2, 34, 8, 9}, {}),
-                      ml::path::hardware, summed_tiles::float16_16, {4});
-        four_lanes.matrices.clear();
-        expect_choice(choose_slope(four_lanes, ml::dtype::float16, {2, 40, 6, 7}, {2, 34, 8, 9}, {}),
-                      ml::path::generic, summed::float16_generic, {});
-
-        constexpr auto many = std::uint64_t{1} << 16U;
-        EXPECT_TRUE(choose_slope(rdna4, ml::dtype::float32, {1, 1, many - 1, many / 2},
-                                 {1, 1, many + 1, (many / 2) + 2}, {}));
-        EXPECT_TRUE(has_error(choose_slope(rdna4, ml::dtype::float32, {1, 1, many, many / 2},
-                                           {1, 1, many + 2, (many / 2) + 2}, {}),
-                              ml::error_code::too_large));
-        EXPECT_TRUE(
-            has_error(choose_slope(rdna4, ml::dtype::float32, {1, 1, 1, 1}, {1, 1, 1, many * many / 2}, {}),
-                      ml::error_code::too_large));
-    }
-
-    TEST_F(ml_convolution, a_group_has_no_more_subgroups_than_the_device_runs) {
-        namespace detail = ml::vk::detail;
-        namespace kernels = ml::vk::kernels;
-
-        make_engine();
-        if (!ready()) {
-            return;
-        }
-        if (!std::ranges::contains(built_matrices(), ml::dtype::float16)) {
-            GTEST_SKIP() << "the device lists no matrices of float16 in a shape that was built";
-        }
-
-        const auto expect_subgroups = [&](const ml::array& array, auto constants) -> void {
-            auto resources = *detail::resources_of(device(), {});
-            resources.facts.subgroups_of_a_group = constants.subgroups;
-            auto recorder = detail::recorder{resources, "another device"};
-            const auto scratch = [&](const ml::array& each) -> detail::tensor {
-                return *recorder.scratch(each.dtype(),
-                                         std::ranges::to<detail::extents>(each.shape().extents()));
-            };
-
-            const auto& source = ml::detail::operation::of(array);
-            const auto& node = std::get<ml::detail::nodes::convolve>(source.node());
-            const auto choice = detail::choose(resources.facts, node, array);
-            ASSERT_TRUE(choice) << choice.error();
-            const auto operands =
-                source.inputs() | std::views::transform(scratch) | std::ranges::to<std::vector>();
-            const auto recorded = detail::record(recorder, node, *choice, operands, scratch(array));
-            ASSERT_TRUE(recorded) << recorded.error();
-
-            const auto kernel = choice->kernel.value_or("no kernel");
-            constants.lanes = choice->lanes.value_or(0);
-            const auto given = constants.values();
-            const auto& key =
-                recorder.key_of(kernel, choice->variant, std::span{given}.first(2), std::nullopt);
-            EXPECT_TRUE(
-                std::ranges::any_of(resources.pipelines | std::views::keys,
-                                    [&](const std::string& made) -> bool { return made.starts_with(key); }))
-                << kernel;
-        };
-
-        const auto weight = ml::full({1024, 16, 1, 1}, 1, ml::dtype::float16);
-        const auto made = ml::convolve(ml::full({1, 16, 32, 32}, 1, ml::dtype::float16), weight, {}, {});
-        expect_subgroups(made, kernels::convolve_tiles::specializations{.subgroups = 16});
-        expect_subgroups(ml::gradients(ml::sum(made), {weight})[0],
-                         kernels::correlate_tiles::specializations{.subgroups = 1});
-    }
-
     TEST_F(ml_convolution, an_infinity_stays_where_its_taps_are) {
         constexpr auto outlines = std::array{
             outline{
@@ -1368,7 +958,7 @@ namespace {
         };
 
         for (const auto with_matrices : {true, false}) {
-            with_matrices ? make_engine() : make_engine({feature::cooperative_matrix_khr});
+            make_engine_on(with_matrices);
             if (!ready()) {
                 return;
             }
@@ -1406,7 +996,7 @@ namespace {
     }
 
     TEST_F(ml_convolution, more_pixels_than_one_axis_of_groups_takes_are_all_computed) {
-        make_engine();
+        make_engine_on(true);
         if (!ready()) {
             return;
         }
@@ -1440,7 +1030,8 @@ namespace {
         const auto weight = array_of(ml::dtype::float32, wide.weight);
         const auto slope = array_of(ml::dtype::float32, wide.slope);
         const auto loss = ml::sum(convolved(wide, value, weight, {}) * slope);
-        expect(ml::gradients(loss, {weight})[0], wide.weight_slope.values, path_of(ml::dtype::float32, wide));
+        expect(ml::gradients(loss, {weight})[0], wide.weight_slope.values,
+               path_of_a_weights_slope(ml::dtype::float32, wide));
         wide.options.multiply_in = ml::dtype::float16;
         expect(convolved(wide, value, weight, {}), wide.result.values, path_of(ml::dtype::float32, wide));
 

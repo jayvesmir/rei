@@ -16,21 +16,18 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/norm.hpp"
 #include "rei/ml/pool.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
     using ml::detail::operation;

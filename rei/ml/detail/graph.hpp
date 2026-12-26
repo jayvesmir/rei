@@ -107,6 +107,8 @@ namespace rei::ml::detail {
                               nodes::broadcast, nodes::reshape, nodes::transpose, nodes::slice,
                               nodes::concatenate, nodes::detach, nodes::kernel>;
 
+    using given_tensor = std::shared_ptr<ml::tensor>;
+
     struct output {
         ml::dtype dtype{ml::dtype::float32};
         ml::shape shape{};

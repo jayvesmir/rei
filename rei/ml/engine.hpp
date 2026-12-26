@@ -1,41 +1,63 @@
 #pragma once
 
-#include <cstdint>
-#include <format>
+#include <expected>
+#include <initializer_list>
+#include <memory>
 #include <optional>
-#include <source_location>
-#include <string>
+#include <span>
 #include <string_view>
 #include <vector>
 
-#include "rei/ml/dtype.hpp"
-#include "rei/ml/shape.hpp"
+#include "rei/core/error.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/backend/awaiter.hpp"
+#include "rei/ml/backend/open.hpp"
+#include "rei/ml/engine_types.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml {
-    enum class path : std::uint8_t { hardware, generic, converted };
+    class engine {
+      private:
+        std::shared_ptr<const backend::engine> m_native;
 
-    [[nodiscard]] auto to_string(ml::path path) noexcept -> std::string_view;
+      public:
+        class ticket {
+          private:
+            friend class engine;
 
-    struct engine_step {
-        std::string operation;
-        ml::dtype dtype;
-        ml::shape shape;
-        std::optional<ml::path> path;
-        std::optional<std::string_view> kernel{};
-        std::source_location location;
-        std::vector<std::string_view> fused{};
-        bool held{false};
-    };
+            std::shared_ptr<const backend::engine> m_engine;
+            backend::ticket m_native;
 
-    struct engine_memory {
-        std::uint64_t used{};
-        std::uint64_t spare{};
-        std::uint64_t peak{};
+            ticket(std::shared_ptr<const backend::engine> engine, backend::ticket native) noexcept;
+
+          public:
+            [[nodiscard]] auto native() const noexcept -> backend::ticket;
+            [[nodiscard]] auto operator co_await() const -> backend::awaiter;
+        };
+
+        explicit engine(backend::engine native);
+
+        static auto make(const ml::engine_options& options = {}) -> std::expected<ml::engine, rei::error>;
+
+        [[nodiscard]] auto evaluate(std::initializer_list<ml::array> arrays) const
+            -> std::expected<engine::ticket, rei::error>;
+        [[nodiscard]] auto evaluate(std::span<const ml::array> arrays) const
+            -> std::expected<engine::ticket, rei::error>;
+        [[nodiscard]] auto wait(const engine::ticket& ticket) const -> std::expected<void, rei::error>;
+        auto wait(const engine::ticket& ticket, ml::wait_handler then) const -> void;
+        [[nodiscard]] auto done(const engine::ticket& ticket) const noexcept -> bool;
+        [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ml::tensor, rei::error>;
+        auto read(const ml::array& array, ml::read_handler then) const -> void;
+
+        [[nodiscard]] auto path(const ml::array& array) const -> std::optional<ml::path>;
+        [[nodiscard]] auto explain(std::initializer_list<ml::array> arrays) const
+            -> std::expected<std::vector<ml::engine_step>, rei::error>;
+        [[nodiscard]] auto explain(std::span<const ml::array> arrays) const
+            -> std::expected<std::vector<ml::engine_step>, rei::error>;
+        [[nodiscard]] auto device_name() const -> std::string_view;
+        [[nodiscard]] auto memory() const -> ml::engine_memory;
+        auto trim() const -> void;
+
+        [[nodiscard]] auto native() const noexcept -> const backend::engine&;
     };
 } // namespace rei::ml
-
-template <> struct std::formatter<rei::ml::path> : std::formatter<std::string_view> {
-    auto format(rei::ml::path path, std::format_context& context) const -> std::format_context::iterator {
-        return std::formatter<std::string_view>::format(rei::ml::to_string(path), context);
-    }
-};

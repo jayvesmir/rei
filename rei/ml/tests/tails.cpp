@@ -19,22 +19,19 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/tests/support.hpp"
-#include "rei/ml/vk/detail/tail.hpp"
-#include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    using gpu::vk::feature;
     using ml::detail::operation;
+    using ml::tests::without;
     namespace nodes = ml::detail::nodes;
 
     using extents = std::array<std::uint64_t, 4>;
@@ -249,7 +246,7 @@ namespace {
         using enum ml::dtype;
 
         const auto check_all = [&](const number_format& format) -> void {
-            if (format.dtype == float64 && !device().has(feature::shader_float64)) {
+            if (format.dtype == float64 && !computes(ml::dtype::float64)) {
                 return;
             }
 
@@ -306,16 +303,28 @@ namespace {
         EXPECT_EQ(steps_of(engine(), rounded_twice), names{"convolve relu"});
         expect_as_apart(rounded_twice, between_two_numbers());
 
-        make_engines({feature::cooperative_matrix_khr});
+        make_engines({without::matrices});
+        if (!ready()) {
+            return;
+        }
+
         check_all({.dtype = float16});
         check_all({.dtype = bfloat16});
         check_all({.dtype = float32, .multiply_in = float16});
         check_all({.dtype = float32, .multiply_in = int8});
 
-        make_engines({feature::shader_float16});
+        make_engines({without::float16});
+        if (!ready()) {
+            return;
+        }
+
         check_all({.dtype = float16});
 
-        make_engines({feature::shader_float64}, {.narrow_float64 = true});
+        make_engines({without::float64}, {.narrow_float64 = true});
+        if (!ready()) {
+            return;
+        }
+
         check_all({.dtype = float64});
     }
 
@@ -379,7 +388,7 @@ namespace {
         EXPECT_EQ(steps_of(engine(), sum), (names{"convolve", "convolve multiply add"}));
         expect_as_apart(sum, of_two());
 
-        const auto known = [&](const ml::vk::engine& engine) -> ml::array {
+        const auto known = [&](const engine_type& engine) -> ml::array {
             const auto convolved = fresh().convolved();
             EXPECT_TRUE(engine.evaluate({convolved}));
             return ml::relu(convolved);
@@ -399,7 +408,7 @@ namespace {
         for (const auto& [steps, made] : chains) {
             SCOPED_TRACE(in_one_step(steps));
             const auto last = made(given);
-            const auto found = ml::vk::detail::tail_ending_in(last, everything);
+            const auto found = ml::backend::tail_ending_in(last, everything);
             ASSERT_TRUE(found);
 
             auto taken_up = found->replaced;
@@ -427,7 +436,7 @@ namespace {
                 const auto all_but_one = [&](const ml::array& other) -> bool {
                     return operation::id_of(other) != operation::id_of(array);
                 };
-                EXPECT_FALSE(ml::vk::detail::tail_ending_in(last, all_but_one));
+                EXPECT_FALSE(ml::backend::tail_ending_in(last, all_but_one));
             }
         }
 
@@ -448,7 +457,7 @@ namespace {
                  std::pair{"a factor for each row", convolved * ml::full({7, 1}, 1)},
                  std::pair{"a factor for each column", convolved * ml::full({24}, 1)},
              }) {
-            EXPECT_FALSE(ml::vk::detail::tail_ending_in(last, everything)) << name;
+            EXPECT_FALSE(ml::backend::tail_ending_in(last, everything)) << name;
         }
     }
 
@@ -668,10 +677,14 @@ namespace {
             expect_as_apart(scaled, made(operands_of(residual, format)));
         };
         expect_apart({.dtype = ml::dtype::float16, .multiply_in = ml::dtype::int8});
-        if (device().has(feature::shader_float64)) {
+        if (computes(ml::dtype::float64)) {
             expect_apart({.dtype = ml::dtype::float64, .multiply_in = ml::dtype::float16});
         }
-        make_engines({feature::cooperative_matrix_khr});
+        make_engines({without::matrices});
+        if (!ready()) {
+            return;
+        }
+
         expect_apart({.dtype = ml::dtype::float32, .multiply_in = ml::dtype::int8});
     }
 } // namespace

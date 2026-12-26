@@ -12,11 +12,10 @@
 
 #include "gtest/gtest.h"
 
-#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/threefry.hpp"
 #include "rei/ml/dtype.hpp"
-#include "rei/ml/engine.hpp"
+#include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/random.hpp"
@@ -24,11 +23,10 @@
 #include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
-namespace gpu = rei::gpu;
 
 namespace {
-    using gpu::vk::feature;
     using ml::detail::threefry;
+    using ml::tests::without;
 
     static_assert(threefry({0, 0}, {0, 0}) == std::array{0x6B200159U, 0x99BA4EFEU});
     static_assert(threefry({0xFFFFFFFF, 0xFFFFFFFF}, {0xFFFFFFFF, 0xFFFFFFFF}) ==
@@ -95,9 +93,9 @@ namespace {
         constexpr auto one_more_than_seven_groups = std::uint64_t{(7 * 128) + 1};
         const auto [key, words, normals] = reference_of(1);
         for (const auto withheld : {false, true}) {
-            withheld ? make_engine({feature::shader_float16, feature::shader_float64}) : make_engine();
+            withheld ? make_engine({without::float16, without::float64}) : make_engine();
             if (!ready()) {
-                return;
+                continue;
             }
 
             for (const auto& [dtype, digits, path] : {
@@ -121,6 +119,11 @@ namespace {
                 EXPECT_EQ(read<double>(bells), rounded<double>(dtype, normals));
                 EXPECT_EQ(engine().path(shares), path);
             }
+        }
+
+        make_engine();
+        if (!ready()) {
+            return;
         }
 
         constexpr auto more_than_one_row_of_groups = std::uint64_t{(65535 * 128) + 3};
