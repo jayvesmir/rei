@@ -3,11 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <format>
 #include <span>
 #include <utility>
 
-#include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels/resize.hpp"
@@ -18,27 +16,18 @@
 #include "rei/ml/backend/gpu/scatter.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/refusals.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
-#include "rei/ml/error_code.hpp"
 
 namespace rei::ml::backend {
     namespace {
-        constexpr auto longest_side = std::uint64_t{1} << 23U;
-
         template <typename VariantType>
-        auto interpolation(const backend::facts& facts, ml::dtype dtype, std::uint64_t side)
+        auto interpolation(const backend::facts& facts, ml::dtype dtype, const ml::array& pictures)
             -> backend::chosen {
-            if (side > longest_side) {
-                return std::unexpected(rei::error{
-                    ml::error_code::too_large,
-                    std::format("a picture has at most {} pixels an axis, float32 places no half ones beyond",
-                                longest_side),
-                });
-            }
-
-            return backend::arithmetic_choice<VariantType>(facts, dtype);
+            return backend::check_sides(pictures).and_then(
+                [&] -> backend::chosen { return backend::arithmetic_choice<VariantType>(facts, dtype); });
         }
 
         auto gather(backend::recorder& recorder, kernels::resize_slope::variant variant,
@@ -311,17 +300,16 @@ namespace rei::ml::backend {
 
     auto choose(const backend::facts& facts, const nodes::resize& node, const ml::array& array)
         -> backend::chosen {
-        const auto source = ml::detail::operation::of(array).inputs().front().shape().extents();
-        const auto result = array.shape().extents();
-
-        const auto side = std::max({source[2], source[3], result[2], result[3]});
-
-        if (node.target == nodes::role::result) {
-            return interpolation<kernels::resize::variant>(facts, array.dtype(), side);
+        const auto dtype = array.dtype();
+        const auto is_slope = node.target == nodes::role::first;
+        if (auto words = backend::check_words(facts, dtype); is_slope && !words) {
+            return std::unexpected(std::move(words).error());
         }
 
-        return backend::check_words(facts, array.dtype()).and_then([&] -> backend::chosen {
-            return interpolation<kernels::resize_slope::variant>(facts, array.dtype(), side);
+        const auto& source = ml::detail::operation::of(array).inputs().front();
+        return backend::check_sides(source).and_then([&] -> backend::chosen {
+            return is_slope ? interpolation<kernels::resize_slope::variant>(facts, dtype, array)
+                            : interpolation<kernels::resize::variant>(facts, dtype, array);
         });
     }
 
@@ -335,15 +323,12 @@ namespace rei::ml::backend {
         -> backend::chosen {
         const auto inputs = ml::detail::operation::of(array).inputs();
         const auto dtype = inputs[0].dtype();
-        const auto longest_of = [](const ml::array& picture) -> std::uint64_t {
-            return std::ranges::max(picture.shape().extents().last<2>());
-        };
 
         switch (node.target) {
         case nodes::role::result:
-            return interpolation<kernels::sample::variant>(facts, dtype, longest_of(inputs[0]));
+            return interpolation<kernels::sample::variant>(facts, dtype, inputs[0]);
         case nodes::role::second:
-            return interpolation<kernels::sample_positions::variant>(facts, dtype, longest_of(inputs[1]));
+            return interpolation<kernels::sample_positions::variant>(facts, dtype, inputs[1]);
         case nodes::role::first:
             break;
         }
@@ -357,7 +342,7 @@ namespace rei::ml::backend {
 
         using kernels::sample::variant;
 
-        return interpolation<variant>(facts, dtype, longest_of(array))
+        return interpolation<variant>(facts, dtype, array)
             .transform([&](backend::choice choice) -> backend::choice {
                 choice.path = backend::path_of(*summing, dtype);
                 choice.variant = std::to_underlying(

@@ -1,14 +1,11 @@
 #include "rei/ml/backend/cpu/device.hpp"
 
 #include <algorithm>
-#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <iterator>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -39,6 +36,7 @@
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/places.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/refusals.hpp"
 #include "rei/ml/backend/sums.hpp"
 #include "rei/ml/backend/work.hpp"
 #include "rei/ml/detail/graph.hpp"
@@ -57,9 +55,6 @@ namespace rei::ml::backend::cpu {
         using ml::detail::operation;
 
         constexpr auto limits_of_chains = backend::chain_limits{.axes = 4, .inputs = 8, .steps = 16};
-        constexpr auto longest_side = std::uint64_t{1} << 23U;
-        constexpr auto most_rows = std::uint64_t{1} << 31U;
-        constexpr auto most_shares = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 
         enum class right_side : std::uint32_t { as_it_lies, copied_straight };
 
@@ -102,24 +97,14 @@ namespace rei::ml::backend::cpu {
             return std::format("CPU ({})", names);
         }
 
-        auto refused(ml::error_code code, std::string reason) -> backend::chosen {
-            return std::unexpected(rei::error{code, std::move(reason)});
-        }
-
         auto path_of(ml::dtype dtype) noexcept -> ml::path {
             return dtype == ml::dtype::float16 || dtype == ml::dtype::bfloat16 ? ml::path::generic
                                                                                : ml::path::hardware;
         }
 
-        auto choose_for_sides(ml::path path, std::uint64_t side) -> backend::chosen {
-            if (side > longest_side) {
-                return refused(
-                    ml::error_code::too_large,
-                    std::format("a picture has at most {} pixels an axis, float32 places no half ones beyond",
-                                longest_side));
-            }
-
-            return backend::choice{.path = path};
+        auto choose_for_sides(ml::path path, const ml::array& pictures) -> backend::chosen {
+            return backend::check_sides(pictures).transform(
+                [&] -> backend::choice { return {.path = path}; });
         }
 
         auto bytes_from(const backend::tensor& tensor) -> std::span<std::byte> {
@@ -170,7 +155,7 @@ namespace rei::ml::backend::cpu {
             return left[0] * left[1] * inputs[1].shape().extents().back();
         }
 
-        auto given_and_read_turned(const ml::array& factor) -> std::optional<std::uint64_t> {
+        auto evaluated_behind_a_turn(const ml::array& factor) -> std::optional<std::uint64_t> {
             const auto& source = operation::of(factor);
             const auto* const node = std::get_if<nodes::transpose>(&source.node());
             if (node == nullptr || factor.evaluated() || node->order != std::vector{1U, 0U} ||
@@ -349,14 +334,12 @@ namespace rei::ml::backend::cpu {
         const auto& source = operation::of(array);
         const auto inputs = source.inputs();
         const auto dtype = array.dtype();
-        const auto longest_of = [](const ml::array& picture) -> std::uint64_t {
-            return std::ranges::max(picture.shape().extents().last<2>());
-        };
 
         return std::visit(
             [&]<typename NodeType>(const NodeType& node) -> backend::chosen {
                 if constexpr (std::same_as<NodeType, nodes::kernel>) {
-                    return refused(ml::error_code::no_kernel, "the CPU engine runs no shaders");
+                    return std::unexpected(
+                        rei::error{ml::error_code::no_kernel, "the CPU engine runs no shaders"});
                 } else if constexpr (std::same_as<NodeType, nodes::select> ||
                                      std::same_as<NodeType, nodes::concatenate>) {
                     return backend::choice{};
@@ -380,35 +363,29 @@ namespace rei::ml::backend::cpu {
                         .path = is_converted ? ml::path::converted : ml::path::generic,
                     };
                 } else if constexpr (std::same_as<NodeType, nodes::resize>) {
-                    return choose_for_sides(path_of(dtype),
-                                            std::max(longest_of(inputs[0]), longest_of(array)));
+                    return backend::check_sides(inputs[0]).and_then(
+                        [&] -> backend::chosen { return choose_for_sides(path_of(dtype), array); });
                 } else if constexpr (std::same_as<NodeType, nodes::sample>) {
                     switch (node.target) {
                     case nodes::role::result:
-                        return choose_for_sides(path_of(inputs[0].dtype()), longest_of(inputs[0]));
+                        return choose_for_sides(path_of(inputs[0].dtype()), inputs[0]);
                     case nodes::role::first:
-                        return choose_for_sides(ml::path::generic, longest_of(array));
+                        return choose_for_sides(ml::path::generic, array);
                     case nodes::role::second:
-                        return choose_for_sides(path_of(inputs[0].dtype()), longest_of(inputs[1]));
+                        return choose_for_sides(path_of(inputs[0].dtype()), inputs[1]);
                     }
 
                     std::unreachable();
                 } else if constexpr (std::same_as<NodeType, nodes::take>) {
-                    const auto is_lookup = node.target == nodes::role::result;
-                    if ((is_lookup ? inputs[0] : array).shape().extents().front() > most_rows) {
-                        return refused(ml::error_code::too_large,
-                                       std::format("a table has at most {} rows, as many as an int32 counts",
-                                                   most_rows));
-                    }
-                    if (is_lookup) {
-                        return backend::choice{};
-                    }
-                    if (backend::elements(inputs[0].shape().extents()) > most_shares) {
-                        return refused(ml::error_code::too_large,
-                                       std::format("a kernel counts {} elements at most", most_shares));
+                    if (node.target == nodes::role::result) {
+                        return backend::check_rows(inputs[0]).transform([] -> backend::choice { return {}; });
                     }
 
-                    return backend::choice{.path = ml::path::generic};
+                    return backend::check_rows(array)
+                        .and_then([&] -> std::expected<void, rei::error> {
+                            return backend::check_count(inputs[0]);
+                        })
+                        .transform([] -> backend::choice { return {.path = ml::path::generic}; });
                 } else {
                     return backend::choice{.path = path_of(dtype)};
                 }
@@ -430,11 +407,11 @@ namespace rei::ml::backend::cpu {
                     name_of(cpu::unit_for(ml::dtype::float32, products, step.sum->size(), m_products));
             }
         }
-        _copy_what_products_read_turned(plan);
+        _straighten_shared_factors(plan);
         backend::join_chains(plan, limits_of_chains);
     }
 
-    auto device::_copy_what_products_read_turned(backend::plan& plan) const -> void {
+    auto device::_straighten_shared_factors(backend::plan& plan) const -> void {
         auto products = std::unordered_map<std::uint64_t, std::vector<std::size_t>>{};
         for (const auto& [index, step] : std::views::zip(std::views::iota(0uz), plan.steps)) {
             const auto& array = plan.order[index];
@@ -445,7 +422,7 @@ namespace rei::ml::backend::cpu {
                     cpu::unit::sme2) {
                 continue;
             }
-            if (const auto given = given_and_read_turned(source.inputs()[1])) {
+            if (const auto given = evaluated_behind_a_turn(source.inputs()[1])) {
                 products[*given].push_back(index);
             }
         }

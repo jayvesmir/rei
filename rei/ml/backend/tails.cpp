@@ -27,7 +27,7 @@ namespace rei::ml::backend {
             return node != nullptr && *node == wanted;
         }
 
-        auto is_one_a_channel(const ml::array& factor) -> bool {
+        auto is_one_number_per_channel(const ml::array& factor) -> bool {
             const auto& source = operation::of(factor);
             if (std::holds_alternative<nodes::full>(source.node())) {
                 return true;
@@ -56,7 +56,7 @@ namespace rei::ml::backend {
             for (const auto side : {0uz, 1uz}) {
                 const auto& before = inputs[side];
                 const auto& factor = inputs[1 - side];
-                if (is_convolution(before) && is_private(before) && is_one_a_channel(factor)) {
+                if (is_convolution(before) && is_private(before) && is_one_number_per_channel(factor)) {
                     return backend::tail_steps{.replaced = {before}, .factor = factor};
                 }
             }

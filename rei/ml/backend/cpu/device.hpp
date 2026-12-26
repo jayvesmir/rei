@@ -61,7 +61,7 @@ namespace rei::ml::backend::cpu {
         backend::limits m_limits;
         std::string m_name;
 
-        auto _copy_what_products_read_turned(backend::plan& plan) const -> void;
+        auto _straighten_shared_factors(backend::plan& plan) const -> void;
 
       public:
         using allocation = cpu::block;

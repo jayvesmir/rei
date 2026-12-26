@@ -3,9 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <format>
 #include <functional>
-#include <limits>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -21,10 +19,10 @@
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/refusals.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
-#include "rei/ml/error_code.hpp"
 
 namespace rei::ml::backend {
     namespace {
@@ -35,7 +33,6 @@ namespace rei::ml::backend {
         static_assert(kernels::chain::specializations{}.most_joined == most_for_one_lane);
         constexpr auto exponents_of_a_burst = std::uint64_t{exponent::specializations{}.burst};
         constexpr auto most_turns = std::uint64_t{16};
-        constexpr auto most_elements = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 
         using first_fold = std::function<
             auto(std::size_t axis, std::uint64_t pieces, const backend::tensor& target)->backend::recorded>;
@@ -200,11 +197,8 @@ namespace rei::ml::backend {
         -> backend::chosen {
         const auto dtype = array.dtype();
         const auto& source = ml::detail::operation::of(array).inputs().front();
-        if (backend::elements(source.shape().extents()) > most_elements) {
-            return std::unexpected(rei::error{
-                ml::error_code::too_large,
-                std::format("a kernel counts {} elements at most", most_elements),
-            });
+        if (auto fits = backend::check_count(source); !fits) {
+            return std::unexpected(std::move(fits).error());
         }
 
         auto path = backend::arithmetic(facts, dtype);
