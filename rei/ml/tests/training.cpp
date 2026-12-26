@@ -93,8 +93,7 @@ namespace {
             const auto features = constant({2, 4, 3, 2}, -3.0F) * 0.25F;
             const auto positions = constant({2, 2, 2, 3}, -0.9375F);
             const auto stack = constant({2, 3, 4}, -1.5F);
-            const auto places =
-                array_of<std::int32_t>(ml::dtype::int32, {2, 3}, std::array{0, 3, 1, 1, 3, 3});
+            const auto places = ml::array::make({2, 3}, {0, 3, 1, 1, 3, 3}, ml::dtype::int32);
 
             return {
                 {

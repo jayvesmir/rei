@@ -472,7 +472,7 @@ namespace {
         auto values = std::vector<std::uint32_t>(count);
         std::ranges::iota(values, 1U);
 
-        const auto numbers = array_of<std::uint32_t>(ml::dtype::uint32, {2, count / 2}, values);
+        const auto numbers = ml::array::make({2, count / 2}, values);
         const auto sums = values_of<std::uint32_t>(numbers + numbers);
         const auto turned = values_of<std::uint32_t>(ml::transpose(numbers, {1, 0}) + 1);
         ASSERT_EQ(sums.size(), count);

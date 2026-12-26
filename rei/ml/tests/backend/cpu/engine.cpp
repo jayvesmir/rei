@@ -72,7 +72,7 @@ namespace {
             for (auto& number : numbers) {
                 number = static_cast<std::int32_t>(random() % classes);
             }
-            const auto wanted = array_of<std::int32_t>(ml::dtype::int32, {letters, rows}, numbers);
+            const auto wanted = ml::array::make({letters, rows}, numbers);
 
             for (auto step = 0; step < 3; step++) {
                 const auto zeros = ml::full({rows, width}, 0.0F);

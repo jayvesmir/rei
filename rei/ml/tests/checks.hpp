@@ -93,7 +93,7 @@ namespace rei::ml::tests {
         }
 
         static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
-            return array_of<float>(ml::dtype::float32, std::move(shape), values);
+            return ml::array::make(std::move(shape), values);
         }
 
         static auto counted(std::uint64_t count, float first = 0.0F) -> std::vector<float> {

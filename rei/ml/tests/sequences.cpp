@@ -245,7 +245,7 @@ namespace {
         const auto key = stored(ml::dtype::float32, "attention.open.key");
         const auto value = stored(ml::dtype::float32, "attention.open.value");
         const auto visible = ml::range{.begin = 0, .end = 3};
-        const auto places = array_of<std::uint32_t>(ml::dtype::uint32, {5}, std::array{0U, 1U, 2U, 3U, 4U});
+        const auto places = ml::array::make({5}, {0, 1, 2, 3, 4}, ml::dtype::uint32);
         const auto hidden = values_of<float>(ml::attention(query, key, value, places < 3));
         const auto absent =
             values_of<float>(ml::attention(query, ml::slice(key, 2, visible), ml::slice(value, 2, visible)));
@@ -254,7 +254,7 @@ namespace {
             EXPECT_NEAR(hidden[i], absent[i], 0x1p-20) << i;
         }
 
-        const auto blind = array_of<std::uint32_t>(ml::dtype::uint32, {3, 1}, std::array{5U, 0U, 5U});
+        const auto blind = ml::array::make({3, 1}, {5, 0, 5}, ml::dtype::uint32);
         const auto partly = ml::attention(query, key, value, places < blind);
         const auto slopes = ml::gradients(ml::sum(partly), {query, key, value});
         const auto numbers = values_of<float>(partly);
@@ -453,7 +453,7 @@ namespace {
         }
 
         const auto wanted = std::array{5, 0, 1023, 5};
-        const auto rows = layers.places(array_of<std::int32_t>(ml::dtype::int32, {2, 2}, wanted));
+        const auto rows = layers.places(ml::array::make({2, 2}, wanted));
         EXPECT_EQ(rows.shape(), (ml::shape{2, 2, 768}));
         const auto numbers = values_of<float>(rows);
         ASSERT_EQ(numbers.size(), 4U * 768U);

@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -143,7 +142,7 @@ namespace {
             return;
         }
         const auto table = floats({2}, {3.0F, 4.0F});
-        const auto rows = ml::take(table, array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{1, 1}));
+        const auto rows = ml::take(table, ml::array::make({2}, {1, 1}, ml::dtype::int32));
         const auto slope = ml::gradients(ml::sum(rows), {table}).front();
         EXPECT_TRUE(has_error(engine().evaluate({slope}), ml::error_code::no_kernel));
         EXPECT_EQ(values_of<float>(rows), (std::vector{4.0F, 4.0F}));

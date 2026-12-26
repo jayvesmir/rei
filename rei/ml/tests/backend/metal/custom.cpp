@@ -89,7 +89,7 @@ namespace {
 
         auto numbers = words(3 * 1000);
         std::ranges::iota(numbers, 7U);
-        const auto whole = array_of<std::uint32_t>(ml::dtype::uint32, {3, 1000}, numbers);
+        const auto whole = ml::array::make({3, 1000}, numbers);
         const auto turned = ml::transpose(whole * 2U, {1, 0});
         auto of_turned = words{};
         for (auto i = 0uz; i < numbers.size(); i++) {
