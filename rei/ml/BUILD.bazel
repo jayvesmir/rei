@@ -97,6 +97,7 @@ cc_library(
         "convert.hpp",
         "convolution.hpp",
         "detail/arrays.hpp",
+        "detail/entries.hpp",
         "detail/first_values.hpp",
         "detail/graph.hpp",
         "detail/optimizer.hpp",
