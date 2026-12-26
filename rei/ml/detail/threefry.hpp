@@ -4,6 +4,8 @@
 #include <bit>
 #include <cstdint>
 
+#include "rei/ml/dtype.hpp"
+
 namespace rei::ml::detail {
     // Threefry 2x32 with 20 rounds, by J. K. Salmon, M. A. Moraes, R. O. Dror and D. E. Shaw ("Parallel
     // random numbers: as easy as 1, 2, 3", 2011), adapted from Random123's threefry2x32
@@ -30,5 +32,16 @@ namespace rei::ml::detail {
         }
 
         return {left, right};
+    }
+
+    constexpr auto random_digits_of(ml::dtype dtype) noexcept -> std::uint32_t {
+        switch (dtype) {
+        case ml::dtype::float16:
+            return 11;
+        case ml::dtype::bfloat16:
+            return 8;
+        default:
+            return 24;
+        }
     }
 } // namespace rei::ml::detail

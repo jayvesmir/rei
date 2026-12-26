@@ -11,6 +11,7 @@
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/threefry.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 
@@ -28,17 +29,6 @@ namespace rei::ml::backend {
                 return ml::path::converted;
             default:
                 return ml::path::generic;
-            }
-        }
-
-        auto digits_of(ml::dtype dtype) noexcept -> std::uint32_t {
-            switch (dtype) {
-            case ml::dtype::float16:
-                return 11;
-            case ml::dtype::bfloat16:
-                return 8;
-            default:
-                return 24;
             }
         }
 
@@ -81,7 +71,7 @@ namespace rei::ml::backend {
                 [[maybe_unused]] const backend::choice& choice,
                 [[maybe_unused]] std::span<const backend::tensor> inputs, const backend::tensor& result)
         -> backend::recorded {
-        const auto digits = digits_of(result.dtype);
+        const auto digits = ml::detail::random_digits_of(result.dtype);
         if (result.dtype == ml::dtype::float32) {
             return draw(recorder, node, digits, result);
         }

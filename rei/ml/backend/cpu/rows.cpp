@@ -150,17 +150,6 @@ namespace rei::ml::backend::cpu {
             });
         }
 
-        auto digits_of(ml::dtype dtype) noexcept -> std::uint32_t {
-            switch (dtype) {
-            case ml::dtype::float16:
-                return 11;
-            case ml::dtype::bfloat16:
-                return 8;
-            default:
-                return 24;
-            }
-        }
-
         auto horner(float value, std::span<const float> factors) noexcept -> float {
             auto total = factors.back();
             for (auto i = factors.size() - 1; i > 0; i--) {
@@ -273,7 +262,7 @@ namespace rei::ml::backend::cpu {
     auto compute(const nodes::random& node, [[maybe_unused]] std::span<const cpu::view> inputs,
                  const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
         const auto layout = cpu::merged(result.extents, std::array{result.strides});
-        const auto digits = digits_of(result.dtype);
+        const auto digits = ml::detail::random_digits_of(result.dtype);
         const auto draw_part = [&](std::uint64_t first, std::uint64_t count) -> void {
             auto held = std::array<float, cpu::most_at_once>{};
             cpu::in_blocks(count, [&](std::size_t done, std::size_t size) -> void {
