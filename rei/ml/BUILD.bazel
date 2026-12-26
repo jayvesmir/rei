@@ -217,6 +217,7 @@ cc_library(
         "backend/awaiter.hpp",
         "backend/chains.hpp",
         "backend/engine.hpp",
+        "backend/engines.hpp",
         "backend/evaluation.hpp",
         "backend/memory.hpp",
         "backend/neural/groups.hpp",
@@ -455,6 +456,7 @@ cc_library(
     ],
 
     deps = [
+        ":backend_core",
         ":ml",
         ":vk",
         "//rei/core:error",
@@ -477,6 +479,7 @@ cc_library(
     ],
 
     deps = [
+        ":backend_core",
         ":metal",
         ":ml",
         "//rei/core:error",
@@ -498,6 +501,8 @@ cc_library(
 
     deps = [
         ":backend_core",
+        ":cpu",
+        ":error",
         ":ml",
         "//rei/core:error",
     ] + select(

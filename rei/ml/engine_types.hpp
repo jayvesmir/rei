@@ -17,6 +17,7 @@
 
 namespace rei::ml {
     enum class path : std::uint8_t { hardware, generic, converted };
+    enum class engine_kind : std::uint8_t { vk, metal, cpu };
     enum class preference : std::uint8_t { speed, accuracy };
     enum class matrix_units : std::uint8_t { where_faster, wherever_possible, never };
 
@@ -24,8 +25,10 @@ namespace rei::ml {
     using read_handler = std::function<auto(std::expected<ml::tensor, rei::error> value)->void>;
 
     [[nodiscard]] auto to_string(ml::path path) noexcept -> std::string_view;
+    [[nodiscard]] auto to_string(ml::engine_kind kind) noexcept -> std::string_view;
 
     struct engine_options {
+        std::optional<ml::engine_kind> kind{};
         bool narrow_float64{false};
         bool fuse{true};
         ml::preference prefer{ml::preference::speed};

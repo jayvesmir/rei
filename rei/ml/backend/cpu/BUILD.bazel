@@ -127,7 +127,6 @@ cc_library(
     name = "open",
     include_prefix = "rei/ml/backend",
 
-    srcs = ["open.cpp"],
     hdrs = [
         "native.hpp",
         "open.hpp",
@@ -136,6 +135,7 @@ cc_library(
     deps = [
         "//rei/core:error",
         "//rei/ml",
+        "//rei/ml:backend_core",
         "//rei/ml:cpu",
     ],
 

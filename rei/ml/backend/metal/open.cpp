@@ -4,13 +4,14 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/metal/device.hpp"
+#include "rei/ml/backend/engines.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/metal/engine.hpp"
 
 namespace rei::ml::backend {
-    auto open(const ml::engine_options& options) -> std::expected<backend::engine, rei::error> {
-        return gpu::metal::device::make().and_then(
-            [&](const gpu::metal::device& device) -> std::expected<backend::engine, rei::error> {
+    auto open_gpu(const ml::engine_options& options) -> std::expected<backend::engines, rei::error> {
+        return gpu::metal::device::make()
+            .and_then([&](const gpu::metal::device& device) -> std::expected<ml::metal::engine, rei::error> {
                 return ml::metal::engine::make(device, {
                                                            .narrow_float64 = options.narrow_float64,
                                                            .fuse = options.fuse,
@@ -19,6 +20,7 @@ namespace rei::ml::backend {
                                                            .overwrite_freed = options.overwrite_freed,
                                                            .name = options.name,
                                                        });
-            });
+            })
+            .transform(&backend::held<ml::metal::engine>);
     }
 } // namespace rei::ml::backend
