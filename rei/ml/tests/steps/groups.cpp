@@ -358,6 +358,15 @@ namespace {
                      },
                  },
                  {
+                     .name = "products with an extent that is no multiple of 32",
+                     .expected = {},
+                     .made = [&] -> ml::array {
+                         return ml::sum(ml::matmul(halves({780, 512}), matrix())) +
+                                ml::sum(ml::matmul(halves({512, 780}), halves({780, 512}))) +
+                                ml::sum(ml::matmul(matrix(), halves({512, 780})));
+                     },
+                 },
+                 {
                      .name = "a matrix product of two computed sides",
                      .expected = {},
                      .made = [&] -> ml::array { return ml::matmul(ml::tanh(matrix()), ml::tanh(matrix())); },

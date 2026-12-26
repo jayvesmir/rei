@@ -509,7 +509,7 @@ namespace {
                  },
                  {
                      .name = "a product with a side that is smaller than a page",
-                     .shapes = {{16384, 16}, {16, 256}},
+                     .shapes = {{16384, 32}, {32, 224}},
                      .made = [](const arrays& given) -> ml::array { return ml::matmul(given[0], given[1]); },
                  },
                  {
@@ -650,34 +650,37 @@ namespace {
 
         auto random = std::mt19937{5};
         const auto numbers = drawn(random, {512, 512}, 0.1);
-        const auto products_of = [](const ml::array& matrix, std::uint64_t count) -> arrays {
-            return std::views::iota(std::uint64_t{0}, count) |
-                   std::views::transform([&](std::uint64_t more) -> ml::array {
-                       return ml::matmul(ml::slice(matrix, 0, {.begin = 0, .end = 256 + more}), matrix);
+        const auto matrices = [&](std::size_t count) -> arrays {
+            return arrays_of(std::vector(count, numbers));
+        };
+        const auto products_of = [](const arrays& matrices) -> arrays {
+            return matrices | std::views::drop(1) |
+                   std::views::transform([&](const ml::array& weight) -> ml::array {
+                       return ml::matmul(matrices.front(), weight);
                    }) |
                    std::ranges::to<std::vector>();
         };
-        const auto ours = ml::array{numbers};
+        const auto ours = matrices(most_programs + 3);
         for (auto i = 0; i < 2; i++) {
-            ASSERT_TRUE(neural().evaluate(products_of(ours, most_programs + 2)));
+            ASSERT_TRUE(neural().evaluate(products_of(ours)));
         }
-        const auto results = products_of(ours, most_programs + 2);
+        const auto results = products_of(ours);
         EXPECT_EQ(steps_there(neural(), results), most_programs);
         for (const auto& [result, on_metal] :
-             std::views::zip(results, products_of(ml::array{numbers}, most_programs + 2))) {
+             std::views::zip(results, products_of(matrices(most_programs + 3)))) {
             const auto expected = read<double>(metal(), on_metal);
             EXPECT_LE(furthest_apart(read<double>(neural(), result), expected), 1e-2 * largest_of(expected));
         }
 
         const auto other = ml::metal::engine::make(device(), {.neural_engine = true});
         ASSERT_TRUE(other) << other.error();
-        const auto theirs = ml::array{numbers};
+        const auto theirs = matrices(3);
         for (const auto expected : {0, 0, 0, 2}) {
             if (expected > 0) {
                 close_neural();
             }
-            ASSERT_TRUE(other->evaluate(products_of(theirs, 2)));
-            EXPECT_EQ(steps_there(*other, products_of(theirs, 2)), expected);
+            ASSERT_TRUE(other->evaluate(products_of(theirs)));
+            EXPECT_EQ(steps_there(*other, products_of(theirs)), expected);
         }
 
         other->trim();
@@ -690,9 +693,9 @@ namespace {
             taken.push_back(std::move(surface));
         }
         ASSERT_LT(taken.size(), more_surfaces_than_a_process_gets);
-        EXPECT_TRUE(bytes_in(*other, products_of(theirs, 1).front()) ==
-                    bytes_in(metal(), products_of(ml::array{numbers}, 1).front()));
-        EXPECT_EQ(steps_there(*other, products_of(theirs, 1)), 0);
+        EXPECT_TRUE(bytes_in(*other, products_of(theirs).front()) ==
+                    bytes_in(metal(), products_of(matrices(2)).front()));
+        EXPECT_EQ(steps_there(*other, products_of(theirs)), 0);
     }
 
     TEST_F(ml_neural, other_preferences_stay_on_the_gpu) {
