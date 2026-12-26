@@ -25,6 +25,7 @@ namespace {
     template <typename HostType> struct reduced {
         std::vector<HostType> sums;
         std::vector<HostType> maxima;
+        std::vector<HostType> minima;
     };
 
     template <typename HostType>
@@ -38,6 +39,7 @@ namespace {
         auto result = reduced<HostType>{
             .sums = std::vector<HostType>(results),
             .maxima = std::vector<HostType>(results, std::numeric_limits<HostType>::lowest()),
+            .minima = std::vector<HostType>(results, std::numeric_limits<HostType>::max()),
         };
         for (auto i = 0uz; i < values.size(); i++) {
             const auto position = extents{i / (shape[1] * shape[2]), i / shape[2] % shape[1], i % shape[2]};
@@ -56,6 +58,7 @@ namespace {
                 sum += values[i];
             }
             result.maxima[slot] = std::max(result.maxima[slot], values[i]);
+            result.minima[slot] = std::min(result.minima[slot], values[i]);
         }
 
         return result;
@@ -91,10 +94,8 @@ namespace {
                 SCOPED_TRACE(std::format("{} over {}", dtype, axes));
 
                 const auto results = std::vector{
-                    ml::sum(whole, axes),
-                    ml::max(whole, axes),
-                    ml::sum(strided, axes),
-                    ml::max(strided, axes),
+                    ml::sum(whole, axes),   ml::max(whole, axes),   ml::sum(strided, axes),
+                    ml::max(strided, axes), ml::min(strided, axes),
                 };
                 EXPECT_EQ(engine().path(results[0]), added);
                 EXPECT_EQ(engine().path(results[1]), best);
@@ -107,11 +108,51 @@ namespace {
                 EXPECT_EQ(read<HostType>(results[1]), of_whole.maxima);
                 EXPECT_EQ(read<HostType>(results[2]), rounded(dtype, of_strided.sums));
                 EXPECT_EQ(read<HostType>(results[3]), of_strided.maxima);
+                EXPECT_EQ(read<HostType>(results[4]), of_strided.minima);
+            }
+        }
+
+        template <typename HostType> auto check_places(ml::dtype dtype) const -> void {
+            if (!arithmetic_path(dtype)) {
+                return;
+            }
+
+            constexpr auto shape = extents{4, 130, 5};
+            constexpr auto strides = extents{shape[1] * shape[2], shape[2], 1};
+            auto random = std::mt19937{9};
+            auto values = std::vector<HostType>(shape[0] * strides[0]);
+            std::ranges::generate(values, [&] -> HostType { return static_cast<HostType>(random() % 7); });
+            const auto whole = numbers<HostType>(dtype, {shape[0], shape[1], shape[2]}, values);
+
+            for (const auto axis : {0, 1, 2}) {
+                auto largest = std::vector<std::int32_t>{};
+                auto smallest = std::vector<std::int32_t>{};
+                for (auto i = 0uz; i < values.size(); i++) {
+                    if (i / strides[axis] % shape[axis] != 0) {
+                        continue;
+                    }
+
+                    const auto line = std::views::iota(std::uint64_t{0}, shape[axis]) |
+                                      std::views::transform([&](std::uint64_t place) -> HostType {
+                                          return values[i + (place * strides[axis])];
+                                      }) |
+                                      std::ranges::to<std::vector>();
+                    largest.push_back(static_cast<std::int32_t>(
+                        std::distance(line.begin(), std::ranges::max_element(line))));
+                    smallest.push_back(static_cast<std::int32_t>(
+                        std::distance(line.begin(), std::ranges::min_element(line))));
+                }
+
+                SCOPED_TRACE(std::format("{} along {}", dtype, axis));
+                const auto places = ml::argmax(whole, axis);
+                EXPECT_EQ(places.shape().extents()[axis], 1U);
+                EXPECT_EQ(values_of<std::int32_t>(places), largest);
+                EXPECT_EQ(values_of<std::int32_t>(ml::argmin(whole, axis - 3)), smallest);
             }
         }
     };
 
-    TEST_F(ml_reductions, sums_and_maxima_over_any_axes_are_exact_in_every_dtype) {
+    TEST_F(ml_reductions, folds_over_any_axes_are_exact_in_every_dtype) {
         make_engine();
         if (!ready()) {
             return;
@@ -119,6 +160,22 @@ namespace {
 
         in_every_dtype(
             [&]<typename HostType>(ml::dtype dtype) -> void { check_every_choice_of_axes<HostType>(dtype); });
+    }
+
+    TEST_F(ml_reductions, the_place_of_an_extreme_is_the_first_of_equals_in_every_dtype) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        in_every_dtype([&]<typename HostType>(ml::dtype dtype) -> void { check_places<HostType>(dtype); });
+
+        constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
+        const auto with_gaps = floats({2, 4}, {no_number, 1, 3, 3, 2, no_number, -1, 2});
+        EXPECT_EQ(values_of<std::int32_t>(ml::argmax(with_gaps, 1)), (std::vector{2, 0}));
+        EXPECT_EQ(values_of<std::int32_t>(ml::argmin(with_gaps, 1)), (std::vector{1, 2}));
+        EXPECT_EQ(values_of<float>(ml::min(with_gaps, {1})), (std::vector{1.0F, -1.0F}));
+        EXPECT_EQ(values_of<float>(ml::min(with_gaps)), std::vector{-1.0F});
     }
 
     TEST_F(ml_reductions, small_dtypes_add_in_32_bits_and_round_once) {

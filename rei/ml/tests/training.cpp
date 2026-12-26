@@ -124,6 +124,18 @@ namespace {
                     .output = [](operand input) -> ml::array { return ml::sigmoid(input); },
                 },
                 {
+                    .name = "sin",
+                    .output = [](operand input) -> ml::array { return ml::sin(input); },
+                },
+                {
+                    .name = "cos",
+                    .output = [](operand input) -> ml::array { return ml::cos(input); },
+                },
+                {
+                    .name = "silu",
+                    .output = [](operand input) -> ml::array { return ml::silu(input); },
+                },
+                {
                     .name = "relu",
                     .output = [=](operand input) -> ml::array { return squared(ml::relu(input)); },
                 },
@@ -171,6 +183,15 @@ namespace {
                     },
                 },
                 {
+                    .name = "power of the input",
+                    .lowest = 0.8125F,
+                    .output = [=](operand input) -> ml::array { return ml::power(input, other); },
+                },
+                {
+                    .name = "power by the input",
+                    .output = [=](operand input) -> ml::array { return ml::power(positive, input); },
+                },
+                {
                     .name = "select",
                     .output = [=](operand input) -> ml::array {
                         return ml::select(input > other, input * input, input * other);
@@ -202,6 +223,11 @@ namespace {
                     .name = "max over the outer axes",
                     .shape = {2, 3, 4},
                     .output = [=](operand input) -> ml::array { return squared(ml::max(input, {0, 2})); },
+                },
+                {
+                    .name = "min over the outer axes",
+                    .shape = {2, 3, 4},
+                    .output = [=](operand input) -> ml::array { return squared(ml::min(input, {0, 2})); },
                 },
                 {
                     .name = "matmul from the left",

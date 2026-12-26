@@ -150,6 +150,7 @@ namespace {
         double highest;
         bool negative{true};
         bool has_precision{true};
+        bool always_in_float32{false};
     };
 
     auto approximations() -> std::vector<approximation> {
@@ -225,6 +226,53 @@ namespace {
                 .allowed = [](double, double, double unit) -> double { return 2.5 * unit; },
                 .highest = 1000.0,
                 .has_precision = false,
+            },
+            {
+                .name = "sin",
+                .on_arrays = [](operand value, ml::precision precision) -> ml::array {
+                    return ml::sin(value, precision);
+                },
+                .on_values = [](double value) -> double { return std::sin(value); },
+                .allowed = [](double, double, double unit) -> double { return 3.0 * unit; },
+                .highest = 30000.0,
+                .always_in_float32 = true,
+            },
+            {
+                .name = "cos",
+                .on_arrays = [](operand value, ml::precision precision) -> ml::array {
+                    return ml::cos(value, precision);
+                },
+                .on_values = [](double value) -> double { return std::cos(value); },
+                .allowed = [](double, double, double unit) -> double { return 3.0 * unit; },
+                .highest = 30000.0,
+                .always_in_float32 = true,
+            },
+            {
+                .name = "a power of the value",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::power(value, 2.75); },
+                .on_values = [](double value) -> double { return std::pow(value, 2.75); },
+                .allowed = [](double, double, double unit) -> double { return 2.0 * unit; },
+                .highest = 50.0,
+                .negative = false,
+                .always_in_float32 = true,
+            },
+            {
+                .name = "a power by the value",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::power(1.75, value); },
+                .on_values = [](double value) -> double { return std::pow(1.75, value); },
+                .allowed = [](double, double, double unit) -> double { return 2.0 * unit; },
+                .highest = 15.0,
+                .always_in_float32 = true,
+            },
+            {
+                .name = "silu",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::silu(value); },
+                .on_values = [](double value) -> double { return value / (1.0 + std::exp(-value)); },
+                .allowed = [](double value, double, double unit) -> double {
+                    return (17.0 + (8.0 * std::abs(value))) * unit;
+                },
+                .highest = 14.0,
+                .always_in_float32 = true,
             },
         };
     }
@@ -429,7 +477,8 @@ namespace {
                 SCOPED_TRACE(std::format("{} of {}, {}", function.name, dtype,
                                          precision == ml::precision::full ? "full" : "native"));
 
-                const auto native = !function.has_precision || precision == ml::precision::native;
+                const auto native = !function.always_in_float32 &&
+                                    (!function.has_precision || precision == ml::precision::native);
                 const auto hardware =
                     dtype == ml::dtype::float32 || (dtype == ml::dtype::float16 && has_half && native);
 
@@ -460,6 +509,41 @@ namespace {
                 EXPECT_LE(worst, 1.0) << "at " << worst_at;
             }
         }
+    }
+
+    TEST_F(ml_elementwise, powers_and_waves_of_numbers_at_the_ends_are_those_of_c) {
+        constexpr auto infinity = std::numeric_limits<float>::infinity();
+        constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
+        const auto ends =
+            std::vector{0.0F, -0.0F, 1.0F,  -1.0F,  0.5F,   -0.5F,   2.0F,     -2.0F,     3.0F,     -3.0F,
+                        2.5F, -2.5F, 1e30F, -1e30F, 1e-30F, 0x1p24F, infinity, -infinity, no_number};
+        const auto count = ends.size();
+
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto powers = values_of<float>(ml::power(floats({count, 1}, ends), floats({1, count}, ends)));
+        ASSERT_EQ(powers.size(), count * count);
+        for (auto i = 0uz; i < powers.size(); i++) {
+            const auto base = ends[i / count];
+            const auto exponent = ends[i % count];
+            const auto expected = std::pow(base, exponent);
+            if (std::isnan(expected)) {
+                EXPECT_TRUE(std::isnan(powers[i])) << base << " by " << exponent << " is " << powers[i];
+            } else {
+                EXPECT_FLOAT_EQ(powers[i], expected) << base << " by " << exponent;
+                EXPECT_EQ(std::signbit(powers[i]), std::signbit(expected)) << base << " by " << exponent;
+            }
+        }
+
+        const auto far = floats({4}, {-0.0F, 1e6F, infinity, no_number});
+        for (const auto& waves : {values_of<float>(ml::sin(far)), values_of<float>(ml::cos(far))}) {
+            EXPECT_LE(std::abs(waves[1]), 1.0F);
+            EXPECT_TRUE(std::isnan(waves[2]) && std::isnan(waves[3]));
+        }
+        EXPECT_TRUE(std::signbit(values_of<float>(ml::sin(far)).front()));
     }
 
     TEST_F(ml_elementwise, more_elements_than_one_axis_of_groups_takes_are_all_computed) {

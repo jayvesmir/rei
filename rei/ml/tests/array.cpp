@@ -189,6 +189,10 @@ namespace rei::ml::tests {
         expect(ml::sum(wide, {2}), ml::error_code::invalid_argument, "sum of float32 [64, 2]");
         expect(ml::sum(wide, {-3}), ml::error_code::invalid_argument, "sum of float32 [64, 2]");
         expect(ml::max(wide, {0, -2}), ml::error_code::invalid_argument, "max of float32 [64, 2]");
+        expect(ml::min(wide, {0, -2}), ml::error_code::invalid_argument, "min of float32 [64, 2]");
+        expect(ml::argmin(wide, 2), ml::error_code::invalid_argument, "argmin of float32 [64, 2]");
+        expect(ml::argmax(mask, 0), ml::error_code::no_kernel, "argmax of boolean [2]");
+        expect(ml::power(counts, 2), ml::error_code::no_kernel, "power of uint8 [2] and 2");
         expect(ml::transpose(wide, {0, 0}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
         expect(ml::transpose(wide, {1}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
         expect(ml::reshape(wide, {7}), ml::error_code::shape_mismatch, "reshape of float32 [64, 2]");
@@ -411,6 +415,10 @@ namespace rei::ml::tests {
         const auto line = std::source_location::current().line();
         const auto results = std::vector<ml::array>{
             ml::gelu(value),
+            ml::silu(value),
+            ml::argmax(value, 1),
+            ml::argmin(value, 0),
+            ml::min(value),
             ml::softmax(value, 1),
             ml::log_softmax(value, 1),
             ml::pad(value, 0, {.before = 1, .after = 2}, 3),
@@ -499,6 +507,7 @@ namespace rei::ml::tests {
             broken / other,
             ml::maximum(half, broken),
             ml::minimum(broken, half),
+            ml::power(half, broken),
             (broken < half),
             (half <= broken),
             (broken > other),
@@ -514,6 +523,9 @@ namespace rei::ml::tests {
             ml::reciprocal(broken),
             ml::tanh(broken),
             ml::sigmoid(broken),
+            ml::sin(broken),
+            ml::cos(broken),
+            ml::silu(broken),
             ml::relu(broken),
             ml::leaky_relu(broken, 0.2),
             ml::absolute(broken),
@@ -522,6 +534,10 @@ namespace rei::ml::tests {
             ml::sum(broken, {5}),
             ml::max(broken),
             ml::max(broken, {5}),
+            ml::min(broken),
+            ml::min(broken, {5}),
+            ml::argmax(broken, 5),
+            ml::argmin(broken, 5),
             ml::matmul(broken, other),
             ml::matmul(half, broken),
             ml::convolve(broken, other, {}),
@@ -596,7 +612,12 @@ namespace rei::ml::tests {
             EXPECT_EQ(refusal(-array), computed) << name;
             EXPECT_EQ(refusal(array <= array), computed) << name;
             EXPECT_EQ(refusal(ml::sum(array)), computed) << name;
-            EXPECT_EQ(refusal(ml::sqrt(array)), functions.contains(dtype) ? std::nullopt : no_kernel) << name;
+            EXPECT_EQ(refusal(ml::min(array)), computed) << name;
+            EXPECT_EQ(refusal(ml::argmax(array, 0)), computed) << name;
+            const auto on_floats = functions.contains(dtype) ? std::nullopt : no_kernel;
+            EXPECT_EQ(refusal(ml::sqrt(array)), on_floats) << name;
+            EXPECT_EQ(refusal(ml::sin(array)), on_floats) << name;
+            EXPECT_EQ(refusal(ml::power(array, array)), on_floats) << name;
 
             const auto product = ml::matmul(array, array);
             EXPECT_EQ(refusal(product), products.contains(dtype) ? std::nullopt : no_kernel) << name;
