@@ -224,6 +224,18 @@ namespace rei::ml {
             return operation::make(node, {value}, value.dtype(), value.shape(), location);
         }
 
+        auto in_reverse_order(const ml::array& value, std::source_location location) -> ml::array {
+            const auto dtype = value.dtype();
+            const auto turned = ml::operand{value, location};
+            if (std::ranges::contains(detail::floating_dtypes, dtype)) {
+                return -turned;
+            }
+
+            const auto every_bit = std::numeric_limits<std::uint64_t>::max() >> (64U - ml::bits(dtype));
+            const auto highest = operation::make(nodes::full{every_bit}, {}, dtype, {}, location);
+            return ml::operand{highest, location} - turned;
+        }
+
         auto fold(std::string_view name, nodes::reduction kind, const ml::array& value, const ml::axes& axes,
                   std::source_location location) -> ml::array {
             if (value.error()) {
@@ -458,6 +470,18 @@ namespace rei::ml {
 
     auto max(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
         return fold("max", nodes::reduction::max, value, axes, location);
+    }
+
+    auto min(const ml::array& value, std::source_location location) -> ml::array {
+        return ml::min(value, detail::every_axis(value), location);
+    }
+
+    auto min(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
+        const auto is_ordered = !value.error() && std::ranges::contains(computed_dtypes, value.dtype());
+        const auto turned = is_ordered ? in_reverse_order(value, location) : value;
+        const auto largest = fold("min", nodes::reduction::max, turned, axes, location);
+
+        return largest.error() ? largest : in_reverse_order(largest, location);
     }
 
     auto mean(const ml::array& value, std::source_location location) -> ml::array {
