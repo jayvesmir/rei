@@ -16,7 +16,6 @@
 #include <ranges>
 #include <source_location>
 #include <span>
-#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -45,16 +44,6 @@ namespace rei::ml {
         using detail::operation;
         using detail::refused;
         namespace nodes = detail::nodes;
-
-        constexpr auto convolved_dtypes = std::array{
-            ml::dtype::float16, ml::dtype::bfloat16, ml::dtype::float32,     ml::dtype::float64,
-            ml::dtype::int8,    ml::dtype::uint8,    ml::dtype::float8_e4m3, ml::dtype::float8_e5m2,
-        };
-
-        constexpr auto narrow_dtypes = std::array{
-            ml::dtype::float16,     ml::dtype::bfloat16, ml::dtype::float8_e4m3,
-            ml::dtype::float8_e5m2, ml::dtype::int8,
-        };
 
         template <std::integral TargetType>
         auto held(detail::plain_number value) -> std::optional<std::uint64_t> {
@@ -130,23 +119,6 @@ namespace rei::ml {
             return bits;
         }
 
-        auto common_shape(const ml::shape& left, const ml::shape& right) -> std::optional<ml::shape> {
-            const auto left_is_longer = left.extents().size() > right.extents().size();
-            const auto shorter = (left_is_longer ? right : left).extents();
-            auto extents = std::ranges::to<std::vector>((left_is_longer ? left : right).extents());
-
-            for (auto [extent, other] :
-                 std::views::zip(extents | std::views::reverse, shorter | std::views::reverse)) {
-                if (extent != other && extent != 1 && other != 1) {
-                    return std::nullopt;
-                }
-
-                extent = std::max(extent, other);
-            }
-
-            return ml::shape{std::move(extents)};
-        }
-
         struct aligned_operands {
             std::vector<ml::array> arrays;
             ml::shape shape;
@@ -179,7 +151,7 @@ namespace rei::ml {
                     dtype = array->dtype();
                 }
                 if (shape && *shape != array->shape()) {
-                    shape = common_shape(*shape, array->shape());
+                    shape = detail::common_shape(*shape, array->shape());
                 }
             }
 
@@ -244,20 +216,6 @@ namespace rei::ml {
             return operation::make(node, {value}, value.dtype(), value.shape(), location);
         }
 
-        auto resolved(const ml::axes& axes, std::size_t rank) -> std::optional<std::vector<std::uint32_t>> {
-            auto result = std::vector<std::uint32_t>{};
-            for (const auto axis : axes) {
-                const auto found = detail::axis_of(axis, rank);
-                if (!found || std::ranges::contains(result, *found)) {
-                    return std::nullopt;
-                }
-
-                result.push_back(static_cast<std::uint32_t>(*found));
-            }
-
-            return result;
-        }
-
         auto fold(std::string_view name, nodes::reduction kind, const ml::array& value, const ml::axes& axes,
                   std::source_location location) -> ml::array {
             if (value.error()) {
@@ -268,7 +226,7 @@ namespace rei::ml {
                                location);
             }
 
-            auto folded = resolved(axes, value.shape().extents().size());
+            auto folded = detail::axes_of(axes, value.shape().extents().size());
             if (!folded) {
                 return refused(name, {value}, ml::error_code::invalid_argument,
                                std::format("{} names an axis twice or one it does not have", axes), location);
@@ -287,173 +245,6 @@ namespace rei::ml {
 
             return operation::make(nodes::reduce{.kind = kind, .axes = std::move(*folded)}, {value},
                                    value.dtype(), std::move(shape), location);
-        }
-
-        auto product_dtype(ml::dtype dtype) -> std::optional<ml::dtype> {
-            switch (dtype) {
-            case ml::dtype::float16:
-            case ml::dtype::bfloat16:
-            case ml::dtype::float32:
-            case ml::dtype::float64:
-            case ml::dtype::int32:
-            case ml::dtype::uint32:
-                return dtype;
-            case ml::dtype::int8:
-            case ml::dtype::int16:
-                return ml::dtype::int32;
-            case ml::dtype::uint8:
-            case ml::dtype::uint16:
-                return ml::dtype::uint32;
-            case ml::dtype::float8_e4m3:
-            case ml::dtype::float8_e5m2:
-                return ml::dtype::float32;
-            default:
-                return std::nullopt;
-            }
-        }
-
-        struct refusal {
-            ml::error_code code;
-            std::string reason;
-        };
-
-        auto refusal_of_dtypes(const ml::array& value, const ml::array& weight,
-                               const std::optional<ml::array>& bias, std::optional<ml::dtype> narrow)
-            -> std::optional<refusal> {
-            const auto given = value.dtype();
-            if (!std::ranges::contains(convolved_dtypes, given)) {
-                return refusal{.code = ml::error_code::no_kernel, .reason = missing_kernel(given)};
-            }
-            if (weight.dtype() != given) {
-                return refusal{.code = ml::error_code::shape_mismatch, .reason = std::string{mixed_dtypes}};
-            }
-
-            const auto dtype = *product_dtype(given);
-            if (bias && bias->dtype() != dtype) {
-                return refusal{
-                    .code = ml::error_code::shape_mismatch,
-                    .reason = std::format("the bias is {} and the result {}", bias->dtype(), dtype),
-                };
-            }
-            if (narrow &&
-                (!std::ranges::contains(narrow_dtypes, *narrow) || ml::bits(*narrow) >= ml::bits(given))) {
-                const auto name_of = [](ml::dtype each) -> std::string_view { return ml::to_string(each); };
-                const auto names = narrow_dtypes | std::views::transform(name_of) |
-                                   std::views::join_with(std::string_view{", "}) |
-                                   std::ranges::to<std::string>();
-                return refusal{
-                    .code = ml::error_code::invalid_argument,
-                    .reason =
-                        std::format("{} is not one of [{}] with fewer bits than {}", *narrow, names, given),
-                };
-            }
-
-            return std::nullopt;
-        }
-
-        auto refusal_of_shapes(nodes::role target, const ml::array& value, const ml::array& weight,
-                               const std::optional<ml::array>& bias, const ml::convolution_options& options)
-            -> std::optional<refusal> {
-            const auto given = value.shape().extents();
-            const auto kernel = weight.shape().extents();
-            if (given.size() != 4 || kernel.size() != 4) {
-                return refusal{
-                    .code = ml::error_code::shape_mismatch,
-                    .reason = "it takes a batch of pictures and its weights, 4 axes each",
-                };
-            }
-            if (std::max(std::ranges::max(given), std::ranges::max(kernel)) > largest_picture) {
-                return refusal{
-                    .code = ml::error_code::too_large,
-                    .reason = std::format("an axis has more than {} elements", largest_picture),
-                };
-            }
-            if (options.groups == 0 || std::ranges::contains(options.stride, 0U) ||
-                std::ranges::contains(options.dilation, 0U)) {
-                return refusal{
-                    .code = ml::error_code::invalid_argument,
-                    .reason = std::format("strides {}, dilations {} and groups {} have to be 1 or more",
-                                          options.stride, options.dilation, options.groups),
-                };
-            }
-
-            const auto taken = target == nodes::role::result ? kernel[1] * options.groups : kernel[0];
-            if (given[1] != taken || kernel[0] % options.groups != 0) {
-                return refusal{
-                    .code = ml::error_code::shape_mismatch,
-                    .reason = std::format("{} channels in {} groups do not fit these weights", given[1],
-                                          options.groups),
-                };
-            }
-
-            const auto made = target == nodes::role::result ? kernel[0] : kernel[1] * options.groups;
-            if (bias && bias->shape() != ml::shape{made}) {
-                return refusal{
-                    .code = ml::error_code::shape_mismatch,
-                    .reason = std::format("the bias is {} and not {}", bias->shape(), ml::shape{made}),
-                };
-            }
-
-            return std::nullopt;
-        }
-
-        auto extents_after(nodes::role target, std::span<const std::uint64_t> given,
-                           std::span<const std::uint64_t> kernel, const ml::convolution_options& options)
-            -> std::expected<std::vector<std::uint64_t>, refusal> {
-            const auto is_forward = target == nodes::role::result;
-
-            auto extents = std::vector{given[0], is_forward ? kernel[0] : kernel[1] * options.groups};
-            for (auto axis = 0uz; axis < options.stride.size(); axis++) {
-                const auto size = given[axis + 2];
-                const auto reach = (options.dilation[axis] * (kernel[axis + 2] - 1)) + 1;
-                const auto padding = 2 * std::uint64_t{options.padding[axis]};
-                const auto stride = std::uint64_t{options.stride[axis]};
-                const auto whole = is_forward ? size + padding : ((size - 1) * stride) + reach;
-                const auto lost = is_forward ? reach - 1 : padding;
-                if (whole <= lost) {
-                    return std::unexpected(refusal{
-                        .code = ml::error_code::shape_mismatch,
-                        .reason =
-                            std::format("nothing is left of the picture with strides {}, dilations {} and a "
-                                        "padding of {}",
-                                        options.stride, options.dilation, options.padding),
-                    });
-                }
-
-                extents.push_back(is_forward ? ((whole - reach) / stride) + 1 : whole - padding);
-            }
-
-            return extents;
-        }
-
-        auto make_convolution(std::string_view name, nodes::role target, const ml::array& value,
-                              const ml::array& weight, const std::optional<ml::array>& bias,
-                              const ml::convolution_options& options, std::source_location location)
-            -> ml::array {
-            auto operands = std::vector{value, weight};
-            if (bias) {
-                operands.push_back(*bias);
-            }
-            if (const auto failed = detail::first_failed(operands)) {
-                return *failed;
-            }
-
-            const auto refuse = [&](const refusal& found) -> ml::array {
-                return refused(name, {value, weight}, found.code, found.reason, location);
-            };
-            if (const auto found = refusal_of_dtypes(value, weight, bias, options.multiply_in)) {
-                return refuse(*found);
-            }
-            if (const auto found = refusal_of_shapes(target, value, weight, bias, options)) {
-                return refuse(*found);
-            }
-            auto extents = extents_after(target, value.shape().extents(), weight.shape().extents(), options);
-            if (!extents) {
-                return refuse(extents.error());
-            }
-
-            return operation::make(nodes::convolve{.target = target, .options = options}, std::move(operands),
-                                   *product_dtype(value.dtype()), ml::shape{std::move(*extents)}, location);
         }
     } // namespace
 
@@ -631,18 +422,6 @@ namespace rei::ml {
                            location);
     }
 
-    auto convolve(const ml::array& value, const ml::array& weight, const std::optional<ml::array>& bias,
-                  const ml::convolution_options& options, std::source_location location) -> ml::array {
-        return make_convolution("convolve", nodes::role::result, value, weight, bias, options, location);
-    }
-
-    auto convolve_transposed(const ml::array& value, const ml::array& weight,
-                             const std::optional<ml::array>& bias, const ml::convolution_options& options,
-                             std::source_location location) -> ml::array {
-        return make_convolution("convolve_transposed", nodes::role::first, value, weight, bias, options,
-                                location);
-    }
-
     auto resize(const ml::array& value, std::array<std::uint64_t, 2> size, std::source_location location)
         -> ml::array {
         if (const auto refused = detail::refused_unless_floating("resize", {value}, location)) {
@@ -696,225 +475,6 @@ namespace rei::ml {
 
         return operation::make(nodes::sample{nodes::role::result}, {value, positions}, value.dtype(),
                                {given[0], given[1], places[2], places[3]}, location);
-    }
-
-    auto matmul(const ml::array& left, const ml::array& right, std::source_location location) -> ml::array {
-        if (left.error()) {
-            return left;
-        }
-        if (right.error()) {
-            return right;
-        }
-
-        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
-            return refused("matmul", {left, right}, code, reason, location);
-        };
-        if (left.dtype() != right.dtype()) {
-            return refuse(ml::error_code::shape_mismatch, mixed_dtypes);
-        }
-
-        const auto dtype = product_dtype(left.dtype());
-        if (!dtype) {
-            return refuse(ml::error_code::no_kernel, missing_kernel(left.dtype()));
-        }
-
-        const auto rows = left.shape().extents();
-        const auto columns = right.shape().extents();
-        if (rows.size() < 2 || columns.size() < 2) {
-            return refuse(ml::error_code::shape_mismatch, "it takes two matrices or stacks of them");
-        }
-
-        const auto inner = rows.back();
-        const auto width = columns.back();
-        if (inner != columns[columns.size() - 2]) {
-            return refuse(ml::error_code::shape_mismatch,
-                          std::format("{} columns do not fit {} rows", inner, columns[columns.size() - 2]));
-        }
-        if (rows.size() == 2 && columns.size() == 2) {
-            return operation::make(nodes::matmul{}, {left, right}, *dtype, {rows[0], width}, location);
-        }
-
-        const auto height = rows[rows.size() - 2];
-        const auto stack =
-            common_shape(ml::shape{std::ranges::to<std::vector>(rows.first(rows.size() - 2))},
-                         ml::shape{std::ranges::to<std::vector>(columns.first(columns.size() - 2))});
-        if (!stack) {
-            return refuse(ml::error_code::shape_mismatch, "the stacks do not broadcast");
-        }
-
-        const auto stacked = [&](std::uint64_t down, std::uint64_t across) -> ml::shape {
-            auto extents = std::ranges::to<std::vector>(stack->extents());
-            extents.append_range(std::array{down, across});
-            return ml::shape{std::move(extents)};
-        };
-        if (columns.size() == 2) {
-            const auto joined = ml::reshape(left, {*left.shape().elements() / inner, inner}, location);
-            return ml::reshape(ml::matmul(joined, right, location), stacked(height, width), location);
-        }
-
-        return operation::make(nodes::matmul{},
-                               {
-                                   ml::broadcast(left, stacked(height, inner), location),
-                                   ml::broadcast(right, stacked(inner, width), location),
-                               },
-                               *dtype, stacked(height, width), location);
-    }
-
-    auto take(const ml::array& table, const ml::array& indices, std::source_location location) -> ml::array {
-        if (table.error()) {
-            return table;
-        }
-        if (indices.error()) {
-            return indices;
-        }
-
-        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
-            return refused("take", {table, indices}, code, reason, location);
-        };
-        if (indices.dtype() != ml::dtype::int32 && indices.dtype() != ml::dtype::uint32) {
-            return refuse(ml::error_code::no_kernel, "an index is int32 or uint32");
-        }
-
-        const auto rows = table.shape().extents();
-        if (rows.empty()) {
-            return refuse(ml::error_code::shape_mismatch, "one number has no rows");
-        }
-        const auto [is_checked, outside] = detail::check_indices(indices, rows[0]);
-        if (outside) {
-            return refuse(ml::error_code::invalid_argument,
-                          std::format("the index {} is outside the {} rows", *outside, rows[0]));
-        }
-
-        auto extents = std::ranges::to<std::vector>(indices.shape().extents());
-        extents.append_range(rows.subspan(1));
-        return operation::make(nodes::take{.target = nodes::role::result, .is_checked = is_checked},
-                               {table, indices}, table.dtype(), ml::shape{std::move(extents)}, location);
-    }
-
-    auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)
-        -> ml::array {
-        if (value.error() || value.shape() == shape) {
-            return value;
-        }
-        if (common_shape(value.shape(), shape) != shape) {
-            return refused("broadcast", {value}, ml::error_code::shape_mismatch,
-                           std::format("the shape does not broadcast to {}", shape), location);
-        }
-
-        return operation::make(nodes::broadcast{}, {value}, value.dtype(), shape, location);
-    }
-
-    auto reshape(const ml::array& value, const ml::shape& shape, std::source_location location) -> ml::array {
-        if (value.error() || value.shape() == shape) {
-            return value;
-        }
-        if (value.shape().elements() != shape.elements()) {
-            return refused("reshape", {value}, ml::error_code::shape_mismatch,
-                           std::format("{} has another number of elements", shape), location);
-        }
-
-        return operation::make(nodes::reshape{}, {value}, value.dtype(), shape, location);
-    }
-
-    auto transpose(const ml::array& value, const ml::axes& order, std::source_location location)
-        -> ml::array {
-        if (value.error()) {
-            return value;
-        }
-
-        const auto extents = value.shape().extents();
-        auto axes = resolved(order, extents.size());
-        if (!axes || axes->size() != extents.size()) {
-            return refused("transpose", {value}, ml::error_code::invalid_argument,
-                           std::format("{} does not name each axis once", order), location);
-        }
-
-        auto moved = *axes | std::views::transform([&](std::uint32_t axis) -> std::uint64_t {
-            return extents[axis];
-        }) | std::ranges::to<std::vector>();
-        return operation::make(nodes::transpose{std::move(*axes)}, {value}, value.dtype(),
-                               ml::shape{std::move(moved)}, location);
-    }
-
-    auto slice(const ml::array& value, std::int32_t axis, ml::range range, std::source_location location)
-        -> ml::array {
-        if (value.error()) {
-            return value;
-        }
-
-        auto extents = std::ranges::to<std::vector>(value.shape().extents());
-        const auto found = detail::axis_of(axis, extents.size());
-        if (!found) {
-            return refused("slice", {value}, ml::error_code::invalid_argument, detail::missing_axis(axis),
-                           location);
-        }
-
-        const auto along = static_cast<std::uint32_t>(*found);
-        if (range.begin >= range.end || range.end > extents[along]) {
-            return refused("slice", {value}, ml::error_code::invalid_argument,
-                           std::format("axis {} has no elements {} to {}", axis, range.begin, range.end),
-                           location);
-        }
-        if (range.end - range.begin == extents[along]) {
-            return value;
-        }
-
-        extents[along] = range.end - range.begin;
-        return operation::make(nodes::slice{.axis = along, .begin = range.begin}, {value}, value.dtype(),
-                               ml::shape{std::move(extents)}, location);
-    }
-
-    auto concatenate(std::initializer_list<ml::array> values, std::int32_t axis,
-                     std::source_location location) -> ml::array {
-        return ml::concatenate(std::span{values.begin(), values.size()}, axis, location);
-    }
-
-    auto concatenate(std::span<const ml::array> values, std::int32_t axis, std::source_location location)
-        -> ml::array {
-        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
-            return operation::failed(rei::error{
-                code,
-                std::format("concatenate of {} arrays on axis {}: {}", values.size(), axis, reason),
-                location,
-            });
-        };
-
-        if (values.empty()) {
-            return refuse(ml::error_code::invalid_argument, "there is nothing to join");
-        }
-        if (const auto failed = detail::first_failed(values)) {
-            return *failed;
-        }
-
-        const auto& first = values.front();
-        auto extents = std::ranges::to<std::vector>(first.shape().extents());
-        const auto found = detail::axis_of(axis, extents.size());
-        if (!found) {
-            return refuse(ml::error_code::invalid_argument,
-                          std::format("{} has no such axis", first.shape()));
-        }
-
-        const auto along = static_cast<std::uint32_t>(*found);
-        for (const auto& value : values.subspan(1)) {
-            auto others = std::ranges::to<std::vector>(value.shape().extents());
-            const auto more = others.size() == extents.size() ? others[along] : 0;
-            if (more != 0) {
-                others[along] = extents[along];
-            }
-            if (others != extents || value.dtype() != first.dtype()) {
-                return refuse(ml::error_code::shape_mismatch,
-                              std::format("{} {} does not fit {} {}", value.dtype(), value.shape(),
-                                          first.dtype(), first.shape()));
-            }
-
-            extents[along] += more;
-        }
-        if (values.size() == 1) {
-            return first;
-        }
-
-        return operation::make(nodes::concatenate{along}, std::ranges::to<std::vector>(values), first.dtype(),
-                               ml::shape{std::move(extents)}, location);
     }
 
     auto convert(const ml::array& value, ml::dtype target, std::source_location location) -> ml::array {

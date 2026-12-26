@@ -83,11 +83,13 @@ cc_library(
         "norm.cpp",
         "parameters.cpp",
         "pool.cpp",
+        "products.cpp",
         "random.cpp",
         "recurrent.cpp",
         "sgd.cpp",
         "shape.cpp",
         "tensor.cpp",
+        "views.cpp",
     ],
 
     hdrs = [

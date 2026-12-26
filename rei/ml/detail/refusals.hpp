@@ -9,10 +9,12 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/shape.hpp"
 
 namespace rei::ml::detail {
     inline constexpr auto floating_dtypes = std::array{
@@ -47,4 +49,8 @@ namespace rei::ml::detail {
 
     [[nodiscard]] auto check_indices(const ml::array& indices, std::uint64_t count) -> detail::index_check;
     [[nodiscard]] auto axis_of(std::int32_t axis, std::size_t rank) noexcept -> std::optional<std::size_t>;
+    [[nodiscard]] auto axes_of(const ml::axes& axes, std::size_t rank)
+        -> std::optional<std::vector<std::uint32_t>>;
+    [[nodiscard]] auto common_shape(const ml::shape& left, const ml::shape& right)
+        -> std::optional<ml::shape>;
 } // namespace rei::ml::detail

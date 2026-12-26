@@ -11,6 +11,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
@@ -18,6 +19,7 @@
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml::detail {
@@ -107,5 +109,36 @@ namespace rei::ml::detail {
         return counted < 0 || std::cmp_greater_equal(counted, rank)
                    ? std::nullopt
                    : std::optional{static_cast<std::size_t>(counted)};
+    }
+
+    auto axes_of(const ml::axes& axes, std::size_t rank) -> std::optional<std::vector<std::uint32_t>> {
+        auto result = std::vector<std::uint32_t>{};
+        for (const auto axis : axes) {
+            const auto found = detail::axis_of(axis, rank);
+            if (!found || std::ranges::contains(result, *found)) {
+                return std::nullopt;
+            }
+
+            result.push_back(static_cast<std::uint32_t>(*found));
+        }
+
+        return result;
+    }
+
+    auto common_shape(const ml::shape& left, const ml::shape& right) -> std::optional<ml::shape> {
+        const auto left_is_longer = left.extents().size() > right.extents().size();
+        const auto shorter = (left_is_longer ? right : left).extents();
+        auto extents = std::ranges::to<std::vector>((left_is_longer ? left : right).extents());
+
+        for (auto [extent, other] :
+             std::views::zip(extents | std::views::reverse, shorter | std::views::reverse)) {
+            if (extent != other && extent != 1 && other != 1) {
+                return std::nullopt;
+            }
+
+            extent = std::max(extent, other);
+        }
+
+        return ml::shape{std::move(extents)};
     }
 } // namespace rei::ml::detail

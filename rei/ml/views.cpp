@@ -1,0 +1,185 @@
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <initializer_list>
+#include <optional>
+#include <ranges>
+#include <source_location>
+#include <span>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "rei/core/error.hpp"
+#include "rei/ml/array.hpp"
+#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/detail/refusals.hpp"
+#include "rei/ml/dtype.hpp"
+#include "rei/ml/error_code.hpp"
+#include "rei/ml/shape.hpp"
+
+namespace rei::ml {
+    namespace {
+        using detail::operation;
+        using detail::refused;
+        namespace nodes = detail::nodes;
+    } // namespace
+
+    auto take(const ml::array& table, const ml::array& indices, std::source_location location) -> ml::array {
+        if (table.error()) {
+            return table;
+        }
+        if (indices.error()) {
+            return indices;
+        }
+
+        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            return refused("take", {table, indices}, code, reason, location);
+        };
+        if (indices.dtype() != ml::dtype::int32 && indices.dtype() != ml::dtype::uint32) {
+            return refuse(ml::error_code::no_kernel, "an index is int32 or uint32");
+        }
+
+        const auto rows = table.shape().extents();
+        if (rows.empty()) {
+            return refuse(ml::error_code::shape_mismatch, "one number has no rows");
+        }
+        const auto [is_checked, outside] = detail::check_indices(indices, rows[0]);
+        if (outside) {
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("the index {} is outside the {} rows", *outside, rows[0]));
+        }
+
+        auto extents = std::ranges::to<std::vector>(indices.shape().extents());
+        extents.append_range(rows.subspan(1));
+        return operation::make(nodes::take{.target = nodes::role::result, .is_checked = is_checked},
+                               {table, indices}, table.dtype(), ml::shape{std::move(extents)}, location);
+    }
+
+    auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)
+        -> ml::array {
+        if (value.error() || value.shape() == shape) {
+            return value;
+        }
+        if (detail::common_shape(value.shape(), shape) != shape) {
+            return refused("broadcast", {value}, ml::error_code::shape_mismatch,
+                           std::format("the shape does not broadcast to {}", shape), location);
+        }
+
+        return operation::make(nodes::broadcast{}, {value}, value.dtype(), shape, location);
+    }
+
+    auto reshape(const ml::array& value, const ml::shape& shape, std::source_location location) -> ml::array {
+        if (value.error() || value.shape() == shape) {
+            return value;
+        }
+        if (value.shape().elements() != shape.elements()) {
+            return refused("reshape", {value}, ml::error_code::shape_mismatch,
+                           std::format("{} has another number of elements", shape), location);
+        }
+
+        return operation::make(nodes::reshape{}, {value}, value.dtype(), shape, location);
+    }
+
+    auto transpose(const ml::array& value, const ml::axes& order, std::source_location location)
+        -> ml::array {
+        if (value.error()) {
+            return value;
+        }
+
+        const auto extents = value.shape().extents();
+        auto axes = detail::axes_of(order, extents.size());
+        if (!axes || axes->size() != extents.size()) {
+            return refused("transpose", {value}, ml::error_code::invalid_argument,
+                           std::format("{} does not name each axis once", order), location);
+        }
+
+        auto moved = *axes | std::views::transform([&](std::uint32_t axis) -> std::uint64_t {
+            return extents[axis];
+        }) | std::ranges::to<std::vector>();
+        return operation::make(nodes::transpose{std::move(*axes)}, {value}, value.dtype(),
+                               ml::shape{std::move(moved)}, location);
+    }
+
+    auto slice(const ml::array& value, std::int32_t axis, ml::range range, std::source_location location)
+        -> ml::array {
+        if (value.error()) {
+            return value;
+        }
+
+        auto extents = std::ranges::to<std::vector>(value.shape().extents());
+        const auto found = detail::axis_of(axis, extents.size());
+        if (!found) {
+            return refused("slice", {value}, ml::error_code::invalid_argument, detail::missing_axis(axis),
+                           location);
+        }
+
+        const auto along = static_cast<std::uint32_t>(*found);
+        if (range.begin >= range.end || range.end > extents[along]) {
+            return refused("slice", {value}, ml::error_code::invalid_argument,
+                           std::format("axis {} has no elements {} to {}", axis, range.begin, range.end),
+                           location);
+        }
+        if (range.end - range.begin == extents[along]) {
+            return value;
+        }
+
+        extents[along] = range.end - range.begin;
+        return operation::make(nodes::slice{.axis = along, .begin = range.begin}, {value}, value.dtype(),
+                               ml::shape{std::move(extents)}, location);
+    }
+
+    auto concatenate(std::initializer_list<ml::array> values, std::int32_t axis,
+                     std::source_location location) -> ml::array {
+        return ml::concatenate(std::span{values.begin(), values.size()}, axis, location);
+    }
+
+    auto concatenate(std::span<const ml::array> values, std::int32_t axis, std::source_location location)
+        -> ml::array {
+        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+            return operation::failed(rei::error{
+                code,
+                std::format("concatenate of {} arrays on axis {}: {}", values.size(), axis, reason),
+                location,
+            });
+        };
+
+        if (values.empty()) {
+            return refuse(ml::error_code::invalid_argument, "there is nothing to join");
+        }
+        if (const auto failed = detail::first_failed(values)) {
+            return *failed;
+        }
+
+        const auto& first = values.front();
+        auto extents = std::ranges::to<std::vector>(first.shape().extents());
+        const auto found = detail::axis_of(axis, extents.size());
+        if (!found) {
+            return refuse(ml::error_code::invalid_argument,
+                          std::format("{} has no such axis", first.shape()));
+        }
+
+        const auto along = static_cast<std::uint32_t>(*found);
+        for (const auto& value : values.subspan(1)) {
+            auto others = std::ranges::to<std::vector>(value.shape().extents());
+            const auto more = others.size() == extents.size() ? others[along] : 0;
+            if (more != 0) {
+                others[along] = extents[along];
+            }
+            if (others != extents || value.dtype() != first.dtype()) {
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("{} {} does not fit {} {}", value.dtype(), value.shape(),
+                                          first.dtype(), first.shape()));
+            }
+
+            extents[along] += more;
+        }
+        if (values.size() == 1) {
+            return first;
+        }
+
+        return operation::make(nodes::concatenate{along}, std::ranges::to<std::vector>(values), first.dtype(),
+                               ml::shape{std::move(extents)}, location);
+    }
+} // namespace rei::ml
