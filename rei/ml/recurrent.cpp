@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/first_values.hpp"
 #include "rei/ml/linear.hpp"
 #include "rei/ml/parameters.hpp"
@@ -12,6 +13,8 @@
 
 namespace rei::ml {
     namespace {
+        using detail::located;
+
         template <typename CellType>
         auto drawn_cell(std::mt19937& random, const ml::recurrent_shape& shape, std::uint64_t gates,
                         std::source_location location) -> CellType {
@@ -40,6 +43,15 @@ namespace rei::ml {
             const auto width = gates.shape().extents().back() / count;
             return ml::slice(gates, -1, {.begin = index * width, .end = (index + 1) * width}, location);
         }
+
+        template <typename CellType> auto parameters_of(CellType& cell) -> ml::parameters {
+            return {
+                {"weight_ih", cell.input_weight},
+                {"weight_hh", cell.state_weight},
+                {"bias_ih", cell.input_bias},
+                {"bias_hh", cell.state_bias},
+            };
+        }
     } // namespace
 
     auto lstm::make(std::mt19937& random, const ml::recurrent_shape& shape, std::source_location location)
@@ -49,30 +61,24 @@ namespace rei::ml {
 
     auto lstm::operator()(const ml::array& input, const ml::lstm_state& state,
                           std::source_location location) const -> ml::lstm_state {
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto of_input = ml::linear{.weight = input_weight, .bias = input_bias};
         const auto of_state = ml::linear{.weight = state_weight, .bias = state_bias};
-        const auto gates = here(of_input(input, location)) + here(of_state(state.output, location));
+        const auto gates = located{of_input(input, location), location} + of_state(state.output, location);
         const auto opened = ml::sigmoid(gates, ml::precision::full, location);
-        const auto open = [&](std::uint64_t index) -> ml::operand {
-            return here(gate_of(opened, index, 4, location));
+        const auto open = [&](std::uint64_t index) -> located {
+            return {gate_of(opened, index, 4, location), location};
         };
 
-        const auto fresh = here(ml::tanh(gate_of(gates, 2, 4, location), ml::precision::full, location));
-        const auto cell = here(open(1) * here(state.cell)) + here(open(0) * fresh);
+        const auto fresh = ml::tanh(gate_of(gates, 2, 4, location), ml::precision::full, location);
+        const auto cell = (open(1) * state.cell) + (open(0) * fresh);
         return {
-            .output = open(3) * here(ml::tanh(cell, ml::precision::full, location)),
+            .output = open(3) * ml::tanh(cell, ml::precision::full, location),
             .cell = cell,
         };
     }
 
     auto lstm::parameters() -> ml::parameters {
-        return {
-            {"weight_ih", input_weight},
-            {"weight_hh", state_weight},
-            {"bias_ih", input_bias},
-            {"bias_hh", state_bias},
-        };
+        return parameters_of(*this);
     }
 
     auto gru::make(std::mt19937& random, const ml::recurrent_shape& shape, std::source_location location)
@@ -82,27 +88,21 @@ namespace rei::ml {
 
     auto gru::operator()(const ml::array& input, const ml::array& state, std::source_location location) const
         -> ml::array {
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto of_input = ml::linear{.weight = input_weight, .bias = input_bias}(input, location);
         const auto of_state = ml::linear{.weight = state_weight, .bias = state_bias}(state, location);
-        const auto opened = [&](std::uint64_t index) -> ml::operand {
-            const auto gate =
-                here(gate_of(of_input, index, 3, location)) + here(gate_of(of_state, index, 3, location));
-            return here(ml::sigmoid(gate, ml::precision::full, location));
+        const auto opened = [&](std::uint64_t index) -> located {
+            const auto gate = located{gate_of(of_input, index, 3, location), location} +
+                              gate_of(of_state, index, 3, location);
+            return {ml::sigmoid(gate, ml::precision::full, location), location};
         };
 
-        const auto recalled = here(opened(0) * here(gate_of(of_state, 2, 3, location)));
-        const auto fresh =
-            here(ml::tanh(here(gate_of(of_input, 2, 3, location)) + recalled, ml::precision::full, location));
-        return fresh + here(opened(1) * here(here(state) - fresh));
+        const auto recalled = opened(0) * gate_of(of_state, 2, 3, location);
+        const auto sum = located{gate_of(of_input, 2, 3, location), location} + recalled;
+        const auto fresh = located{ml::tanh(sum, ml::precision::full, location), location};
+        return fresh + (opened(1) * (located{state, location} - fresh));
     }
 
     auto gru::parameters() -> ml::parameters {
-        return {
-            {"weight_ih", input_weight},
-            {"weight_hh", state_weight},
-            {"bias_ih", input_bias},
-            {"bias_hh", state_bias},
-        };
+        return parameters_of(*this);
     }
 } // namespace rei::ml

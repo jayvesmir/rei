@@ -53,8 +53,8 @@ namespace rei::ml {
                                    std::format("a rate of {} is not at least 0 and below 1", rate), location);
         }
 
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto numbers = ml::uniform(key, value.shape(), ml::dtype::float32, location);
-        return ml::select(here(numbers) < rate, {0, location}, here(here(value) * (1 / (1 - rate))));
+        return ml::select(ml::operand{numbers, location} < rate, {0, location},
+                          ml::operand{value, location} * (1 / (1 - rate)));
     }
 } // namespace rei::ml
