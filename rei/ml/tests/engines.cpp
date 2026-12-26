@@ -241,6 +241,16 @@ namespace {
                 });
             return value - ml::detach(largest);
         },
+        [](random_graph& graph, const ml::array& value) -> ml::array {
+            const auto smallest =
+                over_axes(value, graph.axes(), [](const ml::array& given, const ml::axes& axes) -> ml::array {
+                    return ml::min(given, axes);
+                });
+            return value - ml::detach(smallest);
+        },
+        [](random_graph& graph, const ml::array& value) -> ml::array {
+            return ml::sort(value, graph.axis());
+        },
         [](random_graph&, const ml::array& value) -> ml::array {
             return ml::convert(ml::convert(value, ml::dtype::float16) + 1, value.dtype());
         },

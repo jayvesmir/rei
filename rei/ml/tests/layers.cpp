@@ -572,7 +572,7 @@ namespace {
 
             const auto size = dtype == ml::dtype::float16 ? 0x1.8p14 : 0x1p126;
             const auto scores = numbers<double>(dtype, {1, 3}, {size, -size, 0});
-            const auto second = array_of<std::int32_t>(ml::dtype::int32, {1}, std::array{1});
+            const auto second = ml::array::make({1}, {1}, ml::dtype::int32);
             expect(ml::softmax(scores, 1), scores, {1, 0, 0}, {0, 0, 0});
             expect(ml::log_softmax(scores, 1), scores, {0, -2 * size, -size}, {-2, 1, 1});
             expect(ml::cross_entropy(scores, second), scores, {2 * size}, {1, -1, 0});
@@ -764,7 +764,7 @@ namespace {
             expect("batch_norm", wrong(rows), shape_mismatch);
         }
 
-        const auto classes = array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{5, 6});
+        const auto classes = ml::array::make({2}, {5, 6}, ml::dtype::int32);
         expect("cross_entropy", ml::cross_entropy(whole, classes), no_kernel);
         expect("cross_entropy", ml::cross_entropy(rows, rows), no_kernel);
         expect("cross_entropy", ml::cross_entropy(rows, whole), shape_mismatch);
@@ -772,7 +772,7 @@ namespace {
         const auto outside = ml::cross_entropy(rows, classes);
         expect("cross_entropy", outside, invalid_argument);
         EXPECT_TRUE(outside.error()->detail().contains("the target 6 is outside the 6 classes"));
-        const auto unsigned_classes = array_of<std::uint32_t>(ml::dtype::uint32, {2}, std::array{5U, 6U});
+        const auto unsigned_classes = ml::array::make({2}, {5, 6}, ml::dtype::uint32);
         expect("cross_entropy", ml::cross_entropy(rows, unsigned_classes), invalid_argument);
         expect("binary_cross_entropy", ml::binary_cross_entropy(rows, exact), shape_mismatch);
         expect("binary_cross_entropy", ml::binary_cross_entropy(rows, ml::full({6}, 1)), shape_mismatch);

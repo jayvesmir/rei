@@ -232,7 +232,7 @@ namespace {
             extents{.rows = 70, .inner = 100, .columns = 192},
         };
 
-        make_engine({}, {.prefer = ml::preference::matrices});
+        make_engine({}, {.matrices = ml::matrix_units::wherever_possible});
         if (!ready()) {
             return;
         }
@@ -318,7 +318,7 @@ namespace {
             }
         };
 
-        make_engine({}, {.prefer = ml::preference::matrices});
+        make_engine({}, {.matrices = ml::matrix_units::wherever_possible});
         if (!ready()) {
             return;
         }
@@ -352,7 +352,7 @@ namespace {
         };
         const auto orders = std::vector<ml::axes>{{0, 1, 2, 3}, {0, 2, 1, 3}, {0, 1, 3, 2}, {3, 2, 1, 0}};
 
-        make_engine({}, {.prefer = ml::preference::matrices});
+        make_engine({}, {.matrices = ml::matrix_units::wherever_possible});
         if (!ready()) {
             return;
         }

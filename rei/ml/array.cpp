@@ -119,6 +119,14 @@ namespace rei::ml {
             return bits;
         }
 
+        auto unwritten(std::string_view name, detail::plain_number value, ml::dtype dtype,
+                       std::source_location location) -> ml::array {
+            const auto number =
+                std::visit([&](auto plain) -> ml::operand { return ml::operand{plain, location}; }, value);
+
+            return refused(name, {number}, ml::error_code::invalid_argument, missing_number(dtype), location);
+        }
+
         struct aligned_operands {
             std::vector<ml::array> arrays;
             ml::shape shape;
@@ -216,6 +224,18 @@ namespace rei::ml {
             return operation::make(node, {value}, value.dtype(), value.shape(), location);
         }
 
+        auto in_reverse_order(const ml::array& value, std::source_location location) -> ml::array {
+            const auto dtype = value.dtype();
+            const auto turned = ml::operand{value, location};
+            if (std::ranges::contains(detail::floating_dtypes, dtype)) {
+                return -turned;
+            }
+
+            const auto every_bit = std::numeric_limits<std::uint64_t>::max() >> (64U - ml::bits(dtype));
+            const auto highest = operation::make(nodes::full{every_bit}, {}, dtype, {}, location);
+            return ml::operand{highest, location} - turned;
+        }
+
         auto fold(std::string_view name, nodes::reduction kind, const ml::array& value, const ml::axes& axes,
                   std::source_location location) -> ml::array {
             if (value.error()) {
@@ -256,6 +276,37 @@ namespace rei::ml {
         if (!error()) {
             operation::output_of(*this).value = std::make_shared<ml::tensor>(std::move(value));
         }
+    }
+
+    auto array::_make(ml::shape shape, ml::dtype dtype, std::span<const std::byte> numbers,
+                      std::source_location location) -> ml::array {
+        const auto count = numbers.size() * 8 / ml::bits(dtype);
+        if (shape.elements() != count) {
+            return operation::failed(rei::error{
+                ml::error_code::shape_mismatch,
+                std::format("make of {} {}: {} numbers do not fill it", dtype, shape, count),
+                location,
+            });
+        }
+
+        auto bytes = std::vector<std::byte>(numbers.begin(), numbers.end());
+        return {*ml::tensor::make(dtype, std::move(shape), std::move(bytes)), location};
+    }
+
+    auto array::make(ml::shape shape, std::initializer_list<detail::listed_number> numbers, ml::dtype dtype,
+                     std::source_location location) -> ml::array {
+        const auto width = std::size_t{ml::bits(dtype)} / 8;
+        auto bytes = std::vector<std::byte>{};
+        for (const auto& number : numbers) {
+            const auto bits = encode(number.value, dtype);
+            if (!bits) {
+                return unwritten("make", number.value, dtype, location);
+            }
+
+            bytes.append_range(std::as_bytes(std::span{&*bits, 1}).first(width));
+        }
+
+        return _make(std::move(shape), dtype, bytes, location);
     }
 
     auto array::dtype() const noexcept -> ml::dtype {
@@ -309,6 +360,16 @@ namespace rei::ml {
         return combine("minimum", nodes::binary::minimum, left, right);
     }
 
+    auto power(const ml::operand& base, const ml::operand& exponent) -> ml::array {
+        auto made = combine("power", nodes::binary::power, base, exponent);
+        if (!made.error() && !std::ranges::contains(detail::floating_dtypes, made.dtype())) {
+            return refused("power", {base, exponent}, ml::error_code::no_kernel, missing_kernel(made.dtype()),
+                           base.location());
+        }
+
+        return made;
+    }
+
     auto operator<(const ml::operand& left, const ml::operand& right) -> ml::array {
         return combine("less", nodes::comparison::less, left, right);
     }
@@ -358,6 +419,14 @@ namespace rei::ml {
         return apply({.function = nodes::function::log, .precision = precision}, value, location);
     }
 
+    auto sin(const ml::array& value, ml::precision precision, std::source_location location) -> ml::array {
+        return apply({.function = nodes::function::sin, .precision = precision}, value, location);
+    }
+
+    auto cos(const ml::array& value, ml::precision precision, std::source_location location) -> ml::array {
+        return apply({.function = nodes::function::cos, .precision = precision}, value, location);
+    }
+
     auto sqrt(const ml::array& value, std::source_location location) -> ml::array {
         return apply({.function = nodes::function::sqrt}, value, location);
     }
@@ -401,6 +470,18 @@ namespace rei::ml {
 
     auto max(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
         return fold("max", nodes::reduction::max, value, axes, location);
+    }
+
+    auto min(const ml::array& value, std::source_location location) -> ml::array {
+        return ml::min(value, detail::every_axis(value), location);
+    }
+
+    auto min(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
+        const auto is_ordered = !value.error() && std::ranges::contains(computed_dtypes, value.dtype());
+        const auto turned = is_ordered ? in_reverse_order(value, location) : value;
+        const auto largest = fold("min", nodes::reduction::max, turned, axes, location);
+
+        return largest.error() ? largest : in_reverse_order(largest, location);
     }
 
     auto mean(const ml::array& value, std::source_location location) -> ml::array {
@@ -499,11 +580,7 @@ namespace rei::ml {
                       std::source_location location) -> ml::array {
         const auto bits = encode(value, dtype);
         if (!bits) {
-            const auto number =
-                std::visit([&](auto plain) -> ml::operand { return ml::operand{plain, location}; }, value);
-
-            return refused("full", {number}, ml::error_code::invalid_argument, missing_number(dtype),
-                           location);
+            return unwritten("full", value, dtype, location);
         }
 
         return operation::make(nodes::full{*bits}, {}, dtype, std::move(shape), location);

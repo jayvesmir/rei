@@ -11,6 +11,13 @@ _FLOATS = {
 
 _NEAREST_FLOATS = _FLOATS | {"float16": {"ELEMENT": "float16_nearest"}}
 
+_RARE_FUNCTIONS = {
+    "float32_rare": _FLOATS["float32"] | {"RARE_FUNCTIONS": "1"},
+    "float16_rare": _FLOATS["float16_generic"] | {"RARE_FUNCTIONS": "1"},
+    "bfloat16_rare": _FLOATS["bfloat16"] | {"RARE_FUNCTIONS": "1"},
+    "float64_rare": _FLOATS["float64_narrowed"] | {"RARE_FUNCTIONS": "1"},
+}
+
 _SUMMED_FLOATS = {variant: defines for variant, defines in _FLOATS.items() if variant != "float16"}
 
 _INTEGERS = {
@@ -57,8 +64,8 @@ def _convolved(side, lines, element, products, total, result, **more):
     )
 
 KERNELS = {
-    "binary": _FLOATS | _INTEGERS,
-    "chain": {"float32": {}},
+    "binary": _FLOATS | _INTEGERS | _RARE_FUNCTIONS,
+    "chain": {"float32": {}, "float32_rare": {"RARE_FUNCTIONS": "1"}},
     "comparison": _FLOATS | _INTEGERS,
     "convert": _WORDS,
     "convolve": _SUMMED_FLOATS | {
@@ -109,6 +116,7 @@ KERNELS = {
     "fold": {"float32": {}},
     "largest_exponent": {"float32": {}},
     "matmul": _SUMMED_FLOATS | {"int32": _INTEGERS["int32"]},
+    "merge": {"records": {}},
     "matrices": {
         "float16_8": _tiled("8", "half", "float", "half", "2", "4", "2"),
         "int8_8": _tiled("8", "int8_t", "int", "int", "2", "2", "1"),
@@ -150,6 +158,7 @@ KERNELS = {
     },
     "sample_positions": _NEAREST_FLOATS,
     "select": _WORDS,
+    "sort": _WORDS | {"bits64": _WORDS["bits64"] | {"WIDE": "1"}},
     "take": _WORDS,
     "take_slope": {
         "float32": {"TOTAL": "float"},
@@ -157,7 +166,7 @@ KERNELS = {
     },
     "unary": _FLOATS | {
         "float64": _FLOATS["float64"] | {"NO_FUNCTIONS": "1"},
-    },
+    } | _RARE_FUNCTIONS,
     "unfold": {"bits32": _WORDS["bits32"]},
     "winograd_apart": {
         "float32": {},

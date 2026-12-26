@@ -47,6 +47,8 @@ namespace rei::ml::detail {
             "relu",
             "leaky_relu",
             "absolute",
+            "sin",
+            "cos",
         });
         constexpr auto binary_names = std::to_array<std::string_view>({
             "add",
@@ -55,6 +57,7 @@ namespace rei::ml::detail {
             "divide",
             "maximum",
             "minimum",
+            "power",
         });
         constexpr auto comparison_names = std::to_array<std::string_view>({
             "equal",
@@ -63,13 +66,13 @@ namespace rei::ml::detail {
             "less_equal",
         });
         constexpr auto node_names = std::to_array<std::string_view>({
-            "array",   "full",      "random",   "unary",       "binary", "comparison", "select", "convert",
-            "reduce",  "matmul",    "convolve", "max_pool",    "resize", "sample",     "take",   "broadcast",
-            "reshape", "transpose", "slice",    "concatenate", "detach", "kernel",
+            "array",   "full",      "random",   "unary",     "binary", "comparison",  "select", "convert",
+            "reduce",  "matmul",    "convolve", "max_pool",  "resize", "sample",      "take",   "argsort",
+            "arrange", "broadcast", "reshape",  "transpose", "slice",  "concatenate", "detach", "kernel",
         });
 
-        static_assert(function_names.size() == std::to_underlying(nodes::function::absolute) + 1uz);
-        static_assert(binary_names.size() == std::to_underlying(nodes::binary::minimum) + 1uz);
+        static_assert(function_names.size() == std::to_underlying(nodes::function::cos) + 1uz);
+        static_assert(binary_names.size() == std::to_underlying(nodes::binary::power) + 1uz);
         static_assert(comparison_names.size() == std::to_underlying(nodes::comparison::less_equal) + 1uz);
         static_assert(node_names.size() == std::variant_size_v<detail::node>);
 

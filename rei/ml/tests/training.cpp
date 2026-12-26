@@ -93,8 +93,7 @@ namespace {
             const auto features = constant({2, 4, 3, 2}, -3.0F) * 0.25F;
             const auto positions = constant({2, 2, 2, 3}, -0.9375F);
             const auto stack = constant({2, 3, 4}, -1.5F);
-            const auto places =
-                array_of<std::int32_t>(ml::dtype::int32, {2, 3}, std::array{0, 3, 1, 1, 3, 3});
+            const auto places = ml::array::make({2, 3}, {0, 3, 1, 1, 3, 3}, ml::dtype::int32);
 
             return {
                 {
@@ -123,6 +122,18 @@ namespace {
                 {
                     .name = "sigmoid",
                     .output = [](operand input) -> ml::array { return ml::sigmoid(input); },
+                },
+                {
+                    .name = "sin",
+                    .output = [](operand input) -> ml::array { return ml::sin(input); },
+                },
+                {
+                    .name = "cos",
+                    .output = [](operand input) -> ml::array { return ml::cos(input); },
+                },
+                {
+                    .name = "silu",
+                    .output = [](operand input) -> ml::array { return ml::silu(input); },
                 },
                 {
                     .name = "relu",
@@ -172,6 +183,15 @@ namespace {
                     },
                 },
                 {
+                    .name = "power of the input",
+                    .lowest = 0.8125F,
+                    .output = [=](operand input) -> ml::array { return ml::power(input, other); },
+                },
+                {
+                    .name = "power by the input",
+                    .output = [=](operand input) -> ml::array { return ml::power(positive, input); },
+                },
+                {
                     .name = "select",
                     .output = [=](operand input) -> ml::array {
                         return ml::select(input > other, input * input, input * other);
@@ -203,6 +223,15 @@ namespace {
                     .name = "max over the outer axes",
                     .shape = {2, 3, 4},
                     .output = [=](operand input) -> ml::array { return squared(ml::max(input, {0, 2})); },
+                },
+                {
+                    .name = "min over the outer axes",
+                    .shape = {2, 3, 4},
+                    .output = [=](operand input) -> ml::array { return squared(ml::min(input, {0, 2})); },
+                },
+                {
+                    .name = "sort",
+                    .output = [=](operand input) -> ml::array { return squared(ml::sort(input, 1)) * other; },
                 },
                 {
                     .name = "matmul from the left",

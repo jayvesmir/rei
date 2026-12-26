@@ -1,4 +1,5 @@
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -25,22 +26,16 @@ namespace rei::ml::backend {
         }
 
         auto look_up(backend::recorder& recorder, kernels::take::variant variant,
-                     std::span<const backend::tensor> inputs, const backend::tensor& result)
-            -> backend::recorded {
+                     std::span<const backend::tensor> inputs, std::size_t axis, const backend::tensor& beside,
+                     const backend::tensor& result) -> backend::recorded {
             namespace kernel = kernels::take;
 
             const auto& table = inputs[0];
-            const auto& indices = inputs[1];
-            auto row = table;
-            row.extents = result.extents;
-            row.storage.strides.assign(indices.extents.size(), 0);
-            row.storage.strides.append_range(std::span{table.storage.strides}.subspan(1));
-
-            const auto layout = backend::merged(std::array{along_rows(indices, result.extents), row});
+            const auto layout = backend::merged(std::array{along_rows(inputs[1], result.extents), beside});
             const auto constants = kernel::specializations{.rank = layout.rank()};
 
             const auto from_table = recorder.bind(table);
-            const auto from_indices = recorder.bind(indices);
+            const auto from_indices = recorder.bind(inputs[1]);
             const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
 
             return recorder.run(
@@ -57,8 +52,8 @@ namespace rei::ml::backend {
                 kernel::constants{
                     .count = loop.count,
                     .row = loop.row,
-                    .rows = static_cast<std::uint32_t>(table.extents[0]),
-                    .stride = static_cast<std::uint32_t>(table.storage.strides[0]),
+                    .rows = static_cast<std::uint32_t>(table.extents[axis]),
+                    .stride = static_cast<std::uint32_t>(table.storage.strides[axis]),
                     .extents = backend::words(layout.extents),
                     .indices = {.offset = from_indices.offset, .strides = backend::words(layout.strides[0])},
                     .table = {.offset = from_table.offset, .strides = backend::words(layout.strides[1])},
@@ -139,7 +134,13 @@ namespace rei::ml::backend {
     auto record(backend::recorder& recorder, const nodes::take& node, const backend::choice& choice,
                 std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded {
         if (node.target == nodes::role::result) {
-            return look_up(recorder, static_cast<kernels::take::variant>(choice.variant), inputs, result);
+            auto beside = inputs[0];
+            beside.extents = result.extents;
+            beside.storage.strides.assign(inputs[1].extents.size(), 0);
+            beside.storage.strides.append_range(std::span{inputs[0].storage.strides}.subspan(1));
+
+            return look_up(recorder, static_cast<kernels::take::variant>(choice.variant), inputs, 0, beside,
+                           result);
         }
 
         const auto variant = static_cast<kernels::take_slope::variant>(choice.variant);
@@ -155,5 +156,22 @@ namespace rei::ml::backend {
         return add_rows(recorder, variant, *sums, indices).and_then([&] -> backend::recorded {
             return backend::end_sums(recorder, summing, *sums, result);
         });
+    }
+
+    auto choose(const backend::facts& facts, [[maybe_unused]] const nodes::arrange& node,
+                const ml::array& array) -> backend::chosen {
+        return backend::word_variant_of<kernels::take::variant>(facts, array.dtype())
+            .transform([](kernels::take::variant width) -> backend::choice {
+                return {.variant = std::to_underlying(width)};
+            });
+    }
+
+    auto record(backend::recorder& recorder, const nodes::arrange& node, const backend::choice& choice,
+                std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded {
+        auto beside = inputs[0];
+        beside.storage.strides[node.axis] = 0;
+
+        return look_up(recorder, static_cast<kernels::take::variant>(choice.variant), inputs, node.axis,
+                       beside, result);
     }
 } // namespace rei::ml::backend

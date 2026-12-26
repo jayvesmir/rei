@@ -3,6 +3,7 @@
 #include <expected>
 #include <format>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -45,6 +46,27 @@ namespace rei::ml {
                 .total = {ml::sum(powers, {axis}, location), location},
             };
         }
+
+        auto first_place_of(std::string_view name, const ml::array& value, std::int32_t axis,
+                            std::source_location location, const auto& best_along) -> ml::array {
+            const auto along = detail::ordered_axis_in(name, value, axis, location);
+            if (!along) {
+                return along.error();
+            }
+
+            const auto count = value.shape().extents()[*along];
+            auto places_behind = std::vector<std::int32_t>(count);
+            std::ranges::iota(places_behind | std::views::reverse, 0);
+            auto extents = std::vector<std::uint64_t>(value.shape().extents().size(), 1);
+            extents[*along] = count;
+
+            const auto is_best = ml::equal(ml::operand{value, location}, best_along({axis}));
+            const auto behind =
+                ml::operand{ml::array::make(ml::shape{extents}, places_behind, location), location};
+            const auto most_behind = ml::max(ml::select(is_best, behind, 0), {axis}, location);
+
+            return ml::operand{count - 1, location} - most_behind;
+        }
     } // namespace
 
     auto gelu(const ml::array& value, std::source_location location) -> ml::array {
@@ -60,6 +82,27 @@ namespace rei::ml {
             located{ml::tanh(wide * bent * slope, ml::precision::full, location), location} + 1;
 
         return ml::convert(wide * share * 0.5, value.dtype(), location);
+    }
+
+    auto silu(const ml::array& value, std::source_location location) -> ml::array {
+        if (const auto refused = detail::refused_unless_floating("silu", {value}, location)) {
+            return *refused;
+        }
+
+        const auto wide = located{detail::widened(value, location), location};
+        return ml::convert(wide * ml::sigmoid(wide, ml::precision::full, location), value.dtype(), location);
+    }
+
+    auto argmax(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
+        return first_place_of("argmax", value, axis, location, [&](const ml::axes& along) -> ml::array {
+            return ml::max(value, along, location);
+        });
+    }
+
+    auto argmin(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
+        return first_place_of("argmin", value, axis, location, [&](const ml::axes& along) -> ml::array {
+            return ml::min(value, along, location);
+        });
     }
 
     auto softmax(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {

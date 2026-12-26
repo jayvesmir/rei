@@ -64,11 +64,7 @@ namespace rei::ml::tests {
                 return;
             }
 
-            auto chosen = _options_of(options);
-            if (std::ranges::contains(withheld, tests::without::matrices)) {
-                chosen.prefer = ml::preference::plain;
-            }
-            auto engine = ml::cpu::engine::make(chosen);
+            auto engine = ml::cpu::engine::make(_options_of(options));
             ASSERT_TRUE(engine) << engine.error();
             m_engine = std::move(*engine);
         }

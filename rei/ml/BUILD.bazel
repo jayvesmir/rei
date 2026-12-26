@@ -143,6 +143,8 @@ cc_library(
         deps = [
             "backend/gpu/kernels/element.slang",
             "backend/gpu/kernels/pictures.slang",
+            "backend/gpu/kernels/rare.slang",
+            "backend/gpu/kernels/records.slang",
             "backend/gpu/kernels/winograd.slang",
         ],
         defines = defines,
@@ -216,10 +218,12 @@ cc_library(
         "backend/awaiter.hpp",
         "backend/chains.hpp",
         "backend/engine.hpp",
+        "backend/engines.hpp",
         "backend/evaluation.hpp",
         "backend/memory.hpp",
         "backend/neural/groups.hpp",
         "backend/neural/text.hpp",
+        "backend/orders.hpp",
         "backend/places.hpp",
         "backend/plan.hpp",
         "backend/pool.hpp",
@@ -266,6 +270,7 @@ cc_library(
         "backend/gpu/reduction.cpp",
         "backend/gpu/scatter.cpp",
         "backend/gpu/slope_tiles.cpp",
+        "backend/gpu/sorting.cpp",
         "backend/gpu/steps.cpp",
         "backend/gpu/unfold.cpp",
         "backend/gpu/winograd.cpp",
@@ -454,6 +459,7 @@ cc_library(
     ],
 
     deps = [
+        ":backend_core",
         ":ml",
         ":vk",
         "//rei/core:error",
@@ -476,6 +482,7 @@ cc_library(
     ],
 
     deps = [
+        ":backend_core",
         ":metal",
         ":ml",
         "//rei/core:error",
@@ -497,6 +504,8 @@ cc_library(
 
     deps = [
         ":backend_core",
+        ":cpu",
+        ":error",
         ":ml",
         "//rei/core:error",
     ] + select(

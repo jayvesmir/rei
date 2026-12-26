@@ -115,8 +115,7 @@ namespace {
         });
         auto order = std::vector<std::uint32_t>(wide);
         std::ranges::generate(order, [next = 0U] mutable -> std::uint32_t { return next++ * 5 % 3; });
-        const auto rows = engine().read(
-            ml::take(ml::array{bytes}, array_of<std::uint32_t>(ml::dtype::uint32, {wide}, order)));
+        const auto rows = engine().read(ml::take(ml::array{bytes}, ml::array::make({wide}, order)));
         ASSERT_TRUE(rows) << rows.error();
         for (auto i = 0uz; i < wide; i++) {
             ASSERT_TRUE(std::ranges::equal(rows->bytes().subspan(i * wide, wide),
@@ -129,7 +128,7 @@ namespace {
             return;
         }
 
-        const auto places = array_of<std::int32_t>(ml::dtype::int32, {1}, std::array{1});
+        const auto places = ml::array::make({1}, {1}, ml::dtype::int32);
         EXPECT_TRUE(
             has_error(engine().evaluate({ml::take(ml::array{bytes}, places)}), ml::error_code::no_kernel));
         EXPECT_EQ(read<double>(ml::take(numbers<double>(ml::dtype::float32, {2}, {3, 4}), places)),
@@ -145,7 +144,7 @@ namespace {
         const auto table = numbers<double>(ml::dtype::float32, {3}, {5, 6, 7});
         const auto order = std::vector<std::int32_t>(std::size_t{1} << 20U, 2);
         for (auto turn = 0; turn < 10; turn++) {
-            const auto places = array_of<std::int32_t>(ml::dtype::int32, {order.size()}, order);
+            const auto places = ml::array::make({order.size()}, order);
             auto is_done = std::atomic<bool>{false};
             auto evaluation = std::async(std::launch::async, [&] -> bool {
                 const auto done = engine().evaluate({ml::sum(places)});
@@ -201,8 +200,7 @@ namespace {
                     shares[i] = static_cast<double>(i * 5 % 13);
                     totals[2 + (i % 2)] += shares[i];
                 }
-                const auto second =
-                    ml::broadcast(array_of<std::int32_t>(ml::dtype::int32, {}, std::array{1}), {33, 64});
+                const auto second = ml::broadcast(ml::array::make({}, {1}, ml::dtype::int32), {33, 64});
                 EXPECT_EQ(read<double>(slope_of(numbers<double>(dtype, {33, 64, 2}, shares), second, {3, 2})),
                           rounded<double>(dtype, totals));
             }
@@ -217,7 +215,7 @@ namespace {
             for (auto i = 0uz; i < wide * wide; i++) {
                 totals[(order[i / wide] * wide) + (i % wide)] += columns[i % wide];
             }
-            const auto places = array_of<std::int32_t>(ml::dtype::int32, {wide}, order);
+            const auto places = ml::array::make({wide}, order);
             const auto slopes =
                 ml::broadcast(numbers<double>(ml::dtype::float32, {wide}, columns), {wide, wide});
             EXPECT_EQ(read<double>(slope_of(slopes, places, {3, wide})), totals);
@@ -266,7 +264,7 @@ namespace {
                 }
             }
 
-            const auto of_the_host = array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{-1, 1});
+            const auto of_the_host = ml::array::make({2}, {-1, 1}, ml::dtype::int32);
             EXPECT_TRUE(ml::take(table, of_the_host).error());
             ASSERT_TRUE(engine().evaluate({of_the_host + 1}));
             const auto after_an_evaluation = ml::take(table, of_the_host);
@@ -299,7 +297,7 @@ namespace {
             };
             if (path_of_sums()) {
                 EXPECT_EQ(selects(on_the_gpu(ml::dtype::int32, {0, 1, 2, 1})), 2);
-                EXPECT_EQ(selects(array_of<std::int32_t>(ml::dtype::int32, {4}, std::array{0, 1, 2, 1})), 0);
+                EXPECT_EQ(selects(ml::array::make({4}, {0, 1, 2, 1}, ml::dtype::int32)), 0);
             }
 
             if (path_of_sums() == ml::path::hardware) {
@@ -332,7 +330,7 @@ namespace {
         }
 
         const auto table = numbers<double>(ml::dtype::float32, {2}, {3, 4});
-        const auto rows = ml::take(table, array_of<std::int32_t>(ml::dtype::int32, {2}, std::array{1, 1}));
+        const auto rows = ml::take(table, ml::array::make({2}, {1, 1}, ml::dtype::int32));
         const auto slope = ml::gradients(ml::sum(rows), {table}).front();
         EXPECT_TRUE(has_error(engine().evaluate({slope}), ml::error_code::no_kernel));
         EXPECT_EQ(read<double>(rows), (std::vector<double>{4, 4}));

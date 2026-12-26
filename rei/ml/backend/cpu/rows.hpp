@@ -17,6 +17,10 @@ namespace rei::ml::backend::cpu {
                  const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
     auto compute(const nodes::take& node, std::span<const cpu::view> inputs, const cpu::writable_view& result,
                  cpu::thread_pool& pool) -> void;
+    auto compute(const nodes::argsort& node, std::span<const cpu::view> inputs,
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
+    auto compute(const nodes::arrange& node, std::span<const cpu::view> inputs,
+                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
     auto compute(const nodes::random& node, std::span<const cpu::view> inputs,
                  const cpu::writable_view& result, cpu::thread_pool& pool) -> void;
 } // namespace rei::ml::backend::cpu

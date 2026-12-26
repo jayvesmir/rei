@@ -141,11 +141,7 @@ namespace {
         }
 
         [[nodiscard]] auto saved(training& run) const -> std::vector<std::byte> {
-            auto file = ml::model{};
-            for (const auto& [name, array, kind] : run.parameters().entries()) {
-                EXPECT_TRUE(file.add(name, *engine().read(array)));
-            }
-
+            auto file = *engine().read(run.parameters());
             auto random = std::ostringstream{};
             random << run.random;
             file.metadata()["random"] = random.str();

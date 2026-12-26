@@ -16,4 +16,17 @@ namespace rei::ml {
 
         std::unreachable();
     }
+
+    auto to_string(ml::engine_kind kind) noexcept -> std::string_view {
+        switch (kind) {
+        case ml::engine_kind::vk:
+            return "vk";
+        case ml::engine_kind::metal:
+            return "metal";
+        case ml::engine_kind::cpu:
+            return "cpu";
+        }
+
+        std::unreachable();
+    }
 } // namespace rei::ml

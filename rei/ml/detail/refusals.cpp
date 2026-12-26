@@ -5,6 +5,7 @@
 #include <expected>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -121,6 +122,23 @@ namespace rei::ml::detail {
         }
 
         return *found;
+    }
+
+    auto ordered_axis_in(std::string_view name, const ml::array& value, std::int32_t axis,
+                         std::source_location location) -> std::expected<std::size_t, ml::array> {
+        return axis_in(name, value, axis, location)
+            .and_then([&](std::size_t along) -> std::expected<std::size_t, ml::array> {
+                if (!std::ranges::contains(computed_dtypes, value.dtype())) {
+                    return std::unexpected(refused(name, {value}, ml::error_code::no_kernel,
+                                                   missing_kernel(value.dtype()), location));
+                }
+                if (value.shape().extents()[along] > std::numeric_limits<std::int32_t>::max()) {
+                    return std::unexpected(refused(name, {value}, ml::error_code::too_large,
+                                                   "int32 does not count the places of a line", location));
+                }
+
+                return along;
+            });
     }
 
     auto axes_of(const ml::axes& axes, std::size_t rank) -> std::optional<std::vector<std::uint32_t>> {

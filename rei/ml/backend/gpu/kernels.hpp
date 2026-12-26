@@ -59,6 +59,10 @@ namespace rei::ml::backend {
         -> backend::chosen;
     [[nodiscard]] auto choose(const backend::facts& facts, const nodes::take& node, const ml::array& array)
         -> backend::chosen;
+    [[nodiscard]] auto choose(const backend::facts& facts, const nodes::argsort& node, const ml::array& array)
+        -> backend::chosen;
+    [[nodiscard]] auto choose(const backend::facts& facts, const nodes::arrange& node, const ml::array& array)
+        -> backend::chosen;
     [[nodiscard]] auto choose(const backend::facts& facts, const nodes::concatenate& node,
                               const ml::array& array) -> backend::chosen;
 
@@ -106,6 +110,10 @@ namespace rei::ml::backend {
     auto record(backend::recorder& recorder, const nodes::sample& node, const backend::choice& choice,
                 std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded;
     auto record(backend::recorder& recorder, const nodes::take& node, const backend::choice& choice,
+                std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded;
+    auto record(backend::recorder& recorder, const nodes::argsort& node, const backend::choice& choice,
+                std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded;
+    auto record(backend::recorder& recorder, const nodes::arrange& node, const backend::choice& choice,
                 std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded;
     auto record(backend::recorder& recorder, const nodes::concatenate& node, const backend::choice& choice,
                 std::span<const backend::tensor> inputs, const backend::tensor& result) -> backend::recorded;

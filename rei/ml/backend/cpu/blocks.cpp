@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -150,6 +151,23 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
             return portable::IfThenElse(portable::IsNaN(left), right, chosen);
         }
 
+        template <typename VectorType, typename ScalarType>
+        HWY_INLINE auto wave(vector value, VectorType near_zero, ScalarType elsewhere) -> vector {
+            constexpr auto farthest = 39000.0F;
+            const auto is_near = portable::Lt(portable::Abs(value), portable::Set(floats{}, farthest));
+            const auto found = near_zero(portable::IfThenElseZero(is_near, value));
+            if (portable::AllTrue(floats{}, is_near)) {
+                return found;
+            }
+
+            HWY_ALIGN auto values = std::array<float, portable::MaxLanes(floats{})>{};
+            portable::Store(value, floats{}, values.data());
+            for (auto& each : values) {
+                each = elsewhere(each);
+            }
+            return portable::IfThenElse(is_near, found, portable::Load(floats{}, values.data()));
+        }
+
         auto apply_function(nodes::function function, float slope, std::span<const float> from,
                             std::span<float> into) -> void {
             const auto zero = portable::Zero(floats{});
@@ -194,6 +212,31 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
             case nodes::function::absolute:
                 each(into, [](vector value) HWY_ATTR -> vector { return portable::Abs(value); }, from);
                 break;
+            case nodes::function::sin:
+                each(
+                    into,
+                    [=](vector value) HWY_ATTR -> vector {
+                        return wave(
+                            value,
+                            [=](vector near) HWY_ATTR -> vector {
+                                return portable::IfThenElse(portable::Eq(near, zero), near,
+                                                            portable::Sin(floats{}, near));
+                            },
+                            [](float far) -> float { return std::sin(far); });
+                    },
+                    from);
+                break;
+            case nodes::function::cos:
+                each(
+                    into,
+                    [](vector value) HWY_ATTR -> vector {
+                        return wave(
+                            value,
+                            [](vector near) HWY_ATTR -> vector { return portable::Cos(floats{}, near); },
+                            [](float far) -> float { return std::cos(far); });
+                    },
+                    from);
+                break;
             }
         }
 
@@ -218,6 +261,11 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
                 break;
             case nodes::binary::minimum:
                 with([](vector one, vector other) HWY_ATTR -> vector { return smaller(one, other); });
+                break;
+            case nodes::binary::power:
+                for (auto i = 0uz; i < into.size(); i++) {
+                    into[i] = std::pow(left[i], right[i]);
+                }
                 break;
             }
         }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,19 +26,11 @@
 
 namespace rei::ml::backend::vk {
     namespace {
-        constexpr auto names_of_preferences = std::to_array<std::string_view>({
-            "speed",
-            "accuracy",
-            "matrices",
-            "plain compute",
-        });
         constexpr auto kernels_of_winograd = std::to_array<std::string_view>({
             "winograd_apart",
             "winograd_together",
             "matmul",
         });
-
-        static_assert(names_of_preferences.size() == std::to_underlying(ml::preference::plain) + 1uz);
 
         auto hash_of_shaders(std::string_view kernel, std::uint32_t variant)
             -> std::expected<std::uint64_t, rei::error> {
@@ -60,6 +53,23 @@ namespace rei::ml::backend::vk {
             }
 
             return hash;
+        }
+
+        auto wanted_whatever_is_faster(const backend::facts& facts) -> std::optional<std::string_view> {
+            if (facts.prefer == ml::preference::accuracy) {
+                return "prefers accuracy";
+            }
+
+            switch (facts.matrix_units) {
+            case ml::matrix_units::where_faster:
+                return std::nullopt;
+            case ml::matrix_units::wherever_possible:
+                return "takes matrices wherever it can";
+            case ml::matrix_units::never:
+                return "takes no matrices";
+            }
+
+            std::unreachable();
         }
 
         auto runs(const backend::facts& facts, const ml::vk::tuned_operation& entry) -> bool {
@@ -108,10 +118,9 @@ namespace rei::ml::backend::vk {
                                                count, tuning.device, device));
             return table;
         }
-        if (count > 0 && facts.prefer != ml::preference::speed) {
-            table.unused.push_back(std::format("all {} operations: the engine prefers {}, whatever is faster",
-                                               count,
-                                               names_of_preferences[std::to_underlying(facts.prefer)]));
+        if (const auto wanted = wanted_whatever_is_faster(facts); wanted && count > 0) {
+            table.unused.push_back(
+                std::format("all {} operations: the engine {}, whatever is faster", count, *wanted));
             return table;
         }
 

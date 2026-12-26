@@ -72,7 +72,7 @@ namespace {
             for (auto& number : numbers) {
                 number = static_cast<std::int32_t>(random() % classes);
             }
-            const auto wanted = array_of<std::int32_t>(ml::dtype::int32, {letters, rows}, numbers);
+            const auto wanted = ml::array::make({letters, rows}, numbers);
 
             for (auto step = 0; step < 3; step++) {
                 const auto zeros = ml::full({rows, width}, 0.0F);
@@ -211,19 +211,16 @@ namespace {
         EXPECT_EQ(right, at_once * rounds);
     }
 
-    TEST_F(ml_cpu_engine, plain_multiplies_in_vectors_only) {
-        const auto unit_with = [&](ml::preference prefer) -> std::optional<std::string_view> {
-            const auto numbers = ml::full({64, 64}, 1.0F);
-            const auto steps = another_engine({.prefer = prefer}).explain({ml::matmul(numbers, numbers)});
-            EXPECT_TRUE(steps);
-            return steps ? steps->front().kernel : std::nullopt;
-        };
+    TEST_F(ml_cpu_engine, a_product_names_the_unit_that_multiplies_it) {
+        make_engine();
         const auto units = ml::backend::cpu::matrix_units_here();
         const auto vectors = ml::backend::cpu::vector_unit();
-        make_engine();
         EXPECT_TRUE(engine().device_name().contains(vectors)) << engine().device_name();
-        EXPECT_EQ(unit_with(ml::preference::plain), vectors);
-        EXPECT_EQ(unit_with(ml::preference::speed) != vectors, units.sme2 || units.accelerate);
+
+        const auto numbers = ml::full({64, 64}, 1.0F);
+        const auto steps = engine().explain({ml::matmul(numbers, numbers)});
+        ASSERT_TRUE(steps) << steps.error();
+        EXPECT_EQ(steps->front().kernel != vectors, units.sme2 || units.accelerate);
     }
 
     TEST_F(ml_cpu_engine, products_that_read_a_matrix_turned_never_take_another_for_it) {

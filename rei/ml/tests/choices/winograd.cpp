@@ -36,7 +36,6 @@ namespace ml = rei::ml;
 namespace {
     namespace backend = ml::backend;
     namespace nodes = ml::detail::nodes;
-    using ml::preference;
     using ml::tests::chosen;
 
     struct outline {
@@ -197,12 +196,12 @@ namespace {
         EXPECT_TRUE(chosen(card, convolution_of(plain, {}, 3, float16)).starts_with(on_matrices));
 
         auto exact = card;
-        exact.prefer = preference::accuracy;
+        exact.prefer = ml::preference::accuracy;
         for (const auto role : {result, first, second}) {
             EXPECT_EQ(chosen(exact, shape_of(role, plain)), directly);
         }
         auto on_tiles = card;
-        on_tiles.prefer = preference::matrices;
+        on_tiles.matrix_units = ml::matrix_units::wherever_possible;
         constexpr auto deep = outline{.value = {1, 256, 2, 2}, .outputs = 256};
         EXPECT_TRUE(chosen(on_tiles, shape_of(result, deep, float16)).starts_with(on_matrices));
         EXPECT_EQ(chosen(on_tiles, shape_of(result, plain)), by_fours);
@@ -340,7 +339,7 @@ namespace {
                            together::float32_in_sixteens}));
 
         auto plain = facts;
-        plain.prefer = ml::preference::plain;
+        plain.matrix_units = ml::matrix_units::never;
         for (const auto& [without, given] : {
                  std::pair{facts, off_the_tiles},
                  std::pair{ml::tests::m4(), uneven},

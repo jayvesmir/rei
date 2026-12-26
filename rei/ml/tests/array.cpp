@@ -54,10 +54,7 @@ namespace rei::ml::tests {
         }
 
         auto indices(ml::shape shape, const std::vector<std::int32_t>& values) -> ml::array {
-            auto tensor = *ml::tensor::make(ml::dtype::int32, std::move(shape));
-            std::ranges::copy(values, tensor.values<std::int32_t>()->begin());
-
-            return ml::array{std::move(tensor)};
+            return ml::array::make(std::move(shape), values);
         }
 
         auto refusal(const ml::array& array) -> std::optional<std::error_code> {
@@ -123,6 +120,28 @@ namespace rei::ml::tests {
         }
     }
 
+    TEST(ml_array, numbers_make_an_array_of_the_type_asked_for_or_of_their_own) {
+        const auto tensor_in = [](const ml::array& array) -> const ml::tensor& {
+            return **std::any_cast<detail::given_tensor>(&operation::output_of(array).value);
+        };
+
+        const auto table = ml::array::make({2, 3}, {1, 2.5, -3, 4U, 0x1p-20F, 6});
+        ASSERT_FALSE(table.error()) << table.error()->detail();
+        EXPECT_EQ(table.dtype(), ml::dtype::float32);
+        EXPECT_EQ(table.shape(), (ml::shape{2, 3}));
+        EXPECT_TRUE(std::ranges::equal(*tensor_in(table).values<float>(),
+                                       std::array{1.0F, 2.5F, -3.0F, 4.0F, 0x1p-20F, 6.0F}));
+
+        const auto halves = ml::array::make({2, 1}, {1, -0.5}, ml::dtype::float16);
+        EXPECT_TRUE(std::ranges::equal(*tensor_in(halves).values<std::uint16_t>(),
+                                       std::array<std::uint16_t, 2>{0x3C00, 0xB800}));
+
+        const auto places = std::vector<std::int64_t>{7, -(std::int64_t{1} << 40)};
+        const auto own = ml::array::make({2}, places);
+        EXPECT_EQ(own.dtype(), ml::dtype::int64);
+        EXPECT_TRUE(std::ranges::equal(*tensor_in(own).values<std::int64_t>(), places));
+    }
+
     TEST(ml_array, a_mistake_names_the_operator_both_operands_and_the_callers_line) {
         const auto expect = [](const ml::array& made, ml::error_code code, std::string_view text,
                                std::source_location location = std::source_location::current()) -> void {
@@ -170,6 +189,14 @@ namespace rei::ml::tests {
         expect(ml::sum(wide, {2}), ml::error_code::invalid_argument, "sum of float32 [64, 2]");
         expect(ml::sum(wide, {-3}), ml::error_code::invalid_argument, "sum of float32 [64, 2]");
         expect(ml::max(wide, {0, -2}), ml::error_code::invalid_argument, "max of float32 [64, 2]");
+        expect(ml::min(wide, {0, -2}), ml::error_code::invalid_argument, "min of float32 [64, 2]");
+        expect(ml::argmin(wide, 2), ml::error_code::invalid_argument, "argmin of float32 [64, 2]");
+        expect(ml::argmax(mask, 0), ml::error_code::no_kernel, "argmax of boolean [2]");
+        expect(ml::sort(wide, -3), ml::error_code::invalid_argument, "sort of float32 [64, 2]");
+        expect(ml::argsort(mask, 0), ml::error_code::no_kernel, "argsort of boolean [2]");
+        expect(ml::sort(ml::array{*ml::tensor::make(ml::dtype::float32, {0, 3})}, 1),
+               ml::error_code::invalid_argument, "array of float32 [0, 3]");
+        expect(ml::power(counts, 2), ml::error_code::no_kernel, "power of uint8 [2] and 2");
         expect(ml::transpose(wide, {0, 0}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
         expect(ml::transpose(wide, {1}), ml::error_code::invalid_argument, "transpose of float32 [64, 2]");
         expect(ml::reshape(wide, {7}), ml::error_code::shape_mismatch, "reshape of float32 [64, 2]");
@@ -192,6 +219,11 @@ namespace rei::ml::tests {
                "concatenate of 3 arrays on axis 0");
         expect(ml::resize(wide, {4, 4}), ml::error_code::shape_mismatch, "resize of float32 [64, 2]");
         expect(ml::full({2}, 0.5, ml::dtype::int32), ml::error_code::invalid_argument, "full of 0.5");
+        expect(ml::array::make({2, 2}, {1, 300, 0, 0}, ml::dtype::uint8), ml::error_code::invalid_argument,
+               "make of 300");
+        expect(ml::array::make({2, 3}, {1, 2}), ml::error_code::shape_mismatch, "make of float32 [2, 3]");
+        expect(ml::array::make({huge, huge}, std::vector<float>(1)), ml::error_code::shape_mismatch,
+               "make of float32 [1099511627776, 1099511627776]");
         expect(ml::array{*ml::tensor::make(ml::dtype::float32, {0, 3})}, ml::error_code::invalid_argument,
                "array of float32 [0, 3]");
         expect(ml::matmul(ml::full({huge, 1}, 1), ml::full({1, huge}, 1)), ml::error_code::too_large,
@@ -387,6 +419,11 @@ namespace rei::ml::tests {
         const auto line = std::source_location::current().line();
         const auto results = std::vector<ml::array>{
             ml::gelu(value),
+            ml::silu(value),
+            ml::argmax(value, 1),
+            ml::argmin(value, 0),
+            ml::sort(value, 1),
+            ml::min(value),
             ml::softmax(value, 1),
             ml::log_softmax(value, 1),
             ml::pad(value, 0, {.before = 1, .after = 2}, 3),
@@ -475,6 +512,7 @@ namespace rei::ml::tests {
             broken / other,
             ml::maximum(half, broken),
             ml::minimum(broken, half),
+            ml::power(half, broken),
             (broken < half),
             (half <= broken),
             (broken > other),
@@ -490,6 +528,9 @@ namespace rei::ml::tests {
             ml::reciprocal(broken),
             ml::tanh(broken),
             ml::sigmoid(broken),
+            ml::sin(broken),
+            ml::cos(broken),
+            ml::silu(broken),
             ml::relu(broken),
             ml::leaky_relu(broken, 0.2),
             ml::absolute(broken),
@@ -498,6 +539,12 @@ namespace rei::ml::tests {
             ml::sum(broken, {5}),
             ml::max(broken),
             ml::max(broken, {5}),
+            ml::min(broken),
+            ml::min(broken, {5}),
+            ml::argmax(broken, 5),
+            ml::argmin(broken, 5),
+            ml::sort(broken, 5),
+            ml::argsort(broken, 5),
             ml::matmul(broken, other),
             ml::matmul(half, broken),
             ml::convolve(broken, other, {}),
@@ -572,7 +619,12 @@ namespace rei::ml::tests {
             EXPECT_EQ(refusal(-array), computed) << name;
             EXPECT_EQ(refusal(array <= array), computed) << name;
             EXPECT_EQ(refusal(ml::sum(array)), computed) << name;
-            EXPECT_EQ(refusal(ml::sqrt(array)), functions.contains(dtype) ? std::nullopt : no_kernel) << name;
+            EXPECT_EQ(refusal(ml::min(array)), computed) << name;
+            EXPECT_EQ(refusal(ml::argmax(array, 0)), computed) << name;
+            const auto on_floats = functions.contains(dtype) ? std::nullopt : no_kernel;
+            EXPECT_EQ(refusal(ml::sqrt(array)), on_floats) << name;
+            EXPECT_EQ(refusal(ml::sin(array)), on_floats) << name;
+            EXPECT_EQ(refusal(ml::power(array, array)), on_floats) << name;
 
             const auto product = ml::matmul(array, array);
             EXPECT_EQ(refusal(product), products.contains(dtype) ? std::nullopt : no_kernel) << name;

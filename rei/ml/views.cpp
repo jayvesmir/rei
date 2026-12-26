@@ -17,6 +17,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
+#include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 
@@ -121,6 +122,27 @@ namespace rei::ml {
         extents[along] = range.end - range.begin;
         return operation::make(nodes::slice{.axis = along, .begin = range.begin}, {value}, value.dtype(),
                                ml::shape{std::move(extents)}, location);
+    }
+
+    auto sort(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
+        const auto along = detail::ordered_axis_in("sort", value, axis, location);
+        if (!along) {
+            return along.error();
+        }
+
+        return operation::make(nodes::arrange{.axis = static_cast<std::uint32_t>(*along)},
+                               {value, ml::argsort(value, axis, location)}, value.dtype(), value.shape(),
+                               location);
+    }
+
+    auto argsort(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
+        const auto along = detail::ordered_axis_in("argsort", value, axis, location);
+        if (!along) {
+            return along.error();
+        }
+
+        return operation::make(nodes::argsort{.axis = static_cast<std::uint32_t>(*along)}, {value},
+                               ml::dtype::int32, value.shape(), location);
     }
 
     auto concatenate(std::initializer_list<ml::array> values, std::int32_t axis,

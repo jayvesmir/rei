@@ -25,7 +25,7 @@
 namespace ml = rei::ml;
 
 namespace {
-    using ml::preference;
+    using ml::matrix_units;
 
     constexpr auto infinity = std::numeric_limits<float>::infinity();
     constexpr auto no_number = std::numeric_limits<float>::quiet_NaN();
@@ -71,15 +71,15 @@ namespace {
             engines_apart::TearDown();
         }
 
-        auto make_all(preference prefer = winograd_stands_before_tiles ? preference::speed
-                                                                       : preference::plain) -> void {
+        auto make_all(matrix_units matrices = winograd_stands_before_tiles ? matrix_units::where_faster
+                                                                           : matrix_units::never) -> void {
             m_direct.reset();
-            make_engines({}, {.prefer = prefer});
+            make_engines({}, {.matrices = matrices});
             if (!ready()) {
                 return;
             }
 
-            m_direct = another_engine({.prefer = preference::accuracy});
+            m_direct = another_engine({.prefer = ml::preference::accuracy});
         }
 
         [[nodiscard]] auto direct() const -> const engine_type& { return *m_direct; }
@@ -270,7 +270,7 @@ namespace {
     }
 
     TEST_F(ml_winograd, slopes_of_strides_equal_the_direct_sums) {
-        make_all(preference::plain);
+        make_all(matrix_units::never);
         if (!ready()) {
             return;
         }

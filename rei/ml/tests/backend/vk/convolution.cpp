@@ -96,7 +96,7 @@ namespace {
             },
         };
 
-        make_engine({}, {.prefer = ml::preference::plain});
+        make_engine({}, {.matrices = ml::matrix_units::never});
         if (!ready()) {
             return;
         }

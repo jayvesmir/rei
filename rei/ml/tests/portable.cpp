@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <format>
 #include <future>
 #include <optional>
 #include <ranges>
@@ -17,8 +18,8 @@
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
 #include "rei/ml/array.hpp"
-#include "rei/ml/backend/native.hpp"
 #include "rei/ml/backend/open.hpp"
+#include "rei/ml/cpu/engine.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -36,8 +37,8 @@ namespace {
 
     static_assert(std::copyable<ticket> && !std::default_initializable<ticket> &&
                   !std::equality_comparable<ticket>);
-    static_assert(!std::convertible_to<ticket, ml::backend::ticket> &&
-                  !std::convertible_to<ml::backend::ticket, ticket>);
+    static_assert(!std::convertible_to<ticket, ml::backend::submissions> &&
+                  !std::convertible_to<ml::backend::submissions, ticket>);
 
     template <typename WaitedType>
     concept awaited_in_a_window = requires { typename WaitedType::awaited_in_a_task; };
@@ -95,7 +96,6 @@ namespace {
             const auto done = engine().evaluate(std::vector{weight, bias});
             ASSERT_TRUE(done) << done.error();
             ASSERT_TRUE(engine().wait(*done));
-            ASSERT_TRUE(engine().native().wait(done->native()));
             ASSERT_TRUE(weight.evaluated() && bias.evaluated());
         }
         EXPECT_GT(engine().memory().spare, 0U);
@@ -107,6 +107,10 @@ namespace {
         EXPECT_NEAR(learned[0], 2, off);
         EXPECT_NEAR(learned[1], -3, off);
         EXPECT_NEAR(values_of(engine(), bias).front(), 1, off);
+
+        const auto saved = engine().read({{"weight", weight}, {"bias", bias}});
+        ASSERT_TRUE(saved) << saved.error();
+        EXPECT_TRUE(std::ranges::equal(*saved->find("weight")->get().values<float>(), learned));
 
         const auto whole = ml::convert(targets, ml::dtype::int8);
         EXPECT_EQ(values_of<std::int8_t>(engine(), whole + whole), (std::vector<std::int8_t>{4, -8, 12, 0}));
@@ -147,18 +151,50 @@ namespace {
     }
 
     TEST_F(ml_portable, an_engine_of_the_programs_own_lies_beneath) {
-        const auto same = ml::engine{engine().native()};
+        const auto own = ml::cpu::engine::make();
+        ASSERT_TRUE(own) << own.error();
+        const auto around = ml::engine{*own};
         const auto value = floats({3}, {1, 2, 3}) * 2;
-        EXPECT_TRUE(same.path(value));
-        ASSERT_TRUE(engine().evaluate({value}));
-        EXPECT_EQ(values_of(same, value), (std::vector{2.0F, 4.0F, 6.0F}));
-        EXPECT_GT(same.memory().used, 0U);
-        EXPECT_EQ(same.memory().used, engine().native().memory().used);
-        EXPECT_EQ(same.device_name(), engine().native().device_name());
+        EXPECT_TRUE(around.path(value));
+        const auto done = around.evaluate({value});
+        ASSERT_TRUE(done) << done.error();
+        EXPECT_EQ(values_of(*own, value), (std::vector{2.0F, 4.0F, 6.0F}));
+
+        const auto beneath = around.native<ml::cpu::engine>();
+        const auto ticket = done->native<ml::cpu::engine>();
+        ASSERT_TRUE(beneath && ticket);
+        EXPECT_TRUE(beneath->get().wait(*ticket));
+        EXPECT_GT(own->memory().used, 0U);
+        EXPECT_EQ(around.memory().used, own->memory().used);
+        EXPECT_EQ(around.device_name(), own->device_name());
 
         const auto other = ml::engine::make();
         ASSERT_TRUE(other) << other.error();
         EXPECT_TRUE(has_error(other->read(value), ml::error_code::invalid_argument));
+    }
+
+    TEST_F(ml_portable, a_kind_is_one_that_the_build_has_or_an_error_that_names_the_flag) {
+        using ml::engine_kind;
+        const auto own = ml::backend::own_kind;
+        EXPECT_EQ(engine().native<ml::cpu::engine>().has_value(), own == engine_kind::cpu);
+
+        for (const auto kind : {engine_kind::vk, engine_kind::metal, engine_kind::cpu}) {
+            const auto made = ml::engine::make({.kind = kind});
+            if (kind != engine_kind::cpu && kind != own) {
+                ASSERT_FALSE(made);
+                EXPECT_TRUE(made.error().detail().contains(
+                    std::format("--@rei//rei/ml:backend={}", ml::to_string(kind))))
+                    << made.error();
+                continue;
+            }
+
+            ASSERT_TRUE(made) << made.error();
+            const auto done = made->evaluate({ml::full({2}, 1) + 1});
+            ASSERT_TRUE(done) << done.error();
+            EXPECT_EQ(made->native<ml::cpu::engine>().has_value(), kind == engine_kind::cpu);
+            EXPECT_EQ(done->native<ml::cpu::engine>().has_value(), kind == engine_kind::cpu);
+            EXPECT_EQ(values_of(*made, floats({2}, {1, 2}) + 1), (std::vector{2.0F, 3.0F}));
+        }
     }
 
     TEST_F(ml_portable, a_coroutine_waits_for_its_tickets_and_handlers_are_told) {

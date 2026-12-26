@@ -68,8 +68,7 @@ namespace {
 
         static auto divide(const std::variant<words, std::string>& source, const words& numbers,
                            std::uint32_t divisor) -> std::vector<ml::array> {
-            return divide(source, array_of<std::uint32_t>(ml::dtype::uint32, {numbers.size()}, numbers),
-                          divisor);
+            return divide(source, ml::array::make({numbers.size()}, numbers), divisor);
         }
 
         static auto warp(const ml::array& picture, const ml::array& positions) -> ml::array {
@@ -201,8 +200,7 @@ namespace {
                     )",
                     .groups = {count, 1, 1},
                 },
-                {array_of<std::uint32_t>(ml::dtype::uint32, {count}, values)},
-                {{.dtype = ml::dtype::uint32, .shape = {count}}});
+                {ml::array::make({count}, values)}, {{.dtype = ml::dtype::uint32, .shape = {count}}});
 
             return values_of<std::uint32_t>(results.front());
         };
@@ -247,9 +245,9 @@ namespace {
             {0, 3, 1, 4, 2, 5}, {3, 4, 5, 3, 4, 5, 3, 4, 5, 3, 4, 5},
             {7, 7, 7, 7},
         };
-        const auto wide = views_of(array_of<std::uint32_t>(ml::dtype::uint32, {2, 3}, expected.front()));
+        const auto wide = views_of(ml::array::make({2, 3}, expected.front()));
         const auto bytes = std::vector<std::uint8_t>{0, 1, 2, 3, 4, 5};
-        const auto narrow = views_of(array_of<std::uint8_t>(ml::dtype::uint8, {2, 3}, bytes));
+        const auto narrow = views_of(ml::array::make({2, 3}, bytes));
         ASSERT_EQ(wide.size(), expected.size());
 
         for (auto i = 0uz; i < expected.size(); i++) {
