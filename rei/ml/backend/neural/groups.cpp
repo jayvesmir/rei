@@ -29,6 +29,8 @@ namespace rei::ml::backend::neural {
         constexpr auto largest_stride = 2U;
         // macOS 27.3 compiles some convolutions with a dilation wrong.
         constexpr auto largest_dilation = 1U;
+        // macOS 27.3 compiles some products wrong whose extents are no multiples of 32.
+        constexpr auto multiple_of_extents = std::uint64_t{32};
         constexpr auto fewest_multiplications = std::uint64_t{1} << 26U;
         constexpr auto most_axes = 4uz;
 
@@ -40,6 +42,14 @@ namespace rei::ml::backend::neural {
 
         auto is_product(const ml::array& array) -> bool {
             return std::holds_alternative<nodes::matmul>(operation::of(array).node());
+        }
+
+        auto is_even_product(const ml::array& product) -> bool {
+            return std::ranges::all_of(operation::of(product).inputs(), [](const ml::array& side) -> bool {
+                return std::ranges::all_of(side.shape().extents().last(2), [](std::uint64_t extent) -> bool {
+                    return extent % multiple_of_extents == 0;
+                });
+            });
         }
 
         auto multiplications_of(const ml::array& layer) -> std::uint64_t {
@@ -147,13 +157,15 @@ namespace rei::ml::backend::neural {
                                               }}
                                             : std::nullopt;
                         } else if constexpr (std::same_as<NodeType, nodes::matmul>) {
-                            return is_half && !node.is_slope && neural::weight_of(array)
-                                       ? std::optional{finder::part{
-                                             .place = place::layer,
-                                             .after = std::nullopt,
-                                             .operands = reads,
-                                         }}
-                                       : std::nullopt;
+                            const auto is_taken = is_half && !node.is_slope && is_even_product(array) &&
+                                                  neural::weight_of(array).has_value();
+
+                            return is_taken ? std::optional{finder::part{
+                                                  .place = place::layer,
+                                                  .after = std::nullopt,
+                                                  .operands = reads,
+                                              }}
+                                            : std::nullopt;
                         } else if constexpr (std::same_as<NodeType, nodes::binary>) {
                             return _part_of(node, index);
                         } else if constexpr (std::same_as<NodeType, nodes::unary>) {
