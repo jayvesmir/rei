@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <objc/runtime.h>
 #include <unistd.h>
 
 #include "gtest/gtest.h"
@@ -101,6 +102,19 @@ namespace {
         const auto larger_than_a_kernel_counts = ml::full({(1U << 30U) + 64}, 1) + 1.0F;
         EXPECT_TRUE(
             has_error(small_engine.evaluate({larger_than_a_kernel_counts}), ml::error_code::too_large));
+    }
+
+    TEST_F(ml_metal_engine, the_neural_engines_framework_stays_out) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto matrix = ml::full({512, 512}, 0.5, ml::dtype::float16);
+        for (auto i = 0; i < 3; i++) {
+            ASSERT_TRUE(engine().evaluate({ml::matmul(matrix, matrix)}));
+        }
+        EXPECT_EQ(objc_getClass("_ANERequest"), nullptr);
     }
 
     TEST_F(ml_metal_engine, the_devices_working_set_is_its_limit) {

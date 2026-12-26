@@ -7,6 +7,20 @@
 #include "rei/ml/dtype.hpp"
 
 namespace rei::ml::detail {
+    class located : public ml::operand {
+      private:
+      public:
+        located(ml::array array, std::source_location location) noexcept;
+
+        [[nodiscard]] operator ml::array() const;
+    };
+
+    [[nodiscard]] auto operator-(const detail::located& value) -> detail::located;
+    [[nodiscard]] auto operator+(const detail::located& left, const ml::operand& right) -> detail::located;
+    [[nodiscard]] auto operator-(const detail::located& left, const ml::operand& right) -> detail::located;
+    [[nodiscard]] auto operator*(const detail::located& left, const ml::operand& right) -> detail::located;
+    [[nodiscard]] auto operator/(const detail::located& left, const ml::operand& right) -> detail::located;
+
     [[nodiscard]] auto every_axis(const ml::array& value) -> ml::axes;
     [[nodiscard]] auto turned(const ml::array& value, std::source_location location) -> ml::array;
     [[nodiscard]] auto counted(ml::dtype dtype, std::uint64_t count, std::source_location location)

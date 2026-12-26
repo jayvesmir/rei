@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +39,7 @@ namespace rei::ml::tests {
         std::atomic<std::uint64_t> finished{};
         std::atomic<std::uint64_t> held_back_after{std::numeric_limits<std::uint64_t>::max()};
         std::optional<std::uint64_t> fails{};
+        std::function<auto()->void> meanwhile{};
 
         auto finish_until(std::uint64_t submission) -> void {
             held_back_after = submission;
@@ -145,16 +145,6 @@ namespace rei::ml::tests {
                 .bytes = *memory,
             };
         }
-        [[nodiscard]] static auto write(tests::host_memory& memory, std::span<const std::byte> content)
-            -> std::expected<void, rei::error> {
-            std::ranges::copy(content, memory->begin());
-            return {};
-        }
-        [[nodiscard]] static auto read(const backend::memory& memory, std::uint64_t offset,
-                                       std::span<std::byte> into) -> std::expected<void, rei::error> {
-            std::ranges::copy(memory.bytes.subspan(offset, into.size()), into.begin());
-            return {};
-        }
 
         [[nodiscard]] auto limits() const noexcept -> backend::limits { return m_limits; }
         [[nodiscard]] auto allocate(std::uint64_t size, [[maybe_unused]] backend::use use) const
@@ -185,6 +175,9 @@ namespace rei::ml::tests {
         }
         [[nodiscard]] auto submit(tests::host_recording recording, std::span<const std::uint64_t> after) const
             -> std::expected<std::uint64_t, rei::error> {
+            if (const auto meanwhile = std::exchange(m_host->meanwhile, {})) {
+                meanwhile();
+            }
             m_host->submissions.push_back({
                 .steps = std::move(recording).steps(),
                 .after = {after.begin(), after.end()},

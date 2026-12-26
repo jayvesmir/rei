@@ -16,6 +16,12 @@ namespace rei::ml::backend::cpu {
     template <typename ValueType> using per_operand = backend::small_vector<ValueType, cpu::usual_operands>;
     using per_axis = std::array<std::uint64_t, ml::detail::max_rank>;
 
+    using four_axes = std::array<std::uint64_t, 4>;
+
+    [[nodiscard]] constexpr auto four_of(std::span<const std::uint64_t> axes) noexcept -> cpu::four_axes {
+        return {axes[0], axes[1], axes[2], axes[3]};
+    }
+
     struct layout {
         std::size_t rank{};
         cpu::per_axis extents{};
@@ -24,7 +30,8 @@ namespace rei::ml::backend::cpu {
 
     [[nodiscard]] auto merged(std::span<const std::uint64_t> extents,
                               std::span<const std::span<const std::uint64_t>> strides) -> cpu::layout;
-    [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
+    [[nodiscard]] auto by_channels(const cpu::four_axes& extents, const cpu::four_axes& strides)
+        -> cpu::layout;
     [[nodiscard]] auto index_of(const cpu::layout& layout, std::uint64_t element) noexcept -> cpu::per_axis;
     [[nodiscard]] auto place_of(const cpu::layout& layout, std::size_t operand,
                                 const cpu::per_axis& index) noexcept -> std::uint64_t;

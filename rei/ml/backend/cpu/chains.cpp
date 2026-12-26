@@ -7,7 +7,6 @@
 #include <functional>
 #include <ranges>
 #include <span>
-#include <utility>
 #include <variant>
 
 #include "hwy/aligned_allocator.h"

@@ -25,12 +25,15 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/tests/convolutions.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/tests/tensors.hpp"
 
 namespace ml = rei::ml;
 
 namespace {
     using ml::detail::nodes::role;
+    using ml::tests::tensor_of;
     using ml::tests::without;
 
     constexpr auto infinity = std::numeric_limits<double>::infinity();
@@ -62,41 +65,15 @@ namespace {
         ml::convolution_options options{};
     };
 
-    template <typename CallableType> auto for_each_product(const problem& given, CallableType&& add) -> void {
-        const auto [outputs, inputs, rows, columns] = given.weight.extents;
-        const auto& options = given.options;
+    template <typename CallType> auto for_each_product(const problem& given, const CallType& call) -> void {
         const auto& [small, large] = given.is_transposed
                                          ? std::pair{given.value.extents, given.result.extents}
                                          : std::pair{given.result.extents, given.value.extents};
-        const auto [pictures, small_channels, small_rows, small_columns] = small;
-        const auto [same_pictures, large_channels, large_rows, large_columns] = large;
-        for (auto i = 0uz; i < given.weight.values.size(); i++) {
-            const auto output = i / columns / rows / inputs;
-            const auto input = (i / columns / rows % inputs) + (output / (outputs / options.groups) * inputs);
-            const auto down = (i / columns % rows * options.dilation[0]) - options.padding[0];
-            const auto across = (i % columns * options.dilation[1]) - options.padding[1];
-            for (auto line = 0uz; line < pictures * small_rows; line++) {
-                const auto picture = line / small_rows;
-                const auto row = line % small_rows;
-                const auto large_row = (row * options.stride[0]) + down;
-                if (large_row >= large_rows) {
-                    continue;
-                }
-
-                const auto in_small = (((picture * small_channels) + output) * small_rows) + row;
-                const auto in_large = (((picture * large_channels) + input) * large_rows) + large_row;
-                for (auto j = 0uz; j < small_columns; j++) {
-                    const auto large_column = (j * options.stride[1]) + across;
-                    if (large_column >= large_columns) {
-                        continue;
-                    }
-
-                    const auto at_small = (in_small * small_columns) + j;
-                    const auto at_large = (in_large * large_columns) + large_column;
-                    given.is_transposed ? add(at_small, i, at_large) : add(at_large, i, at_small);
-                }
-            }
-        }
+        ml::tests::for_each_product(
+            {.small = small, .weight = given.weight.extents, .large = large}, given.options,
+            [&](std::size_t in_small, std::size_t weight, std::size_t in_large) -> void {
+                given.is_transposed ? call(in_small, weight, in_large) : call(in_large, weight, in_small);
+            });
     }
 
     auto solved(problem given) -> problem {
@@ -243,34 +220,9 @@ namespace {
         }
 
       protected:
-        static auto array_of(ml::dtype dtype, ml::shape shape, const std::vector<double>& values)
-            -> ml::array {
-            constexpr auto in_e4m3 = std::array{0x00U, 0x38U, 0x40U, 0x44U, 0x48U, 0x4AU};
-            constexpr auto in_e5m2 = std::array{0x00U, 0x3CU, 0x40U, 0x42U, 0x44U, 0x45U};
-            const auto is_float8 = dtype == ml::dtype::float8_e4m3 || dtype == ml::dtype::float8_e5m2;
-            if (!is_float8 && dtype != ml::dtype::int8 && dtype != ml::dtype::uint8 &&
-                dtype != ml::dtype::int32 && dtype != ml::dtype::uint32) {
-                return numbers<double>(dtype, std::move(shape), values);
-            }
-
-            auto tensor = *ml::tensor::make(dtype, std::move(shape));
-            const auto width = ml::bits(dtype) / 8;
-            for (auto i = 0uz; i < values.size(); i++) {
-                auto bits = static_cast<std::uint32_t>(static_cast<std::int64_t>(values[i]));
-                if (is_float8) {
-                    const auto& up_to_five = dtype == ml::dtype::float8_e4m3 ? in_e4m3 : in_e5m2;
-                    const auto sign = values[i] < 0 ? 0x80U : 0U;
-                    bits = up_to_five[static_cast<std::size_t>(std::abs(values[i]))] | sign;
-                }
-                std::memcpy(&tensor.bytes()[i * width], &bits, width);
-            }
-
-            return ml::array{std::move(tensor)};
-        }
-
         static auto array_of(ml::dtype dtype, const figures& given) -> ml::array {
             const auto [pictures, channels, rows, columns] = given.extents;
-            return array_of(dtype, {pictures, channels, rows, columns}, given.values);
+            return tensor_of(dtype, {pictures, channels, rows, columns}, given.values);
         }
 
         static auto convolved(const problem& given, const ml::array& value, const ml::array& weight,
@@ -345,7 +297,7 @@ namespace {
             EXPECT_EQ(engine().path(result), path);
 
             const auto found = read<double>(result);
-            const auto expected = read<double>(array_of(result.dtype(), {values.size()}, values));
+            const auto expected = read<double>(tensor_of(result.dtype(), {values.size()}, values));
             ASSERT_EQ(found.size(), expected.size());
             const auto wrong = std::ranges::mismatch(found, expected, [](double left, double right) -> bool {
                 return left == right || (std::isnan(left) && std::isnan(right));
@@ -358,7 +310,7 @@ namespace {
             const auto value = array_of(dtype, given.value);
             const auto weight = array_of(dtype, given.weight);
             const auto bias = given.bias.transform([&](const std::vector<double>& values) -> ml::array {
-                return array_of(convolved(given, value, weight, {}).dtype(), {values.size()}, values);
+                return tensor_of(convolved(given, value, weight, {}).dtype(), {values.size()}, values);
             });
             {
                 SCOPED_TRACE("behind other elements");
@@ -613,7 +565,8 @@ namespace {
             }
         };
 
-        const auto value = array_of(ml::dtype::float32, {1, channels, 1, 1}, one_large(channels, 1));
+        const auto value =
+            ml::array{tensor_of(ml::dtype::float32, {1, channels, 1, 1}, one_large(channels, 1))};
         const auto over_channels = large + channels - of_a_step;
         expect_all(ml::convolve(value, ml::full({3, channels, 1, 1}, 1), {}, {}), over_channels);
         expect_all(ml::convolve_transposed(value, ml::full({channels, 3, 1, 1}, 1), {}, {}), over_channels);
@@ -621,7 +574,8 @@ namespace {
         const auto weight = ml::full({lanes, lanes, 3, 3}, 1);
         const auto made = ml::convolve(ml::full({1, lanes, rows + 2, lanes + 2}, 1), weight, {}, {});
         const auto slope = ml::broadcast(
-            array_of(ml::dtype::float32, {1, 1, rows, lanes}, one_large(rows * lanes, lanes)), made.shape());
+            ml::array{tensor_of(ml::dtype::float32, {1, 1, rows, lanes}, one_large(rows * lanes, lanes))},
+            made.shape());
         expect_all(ml::gradients(ml::sum(made * slope), {weight})[0], lanes * (large + rows - of_a_step));
     }
 

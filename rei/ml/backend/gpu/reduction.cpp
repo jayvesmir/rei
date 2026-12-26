@@ -3,9 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <format>
 #include <functional>
-#include <limits>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -21,10 +19,10 @@
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/refusals.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
-#include "rei/ml/error_code.hpp"
 
 namespace rei::ml::backend {
     namespace {
@@ -35,7 +33,6 @@ namespace rei::ml::backend {
         static_assert(kernels::chain::specializations{}.most_joined == most_for_one_lane);
         constexpr auto exponents_of_a_burst = std::uint64_t{exponent::specializations{}.burst};
         constexpr auto most_turns = std::uint64_t{16};
-        constexpr auto most_elements = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
 
         using first_fold = std::function<
             auto(std::size_t axis, std::uint64_t pieces, const backend::tensor& target)->backend::recorded>;
@@ -76,12 +73,11 @@ namespace rei::ml::backend {
             const auto layout = backend::merged(std::array{starts, numbers});
             const auto constants = kernel::specializations{
                 .chosen = std::to_underlying(kind),
-                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+                .rank = layout.rank(),
             };
 
             const auto from = recorder.bind(source);
-            const auto count = backend::elements(starts.extents);
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(starts.extents), kernel::local_size.width);
 
             return recorder.run(
                 {
@@ -94,8 +90,8 @@ namespace rei::ml::backend {
                     .result = recorder.bind(target).range,
                 },
                 kernel::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .extents = backend::words(layout.extents),
                     .source = {.offset = from.offset, .strides = backend::words(layout.strides[0])},
                     .piece = {.offset = 0, .strides = backend::words(layout.strides[1])},
@@ -103,7 +99,7 @@ namespace rei::ml::backend {
                     .pieces = static_cast<std::uint32_t>(pieces),
                     .stride = static_cast<std::uint32_t>(source.storage.strides[axis]),
                 },
-                grid.groups, {&source, 1}, target);
+                loop.groups, {&source, 1}, target);
         }
 
         auto search(backend::recorder& recorder, const backend::tensor& source, bool holds_exponents)
@@ -121,7 +117,7 @@ namespace rei::ml::backend {
 
             const auto layout = backend::merged({&source, 1});
             const auto constants = exponent::specializations{
-                .rank = static_cast<std::uint32_t>(layout.extents.size()),
+                .rank = layout.rank(),
                 .holds_exponents = holds_exponents,
             };
             const auto from = recorder.bind(source);
@@ -201,11 +197,8 @@ namespace rei::ml::backend {
         -> backend::chosen {
         const auto dtype = array.dtype();
         const auto& source = ml::detail::operation::of(array).inputs().front();
-        if (backend::elements(source.shape().extents()) > most_elements) {
-            return std::unexpected(rei::error{
-                ml::error_code::too_large,
-                std::format("a kernel counts {} elements at most", most_elements),
-            });
+        if (auto fits = backend::check_count(source); !fits) {
+            return std::unexpected(std::move(fits).error());
         }
 
         auto path = backend::arithmetic(facts, dtype);
@@ -235,14 +228,13 @@ namespace rei::ml::backend {
         operands.append_range(inputs);
         auto layout = backend::merged(operands);
         if (layout.extents != alone.extents) {
-            const auto between = recorder.scratch(result.dtype, extents);
-            if (!between) {
-                return std::unexpected(between.error());
-            }
-
-            return backend::record(recorder, chain, inputs, *between).and_then([&] -> backend::recorded {
-                return backend::record(recorder, node, choice, {&*between, 1}, result);
-            });
+            return backend::in_scratch(recorder, result.dtype, extents,
+                                       [&](const backend::tensor& between) -> backend::recorded {
+                                           return backend::record(recorder, chain, inputs, between);
+                                       })
+                .and_then([&](const backend::tensor& between) -> backend::recorded {
+                    return backend::record(recorder, node, choice, {&between, 1}, result);
+                });
         }
 
         layout.strides.erase(layout.strides.begin(), layout.strides.begin() + 2);

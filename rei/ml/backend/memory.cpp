@@ -7,13 +7,16 @@
 #include <format>
 #include <ranges>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend {
     auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
@@ -28,6 +31,21 @@ namespace rei::ml::backend {
         }
 
         return bytes;
+    }
+
+    auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error> {
+        if (number == 0) {
+            return number;
+        }
+
+        const auto given =
+            ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
+
+        return ml::convert(*given, dtype)
+            .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
+                return ml::convert(rounded.view(), ml::dtype::float64);
+            })
+            .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
     }
 
     auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t {
@@ -48,6 +66,21 @@ namespace rei::ml::backend {
         }
 
         return strides;
+    }
+
+    auto strides_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents) -> backend::extents {
+        constexpr auto bits_of_a_line = std::uint64_t{64 * 8};
+        auto padded = std::ranges::to<backend::extents>(extents);
+        padded.back() = backend::rounded_up(padded.back(), bits_of_a_line / ml::bits(dtype));
+
+        return backend::dense_strides(padded);
+    }
+
+    auto bytes_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents) -> std::uint64_t {
+        const auto strides = backend::strides_in_rows(dtype, extents);
+
+        return backend::rounded_up(strides.front() * extents.front() * ml::bits(dtype) / 8,
+                                   backend::bytes_of_a_page);
     }
 
     auto merged(std::span<const backend::tensor> operands) -> backend::layout {
@@ -93,6 +126,14 @@ namespace rei::ml::backend {
 
         return layout.extents.size() == 1 &&
                (layout.strides.front().front() == 1 || layout.extents.front() == 1);
+    }
+
+    auto turned(backend::tensor stack) -> backend::tensor {
+        const auto rows = stack.extents.size() - 2;
+        std::swap(stack.extents[rows], stack.extents[rows + 1]);
+        std::swap(stack.storage.strides[rows], stack.storage.strides[rows + 1]);
+
+        return stack;
     }
 
     auto tensor_of(const ml::array& array) -> backend::tensor {

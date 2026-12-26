@@ -96,6 +96,13 @@ namespace rei::ml::tests {
             return array_of<float>(ml::dtype::float32, std::move(shape), values);
         }
 
+        static auto counted(std::uint64_t count, float first = 0.0F) -> std::vector<float> {
+            auto values = std::vector<float>(count);
+            std::ranges::generate(values, [&] -> float { return first++; });
+
+            return values;
+        }
+
         static auto fraction(std::mt19937& random) -> float {
             return (static_cast<float>(random() >> 8U) / 0x1p23F) - 1.0F;
         }
@@ -105,6 +112,15 @@ namespace rei::ml::tests {
             std::ranges::generate(values, [&] -> float { return fraction(random); });
 
             return floats(shape, values);
+        }
+
+        template <ml::element ValueType = float, typename EngineType>
+        static auto values_of(EngineType& engine, const ml::array& array) -> std::vector<ValueType> {
+            const auto tensor = engine.read(array);
+            EXPECT_TRUE(tensor) << tensor.error();
+
+            return tensor ? std::ranges::to<std::vector>(*tensor->template values<ValueType>())
+                          : std::vector<ValueType>{};
         }
 
         static auto doubles_of(const ml::tensor_view& tensor) -> std::vector<double> {

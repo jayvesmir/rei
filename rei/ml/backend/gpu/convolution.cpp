@@ -1,12 +1,10 @@
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <iterator>
-#include <limits>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -18,13 +16,11 @@
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/choices.hpp"
+#include "rei/ml/backend/gpu/convolution.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
 #include "rei/ml/backend/gpu/kernels/convolve.hpp"
-#include "rei/ml/backend/gpu/kernels/convolve_tiles.hpp"
 #include "rei/ml/backend/gpu/kernels/correlate.hpp"
-#include "rei/ml/backend/gpu/kernels/correlate_tiles.hpp"
-#include "rei/ml/backend/gpu/matrices.hpp"
 #include "rei/ml/backend/gpu/recorder.hpp"
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/gpu/scaling.hpp"
@@ -32,6 +28,7 @@
 #include "rei/ml/backend/gpu/winograd.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
@@ -41,821 +38,7 @@
 namespace rei::ml::backend {
     namespace {
         namespace plain = kernels::convolve;
-        namespace tiled = kernels::convolve_tiles;
         namespace summed = kernels::correlate;
-        namespace summed_tiles = kernels::correlate_tiles;
-
-        constexpr auto most_subgroups = std::uint64_t{32};
-        constexpr auto most_tiles = std::uint64_t{2};
-        constexpr auto pixels_of_a_store = 8U;
-        constexpr auto fewest_pixels_of_a_tall = std::uint64_t{2048};
-        constexpr auto inputs_of_a_step = 4U;
-        constexpr auto outputs_of_a_lane = 8U;
-        constexpr auto taps_of_a_burst = std::uint64_t{16};
-        constexpr auto tiled_taps_of_a_burst = 32U;
-        constexpr auto most_channels_of_a_lane = std::uint64_t{8};
-        constexpr auto bytes_of_a_sum = std::uint64_t{4};
-        constexpr auto fewest_groups = std::uint64_t{1024};
-        constexpr auto most_chunks = std::uint64_t{128};
-        constexpr auto fewest_subgroups = std::uint64_t{384};
-        constexpr auto most_subgroups_of_a_slope = std::uint64_t{2};
-        constexpr auto fewest_lines = std::uint64_t{8};
-        constexpr auto most_chunks_for_a_full_one = std::uint64_t{4};
-        constexpr auto most_outputs_of_a_subgroup = std::uint64_t{4};
-        constexpr auto most_tiles_of_a_box = std::uint64_t{16};
-        constexpr auto registers_of_sums = std::uint64_t{144};
-        constexpr auto largest_int = std::uint64_t{std::numeric_limits<std::int32_t>::max()};
-        constexpr auto longest_tile = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
-        constexpr auto most_products_in_int8 = largest_int / (127 * 127);
-
-        struct axis {
-            std::uint32_t stride;
-            std::uint32_t padding;
-            std::uint32_t dilation;
-            std::uint32_t taps;
-            std::uint32_t apart;
-            std::uint32_t phases;
-            std::uint64_t pixels;
-        };
-
-        struct reach {
-            std::uint64_t taps;
-            std::uint64_t gap;
-            std::uint64_t step;
-            std::uint64_t spread;
-            std::int64_t low;
-        };
-
-        struct share {
-            std::uint64_t outputs;
-            std::uint64_t inputs;
-            std::uint64_t rows;
-            std::uint64_t columns;
-        };
-
-        struct work {
-            backend::reach down;
-            backend::reach across;
-            std::uint64_t phases;
-            std::uint64_t units;
-            std::uint64_t tiles;
-            std::uint64_t steps;
-        };
-
-        struct cover {
-            std::uint32_t band;
-            std::uint32_t cells;
-            bool joined;
-        };
-
-        struct portions {
-            backend::cover down;
-            backend::cover across;
-            bool gathered;
-            std::uint32_t subgroups;
-            std::uint32_t steps;
-        };
-
-        auto axis_of(const nodes::convolve& node, std::size_t place, std::uint64_t taps, std::uint64_t extent)
-            -> backend::axis {
-            const auto stride = node.options.stride[place];
-            const auto dilation = node.options.dilation[place];
-            const auto is_transposed = node.target == nodes::role::first;
-
-            return {
-                .stride = stride,
-                .padding = node.options.padding[place],
-                .dilation = dilation,
-                .taps = static_cast<std::uint32_t>(taps),
-                .apart = is_transposed ? stride / std::gcd(stride, dilation) : 1,
-                .phases =
-                    is_transposed ? static_cast<std::uint32_t>(std::min<std::uint64_t>(stride, extent)) : 1,
-                .pixels = is_transposed ? backend::parts(extent, stride) : extent,
-            };
-        }
-
-        template <typename ExtentsType>
-        auto extents_of(std::uint64_t channels, const backend::tensor& pictures) -> ExtentsType {
-            return {
-                .channels = static_cast<std::uint32_t>(channels),
-                .height = static_cast<std::uint32_t>(pictures.extents[2]),
-                .width = static_cast<std::uint32_t>(pictures.extents[3]),
-            };
-        }
-
-        auto view_of(const backend::tensor& pictures, const backend::binding& bound) -> summed_tiles::view {
-            const auto& strides = pictures.storage.strides;
-
-            return {
-                .offset = bound.offset,
-                .picture = static_cast<std::uint32_t>(strides[0]),
-                .channel = static_cast<std::uint32_t>(strides[1]),
-                .row = static_cast<std::uint32_t>(strides[2]),
-            };
-        }
-
-        auto largest_part(std::uint64_t whole, std::uint32_t most) noexcept -> std::uint32_t {
-            auto part = most;
-            while (whole % part != 0) {
-                part--;
-            }
-
-            return part;
-        }
-
-        auto burst_of(std::uint64_t taps, std::uint64_t row) noexcept -> std::uint32_t {
-            for (const auto count : {taps, row}) {
-                if (count <= taps_of_a_burst) {
-                    return static_cast<std::uint32_t>(count);
-                }
-            }
-
-            return 1;
-        }
-
-        auto packed(backend::recorder& recorder, const backend::tensor& source)
-            -> std::expected<backend::tensor, rei::error> {
-            if (backend::contiguous(source)) {
-                return source;
-            }
-
-            return backend::copied(recorder, source, source.extents);
-        }
-
-        auto reach_of(const backend::axis& axis, bool is_transposed) -> backend::reach {
-            if (!is_transposed) {
-                return {
-                    .taps = axis.taps,
-                    .gap = axis.dilation,
-                    .step = axis.stride,
-                    .spread = 0,
-                    .low = -std::int64_t{axis.padding},
-                };
-            }
-
-            const auto taps = backend::parts(axis.taps, axis.apart);
-            const auto gap = std::uint64_t{axis.dilation} * axis.apart / axis.stride;
-            const auto back = std::uint64_t{std::min(axis.apart, axis.taps) - 1} * axis.dilation;
-            const auto high = backend::parts(axis.padding, axis.stride);
-            const auto behind = back > axis.padding ? (back - axis.padding) / axis.stride : 0;
-            const auto ahead = back > axis.padding ? 0 : backend::parts(axis.padding - back, axis.stride);
-
-            return {
-                .taps = taps,
-                .gap = gap,
-                .step = 1,
-                .spread = high + behind - ahead,
-                .low =
-                    static_cast<std::int64_t>(ahead) - static_cast<std::int64_t>(behind + ((taps - 1) * gap)),
-            };
-        }
-
-        auto cells_of(const backend::reach& reach, std::uint64_t pixels, std::uint64_t band, bool gathered)
-            -> std::pair<std::uint64_t, bool> {
-            const auto spread = gathered ? reach.spread : 0;
-            const auto joined = ((pixels - 1) * reach.step) + ((band - 1) * reach.gap) + 1 + spread;
-            const auto separate = band * (pixels + spread);
-
-            return {std::min(joined, separate), joined <= separate};
-        }
-
-        auto evenly(std::uint64_t whole, std::uint64_t most) noexcept -> std::uint64_t {
-            return backend::parts(whole, backend::parts(whole, most));
-        }
-
-        auto portions_of(const backend::facts& facts, const backend::convolution_tiling& tiling,
-                         std::uint32_t lanes, const backend::work& work) -> backend::portions {
-            const auto width = std::uint64_t{ml::bits(tiling.dtype)} / 8;
-            const auto width_of_a_result = std::uint64_t{ml::bits(tiling.result)} / 8;
-            const auto shared = facts.shared_memory;
-            const auto of_a_subgroup = tiling.side * ((tiling.lines * tiling.side * width_of_a_result) +
-                                                      (work.tiles * sizeof(float)));
-            const auto box_of = [&](std::uint64_t rows, std::uint64_t columns,
-                                    bool gathered) -> std::uint64_t {
-                const auto down = cells_of(work.down, tiling.lines, rows, gathered).first;
-                const auto across = cells_of(work.across, tiling.side, columns, gathered).first;
-                return std::min(down, shared) * std::min(across, shared) * tiling.side * width;
-            };
-
-            auto rows = work.down.taps;
-            auto columns = work.across.taps;
-            const auto gathered = box_of(rows, columns, true) + of_a_subgroup <= shared;
-            while (box_of(rows, columns, gathered) + of_a_subgroup > shared) {
-                auto& band = rows > 1 ? rows : columns;
-                band = backend::parts(band, 2);
-            }
-
-            const auto box = box_of(rows, columns, gathered);
-            const auto most_boxed = std::max(tiling.largest_box.value_or(shared), box);
-            const auto subgroups = evenly(gathered ? work.units * work.phases : work.units,
-                                          std::min({
-                                              most_subgroups,
-                                              backend::subgroups_within(facts, lanes),
-                                              (shared - box) / of_a_subgroup,
-                                          }));
-            const auto cover_of = [&](const backend::reach& reach, std::uint64_t pixels,
-                                      std::uint64_t band) -> backend::cover {
-                const auto [cells, joined] = cells_of(reach, pixels, band, gathered);
-                return {
-                    .band = static_cast<std::uint32_t>(band),
-                    .cells = static_cast<std::uint32_t>(cells),
-                    .joined = joined,
-                };
-            };
-
-            return {
-                .down = cover_of(work.down, tiling.lines, rows),
-                .across = cover_of(work.across, tiling.side, columns),
-                .gathered = gathered,
-                .subgroups = static_cast<std::uint32_t>(subgroups),
-                .steps = static_cast<std::uint32_t>(
-                    evenly(work.steps, std::min(shared - (subgroups * of_a_subgroup), most_boxed) / box)),
-            };
-        }
-
-        auto tiles_of(const nodes::convolve& node, std::span<const std::uint64_t> weight, std::uint64_t side)
-            -> std::vector<std::uint64_t> {
-            const auto is_transposed = node.target == nodes::role::first;
-            const auto outputs = backend::parts(weight[is_transposed ? 1 : 0], side);
-            const auto inputs = backend::parts(weight[is_transposed ? 0 : 1], side);
-            const auto of_a_unit = std::min(outputs, most_tiles);
-
-            return {backend::parts(outputs, of_a_unit) * of_a_unit, inputs, weight[2], weight[3], side, side};
-        }
-
-        auto cut(backend::recorder& recorder, const nodes::convolve& node, backend::tensor weight,
-                 std::uint64_t side) -> std::expected<backend::tensor, rei::error> {
-            const auto output_axis = node.target == nodes::role::first ? 1uz : 0uz;
-            const auto input_axis = 1 - output_axis;
-            const auto extents = std::ranges::to<backend::extents>(tiles_of(node, weight.extents, side));
-
-            auto whole = weight.extents;
-            whole[output_axis] = extents[0] * side;
-            whole[input_axis] = extents[1] * side;
-            if (whole != weight.extents) {
-                auto filled = backend::copied(recorder, weight, std::move(whole));
-                if (!filled) {
-                    return filled;
-                }
-                weight = std::move(*filled);
-                recorder.ready({&weight, 1});
-            }
-
-            const auto& strides = weight.storage.strides;
-            const auto outputs = strides[output_axis];
-            const auto inputs = strides[input_axis];
-            weight.extents = extents;
-            weight.storage.strides = {outputs * side, inputs * side, strides[2], strides[3], outputs, inputs};
-
-            return backend::copied(recorder, weight, extents);
-        }
-
-        auto convolve_tiles(backend::recorder& recorder, const nodes::convolve& node,
-                            const backend::convolution_tiling& tiling, std::uint32_t lanes,
-                            std::span<const backend::tensor> operands, const backend::scaling& scaling,
-                            const backend::tail& tail, const backend::tensor& result) -> backend::recorded {
-            const auto& tiles = operands[1].extents;
-            const auto is_transposed = node.target == nodes::role::first;
-            const auto down = axis_of(node, 0, tiles[2], result.extents[2]);
-            const auto across = axis_of(node, 1, tiles[3], result.extents[3]);
-            const auto tiles_of_a_unit = std::min(tiles[0], most_tiles);
-            const auto work = backend::work{
-                .down = reach_of(down, is_transposed),
-                .across = reach_of(across, is_transposed),
-                .phases = std::uint64_t{down.phases} * across.phases,
-                .units = tiles[0] / tiles_of_a_unit,
-                .tiles = tiles_of_a_unit,
-                .steps = tiles[1],
-            };
-            const auto portions = portions_of(recorder.facts(), tiling, lanes, work);
-            const auto unrolled = tiling.side == 16 ? tiled_taps_of_a_burst : 1U;
-
-            const auto constants = tiled::specializations{
-                .lanes = lanes,
-                .subgroups = portions.subgroups,
-                .tiles = static_cast<std::uint32_t>(work.tiles),
-                .transposed = is_transposed,
-                .biased = operands.size() == 3,
-                .filled_up = operands[0].extents[1] % tiling.side == 0,
-                .straight = !is_transposed && result.extents[3] % pixels_of_a_store == 0,
-                .steps = portions.steps,
-                .rounds = static_cast<std::uint32_t>(backend::parts(work.steps, portions.steps)),
-                .rows = down.taps,
-                .columns = across.taps,
-                .stride_down = down.stride,
-                .stride_across = across.stride,
-                .dilation_down = down.dilation,
-                .dilation_across = across.dilation,
-                .apart_down = down.apart,
-                .apart_across = across.apart,
-                .band_down = portions.down.band,
-                .band_across = portions.across.band,
-                .joined_down = portions.down.joined,
-                .joined_across = portions.across.joined,
-                .box_height = portions.down.cells,
-                .box_width = portions.across.cells,
-                .gathered = portions.gathered,
-                .burst = largest_part(portions.across.band, std::max(unrolled / portions.down.band, 1U)),
-                .scaled = !scaling.exponents.empty(),
-                .top = scaling.top,
-                .hides_nan = scaling.hides_nan,
-                .has_factor = tail.factor.has_value(),
-                .has_addend = tail.addend.has_value(),
-                .function = std::to_underlying(backend::function_of(tail)),
-            };
-            const auto has_tail = tail.factor || tail.addend || tail.function;
-            const auto leak = backend::leak_of(tail, result.dtype);
-            if (!leak) {
-                return std::unexpected(leak.error());
-            }
-
-            const auto blocks = result.extents[0] * backend::parts(down.pixels, tiling.lines) *
-                                backend::parts(across.pixels, tiling.side);
-            const auto turns = portions.gathered
-                                   ? backend::parts(work.phases * work.units, portions.subgroups)
-                                   : work.phases * backend::parts(work.units, portions.subgroups);
-            const auto grid = backend::grid_over(recorder.facts(), turns, blocks);
-            const auto value = recorder.bind(operands[0]);
-            const auto bias = recorder.bind(operands.back());
-            const auto exponents = scaling.exponents.empty() ? operands : std::span{scaling.exponents};
-            const auto factor = tail.factor.value_or(operands[0]);
-            const auto addend = tail.addend.value_or(operands[0]);
-            const auto bound_factor = recorder.bind(factor);
-            const auto bound_addend = recorder.bind(addend);
-            recorder.ready(exponents);
-
-            auto read = std::ranges::to<std::vector>(operands);
-            read.append_range(std::array{factor, addend});
-
-            return recorder.run(
-                {
-                    .kernel = "convolve_tiles",
-                    .variant = tiling.variant,
-                    .constants = constants.values(),
-                    .lanes = lanes,
-                },
-                tiled::arrays{
-                    .value = value.range,
-                    .weight = recorder.bind(operands[1]).range,
-                    .value_exponent = recorder.bind(exponents.front()).range,
-                    .weight_exponent = recorder.bind(exponents.back()).range,
-                    .bias = bias.range,
-                    .factor = bound_factor.range,
-                    .addend = bound_addend.range,
-                    .result = recorder.bind(result).range,
-                },
-                tiled::constants{
-                    .row = grid.row,
-                    .pictures = static_cast<std::uint32_t>(result.extents[0]),
-                    .from = extents_of<tiled::extents>(operands[0].extents[1], operands[0]),
-                    .to = extents_of<tiled::extents>(result.extents[1], result),
-                    .padding_down = down.padding,
-                    .padding_across = across.padding,
-                    .low_down = static_cast<std::uint32_t>(work.down.low),
-                    .low_across = static_cast<std::uint32_t>(work.across.low),
-                    .value = backend::operand_of<tiled::operand>(operands[0], value),
-                    .bias = bias.offset,
-                    .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
-                    .factor = bound_factor.offset,
-                    .factor_stride = backend::strides_of(factor)[1],
-                    .addend = backend::operand_of<tiled::operand>(addend, bound_addend),
-                    .leak = static_cast<float>(*leak),
-                    .stores_tiles = has_tail ? 0U : 1U,
-                },
-                grid.groups, read, result);
-        }
-
-        auto tiled_candidates(const backend::facts& facts, const nodes::convolve& node,
-                              const ml::array& array) -> std::vector<backend::candidate> {
-            const auto& options = node.options;
-            if (options.groups != 1) {
-                return {};
-            }
-
-            const auto inputs = ml::detail::operation::of(array).inputs();
-            const auto dtype = options.multiply_in.value_or(inputs[0].dtype());
-            const auto result = options.multiply_in ? ml::dtype::float32 : array.dtype();
-            const auto weight = inputs[1].shape().extents();
-            const auto extents = array.shape().extents();
-            const auto down = axis_of(node, 0, weight[2], extents[2]);
-            const auto across = axis_of(node, 1, weight[3], extents[3]);
-            const auto pixels = extents[0] * down.pixels * across.pixels;
-            const auto is_transposed = node.target == nodes::role::first;
-            const auto taps =
-                backend::parts(down.taps, down.apart) * backend::parts(across.taps, across.apart);
-            if (options.multiply_in == ml::dtype::int8 &&
-                taps * weight[is_transposed ? 0 : 1] > most_products_in_int8) {
-                return {};
-            }
-
-            const auto stride = std::uint64_t{std::ranges::max(options.stride)};
-            const auto is_tall = pixels >= fewest_pixels_of_a_tall && (is_transposed || stride == 1);
-            const auto fits = [&](const backend::convolution_tiling& tiling) -> bool {
-                if (tiling.dtype != dtype || tiling.result != result) {
-                    return false;
-                }
-
-                const auto elements = ml::shape{tiles_of(node, weight, tiling.side)}.elements();
-
-                return (!is_transposed || stride * tiling.side <= longest_tile) &&
-                       backend::multiplies(facts, tiling.side, dtype, tiling.sum, result) && elements &&
-                       *elements <= facts.largest_buffer * 8 / ml::bits(dtype);
-            };
-
-            auto usable =
-                facts.rules.convolutions | std::views::filter(fits) | std::ranges::to<std::vector>();
-            std::ranges::stable_partition(usable, [&](const backend::convolution_tiling& tiling) -> bool {
-                return is_tall || tiling.lines == 1;
-            });
-
-            auto found = std::vector<backend::candidate>{};
-            for (const auto& tiling : usable) {
-                for (const auto lanes : backend::lanes_of(facts, tiling.lanes)) {
-                    found.push_back(backend::tiled_candidate("convolve_tiles", tiling.variant, lanes));
-                }
-            }
-
-            return found;
-        }
-
-        auto tiling_of(const backend::facts& facts, const backend::choice& choice)
-            -> const backend::convolution_tiling& {
-            return *std::ranges::find(facts.rules.convolutions, choice.variant, &convolution_tiling::variant);
-        }
-
-        auto pays_on_tiles(const backend::convolution_tiling& tiling, const nodes::convolve& node,
-                           const ml::array& array) -> bool {
-            const auto weight = ml::detail::operation::of(array).inputs()[1].shape().extents();
-            const auto extents = array.shape().extents();
-            const auto down = axis_of(node, 0, weight[2], extents[2]);
-            const auto across = axis_of(node, 1, weight[3], extents[3]);
-            const auto tiles = tiles_of(node, weight, tiling.side)[0] * down.phases * across.phases;
-            const auto places = backend::rounded_up(down.pixels, tiling.lines) *
-                                backend::rounded_up(across.pixels, tiling.side);
-            const auto& most = tiling.most_places_of_a_pixel;
-
-            return tiles >= tiling.fewest_tiles && (!most || places <= *most * down.pixels * across.pixels);
-        }
-
-        auto convolve(backend::recorder& recorder, const nodes::convolve& node, const backend::choice& choice,
-                      std::span<const backend::tensor> inputs, const backend::tail& tail,
-                      const backend::tensor& result) -> backend::recorded {
-            auto weight = packed(recorder, inputs[1]);
-            if (!weight) {
-                return std::unexpected(std::move(weight).error());
-            }
-
-            auto operands = std::vector{inputs[0], std::move(*weight)};
-            operands.append_range(inputs | std::views::drop(2));
-
-            const auto groups = node.options.groups;
-            const auto taken = operands[0].extents[1] / groups;
-            const auto made = result.extents[1] / groups;
-            const auto down = axis_of(node, 0, operands[1].extents[2], result.extents[2]);
-            const auto across = axis_of(node, 1, operands[1].extents[3], result.extents[3]);
-            const auto row_of_taps = backend::parts(across.taps, across.apart);
-            const auto taps = backend::parts(down.taps, down.apart) * row_of_taps;
-            const auto outputs = largest_part(made, outputs_of_a_lane);
-
-            const auto constants = plain::specializations{
-                .transposed = node.target == nodes::role::first,
-                .biased = operands.size() == 3,
-                .inputs = largest_part(taken, inputs_of_a_step),
-                .outputs = outputs,
-                .burst = burst_of(taps, row_of_taps),
-                .rows = down.taps,
-                .columns = across.taps,
-                .stride_down = down.stride,
-                .stride_across = across.stride,
-                .dilation_down = down.dilation,
-                .dilation_across = across.dilation,
-                .apart_down = down.apart,
-                .apart_across = across.apart,
-                .has_factor = tail.factor.has_value(),
-                .has_addend = tail.addend.has_value(),
-                .function = std::to_underlying(backend::function_of(tail)),
-                .adds_in_parts = choice.adds_in_parts,
-            };
-            const auto leak = backend::leak_of(tail, result.dtype);
-            if (!leak) {
-                return std::unexpected(leak.error());
-            }
-
-            const auto runs =
-                backend::parts(result.extents[0] * down.pixels * across.pixels, plain::local_size.width);
-            const auto units = std::uint64_t{down.phases} * across.phases * groups * (made / outputs);
-            const auto grid = backend::grid_over(recorder.facts(), units, runs);
-            const auto value = recorder.bind(operands[0]);
-            const auto weights = recorder.bind(operands[1]);
-            const auto bias = recorder.bind(operands.back());
-            const auto factor = tail.factor.value_or(operands[0]);
-            const auto addend = tail.addend.value_or(operands[0]);
-            const auto bound_factor = recorder.bind(factor);
-            const auto bound_addend = recorder.bind(addend);
-
-            auto read = operands;
-            read.append_range(std::array{factor, addend});
-
-            return recorder.run(
-                {.kernel = "convolve", .variant = choice.variant, .constants = constants.values()},
-                plain::arrays{
-                    .value = value.range,
-                    .weight = weights.range,
-                    .bias = bias.range,
-                    .factor = bound_factor.range,
-                    .addend = bound_addend.range,
-                    .result = recorder.bind(result).range,
-                },
-                plain::constants{
-                    .row = grid.row,
-                    .pictures = static_cast<std::uint32_t>(result.extents[0]),
-                    .groups = groups,
-                    .from = extents_of<plain::extents>(taken, operands[0]),
-                    .to = extents_of<plain::extents>(made, result),
-                    .padding_down = down.padding,
-                    .padding_across = across.padding,
-                    .value = backend::operand_of<plain::operand>(operands[0], value),
-                    .weight = weights.offset,
-                    .bias = bias.offset,
-                    .bias_stride = static_cast<std::uint32_t>(operands.back().storage.strides[0]),
-                    .factor = bound_factor.offset,
-                    .factor_stride = backend::strides_of(factor)[1],
-                    .addend = backend::operand_of<plain::operand>(addend, bound_addend),
-                    .leak = std::bit_cast<std::array<std::uint32_t, 2>>(*leak),
-                },
-                grid.groups, read, result);
-        }
-
-        auto correlate(backend::recorder& recorder, const nodes::convolve& node,
-                       const backend::choice& choice, std::span<const backend::tensor> pictures,
-                       const backend::tensor& result) -> backend::recorded {
-            const auto& options = node.options;
-            const auto& small = pictures[0];
-            const auto& large = pictures[1];
-            const auto total = result.dtype == ml::dtype::float64 && choice.path != ml::path::converted
-                                   ? ml::dtype::float64
-                                   : ml::dtype::float32;
-
-            const auto made = result.extents[0] / options.groups;
-            const auto taken = result.extents[1];
-            const auto outputs = std::min(made, most_channels_of_a_lane);
-            const auto inputs =
-                std::min(taken, most_channels_of_a_lane * bytes_of_a_sum * 8 / ml::bits(total));
-            const auto shares = result.extents[2] * result.extents[3] * options.groups *
-                                backend::parts(made, outputs) * backend::parts(taken, inputs);
-            const auto runs = backend::parts(small.extents[0] * small.extents[2] * small.extents[3],
-                                             summed::local_size.width);
-            const auto runs_of_a_chunk =
-                backend::parts(runs, std::min(backend::parts(fewest_groups, shares), most_chunks));
-            const auto chunks = backend::parts(runs, runs_of_a_chunk);
-
-            const auto sums = backend::pieces_of(recorder, total, chunks, result);
-            if (!sums) {
-                return std::unexpected(sums.error());
-            }
-
-            const auto constants = summed::specializations{
-                .outputs = static_cast<std::uint32_t>(outputs),
-                .inputs = static_cast<std::uint32_t>(inputs),
-                .adds_in_parts = choice.adds_in_parts,
-            };
-
-            const auto grid = backend::grid_over(recorder.facts(), shares, chunks);
-            const auto from_small = recorder.bind(small);
-            const auto from_large = recorder.bind(large);
-
-            const auto recorded = recorder.run(
-                {.kernel = "correlate", .variant = choice.variant, .constants = constants.values()},
-                summed::arrays{
-                    .small = from_small.range,
-                    .large = from_large.range,
-                    .result = recorder.bind(*sums).range,
-                },
-                summed::constants{
-                    .row = grid.row,
-                    .chunks = static_cast<std::uint32_t>(chunks),
-                    .positions = static_cast<std::uint32_t>(runs_of_a_chunk * summed::local_size.width),
-                    .groups = options.groups,
-                    .outputs = static_cast<std::uint32_t>(made),
-                    .inputs = static_cast<std::uint32_t>(taken),
-                    .rows = static_cast<std::uint32_t>(result.extents[2]),
-                    .columns = static_cast<std::uint32_t>(result.extents[3]),
-                    .pictures = static_cast<std::uint32_t>(small.extents[0]),
-                    .small_height = static_cast<std::uint32_t>(small.extents[2]),
-                    .small_width = static_cast<std::uint32_t>(small.extents[3]),
-                    .large_height = static_cast<std::uint32_t>(large.extents[2]),
-                    .large_width = static_cast<std::uint32_t>(large.extents[3]),
-                    .stride_down = options.stride[0],
-                    .stride_across = options.stride[1],
-                    .padding_down = options.padding[0],
-                    .padding_across = options.padding[1],
-                    .dilation_down = options.dilation[0],
-                    .dilation_across = options.dilation[1],
-                    .small = backend::operand_of<summed::operand>(small, from_small),
-                    .large = backend::operand_of<summed::operand>(large, from_large),
-                },
-                grid.groups, pictures, *sums);
-
-            return recorded.and_then(
-                [&] -> backend::recorded { return backend::add_up(recorder, *sums, result); });
-        }
-
-        auto share_of(std::span<const std::uint64_t> weight, std::uint32_t side, std::uint32_t lanes)
-            -> backend::share {
-            const auto most =
-                std::max(registers_of_sums * lanes / (std::uint64_t{side} * side), std::uint64_t{1});
-            const auto outputs =
-                evenly(backend::parts(weight[0], side), std::min(most, most_outputs_of_a_subgroup));
-            const auto tiles = std::min(most / outputs, most_tiles_of_a_box);
-            const auto columns = evenly(weight[3], tiles);
-            const auto rows = evenly(weight[2], tiles / columns);
-
-            return {
-                .outputs = outputs,
-                .inputs = evenly(backend::parts(weight[1], side), tiles / columns / rows),
-                .rows = rows,
-                .columns = columns,
-            };
-        }
-
-        auto sums_of(std::span<const std::uint64_t> weight, std::uint32_t side, const backend::share& share)
-            -> std::vector<std::uint64_t> {
-            const auto outputs = share.outputs * side;
-            const auto inputs = share.inputs * side;
-
-            return {
-                backend::parts(weight[2], share.rows) * share.rows,
-                backend::parts(weight[3], share.columns) * share.columns,
-                backend::parts(weight[1], inputs) * inputs,
-                backend::parts(weight[0], outputs) * outputs,
-            };
-        }
-
-        auto most_products(ml::dtype dtype) noexcept -> std::uint64_t {
-            return dtype == ml::dtype::int8 ? most_products_in_int8 : largest_int;
-        }
-
-        auto slope_candidates(const backend::facts& facts, const nodes::convolve& node,
-                              const ml::array& array) -> std::vector<backend::candidate> {
-            if (node.options.groups != 1) {
-                return {};
-            }
-
-            const auto dtype = node.options.multiply_in.value_or(array.dtype());
-            const auto small = ml::detail::operation::of(array).inputs()[0].shape().extents();
-            const auto weight = array.shape().extents();
-            const auto fits = [&](const backend::slope_tiling& tiling, std::uint32_t lanes) -> bool {
-                if (tiling.dtype != dtype) {
-                    return false;
-                }
-
-                const auto share = share_of(weight, tiling.side, lanes);
-                const auto sums = ml::shape{sums_of(weight, tiling.side, share)}.elements();
-                const auto positions =
-                    small[0] * small[2] * backend::parts(small[3], tiling.side) * tiling.side;
-                const auto chunks =
-                    backend::parts(positions * most_chunks_for_a_full_one, most_products(dtype));
-
-                return backend::multiplies(facts, tiling.side, dtype, tiling.sum, ml::dtype::float32) &&
-                       sums && *sums <= facts.largest_buffer / sizeof(float) / chunks;
-            };
-
-            auto found = std::vector<backend::candidate>{};
-            for (const auto& tiling : facts.rules.slopes) {
-                for (const auto lanes : backend::lanes_of(facts, tiling.lanes)) {
-                    if (fits(tiling, lanes)) {
-                        found.push_back(backend::tiled_candidate("correlate_tiles", tiling.variant, lanes));
-                    }
-                }
-            }
-
-            return found;
-        }
-
-        auto correlate_tiles(backend::recorder& recorder, const nodes::convolve& node,
-                             const backend::slope_tiling& tiling, std::uint32_t lanes,
-                             std::span<const backend::tensor> pictures, const backend::scaling& scaling,
-                             const backend::tensor& result) -> backend::recorded {
-            auto operands = std::vector<backend::tensor>{};
-            for (const auto& picture : pictures) {
-                auto operand = picture.storage.strides[3] == 1
-                                   ? std::expected<backend::tensor, rei::error>{picture}
-                                   : packed(recorder, picture);
-                if (!operand) {
-                    return std::unexpected(std::move(operand).error());
-                }
-                operands.push_back(std::move(*operand));
-            }
-
-            const auto& options = node.options;
-            const auto& small = operands[0];
-            const auto& large = operands[1];
-            const auto share = share_of(result.extents, tiling.side, lanes);
-            const auto whole = std::ranges::to<backend::extents>(sums_of(result.extents, tiling.side, share));
-            const auto bands_down = whole[0] / share.rows;
-            const auto bands_across = whole[1] / share.columns;
-            const auto pieces_in = whole[2] / tiling.side / share.inputs;
-            const auto pieces_out = whole[3] / tiling.side / share.outputs;
-
-            const auto& facts = recorder.facts();
-            const auto of_a_tile = std::uint64_t{tiling.side} * tiling.side * ml::bits(tiling.dtype) / 8;
-            const auto box = share.rows * share.columns * share.inputs * of_a_tile;
-            const auto subgroups =
-                evenly(pieces_out, std::min({
-                                       most_subgroups_of_a_slope,
-                                       backend::subgroups_within(facts, lanes),
-                                       (facts.shared_memory - box) / (share.outputs * of_a_tile),
-                                   }));
-
-            const auto shares = bands_down * bands_across * pieces_in * backend::parts(pieces_out, subgroups);
-            const auto height = small.extents[2];
-            const auto strips = small.extents[0] * backend::parts(small.extents[3], tiling.side);
-            const auto wanted = backend::parts(fewest_subgroups, shares * subgroups);
-            const auto most = most_products(tiling.dtype) / tiling.side;
-            const auto lines = std::min(std::max(backend::parts(height, backend::parts(wanted, strips)),
-                                                 std::min(fewest_lines, height)),
-                                        most);
-            const auto walks = strips * backend::parts(height, lines);
-            const auto chunks = backend::parts(walks, std::min(backend::parts(walks, wanted), most / lines));
-
-            auto extents = whole;
-            extents.insert(extents.begin(), chunks);
-            auto sums = recorder.scratch(ml::dtype::float32, std::move(extents));
-            if (!sums) {
-                return std::unexpected(std::move(sums).error());
-            }
-
-            const auto stride = options.stride[0];
-            const auto dilation = options.dilation[0];
-            const auto constants = summed_tiles::specializations{
-                .lanes = lanes,
-                .subgroups = static_cast<std::uint32_t>(subgroups),
-                .outputs = static_cast<std::uint32_t>(share.outputs),
-                .inputs = static_cast<std::uint32_t>(share.inputs),
-                .rows = static_cast<std::uint32_t>(share.rows),
-                .columns = static_cast<std::uint32_t>(share.columns),
-                .new_rows = static_cast<std::uint32_t>(
-                    stride % dilation == 0 ? std::min<std::uint64_t>(stride / dilation, share.rows)
-                                           : share.rows),
-                .stride_across = options.stride[1],
-            };
-
-            const auto grid = backend::grid_over(recorder.facts(), shares, chunks);
-            const auto from_small = recorder.bind(small);
-            const auto from_large = recorder.bind(large);
-
-            const auto recorded = recorder.run(
-                {
-                    .kernel = "correlate_tiles",
-                    .variant = tiling.variant,
-                    .constants = constants.values(),
-                    .lanes = lanes,
-                },
-                summed_tiles::arrays{
-                    .small = from_small.range,
-                    .large = from_large.range,
-                    .result = recorder.bind(*sums).range,
-                },
-                summed_tiles::constants{
-                    .row = grid.row,
-                    .chunks = static_cast<std::uint32_t>(chunks),
-                    .lines = static_cast<std::uint32_t>(lines),
-                    .walks = static_cast<std::uint32_t>(walks),
-                    .parts_out = static_cast<std::uint32_t>(pieces_out),
-                    .parts_in = static_cast<std::uint32_t>(pieces_in),
-                    .bands_down = static_cast<std::uint32_t>(bands_down),
-                    .bands_across = static_cast<std::uint32_t>(bands_across),
-                    .small = extents_of<summed_tiles::extents>(small.extents[1], small),
-                    .large = extents_of<summed_tiles::extents>(large.extents[1], large),
-                    .stride_down = stride,
-                    .padding_down = options.padding[0],
-                    .padding_across = options.padding[1],
-                    .dilation_down = dilation,
-                    .dilation_across = options.dilation[1],
-                    .from_small = view_of(small, from_small),
-                    .from_large = view_of(large, from_large),
-                },
-                grid.groups, operands, *sums);
-            if (!recorded) {
-                return recorded;
-            }
-
-            if (chunks > 1) {
-                auto added = recorder.scratch(ml::dtype::float32, whole);
-                if (!added) {
-                    return std::unexpected(std::move(added).error());
-                }
-                if (auto folded = backend::add_up(recorder, *sums, *added); !folded) {
-                    return folded;
-                }
-                sums = std::move(added);
-            }
-
-            const auto of_a_column = whole[2] * whole[3];
-            sums->extents = result.extents;
-            sums->storage.strides = {1, whole[3], whole[1] * of_a_column, of_a_column};
-            return backend::convert(recorder, *sums, result, scaling);
-        }
 
         auto exponent_of_the_top(ml::dtype dtype) noexcept -> std::optional<std::uint32_t> {
             switch (dtype) {
@@ -916,6 +99,50 @@ namespace rei::ml::backend {
         }
     } // namespace
 
+    auto axes_of(const nodes::convolve& node, std::span<const std::uint64_t> weight,
+                 std::span<const std::uint64_t> made) -> std::array<backend::convolved_axis, 2> {
+        const auto& [stride, padding, dilation, groups, narrow] = node.options;
+        const auto is_transposed = node.target == nodes::role::first;
+        const auto axis_of = [&](std::size_t place) -> backend::convolved_axis {
+            const auto extent = made[place + 2];
+            return {
+                .stride = stride[place],
+                .padding = padding[place],
+                .dilation = dilation[place],
+                .taps = static_cast<std::uint32_t>(weight[place + 2]),
+                .apart = is_transposed ? stride[place] / std::gcd(stride[place], dilation[place]) : 1,
+                .phases = is_transposed
+                              ? static_cast<std::uint32_t>(std::min<std::uint64_t>(stride[place], extent))
+                              : 1,
+                .pixels = is_transposed ? backend::parts(extent, stride[place]) : extent,
+            };
+        };
+
+        return {axis_of(0), axis_of(1)};
+    }
+
+    auto largest_part(std::uint64_t whole, std::uint32_t most) noexcept -> std::uint32_t {
+        auto part = most;
+        while (whole % part != 0) {
+            part--;
+        }
+
+        return part;
+    }
+
+    auto evenly(std::uint64_t whole, std::uint64_t most) noexcept -> std::uint64_t {
+        return backend::parts(whole, backend::parts(whole, most));
+    }
+
+    auto packed(backend::recorder& recorder, const backend::tensor& source)
+        -> std::expected<backend::tensor, rei::error> {
+        if (backend::contiguous(source)) {
+            return source;
+        }
+
+        return backend::copied(recorder, source, source.extents);
+    }
+
     auto candidates(const backend::facts& facts, const nodes::convolve& node, const ml::array& array)
         -> std::vector<backend::candidate> {
         const auto is_slope = node.target == nodes::role::second;
@@ -923,7 +150,8 @@ namespace rei::ml::backend {
         const auto is_converted =
             node.options.multiply_in || ml::detail::operation::of(array).inputs()[0].dtype() != dtype;
 
-        auto found = is_slope ? slope_candidates(facts, node, array) : tiled_candidates(facts, node, array);
+        auto found = is_slope ? backend::slope_candidates(facts, node, array)
+                              : backend::tiled_candidates(facts, node, array);
         if (const auto path = backend::arithmetic(facts, dtype)) {
             const auto taken =
                 is_converted || *path == ml::path::converted ? ml::path::converted : ml::path::generic;
@@ -942,8 +170,9 @@ namespace rei::ml::backend {
             const auto keeps_digits =
                 facts.prefer == ml::preference::accuracy && !is_converted && dtype == ml::dtype::float32;
             const auto& front = found.front().choice;
-            const auto wastes_tiles = !is_slope && front.path == ml::path::hardware &&
-                                      !pays_on_tiles(tiling_of(facts, front), node, array);
+            const auto wastes_tiles =
+                !is_slope && front.path == ml::path::hardware &&
+                !backend::pays_on_tiles(backend::convolution_tiling_of(facts, front), node, array);
             if (keeps_digits || wastes_tiles) {
                 std::ranges::rotate(found, std::prev(found.end()));
             }
@@ -980,26 +209,36 @@ namespace rei::ml::backend {
         }
 
         if (node.target == nodes::role::second) {
-            const auto& tiling =
-                *std::ranges::find(facts.rules.slopes, choice.variant, &slope_tiling::variant);
+            const auto& tiling = backend::slope_tiling_of(facts, choice);
             return std::format("tiles of {}, {} lanes", tiling.side, *choice.lanes);
         }
 
-        const auto& tiling = tiling_of(facts, choice);
+        const auto& tiling = backend::convolution_tiling_of(facts, choice);
         return std::format("tiles of {} in {} lines, {} lanes", tiling.side, tiling.lines, *choice.lanes);
     }
 
-    auto function_of(const backend::tail& tail) noexcept -> backend::rectifier {
-        if (!tail.function) {
-            return backend::rectifier::none;
+    auto operands_of(const backend::tail& tail, const backend::tensor& stand_in, ml::dtype dtype)
+        -> std::expected<backend::tail_operands, rei::error> {
+        const auto& [factor, addend, function] = tail;
+        auto operands = backend::tail_operands{
+            .factor = factor.value_or(stand_in),
+            .addend = addend.value_or(stand_in),
+            .function = backend::rectifier::none,
+            .leak = 0,
+        };
+        if (!function) {
+            return operands;
         }
 
-        return tail.function->function == nodes::function::relu ? backend::rectifier::relu
-                                                                : backend::rectifier::leaky_relu;
-    }
+        return backend::rounded_to(dtype, function->parameter)
+            .transform([&](double leak) -> backend::tail_operands {
+                operands.function = function->function == nodes::function::relu
+                                        ? backend::rectifier::relu
+                                        : backend::rectifier::leaky_relu;
+                operands.leak = leak;
 
-    auto leak_of(const backend::tail& tail, ml::dtype dtype) -> std::expected<double, rei::error> {
-        return tail.function ? backend::rounded_to(dtype, tail.function->parameter) : 0.0;
+                return operands;
+            });
     }
 
     auto takes_a_tail(const nodes::convolve& node, const backend::choice& choice, const ml::array& array)
@@ -1083,13 +322,10 @@ namespace rei::ml::backend {
             }
         }
         if (result.dtype != dtype) {
-            const auto held = recorder.scratch(dtype, result.extents);
-            if (!held) {
-                return std::unexpected(held.error());
-            }
-
-            return backend::record(recorder, node, choice, operands, *held)
-                .and_then([&] -> backend::recorded { return backend::convert(recorder, *held, result); });
+            return backend::record_in(recorder, dtype, result,
+                                      [&](const backend::tensor& held) -> backend::recorded {
+                                          return backend::record(recorder, node, choice, operands, held);
+                                      });
         }
 
         auto scaling = backend::scaling{};
@@ -1104,35 +340,14 @@ namespace rei::ml::backend {
         const auto is_slope = node.target == nodes::role::second;
         if (choice.path != ml::path::hardware) {
             const auto compute = [&](const backend::tensor& sums) -> backend::recorded {
-                return is_slope ? correlate(recorder, node, choice, operands, sums)
-                                : convolve(recorder, node, choice, operands, tail, sums);
+                return is_slope ? backend::correlate_plainly(recorder, node, choice, operands, sums)
+                                : backend::convolve_plainly(recorder, node, choice, operands, tail, sums);
             };
-            if (!scaling.hides_nan) {
-                return compute(result);
-            }
-
-            const auto held = recorder.scratch(dtype, result.extents);
-            if (!held) {
-                return std::unexpected(held.error());
-            }
-
-            return compute(*held).and_then(
-                [&] -> backend::recorded { return backend::convert(recorder, *held, result, scaling); });
+            return scaling.hides_nan ? backend::record_in(recorder, dtype, result, compute, scaling)
+                                     : compute(result);
         }
 
-        if (is_slope) {
-            const auto& tiling =
-                *std::ranges::find(recorder.facts().rules.slopes, choice.variant, &slope_tiling::variant);
-            return correlate_tiles(recorder, node, tiling, *choice.lanes, operands, scaling, result);
-        }
-
-        const auto& tiling = tiling_of(recorder.facts(), choice);
-        auto weight = cut(recorder, node, operands[1], tiling.side);
-        if (!weight) {
-            return std::unexpected(std::move(weight).error());
-        }
-        operands[1] = std::move(*weight);
-
-        return convolve_tiles(recorder, node, tiling, *choice.lanes, operands, scaling, tail, result);
+        return is_slope ? backend::correlate_in_tiles(recorder, node, choice, operands, scaling, result)
+                        : backend::convolve_in_tiles(recorder, node, choice, operands, scaling, tail, result);
     }
 } // namespace rei::ml::backend

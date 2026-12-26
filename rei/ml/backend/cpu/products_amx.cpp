@@ -13,6 +13,7 @@
 #include "rei/ml/backend/cpu/products_amx.hpp"
 #include "rei/ml/backend/cpu/sides.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/dtype.hpp"
 
 namespace rei::ml::backend::cpu {
@@ -120,7 +121,7 @@ namespace rei::ml::backend::cpu {
         }
 
         const auto words = inner * side_of_a_block;
-        pool.run((totals.columns + side_of_a_block - 1) / side_of_a_block, [&](std::uint64_t part) -> void {
+        pool.run(backend::parts(totals.columns, side_of_a_block), [&](std::uint64_t part) -> void {
             const auto held = hwy::AllocateAligned<std::uint32_t>(words);
             const auto panel = std::span{held.get(), words};
             if (bytes == ml::dtype::int8) {

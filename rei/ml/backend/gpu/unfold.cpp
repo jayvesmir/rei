@@ -100,9 +100,11 @@ namespace rei::ml::backend {
                 .rows = static_cast<std::uint32_t>(window.rows),
                 .columns = static_cast<std::uint32_t>(window.columns),
             };
-            const auto count = backend::elements(laid->extents) / positions_of_a_thread;
-            const auto grid = backend::grid_of(count, unfold::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(laid->extents) / positions_of_a_thread,
+                                                 unfold::local_size.width);
             const auto from = recorder.bind(large);
+            const auto positions = backend::words(small);
+            const auto pixels = backend::words(large.extents);
             const auto& options = window.options;
 
             return recorder
@@ -117,17 +119,17 @@ namespace rei::ml::backend {
                         .result = recorder.bind(*laid).range,
                     },
                     unfold::constants{
-                        .count = static_cast<std::uint32_t>(count),
-                        .row = grid.row,
+                        .count = loop.count,
+                        .row = loop.row,
                         .taps = static_cast<std::uint32_t>(sheets.taps),
                         .line = static_cast<std::uint32_t>(sheets.line),
                         .together = static_cast<std::uint32_t>(small[0] / sheets.count),
-                        .pictures = static_cast<std::uint32_t>(small[0]),
-                        .height = static_cast<std::uint32_t>(small[2]),
-                        .width = static_cast<std::uint32_t>(small[3]),
-                        .inputs = static_cast<std::uint32_t>(large.extents[1]),
-                        .large_height = static_cast<std::uint32_t>(large.extents[2]),
-                        .large_width = static_cast<std::uint32_t>(large.extents[3]),
+                        .pictures = positions[0],
+                        .height = positions[2],
+                        .width = positions[3],
+                        .inputs = pixels[1],
+                        .large_height = pixels[2],
+                        .large_width = pixels[3],
                         .stride_down = options.stride[0],
                         .stride_across = options.stride[1],
                         .padding_down = options.padding[0],
@@ -136,7 +138,7 @@ namespace rei::ml::backend {
                         .dilation_across = options.dilation[1],
                         .source = backend::operand_of<unfold::operand>(large, from),
                     },
-                    grid.groups, {&large, 1}, *laid)
+                    loop.groups, {&large, 1}, *laid)
                 .transform([&] -> backend::tensor { return std::move(*laid); });
         }
 
@@ -168,8 +170,10 @@ namespace rei::ml::backend {
                 .stride_across = options.stride[1],
             };
             const auto lines = result.extents[0] * result.extents[1] * result.extents[2];
-            const auto count = lines * backend::parts(result.extents[3], positions_of_a_thread);
-            const auto grid = backend::grid_of(count, fold::local_size.width);
+            const auto loop = backend::loop_over(
+                lines * backend::parts(result.extents[3], positions_of_a_thread), fold::local_size.width);
+            const auto positions = backend::words(small);
+            const auto pixels = backend::words(result.extents);
             const auto from = recorder.bind(taps);
             const auto onto = recorder.bind(result);
 
@@ -184,24 +188,24 @@ namespace rei::ml::backend {
                     .result = onto.range,
                 },
                 fold::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .source = from.offset,
                     .result = onto.offset,
                     .taps = static_cast<std::uint32_t>(taps.extents[1]),
                     .line = static_cast<std::uint32_t>(taps.extents[2]),
                     .together = static_cast<std::uint32_t>(small[0] / taps.extents[0]),
-                    .height = static_cast<std::uint32_t>(small[2]),
-                    .width = static_cast<std::uint32_t>(small[3]),
-                    .inputs = static_cast<std::uint32_t>(result.extents[1]),
-                    .large_height = static_cast<std::uint32_t>(result.extents[2]),
-                    .large_width = static_cast<std::uint32_t>(result.extents[3]),
+                    .height = positions[2],
+                    .width = positions[3],
+                    .inputs = pixels[1],
+                    .large_height = pixels[2],
+                    .large_width = pixels[3],
                     .padding_down = options.padding[0],
                     .padding_across = options.padding[1],
                     .dilation_down = options.dilation[0],
                     .dilation_across = options.dilation[1],
                 },
-                grid.groups, {&taps, 1}, result);
+                loop.groups, {&taps, 1}, result);
         }
 
         auto window_of(const nodes::convolve& node, std::span<const std::uint64_t> weight)

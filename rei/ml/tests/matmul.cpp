@@ -25,17 +25,18 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/products.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/tests/tensors.hpp"
 
 namespace ml = rei::ml;
 
 namespace {
+    using ml::tests::tensor_of;
     using ml::tests::without;
     using ml::tests::products::exact_range_of;
     using ml::tests::products::extents;
     using ml::tests::products::numbers;
     using ml::tests::products::problem_of;
     using ml::tests::products::range;
-    using ml::tests::products::tensor_of;
     using ml::tests::products::turned;
 
     enum class layouts : std::uint8_t { every, dense };

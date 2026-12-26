@@ -9,12 +9,13 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/refusals.hpp"
-#include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/loss.hpp"
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml {
+    using detail::located;
+
     auto cross_entropy(const ml::array& scores, const ml::array& targets, std::source_location location)
         -> ml::array {
         if (const auto refused = detail::refused_unless_floating("cross_entropy", {scores}, location)) {
@@ -27,7 +28,7 @@ namespace rei::ml {
         const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
             return detail::refused("cross_entropy", {scores, targets}, code, reason, location);
         };
-        if (targets.dtype() != ml::dtype::int32 && targets.dtype() != ml::dtype::uint32) {
+        if (!std::ranges::contains(detail::index_dtypes, targets.dtype())) {
             return refuse(ml::error_code::no_kernel, "a target is the number of its class, int32 or uint32");
         }
 
@@ -43,13 +44,12 @@ namespace rei::ml {
         }
 
         extents.back() = 1;
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto rows = ml::reshape(targets, ml::shape{std::move(extents)}, location);
-        const auto wanted = ml::equal(here(rows), here(detail::counted(targets.dtype(), classes, location)));
+        const auto rows = located{ml::reshape(targets, ml::shape{std::move(extents)}, location), location};
+        const auto wanted = ml::equal(rows, detail::counted(targets.dtype(), classes, location));
         const auto shares = ml::log_softmax(detail::widened(scores, location), -1, location);
-        const auto chosen = ml::sum(ml::select(wanted, here(shares), 0), {-1}, location);
+        const auto chosen = ml::sum(ml::select(wanted, {shares, location}, 0), {-1}, location);
 
-        return ml::convert(-here(ml::mean(chosen, location)), scores.dtype(), location);
+        return ml::convert(-located{ml::mean(chosen, location), location}, scores.dtype(), location);
     }
 
     auto binary_cross_entropy(const ml::array& scores, const ml::array& targets,
@@ -63,13 +63,12 @@ namespace rei::ml {
                                    "it takes a target for each score", location);
         }
 
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto wide = here(detail::widened(scores, location));
-        const auto top = here(ml::detach(ml::maximum(wide, 0), location));
-        const auto low = here(ml::exp(-top, ml::precision::full, location));
-        const auto high = here(ml::exp(wide - top, ml::precision::full, location));
-        const auto above = here(top + here(ml::log(low + high, ml::precision::full, location)));
-        const auto losses = above - here(wide * here(detail::widened(targets, location)));
+        const auto wide = located{detail::widened(scores, location), location};
+        const auto top = located{ml::detach(ml::maximum(wide, 0), location), location};
+        const auto low = located{ml::exp(-top, ml::precision::full, location), location};
+        const auto high = located{ml::exp(wide - top, ml::precision::full, location), location};
+        const auto above = top + ml::log(low + high, ml::precision::full, location);
+        const auto losses = above - (wide * detail::widened(targets, location));
 
         return ml::convert(ml::mean(losses, location), scores.dtype(), location);
     }

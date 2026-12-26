@@ -13,6 +13,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/mapped_file.hpp"
+#include "rei/ml/detail/entries.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/model.hpp"
 #include "rei/ml/tensor.hpp"
@@ -68,22 +69,11 @@ namespace rei::ml {
 
     auto model::find(std::string_view name) const noexcept
         -> std::optional<std::reference_wrapper<const ml::tensor_view>> {
-        const auto found = std::ranges::lower_bound(m_entries, name, {}, &model::entry::name);
-        if (found == m_entries.end() || found->name != name) {
-            return std::nullopt;
-        }
-
-        return std::cref(found->tensor);
+        return detail::find_tensor(entries(), name);
     }
 
     auto model::group(std::string_view prefix) const noexcept -> std::span<const model::entry> {
-        const auto first = std::ranges::lower_bound(m_entries, prefix, {}, &model::entry::name);
-        const auto last =
-            std::ranges::partition_point(first, m_entries.end(), [prefix](const model::entry& entry) -> bool {
-                return entry.name.starts_with(prefix);
-            });
-
-        return {first, last};
+        return detail::group_of(entries(), prefix);
     }
 
     auto model::metadata() const noexcept -> const std::map<std::string, std::string, std::less<>>& {

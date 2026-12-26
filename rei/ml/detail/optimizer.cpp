@@ -55,9 +55,9 @@ namespace rei::ml::detail {
         return ml::full({count}, 0, dtype, location);
     }
 
-    auto flat_step_of(std::string_view name, const ml::parameters& parameters,
-                      std::span<const ml::array> slopes, std::initializer_list<ml::array> averages,
-                      std::source_location location) -> std::expected<detail::flat_step, ml::array> {
+    auto flattened(std::string_view name, const ml::parameters& parameters, std::span<const ml::array> slopes,
+                   std::initializer_list<ml::array> averages, std::source_location location)
+        -> std::expected<detail::flat_arrays, ml::array> {
         const auto refuse = [&](ml::error_code code, std::string reason) -> std::unexpected<ml::array> {
             return std::unexpected(operation::failed(rei::error{code, std::move(reason), location}));
         };
@@ -103,14 +103,15 @@ namespace rei::ml::detail {
             }
         }
 
-        return detail::flat_step{
+        return detail::flat_arrays{
             .weights = ml::concatenate(old_weights, 0, location),
             .slopes = ml::concatenate(new_slopes, 0, location),
         };
     }
 
-    auto hand_out(const ml::parameters& parameters, const ml::array& changed, std::vector<ml::array> averages,
-                  std::source_location location) -> std::vector<ml::array> {
+    auto write_back(const ml::parameters& parameters, const ml::array& weights,
+                    std::vector<ml::array> averages, std::source_location location)
+        -> std::vector<ml::array> {
         auto result = std::move(averages);
         auto begin = std::uint64_t{};
         for (const auto& entry : parameters.entries()) {
@@ -118,7 +119,7 @@ namespace rei::ml::detail {
             if (entry.kind == ml::parameters::kind::trained) {
                 const auto shape = array.shape();
                 const auto end = begin + *shape.elements();
-                array = ml::reshape(ml::slice(changed, 0, {.begin = begin, .end = end}, location), shape,
+                array = ml::reshape(ml::slice(weights, 0, {.begin = begin, .end = end}, location), shape,
                                     location);
                 begin = end;
             }

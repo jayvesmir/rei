@@ -21,7 +21,7 @@ cc_library(
 [
     cc_test(
         name = family,
-        size = "small",
+        size = "medium",
 
         srcs = [family + ".cpp"],
 
@@ -29,6 +29,7 @@ cc_library(
             ":support",
             "//rei/ml",
             "//rei/ml/backend/cpu",
+            "//rei/ml/tests:support",
             "@googletest//:gtest_main",
             "@highway//:hwy",
         ],

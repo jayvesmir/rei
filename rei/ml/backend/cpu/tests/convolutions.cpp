@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -19,12 +18,14 @@
 #include "rei/ml/backend/cpu/convolutions.hpp"
 #include "rei/ml/backend/cpu/products.hpp"
 #include "rei/ml/backend/cpu/tests/support.hpp"
-#include "rei/ml/backend/cpu/types.hpp"
+#include "rei/ml/backend/cpu/views.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/convolutions.hpp"
+#include "rei/ml/tests/tensors.hpp"
 
 namespace ml = rei::ml;
 namespace cpu = rei::ml::backend::cpu;
@@ -159,48 +160,29 @@ namespace {
         };
     }
 
-    template <typename CallType> auto for_each_product(const problem& given, const CallType& call) -> void {
-        const auto& options = given.options;
-        const auto [outputs, inputs, rows, columns] = given.weight.shape;
-        const auto [pictures, channels, height, width] = given.small.shape;
-        const auto [same, large_channels, large_height, large_width] = given.large.shape;
-        for (auto i = 0uz; i < given.weight.values.size(); i++) {
-            const auto output = i / (inputs * rows * columns);
-            const auto group = output / (outputs / options.groups);
-            const auto input = (group * inputs) + (i / (rows * columns) % inputs);
-            const auto down = (i / columns % rows * options.dilation[0]) - options.padding[0];
-            const auto across = (i % columns * options.dilation[1]) - options.padding[1];
-            for (auto pixel = 0uz; pixel < pictures * height * width; pixel++) {
-                const auto picture = pixel / (height * width);
-                const auto row = pixel / width % height;
-                const auto from_row = (row * options.stride[0]) + down;
-                const auto from_column = (pixel % width * options.stride[1]) + across;
-                if (from_row < large_height && from_column < large_width) {
-                    call((((((picture * channels) + output) * height) + row) * width) + (pixel % width), i,
-                         (((((picture * large_channels) + input) * large_height) + from_row) * large_width) +
-                             from_column);
-                }
-            }
-        }
-    }
-
     auto solved(const problem& given, role target, std::span<const double> bias) -> figures {
         auto result = given.made(target);
         auto sums = std::vector<precise>(result.values.size());
-        for_each_product(given, [&](std::size_t small, std::size_t weight, std::size_t large) -> void {
-            const auto values = std::array{
-                given.small.values[small],
-                given.weight.values[weight],
-                given.large.values[large],
-            };
-            if (target == role::result) {
-                sums[small].add_product(values[1], values[2]);
-            } else if (target == role::first) {
-                sums[large].add_product(values[0], values[1]);
-            } else {
-                sums[weight].add_product(values[0], values[2]);
-            }
-        });
+        const auto extents = ml::tests::convolved_extents{
+            .small = given.small.shape,
+            .weight = given.weight.shape,
+            .large = given.large.shape,
+        };
+        ml::tests::for_each_product(extents, given.options,
+                                    [&](std::size_t small, std::size_t weight, std::size_t large) -> void {
+                                        const auto values = std::array{
+                                            given.small.values[small],
+                                            given.weight.values[weight],
+                                            given.large.values[large],
+                                        };
+                                        if (target == role::result) {
+                                            sums[small].add_product(values[1], values[2]);
+                                        } else if (target == role::first) {
+                                            sums[large].add_product(values[0], values[1]);
+                                        } else {
+                                            sums[weight].add_product(values[0], values[2]);
+                                        }
+                                    });
         const auto plane = result.shape[2] * result.shape[3];
         for (auto i = 0uz; i < sums.size(); i++) {
             const auto more = bias.empty() ? 0.0 : bias[i / plane % result.shape[1]];
@@ -224,34 +206,6 @@ namespace {
         }
     }
 
-    auto tensor_in(ml::dtype dtype, const ml::shape& shape, const std::vector<double>& values) -> ml::tensor {
-        if (dtype != float8_e4m3 && dtype != float8_e5m2) {
-            return cpu::in_type_of(dtype, [&]<typename HostType> -> ml::tensor {
-                if constexpr (std::floating_point<HostType>) {
-                    return numbers(dtype, shape, values);
-                } else {
-                    auto whole = std::vector<HostType>(values.size());
-                    std::ranges::transform(values, whole.begin(), [](double value) -> HostType {
-                        return static_cast<HostType>(value);
-                    });
-                    return cpu::tests::tensor_of(dtype, shape, whole);
-                }
-            });
-        }
-
-        constexpr auto in_e4m3 = std::array{0x00U, 0x38U, 0x40U, 0x44U, 0x48U, 0x4AU};
-        constexpr auto in_e5m2 = std::array{0x00U, 0x3CU, 0x40U, 0x42U, 0x44U, 0x45U};
-        auto tensor = *ml::tensor::make(dtype, shape);
-        for (auto i = 0uz; i < values.size(); i++) {
-            const auto& up_to_five = dtype == float8_e4m3 ? in_e4m3 : in_e5m2;
-            const auto sign = values[i] < 0 ? 0x80U : 0U;
-            const auto size = static_cast<std::size_t>(std::abs(values[i]));
-            tensor.bytes()[i] = static_cast<std::byte>(up_to_five[size] | sign);
-        }
-
-        return tensor;
-    }
-
     auto error_of(const ml::tensor& found, const std::vector<double>& exact) -> double {
         const auto wide = *ml::convert(found.view(), float64);
         auto largest = 0.0;
@@ -270,7 +224,7 @@ namespace {
         auto convolved(const problem& given, role target, ml::dtype dtype, const std::vector<double>& bias,
                        order lie, const cpu::product_options& options = {}) -> ml::tensor {
             const auto placed_as = [&](const figures& from, order into) -> placed {
-                return placed{tensor_in(dtype, shape_of(from.shape), from.values), into};
+                return placed{ml::tests::tensor_of(dtype, shape_of(from.shape), from.values), into};
             };
             const auto& one = target == role::result ? given.large : given.small;
             const auto& other = target == role::second ? given.large : given.weight;
@@ -279,7 +233,7 @@ namespace {
             const auto next_lie = every_order[(std::to_underlying(lie) + 1) % every_order.size()];
             auto held = std::vector{placed_as(one, lie), placed_as(other, next_lie)};
             if (!bias.empty()) {
-                held.emplace_back(tensor_in(total, {bias.size()}, bias), order::apart);
+                held.emplace_back(ml::tests::tensor_of(total, {bias.size()}, bias), order::apart);
             }
             auto inputs = std::vector<cpu::view>{};
             for (const auto& input : held) {
@@ -307,8 +261,9 @@ namespace {
                 for (const auto lie : every_order) {
                     SCOPED_TRACE(std::format("target {}, order {}", std::to_underlying(target),
                                              std::to_underlying(lie)));
-                    expect_equal(convolved(problem, target, dtype, bias, lie),
-                                 tensor_in(product_of(dtype), shape_of(expected.shape), expected.values));
+                    expect_equal(
+                        convolved(problem, target, dtype, bias, lie),
+                        ml::tests::tensor_of(product_of(dtype), shape_of(expected.shape), expected.values));
                 }
             }
         }

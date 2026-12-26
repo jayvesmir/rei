@@ -2,8 +2,10 @@
 
 #include <any>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -20,6 +22,7 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::detail {
     inline constexpr auto max_rank = 8uz;
@@ -61,10 +64,13 @@ namespace rei::ml::detail {
             nodes::reduction kind;
             std::vector<std::uint32_t> axes;
         };
-        struct matmul {};
+        struct matmul {
+            bool is_slope{false};
+        };
         struct convolve {
             nodes::role target;
             ml::convolution_options options;
+            bool is_slope{false};
         };
         struct max_pool {
             nodes::role target;
@@ -125,6 +131,7 @@ namespace rei::ml::detail {
         std::optional<rei::error> m_error;
         std::source_location m_location;
         bool m_let_go{false};
+        std::atomic<std::uint64_t> m_users{};
 
       public:
         operation(detail::node node, std::vector<ml::array> inputs, detail::output output,
@@ -165,11 +172,29 @@ namespace rei::ml::detail {
 
         [[nodiscard]] static auto hold_host_values() -> std::unique_lock<std::mutex>;
         auto settle(std::vector<std::any> values) -> void;
+        [[nodiscard]] auto users() noexcept -> std::atomic<std::uint64_t>& { return m_users; }
+    };
+
+    class claims {
+      private:
+        std::uint64_t m_owner;
+        bool m_shares_leaves;
+        std::vector<std::reference_wrapper<std::atomic<std::uint64_t>>> m_claimed{};
+
+      public:
+        claims(std::uint64_t engine, bool shares_leaves) noexcept;
+        claims(claims&&) noexcept = default;
+        auto operator=(claims&&) -> claims& = delete;
+        ~claims();
+
+        [[nodiscard]] auto take(detail::operation& source) -> bool;
     };
 
     struct walk {
         std::vector<ml::array> order{};
         detail::places places{};
+        std::optional<detail::claims> claims{};
+        std::optional<ml::array> refused{};
 
         auto add(const ml::array& array) -> void;
         auto sort() -> void;
@@ -180,6 +205,7 @@ namespace rei::ml::detail {
         -> rei::error;
     [[nodiscard]] auto error_of(const ml::array& array, const rei::error& error) -> rei::error;
     [[nodiscard]] auto first_failed(std::span<const ml::array> arrays) -> std::optional<ml::array>;
-    [[nodiscard]] auto walk_from(std::span<const ml::array> arrays) -> detail::walk;
+    [[nodiscard]] auto walk_from(std::span<const ml::array> arrays, std::optional<detail::claims> claims = {})
+        -> detail::walk;
     [[nodiscard]] auto reachable(std::span<const ml::array> from) -> std::vector<ml::array>;
 } // namespace rei::ml::detail

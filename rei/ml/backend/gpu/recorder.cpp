@@ -19,12 +19,10 @@
 #include "rei/ml/backend/gpu/dispatch.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/memory.hpp"
-#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
 #include "rei/ml/error_code.hpp"
-#include "rei/ml/tensor.hpp"
 
 namespace rei::ml::backend {
     namespace {
@@ -238,27 +236,13 @@ namespace rei::ml::backend {
         return backend::words(strides);
     }
 
-    auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error> {
-        if (number == 0) {
-            return number;
-        }
-
-        const auto given =
-            ml::tensor_view::make(ml::dtype::float64, {}, std::as_bytes(std::span{&number, 1}));
-
-        return ml::convert(*given, dtype)
-            .and_then([](const ml::tensor& rounded) -> std::expected<ml::tensor, rei::error> {
-                return ml::convert(rounded.view(), ml::dtype::float64);
-            })
-            .transform([](const ml::tensor& wide) -> double { return wide.values<double>()->front(); });
-    }
-
-    auto grid_of(std::uint64_t count, std::uint32_t local_size) -> backend::grid {
+    auto loop_over(std::uint64_t count, std::uint32_t local_size) -> backend::loop {
         const auto groups = backend::parts(count, local_size);
         const auto rows = backend::parts(groups, groups_per_axis);
         const auto columns = backend::parts(groups, rows);
 
         return {
+            .count = static_cast<std::uint32_t>(count),
             .row = static_cast<std::uint32_t>(columns * local_size),
             .groups = {static_cast<std::uint32_t>(columns), static_cast<std::uint32_t>(rows), 1},
         };
@@ -266,7 +250,8 @@ namespace rei::ml::backend {
 
     auto grid_over(const backend::facts& facts, std::uint64_t down, std::uint64_t across) -> backend::grid {
         if (across > facts.most_groups[0] || down > facts.most_groups[1]) {
-            return backend::grid_of(down * across, 1);
+            const auto [count, row, groups] = backend::loop_over(down * across, 1);
+            return {.row = row, .groups = groups};
         }
 
         const auto row = static_cast<std::uint32_t>(across);

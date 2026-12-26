@@ -12,6 +12,7 @@
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/refusals.hpp"
+#include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/norm.hpp"
 #include "rei/ml/parameters.hpp"
@@ -19,6 +20,8 @@
 
 namespace rei::ml {
     namespace {
+        using detail::located;
+
         auto along(const ml::array& value, std::size_t axis, std::size_t rank, std::source_location location)
             -> ml::array {
             auto extents = std::vector<std::uint64_t>(rank, 1);
@@ -74,13 +77,30 @@ namespace rei::ml {
                                        "it scales and moves each channel by one number", location);
             }
 
-            const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
             auto result = normalized(detail::widened(value, location), along(weight, place, rank, location));
             if (bias) {
-                result = here(result) + here(along(*bias, place, rank, location));
+                result = located{result, location} + along(*bias, place, rank, location);
             }
 
             return ml::convert(result, value.dtype(), location);
+        }
+
+        struct spread {
+            ml::array mean;
+            located centered;
+            located variance;
+        };
+
+        auto spread_of(const ml::array& value, const ml::axes& axes, std::source_location location)
+            -> spread {
+            auto mean = ml::mean(value, axes, location);
+            const auto centered = located{value, location} - mean;
+
+            return {
+                .mean = std::move(mean),
+                .centered = centered,
+                .variance = {ml::mean(centered * centered, axes, location), location},
+            };
         }
 
         struct measured_batch {
@@ -105,26 +125,23 @@ namespace rei::ml {
                                               "one value a channel has no variance", location));
             }
 
-            const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
             auto axes = ml::axes{0};
             axes.append_range(std::views::iota(2, static_cast<std::int32_t>(value.shape().extents().size())));
-            const auto wide = detail::widened(value, location);
-            const auto mean = ml::mean(wide, axes, location);
-            const auto centered = here(wide) - here(mean);
-            const auto variance = ml::mean(here(centered) * here(centered), axes, location);
+            const auto [mean, centered, variance] =
+                spread_of(detail::widened(value, location), axes, location);
             const auto moved = [&](const ml::array& kept, const ml::array& found,
                                    double factor) -> ml::array {
-                const auto share = options.momentum * factor;
                 const auto fresh =
-                    here(ml::reshape(ml::detach(found, location), {channels}, location)) * share;
-                const auto old = here(detail::widened(ml::detach(kept, location), location));
+                    located{ml::reshape(ml::detach(found, location), {channels}, location), location} *
+                    (options.momentum * factor);
+                const auto old = located{detail::widened(ml::detach(kept, location), location), location};
 
-                return ml::convert(here(old * (1 - options.momentum)) + here(fresh), kept.dtype(), location);
+                return ml::convert((old * (1 - options.momentum)) + fresh, kept.dtype(), location);
             };
 
             return {
                 .centered = centered,
-                .deviation = ml::sqrt(here(variance) + options.epsilon, location),
+                .deviation = ml::sqrt(variance + options.epsilon, location),
                 .statistics =
                     {
                         .mean = moved(statistics.mean, mean, 1),
@@ -140,27 +157,21 @@ namespace rei::ml {
             return *refused;
         }
 
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto wide = detail::widened(value, location);
-        const auto mean = ml::mean(wide, axes, location);
+        const auto [mean, centered, variance] = spread_of(detail::widened(value, location), axes, location);
         if (mean.error()) {
             return detail::refused("normalize", {value}, ml::error_code::invalid_argument,
                                    std::format("{} names an axis twice or one it does not have", axes),
                                    location);
         }
 
-        const auto centered = here(here(wide) - here(mean));
-        const auto variance = ml::mean(centered * centered, axes, location);
-
-        return ml::convert(centered / here(ml::sqrt(here(variance) + epsilon, location)), value.dtype(),
-                           location);
+        return ml::convert(centered / ml::sqrt(variance + epsilon, location), value.dtype(), location);
     }
 
     auto normalize_batch(const ml::array& value, const ml::batch_statistics& statistics,
                          const ml::batch_options& options, std::source_location location)
         -> ml::normalized_batch {
         auto [centered, deviation, moved] = measured(value, statistics, options, location);
-        const auto normalized = ml::operand{centered, location} / ml::operand{deviation, location};
+        const auto normalized = located{centered, location} / deviation;
 
         return {.value = ml::convert(normalized, value.dtype(), location), .statistics = std::move(moved)};
     }
@@ -183,28 +194,28 @@ namespace rei::ml {
             return *refused;
         }
 
-        return scaled(
-            "batch_norm", value, 1, weight, bias, location,
-            [&](const ml::array& wide, const ml::array& factor) -> ml::array {
-                const auto rank = wide.shape().extents().size();
-                const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-                const auto mean = along(ml::detach(statistics.mean, location), 1, rank, location);
-                const auto variance = along(ml::detach(statistics.variance, location), 1, rank, location);
-                const auto deviation = ml::sqrt(here(variance) + options.epsilon, location);
+        return scaled("batch_norm", value, 1, weight, bias, location,
+                      [&](const ml::array& wide, const ml::array& factor) -> ml::array {
+                          const auto rank = wide.shape().extents().size();
+                          const auto mean = along(ml::detach(statistics.mean, location), 1, rank, location);
+                          const auto variance =
+                              along(ml::detach(statistics.variance, location), 1, rank, location);
+                          const auto deviation =
+                              ml::sqrt(located{variance, location} + options.epsilon, location);
 
-                return here(here(wide) - here(mean)) * here(here(factor) / here(deviation));
-            });
+                          return (located{wide, location} - mean) * (located{factor, location} / deviation);
+                      });
     }
 
     auto batch_norm::train(const ml::array& value, std::source_location location) -> ml::array {
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         auto moved = statistics;
         auto result = scaled("batch_norm", value, 1, weight, bias, location,
                              [&](const ml::array& wide, const ml::array& factor) -> ml::array {
                                  auto batch = measured(wide, statistics, options, location);
                                  moved = std::move(batch.statistics);
 
-                                 return here(batch.centered) * here(here(factor) / here(batch.deviation));
+                                 return located{batch.centered, location} *
+                                        (located{factor, location} / batch.deviation);
                              });
         statistics = std::move(moved);
 
@@ -240,20 +251,18 @@ namespace rei::ml {
                                            location);
                 }
 
-                const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
                 const auto channels = extents[1] / groups;
                 const auto pixels = *wide.shape().elements() / (extents[0] * extents[1]);
                 const auto parted = ml::reshape(wide, {extents[0], groups, channels, pixels}, location);
-                const auto centered = here(parted) - here(ml::mean(parted, {2, 3}, location));
-                const auto variance = ml::mean(here(centered) * here(centered), {2, 3}, location);
-                const auto deviation = ml::sqrt(here(variance) + epsilon, location);
+                const auto [mean, centered, variance] = spread_of(parted, {2, 3}, location);
+                const auto deviation = ml::sqrt(variance + epsilon, location);
                 const auto scale =
-                    here(ml::reshape(factor, {groups, channels, 1}, location)) / here(deviation);
+                    located{ml::reshape(factor, {groups, channels, 1}, location), location} / deviation;
 
                 auto of_channels = std::vector<std::uint64_t>(extents.size(), 1);
                 std::ranges::copy(extents.first(2), of_channels.begin());
-                return here(ml::reshape(centered, wide.shape(), location)) *
-                       here(ml::reshape(scale, ml::shape{std::move(of_channels)}, location));
+                return located{ml::reshape(centered, wide.shape(), location), location} *
+                       ml::reshape(scale, ml::shape{std::move(of_channels)}, location);
             });
     }
 
@@ -271,8 +280,7 @@ namespace rei::ml {
     auto layer_norm::operator()(const ml::array& value, std::source_location location) const -> ml::array {
         return scaled("layer_norm", value, std::nullopt, weight, bias, location,
                       [&](const ml::array& wide, const ml::array& factor) -> ml::array {
-                          return ml::operand{ml::normalize(wide, {-1}, epsilon, location), location} *
-                                 ml::operand{factor, location};
+                          return located{ml::normalize(wide, {-1}, epsilon, location), location} * factor;
                       });
     }
 
@@ -285,14 +293,13 @@ namespace rei::ml {
     }
 
     auto rms_norm::operator()(const ml::array& value, std::source_location location) const -> ml::array {
-        return scaled(
-            "rms_norm", value, std::nullopt, weight, std::nullopt, location,
-            [&](const ml::array& wide, const ml::array& factor) -> ml::array {
-                const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-                const auto power = ml::mean(here(wide) * here(wide), {-1}, location);
+        return scaled("rms_norm", value, std::nullopt, weight, std::nullopt, location,
+                      [&](const ml::array& wide, const ml::array& factor) -> ml::array {
+                          const auto row = located{wide, location};
+                          const auto power = located{ml::mean(row * row, {-1}, location), location};
 
-                return here(here(wide) / here(ml::sqrt(here(power) + epsilon, location))) * here(factor);
-            });
+                          return row / ml::sqrt(power + epsilon, location) * factor;
+                      });
     }
 
     auto rms_norm::parameters() -> ml::parameters {

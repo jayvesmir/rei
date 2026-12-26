@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -12,7 +11,6 @@
 
 #include "hwy/aligned_allocator.h"
 
-#include "rei/ml/backend/cpu/conversions.hpp"
 #include "rei/ml/backend/cpu/layouts.hpp"
 #include "rei/ml/backend/cpu/products.hpp"
 #include "rei/ml/backend/cpu/products_vectors.hpp"
@@ -21,7 +19,7 @@
 #include "rei/ml/backend/cpu/types.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
-#include "rei/ml/detail/graph.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/tensor.hpp"
@@ -81,19 +79,19 @@ namespace rei::ml::backend::cpu {
         auto multiply_bytes(cpu::unit unit, std::span<const cpu::sides<ByteType>> pairs,
                             const cpu::totals<std::uint32_t>& totals, cpu::thread_pool& pool) -> void {
             const auto in_tiles = unit == cpu::unit::amx;
-            const auto rounded_up = [&](std::uint64_t count) -> std::uint64_t {
+            const auto in_whole_blocks = [&](std::uint64_t count) -> std::uint64_t {
                 constexpr auto side_of_a_block = std::uint64_t{32};
-                return in_tiles ? (count + side_of_a_block - 1) / side_of_a_block * side_of_a_block : count;
+                return in_tiles ? backend::rounded_up(count, side_of_a_block) : count;
             };
             const auto words_of = [&](std::uint64_t inner) -> std::uint64_t {
-                return rounded_up((inner + bytes_of_a_word - 1) / bytes_of_a_word);
+                return in_whole_blocks(backend::parts(inner, bytes_of_a_word));
             };
 
             auto held = std::vector<cpu::scratch<std::uint32_t>>{};
             const auto in_words = [&](const cpu::side<ByteType>& side, std::uint64_t lines,
                                       std::uint64_t inner) -> cpu::side<std::uint32_t> {
                 const auto words = words_of(inner);
-                const auto all_lines = rounded_up(lines);
+                const auto all_lines = in_whole_blocks(lines);
                 held.push_back(hwy::AllocateAligned<std::uint32_t>(all_lines * words));
                 const auto laid_out = std::span{held.back().get(), all_lines * words};
                 const auto weaves = !in_tiles && side.line_step == 1;
@@ -159,6 +157,33 @@ namespace rei::ml::backend::cpu {
             }
         }
 
+        template <typename FactorType> struct held_factors {
+            cpu::operand<FactorType> left;
+            cpu::operand<FactorType> right;
+            std::uint64_t inner;
+
+            [[nodiscard]] auto sides_at(std::uint64_t left_place, std::uint64_t right_place) const
+                -> cpu::sides<FactorType> {
+                const auto front = left.strides.size() - 2;
+
+                return {
+                    .left =
+                        {
+                            .values = left.values.subspan(left_place),
+                            .line_step = left.strides[front],
+                            .inner_step = left.strides[front + 1],
+                        },
+                    .right =
+                        {
+                            .values = right.values.subspan(right_place),
+                            .line_step = right.strides[front + 1],
+                            .inner_step = right.strides[front],
+                        },
+                    .inner = inner,
+                };
+            }
+        };
+
         template <typename FactorType, typename TotalType>
         auto multiply_stacks(cpu::unit unit, std::span<const cpu::factors> pairs,
                              const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
@@ -166,21 +191,24 @@ namespace rei::ml::backend::cpu {
             const auto rows = result.extents[front];
             const auto columns = result.extents[front + 1];
 
-            auto held = std::vector<std::array<cpu::operand<FactorType>, 2>>{};
+            auto held = std::vector<held_factors<FactorType>>{};
             auto strides = std::vector{result.strides.first(front)};
             auto products = std::uint64_t{};
             for (const auto& [left, right] : pairs) {
-                held.push_back(
-                    {cpu::operand_of<FactorType>(left, pool), cpu::operand_of<FactorType>(right, pool)});
-                products += rows * columns * left.extents[front + 1];
+                const auto inner = left.extents[front + 1];
+                held.push_back({
+                    .left = cpu::operand_of<FactorType>(left, pool),
+                    .right = cpu::operand_of<FactorType>(right, pool),
+                    .inner = inner,
+                });
+                products += rows * columns * inner;
             }
-            for (const auto& sides : held) {
-                for (const auto& side : sides) {
-                    strides.push_back(std::span{side.strides}.first(front));
-                }
+            for (const auto& [left, right, inner] : held) {
+                strides.push_back(std::span{left.strides}.first(front));
+                strides.push_back(std::span{right.strides}.first(front));
             }
             const auto stack = cpu::merged(result.extents.first(front), strides);
-            const auto layers = cpu::elements(result.extents.first(front));
+            const auto layers = backend::elements(result.extents.first(front));
 
             const auto width = ml::bits(result.dtype) / 8;
             const auto steps = std::array{result.strides[front], result.strides[front + 1]};
@@ -190,23 +218,9 @@ namespace rei::ml::backend::cpu {
             const auto multiply_layer = [&](std::uint64_t layer) -> void {
                 const auto index = cpu::index_of(stack, layer);
                 auto sides = std::vector<cpu::sides<FactorType>>{};
-                for (auto pair = 0uz; pair < pairs.size(); pair++) {
-                    const auto& [left, right] = held[pair];
-                    sides.push_back({
-                        .left =
-                            {
-                                .values = left.values.subspan(cpu::place_of(stack, (2 * pair) + 1, index)),
-                                .line_step = left.strides[front],
-                                .inner_step = left.strides[front + 1],
-                            },
-                        .right =
-                            {
-                                .values = right.values.subspan(cpu::place_of(stack, (2 * pair) + 2, index)),
-                                .line_step = right.strides[front + 1],
-                                .inner_step = right.strides[front],
-                            },
-                        .inner = pairs[pair].left.extents[front + 1],
-                    });
+                for (auto pair = 0uz; pair < held.size(); pair++) {
+                    sides.push_back(held[pair].sides_at(cpu::place_of(stack, (2 * pair) + 1, index),
+                                                        cpu::place_of(stack, (2 * pair) + 2, index)));
                 }
 
                 auto target = result;
@@ -299,7 +313,7 @@ namespace rei::ml::backend::cpu {
         const auto dtype = pairs.front().left.dtype;
         auto products = std::uint64_t{};
         for (const auto& [left, right] : pairs) {
-            products += cpu::elements(left.extents.last(2)) * right.extents.back();
+            products += backend::elements(left.extents.last(2)) * right.extents.back();
         }
 
         const auto unit = cpu::unit_for(dtype, products, pairs.size(), options);

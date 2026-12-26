@@ -17,8 +17,10 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/mapped_file.hpp"
+#include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/model.hpp"
+#include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml::tests {

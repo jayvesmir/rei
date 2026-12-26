@@ -20,6 +20,7 @@
 #include "rei/ml/backend/cpu/types.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/small_vector.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
@@ -237,7 +238,7 @@ namespace rei::ml::backend::cpu {
                 }
 
                 const auto together = parts * columns_of_a_piece;
-                return (most + together - 1) / together * columns_of_a_piece;
+                return backend::parts(most, together) * columns_of_a_piece;
             }
 
             auto _store(std::span<const total> totals, std::uint64_t first) const -> void {
@@ -271,7 +272,7 @@ namespace rei::ml::backend::cpu {
                     m_shape.folded <= turns_of_a_part ||
                     (m_shape.inner >= fewest_columns && m_shape.folded * most <= most_elements_by_columns);
                 const auto at_once = folds_whole_columns ? _columns_at_once(most, pool) : most;
-                const auto parts_of_a_row = (row + at_once - 1) / at_once;
+                const auto parts_of_a_row = backend::parts(row, at_once);
                 const auto cells = results / row * parts_of_a_row;
                 const auto results_of = [&](std::uint64_t cell) -> std::array<std::uint64_t, 2> {
                     const auto begin = cell % parts_of_a_row * at_once;
@@ -303,7 +304,7 @@ namespace rei::ml::backend::cpu {
                     return;
                 }
 
-                const auto parts = (m_shape.folded + turns_of_a_part - 1) / turns_of_a_part;
+                const auto parts = backend::parts(m_shape.folded, turns_of_a_part);
                 auto totals = std::vector<total>(parts * at_once);
                 for (auto cell = std::uint64_t{}; cell < cells; cell++) {
                     const auto [begin, size] = results_of(cell);

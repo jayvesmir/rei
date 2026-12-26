@@ -35,9 +35,10 @@ namespace rei::ml::metal {
 
     auto engine::make(const gpu::metal::device& device, const metal::engine_options& options)
         -> std::expected<metal::engine, rei::error> {
-        return metal::engine{
-            std::make_shared<engine::state>(backend::metal::device{device, options}, options),
-        };
+        return backend::metal::device::make(device, options)
+            .transform([&](backend::metal::device made) -> metal::engine {
+                return metal::engine{std::make_shared<engine::state>(std::move(made), options)};
+            });
     }
 
     auto engine::evaluate(std::initializer_list<ml::array> arrays,
@@ -83,7 +84,8 @@ namespace rei::ml::metal {
                 ml::detail::error_of(made, ml::error_code::invalid_argument, "there is no buffer to wrap"));
         }
 
-        const auto owner = std::make_shared<const backend::metal::device::allocation>(std::move(buffer));
+        const auto owner = std::make_shared<const backend::metal::device::allocation>(
+            backend::metal::allocation{.buffer = std::move(buffer)});
         auto memory = backend::metal::device::memory_of(*owner);
         memory.owner = owner;
 

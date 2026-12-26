@@ -10,7 +10,6 @@
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/chains.hpp"
-#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/places.hpp"
 #include "rei/ml/backend/plan.hpp"
 #include "rei/ml/backend/sums.hpp"

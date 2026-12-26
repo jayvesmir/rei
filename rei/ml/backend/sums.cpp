@@ -38,7 +38,7 @@ namespace rei::ml::backend {
 
             [[nodiscard]] auto _products_behind(std::size_t read) const -> std::size_t {
                 const auto& step = m_plan.steps[read];
-                return step.readers == 1 && !step.held ? m_products[read] : 0;
+                return step.is_private_to(1) ? m_products[read] : 0;
             }
 
             [[nodiscard]] auto _products_in(std::size_t index) const -> std::size_t {

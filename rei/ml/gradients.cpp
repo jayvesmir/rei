@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -65,22 +66,19 @@ namespace rei::ml {
             }
         }
 
-        auto pull([[maybe_unused]] const nodes::leaf& node, [[maybe_unused]] const step& step)
-            -> std::optional<ml::array> {
-            return std::nullopt;
+        template <typename NodeType>
+        concept never_pulled =
+            std::same_as<NodeType, nodes::leaf> || std::same_as<NodeType, nodes::full> ||
+            std::same_as<NodeType, nodes::random> || std::same_as<NodeType, nodes::comparison> ||
+            std::same_as<NodeType, nodes::slice> || std::same_as<NodeType, nodes::detach> ||
+            std::same_as<NodeType, nodes::kernel>;
+
+        template <never_pulled NodeType>
+        auto pull([[maybe_unused]] const NodeType& node, [[maybe_unused]] const step& step) -> ml::array {
+            std::unreachable();
         }
 
-        auto pull([[maybe_unused]] const nodes::full& node, [[maybe_unused]] const step& step)
-            -> std::optional<ml::array> {
-            return std::nullopt;
-        }
-
-        auto pull([[maybe_unused]] const nodes::random& node, [[maybe_unused]] const step& step)
-            -> std::optional<ml::array> {
-            return std::nullopt;
-        }
-
-        auto pull(const nodes::unary& node, const step& step) -> std::optional<ml::array> {
+        auto pull(const nodes::unary& node, const step& step) -> ml::array {
             const auto input = step.here(step.inputs[0]);
             const auto result = step.here(step.result);
             const auto slope = step.here(step.slope);
@@ -111,7 +109,7 @@ namespace rei::ml {
             std::unreachable();
         }
 
-        auto pull(nodes::binary node, const step& step) -> std::optional<ml::array> {
+        auto pull(nodes::binary node, const step& step) -> ml::array {
             const auto left = step.here(step.inputs[0]);
             const auto right = step.here(step.inputs[1]);
             const auto slope = step.here(step.slope);
@@ -138,12 +136,7 @@ namespace rei::ml {
             std::unreachable();
         }
 
-        auto pull([[maybe_unused]] nodes::comparison node, [[maybe_unused]] const step& step)
-            -> std::optional<ml::array> {
-            return std::nullopt;
-        }
-
-        auto pull([[maybe_unused]] const nodes::select& node, const step& step) -> std::optional<ml::array> {
+        auto pull([[maybe_unused]] const nodes::select& node, const step& step) -> ml::array {
             const auto& condition = step.inputs[0];
             const auto slope = step.here(step.slope);
             const auto zero = step.here(0);
@@ -151,13 +144,11 @@ namespace rei::ml {
             return step.input == 1 ? ml::select(condition, slope, zero) : ml::select(condition, zero, slope);
         }
 
-        auto pull([[maybe_unused]] const nodes::convert& node, const step& step) -> std::optional<ml::array> {
-            return slope_dtype(step.inputs[0].dtype()).transform([&](ml::dtype dtype) -> ml::array {
-                return ml::convert(step.slope, dtype, step.location);
-            });
+        auto pull([[maybe_unused]] const nodes::convert& node, const step& step) -> ml::array {
+            return ml::convert(step.slope, *slope_dtype(step.inputs[0].dtype()), step.location);
         }
 
-        auto pull(const nodes::reduce& node, const step& step) -> std::optional<ml::array> {
+        auto pull(const nodes::reduce& node, const step& step) -> ml::array {
             const auto& input = step.inputs[0];
             if (node.kind == nodes::reduction::sum) {
                 return ml::broadcast(step.slope, input.shape(), step.location);
@@ -176,13 +167,19 @@ namespace rei::ml {
             return ml::select(ties, step.here(ml::convert(share, dtype, step.location)), 0);
         }
 
-        auto pull([[maybe_unused]] const nodes::matmul& node, const step& step) -> std::optional<ml::array> {
-            const auto is_left = step.input == 0;
-            const auto other = detail::turned(
-                ml::convert(step.inputs[is_left ? 1 : 0], step.slope.dtype(), step.location), step.location);
+        auto pull([[maybe_unused]] const nodes::matmul& node, const step& step) -> ml::array {
+            if (step.slope.error()) {
+                return step.slope;
+            }
 
-            return is_left ? ml::matmul(step.slope, other, step.location)
-                           : ml::matmul(other, step.slope, step.location);
+            const auto dtype = step.slope.dtype();
+            const auto is_left = step.input == 0;
+            const auto other = detail::turned(ml::convert(step.inputs[is_left ? 1 : 0], dtype, step.location),
+                                              step.location);
+            auto sides = is_left ? std::vector{step.slope, other} : std::vector{other, step.slope};
+
+            return operation::make(nodes::matmul{.is_slope = true}, std::move(sides), dtype,
+                                   step.inputs[step.input].shape(), step.location);
         }
 
         template <typename NodeType>
@@ -202,17 +199,18 @@ namespace rei::ml {
                                    step.location);
         }
 
-        auto pull(const nodes::convolve& node, const step& step) -> std::optional<ml::array> {
+        auto pull(nodes::convolve node, const step& step) -> ml::array {
             if (step.input == 2) {
                 return ml::reshape(ml::sum(step.slope, {0, 2, 3}, step.location), step.inputs[2].shape(),
                                    step.location);
             }
 
+            node.is_slope = true;
             const auto& other = step.inputs[1 - step.input];
             return pull_role(node, step, {ml::convert(other, *slope_dtype(other.dtype()), step.location)});
         }
 
-        auto pull(nodes::max_pool node, const step& step) -> std::optional<ml::array> {
+        auto pull(nodes::max_pool node, const step& step) -> ml::array {
             if (step.slope.error()) {
                 return step.slope;
             }
@@ -224,11 +222,11 @@ namespace rei::ml {
                                    input.dtype(), input.shape(), step.location);
         }
 
-        auto pull(const nodes::resize& node, const step& step) -> std::optional<ml::array> {
+        auto pull(const nodes::resize& node, const step& step) -> ml::array {
             return pull_role(node, step, {});
         }
 
-        auto pull(const nodes::sample& node, const step& step) -> std::optional<ml::array> {
+        auto pull(const nodes::sample& node, const step& step) -> ml::array {
             if (node.target == nodes::role::second) {
                 return operation::failed(rei::error{
                     ml::error_code::no_kernel,
@@ -257,7 +255,7 @@ namespace rei::ml {
                        : ml::select(places < rows, from_zero, none);
         }
 
-        auto pull(const nodes::take& node, const step& step) -> std::optional<ml::array> {
+        auto pull(const nodes::take& node, const step& step) -> ml::array {
             if (step.slope.error()) {
                 return step.slope;
             }
@@ -277,8 +275,7 @@ namespace rei::ml {
                 {slope, indices}, *slope_dtype(input.dtype()), input.shape(), step.location);
         }
 
-        auto pull([[maybe_unused]] const nodes::broadcast& node, const step& step)
-            -> std::optional<ml::array> {
+        auto pull([[maybe_unused]] const nodes::broadcast& node, const step& step) -> ml::array {
             const auto& shape = step.inputs[0].shape();
             const auto given = shape.extents();
             const auto extents = step.result.shape().extents();
@@ -294,11 +291,11 @@ namespace rei::ml {
             return ml::reshape(ml::sum(step.slope, axes, step.location), shape, step.location);
         }
 
-        auto pull([[maybe_unused]] const nodes::reshape& node, const step& step) -> std::optional<ml::array> {
+        auto pull([[maybe_unused]] const nodes::reshape& node, const step& step) -> ml::array {
             return ml::reshape(step.slope, step.inputs[0].shape(), step.location);
         }
 
-        auto pull(const nodes::transpose& node, const step& step) -> std::optional<ml::array> {
+        auto pull(const nodes::transpose& node, const step& step) -> ml::array {
             auto inverse = ml::axes(node.order.size());
             for (auto axis = 0uz; axis < inverse.size(); axis++) {
                 inverse[node.order[axis]] = static_cast<std::int32_t>(axis);
@@ -307,12 +304,7 @@ namespace rei::ml {
             return ml::transpose(step.slope, inverse, step.location);
         }
 
-        auto pull([[maybe_unused]] const nodes::slice& node, [[maybe_unused]] const step& step)
-            -> std::optional<ml::array> {
-            return std::nullopt;
-        }
-
-        auto pull(const nodes::concatenate& node, const step& step) -> std::optional<ml::array> {
+        auto pull(const nodes::concatenate& node, const step& step) -> ml::array {
             auto begin = std::uint64_t{};
             for (const auto& before : step.inputs.first(step.input)) {
                 begin += before.shape().extents()[node.axis];
@@ -321,16 +313,6 @@ namespace rei::ml {
             const auto extent = step.inputs[step.input].shape().extents()[node.axis];
             return ml::slice(step.slope, static_cast<std::int32_t>(node.axis),
                              {.begin = begin, .end = begin + extent}, step.location);
-        }
-
-        auto pull([[maybe_unused]] const nodes::detach& node, [[maybe_unused]] const step& step)
-            -> std::optional<ml::array> {
-            return std::nullopt;
-        }
-
-        auto pull([[maybe_unused]] const nodes::kernel& node, [[maybe_unused]] const step& step)
-            -> std::optional<ml::array> {
-            return std::nullopt;
         }
 
         struct cutout {
@@ -428,6 +410,7 @@ namespace rei::ml {
                         .array = std::move(array),
                         .inputs = std::ranges::to<std::vector>(source.inputs()),
                         .kernel = own != nullptr ? own->kernel : nullptr,
+                        .slope = std::nullopt,
                     });
                 }
             }
@@ -442,15 +425,114 @@ namespace rei::ml {
             }
         };
 
-        auto pull_own(const reached& place, reached_arrays& graph, std::source_location location) -> void {
-            const auto& array = place.array;
-            const auto& inputs = place.inputs;
-            const auto& name = place.kernel->name;
-            const auto outputs = operation::results_of(array);
+        auto mark_wanted(reached_arrays& graph, std::span<const ml::array> parameters)
+            -> std::optional<ml::array> {
+            auto oldest = std::numeric_limits<std::uint64_t>::max();
+            for (const auto& parameter : parameters) {
+                oldest = std::min(oldest, operation::id_of(operation::results_of(parameter).back()));
+
+                if (const auto found = graph.find(parameter)) {
+                    found->get().is_wanted = true;
+                }
+            }
+
+            for (auto& place : graph.all()) {
+                const auto& source = operation::of(place.array);
+                const auto is_constant = operation::id_of(place.array) <= oldest ||
+                                         std::holds_alternative<nodes::detach>(source.node());
+                if (source.let_go() && !place.is_wanted && !is_constant) {
+                    return place.array;
+                }
+
+                for (const auto& input : place.inputs) {
+                    place.is_wanted = place.is_wanted || (takes_slope(source.node(), input) &&
+                                                          graph.find(input)->get().is_wanted);
+                }
+            }
+
+            return std::nullopt;
+        }
+
+        auto pull_through(const reached& place, reached_arrays& graph, std::source_location location)
+            -> void {
+            const auto& node = operation::of(place.array).node();
+            for (auto i = 0uz; i < place.inputs.size(); i++) {
+                const auto& input = place.inputs[i];
+                if (!takes_slope(node, input)) {
+                    continue;
+                }
+
+                auto& target = graph.find(input)->get();
+                if (!target.is_wanted) {
+                    continue;
+                }
+
+                if (const auto* const slice = std::get_if<nodes::slice>(&node)) {
+                    const auto end = slice->begin + place.array.shape().extents()[slice->axis];
+                    target.cutouts.push_back({
+                        .axis = slice->axis,
+                        .range = {.begin = slice->begin, .end = end},
+                        .slope = *place.slope,
+                    });
+                    continue;
+                }
+
+                const auto step = ml::step{
+                    .inputs = place.inputs,
+                    .input = i,
+                    .result = place.array,
+                    .slope = *place.slope,
+                    .location = location,
+                };
+                const auto slope =
+                    std::visit([&](const auto& each) -> ml::array { return pull(each, step); }, node);
+                target.slope = added(target.slope, slope, location);
+            }
+        }
+
+        using own_slopes = std::vector<std::optional<ml::array>>;
+
+        auto own_slope(const reached& place, const std::optional<own_slopes>& given, std::size_t input,
+                       std::source_location location) -> ml::array {
             const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
-                return operation::failed(
-                    rei::error{code, std::format("gradients of {}: {}", name, reason), location});
+                return operation::failed(rei::error{
+                    code, std::format("gradients of {}: {}", place.kernel->name, reason), location});
             };
+            if (!given) {
+                return refuse(ml::error_code::no_kernel, "it was given no gradient");
+            }
+            if (given->size() != place.inputs.size()) {
+                return refuse(ml::error_code::invalid_argument,
+                              std::format("its gradient gives {} slopes for {} inputs", given->size(),
+                                          place.inputs.size()));
+            }
+
+            const auto& slope = (*given)[input];
+            if (!slope) {
+                return refuse(ml::error_code::no_kernel,
+                              std::format("its gradient gives none for input {}", input));
+            }
+
+            const auto& array = place.inputs[input];
+            if (!slope->error() &&
+                (slope->dtype() != slope_dtype(array.dtype()) || slope->shape() != array.shape())) {
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("its gradient gives {} {} for input {}, {} {}", slope->dtype(),
+                                          slope->shape(), input, array.dtype(), array.shape()));
+            }
+
+            return *slope;
+        }
+
+        auto pull_through_own_kernel(const reached& place, reached_arrays& graph,
+                                     std::source_location location) -> void {
+            const auto& inputs = place.inputs;
+            const auto outputs = operation::results_of(place.array);
+            const auto first = std::ranges::find_if(
+                outputs, [&](const ml::array& output) -> bool { return graph.find(output).has_value(); });
+            if (operation::id_of(*first) != operation::id_of(place.array)) {
+                return;
+            }
 
             auto slopes = std::vector<ml::array>{};
             for (const auto& output : outputs) {
@@ -460,36 +542,16 @@ namespace rei::ml {
                                                              : ml::full(output.shape(), 0, dtype, location));
             }
 
-            auto given = std::optional<std::vector<std::optional<ml::array>>>{};
+            auto given = std::optional<own_slopes>{};
             if (place.kernel->gradient) {
                 given = place.kernel->gradient(inputs, outputs, slopes);
             }
             for (auto i = 0uz; i < inputs.size(); i++) {
-                const auto dtype = slope_dtype(inputs[i].dtype());
                 const auto target = graph.find(inputs[i]);
-                if (!dtype || !target || !target->get().is_wanted) {
-                    continue;
+                if (slope_dtype(inputs[i].dtype()) && target && target->get().is_wanted) {
+                    target->get().slope =
+                        added(target->get().slope, own_slope(place, given, i, location), location);
                 }
-
-                auto slope = std::optional<ml::array>{};
-                if (!given) {
-                    slope = refuse(ml::error_code::no_kernel, "it was given no gradient");
-                } else if (given->size() != inputs.size()) {
-                    slope = refuse(ml::error_code::invalid_argument,
-                                   std::format("its gradient gives {} slopes for {} inputs", given->size(),
-                                               inputs.size()));
-                } else if (!(*given)[i]) {
-                    slope = refuse(ml::error_code::no_kernel,
-                                   std::format("its gradient gives none for input {}", i));
-                } else if (const auto& own = *(*given)[i];
-                           !own.error() && (own.dtype() != *dtype || own.shape() != inputs[i].shape())) {
-                    slope = refuse(ml::error_code::shape_mismatch,
-                                   std::format("its gradient gives {} {} for input {}, {} {}", own.dtype(),
-                                               own.shape(), i, inputs[i].dtype(), inputs[i].shape()));
-                } else {
-                    slope = own;
-                }
-                target->get().slope = added(target->get().slope, *slope, location);
             }
         }
     } // namespace
@@ -520,34 +582,15 @@ namespace rei::ml {
         }
 
         auto graph = reached_arrays{loss};
-        auto oldest = std::numeric_limits<std::uint64_t>::max();
-        for (const auto& parameter : parameters) {
-            oldest = std::min(oldest, operation::id_of(operation::results_of(parameter).back()));
-
-            if (const auto found = graph.find(parameter)) {
-                found->get().is_wanted = true;
-            }
-        }
-
-        for (auto& place : graph.all()) {
-            const auto& source = operation::of(place.array);
-            const auto is_constant = operation::id_of(place.array) <= oldest ||
-                                     std::holds_alternative<nodes::detach>(source.node());
-
-            if (source.let_go() && !place.is_wanted && !is_constant) {
-                std::ranges::fill(
-                    slopes, refuse(std::format(
-                                "the {} at {}:{} was evaluated before, so what it was computed from is gone; "
-                                "ask for gradients first, or detach it",
-                                detail::name_of(source.node()), source.location().file_name(),
-                                source.location().line())));
-                return slopes;
-            }
-
-            for (const auto& input : place.inputs) {
-                place.is_wanted = place.is_wanted ||
-                                  (takes_slope(source.node(), input) && graph.find(input)->get().is_wanted);
-            }
+        if (const auto gone = mark_wanted(graph, parameters)) {
+            const auto& source = operation::of(*gone);
+            std::ranges::fill(
+                slopes, refuse(std::format(
+                            "the {} at {}:{} was evaluated before, so what it was computed from is gone; "
+                            "ask for gradients first, or detach it",
+                            detail::name_of(source.node()), source.location().file_name(),
+                            source.location().line())));
+            return slopes;
         }
 
         graph.find(loss)->get().slope = ml::full(loss.shape(), 1, *dtype, location);
@@ -557,48 +600,10 @@ namespace rei::ml {
             }
 
             join_cutouts(place, location);
-            const auto& source = operation::of(place.array);
-            const auto& inputs = place.inputs;
             if (place.kernel) {
-                const auto results = operation::results_of(place.array);
-                const auto first = std::ranges::find_if(
-                    results, [&](const ml::array& result) -> bool { return graph.find(result).has_value(); });
-                if (operation::id_of(*first) == operation::id_of(place.array)) {
-                    pull_own(place, graph, location);
-                }
-                continue;
-            }
-            for (auto i = 0uz; i < inputs.size(); i++) {
-                if (!takes_slope(source.node(), inputs[i])) {
-                    continue;
-                }
-
-                auto& target = graph.find(inputs[i])->get();
-                if (!target.is_wanted) {
-                    continue;
-                }
-
-                if (const auto* const slice = std::get_if<nodes::slice>(&source.node())) {
-                    const auto end = slice->begin + place.array.shape().extents()[slice->axis];
-                    target.cutouts.push_back({
-                        .axis = slice->axis,
-                        .range = {.begin = slice->begin, .end = end},
-                        .slope = *place.slope,
-                    });
-                    continue;
-                }
-
-                const auto step = ml::step{
-                    .inputs = inputs,
-                    .input = i,
-                    .result = place.array,
-                    .slope = *place.slope,
-                    .location = location,
-                };
-                const auto slope =
-                    std::visit([&](const auto& node) -> std::optional<ml::array> { return pull(node, step); },
-                               source.node());
-                target.slope = added(target.slope, *slope, location);
+                pull_through_own_kernel(place, graph, location);
+            } else {
+                pull_through(place, graph, location);
             }
         }
 

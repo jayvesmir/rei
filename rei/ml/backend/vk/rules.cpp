@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <utility>
@@ -19,15 +20,37 @@ namespace rei::ml::backend::vk {
         namespace matrices = kernels::matrices;
         namespace summed_tiles = kernels::correlate_tiles;
         namespace tiled = kernels::convolve_tiles;
+        using enum ml::dtype;
 
         constexpr auto number_of_dtypes = std::to_underlying(ml::dtype::uint64) + 1U;
 
-        constexpr auto product_in_64_lanes(matrices::variant variant, ml::dtype dtype,
-                                           ml::dtype total) noexcept -> backend::product_tiling {
+        struct tile_shape {
+            std::uint32_t side;
+            std::uint32_t lines;
+            std::uint32_t lanes;
+        };
+
+        constexpr auto in_64_lanes = tile_shape{.side = 16, .lines = 4, .lanes = 64};
+        constexpr auto in_32_lanes = tile_shape{.side = 16, .lines = 1, .lanes = 32};
+        constexpr auto in_8_lanes = tile_shape{.side = 8, .lines = 1, .lanes = 8};
+
+        constexpr auto sum_of(ml::dtype dtype) noexcept -> ml::dtype {
+            switch (dtype) {
+            case int8:
+                return int32;
+            case uint8:
+                return uint32;
+            default:
+                return float32;
+            }
+        }
+
+        constexpr auto product_in_64_lanes(matrices::variant variant, ml::dtype dtype) noexcept
+            -> backend::product_tiling {
             return {
                 .variant = std::to_underlying(variant),
                 .dtype = dtype,
-                .total = total,
+                .total = sum_of(dtype),
                 .side = 16,
                 .tiles = {.rows = 4, .columns = 8, .inner = 4},
                 .lanes = 64,
@@ -35,12 +58,12 @@ namespace rei::ml::backend::vk {
             };
         }
 
-        constexpr auto product_in_32_lanes(matrices::variant variant, ml::dtype dtype,
-                                           ml::dtype total) noexcept -> backend::product_tiling {
+        constexpr auto product_in_32_lanes(matrices::variant variant, ml::dtype dtype) noexcept
+            -> backend::product_tiling {
             return {
                 .variant = std::to_underlying(variant),
                 .dtype = dtype,
-                .total = total,
+                .total = sum_of(dtype),
                 .side = 16,
                 .tiles = {.rows = 4, .columns = 4, .inner = 4},
                 .lanes = 32,
@@ -48,35 +71,30 @@ namespace rei::ml::backend::vk {
         }
 
         constexpr auto products = std::array{
-            product_in_64_lanes(matrices::variant::float16_16, ml::dtype::float16, ml::dtype::float32),
-            product_in_64_lanes(matrices::variant::bfloat16_16, ml::dtype::bfloat16, ml::dtype::float32),
-            product_in_64_lanes(matrices::variant::float8_e4m3_16, ml::dtype::float8_e4m3,
-                                ml::dtype::float32),
-            product_in_64_lanes(matrices::variant::float8_e5m2_16, ml::dtype::float8_e5m2,
-                                ml::dtype::float32),
-            product_in_64_lanes(matrices::variant::int8_16, ml::dtype::int8, ml::dtype::int32),
-            product_in_64_lanes(matrices::variant::uint8_16, ml::dtype::uint8, ml::dtype::uint32),
-            product_in_32_lanes(matrices::variant::float16_16_narrow, ml::dtype::float16, ml::dtype::float32),
-            product_in_32_lanes(matrices::variant::bfloat16_16_narrow, ml::dtype::bfloat16,
-                                ml::dtype::float32),
-            product_in_32_lanes(matrices::variant::float8_e4m3_16_narrow, ml::dtype::float8_e4m3,
-                                ml::dtype::float32),
-            product_in_32_lanes(matrices::variant::float8_e5m2_16_narrow, ml::dtype::float8_e5m2,
-                                ml::dtype::float32),
-            product_in_32_lanes(matrices::variant::int8_16_narrow, ml::dtype::int8, ml::dtype::int32),
-            product_in_32_lanes(matrices::variant::uint8_16_narrow, ml::dtype::uint8, ml::dtype::uint32),
+            product_in_64_lanes(matrices::variant::float16_16, float16),
+            product_in_64_lanes(matrices::variant::bfloat16_16, bfloat16),
+            product_in_64_lanes(matrices::variant::float8_e4m3_16, float8_e4m3),
+            product_in_64_lanes(matrices::variant::float8_e5m2_16, float8_e5m2),
+            product_in_64_lanes(matrices::variant::int8_16, int8),
+            product_in_64_lanes(matrices::variant::uint8_16, uint8),
+            product_in_32_lanes(matrices::variant::float16_16_narrow, float16),
+            product_in_32_lanes(matrices::variant::bfloat16_16_narrow, bfloat16),
+            product_in_32_lanes(matrices::variant::float8_e4m3_16_narrow, float8_e4m3),
+            product_in_32_lanes(matrices::variant::float8_e5m2_16_narrow, float8_e5m2),
+            product_in_32_lanes(matrices::variant::int8_16_narrow, int8),
+            product_in_32_lanes(matrices::variant::uint8_16_narrow, uint8),
             backend::product_tiling{
                 .variant = std::to_underlying(matrices::variant::float16_8),
-                .dtype = ml::dtype::float16,
-                .total = ml::dtype::float32,
+                .dtype = float16,
+                .total = float32,
                 .side = 8,
                 .tiles = {.rows = 2, .columns = 4, .inner = 2},
                 .lanes = 8,
             },
             backend::product_tiling{
                 .variant = std::to_underlying(matrices::variant::int8_8),
-                .dtype = ml::dtype::int8,
-                .total = ml::dtype::int32,
+                .dtype = int8,
+                .total = int32,
                 .side = 8,
                 .tiles = {.rows = 2, .columns = 2, .inner = 1},
                 .lanes = 8,
@@ -85,8 +103,8 @@ namespace rei::ml::backend::vk {
             },
             backend::product_tiling{
                 .variant = std::to_underlying(matrices::variant::uint8_8),
-                .dtype = ml::dtype::uint8,
-                .total = ml::dtype::uint32,
+                .dtype = uint8,
+                .total = uint32,
                 .side = 8,
                 .tiles = {.rows = 1, .columns = 2, .inner = 2},
                 .lanes = 8,
@@ -94,120 +112,64 @@ namespace rei::ml::backend::vk {
             },
         };
 
-        constexpr auto in_64_lanes(tiled::variant variant, ml::dtype dtype, ml::dtype sum,
+        constexpr auto convolution(const tile_shape& shape, tiled::variant variant, ml::dtype dtype,
                                    ml::dtype result) noexcept -> backend::convolution_tiling {
             return {
                 .variant = std::to_underlying(variant),
                 .dtype = dtype,
-                .sum = sum,
+                .sum = sum_of(dtype),
                 .result = result,
-                .side = 16,
-                .lines = 4,
-                .lanes = 64,
-            };
-        }
-
-        constexpr auto in_32_lanes(tiled::variant variant, ml::dtype dtype, ml::dtype sum,
-                                   ml::dtype result) noexcept -> backend::convolution_tiling {
-            return {
-                .variant = std::to_underlying(variant),
-                .dtype = dtype,
-                .sum = sum,
-                .result = result,
-                .side = 16,
-                .lines = 1,
-                .lanes = 32,
-            };
-        }
-
-        constexpr auto in_8_lanes(tiled::variant variant, ml::dtype dtype, ml::dtype sum,
-                                  ml::dtype result) noexcept -> backend::convolution_tiling {
-            return {
-                .variant = std::to_underlying(variant),
-                .dtype = dtype,
-                .sum = sum,
-                .result = result,
-                .side = 8,
-                .lines = 1,
-                .lanes = 8,
+                .side = shape.side,
+                .lines = shape.lines,
+                .lanes = shape.lanes,
             };
         }
 
         constexpr auto convolutions = std::array{
-            in_64_lanes(tiled::variant::float16_16_tall, ml::dtype::float16, ml::dtype::float32,
-                        ml::dtype::float16),
-            in_64_lanes(tiled::variant::bfloat16_16_tall, ml::dtype::bfloat16, ml::dtype::float32,
-                        ml::dtype::bfloat16),
-            in_64_lanes(tiled::variant::float8_e4m3_16_tall, ml::dtype::float8_e4m3, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_64_lanes(tiled::variant::float8_e5m2_16_tall, ml::dtype::float8_e5m2, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_64_lanes(tiled::variant::int8_16_tall, ml::dtype::int8, ml::dtype::int32, ml::dtype::int32),
-            in_64_lanes(tiled::variant::uint8_16_tall, ml::dtype::uint8, ml::dtype::uint32,
-                        ml::dtype::uint32),
-            in_64_lanes(tiled::variant::float16_16_tall_to_float32, ml::dtype::float16, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_64_lanes(tiled::variant::bfloat16_16_tall_to_float32, ml::dtype::bfloat16, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_64_lanes(tiled::variant::int8_16_tall_to_float32, ml::dtype::int8, ml::dtype::int32,
-                        ml::dtype::float32),
-            in_32_lanes(tiled::variant::float16_16, ml::dtype::float16, ml::dtype::float32,
-                        ml::dtype::float16),
-            in_32_lanes(tiled::variant::bfloat16_16, ml::dtype::bfloat16, ml::dtype::float32,
-                        ml::dtype::bfloat16),
-            in_32_lanes(tiled::variant::float8_e4m3_16, ml::dtype::float8_e4m3, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_32_lanes(tiled::variant::float8_e5m2_16, ml::dtype::float8_e5m2, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_32_lanes(tiled::variant::int8_16, ml::dtype::int8, ml::dtype::int32, ml::dtype::int32),
-            in_32_lanes(tiled::variant::uint8_16, ml::dtype::uint8, ml::dtype::uint32, ml::dtype::uint32),
-            in_32_lanes(tiled::variant::float16_16_to_float32, ml::dtype::float16, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_32_lanes(tiled::variant::bfloat16_16_to_float32, ml::dtype::bfloat16, ml::dtype::float32,
-                        ml::dtype::float32),
-            in_32_lanes(tiled::variant::int8_16_to_float32, ml::dtype::int8, ml::dtype::int32,
-                        ml::dtype::float32),
-            in_8_lanes(tiled::variant::float16_8, ml::dtype::float16, ml::dtype::float32, ml::dtype::float16),
-            in_8_lanes(tiled::variant::int8_8, ml::dtype::int8, ml::dtype::int32, ml::dtype::int32),
-            in_8_lanes(tiled::variant::uint8_8, ml::dtype::uint8, ml::dtype::uint32, ml::dtype::uint32),
-            in_8_lanes(tiled::variant::float16_8_to_float32, ml::dtype::float16, ml::dtype::float32,
-                       ml::dtype::float32),
-            in_8_lanes(tiled::variant::int8_8_to_float32, ml::dtype::int8, ml::dtype::int32,
-                       ml::dtype::float32),
+            convolution(in_64_lanes, tiled::variant::float16_16_tall, float16, float16),
+            convolution(in_64_lanes, tiled::variant::bfloat16_16_tall, bfloat16, bfloat16),
+            convolution(in_64_lanes, tiled::variant::float8_e4m3_16_tall, float8_e4m3, float32),
+            convolution(in_64_lanes, tiled::variant::float8_e5m2_16_tall, float8_e5m2, float32),
+            convolution(in_64_lanes, tiled::variant::int8_16_tall, int8, int32),
+            convolution(in_64_lanes, tiled::variant::uint8_16_tall, uint8, uint32),
+            convolution(in_64_lanes, tiled::variant::float16_16_tall_to_float32, float16, float32),
+            convolution(in_64_lanes, tiled::variant::bfloat16_16_tall_to_float32, bfloat16, float32),
+            convolution(in_64_lanes, tiled::variant::int8_16_tall_to_float32, int8, float32),
+            convolution(in_32_lanes, tiled::variant::float16_16, float16, float16),
+            convolution(in_32_lanes, tiled::variant::bfloat16_16, bfloat16, bfloat16),
+            convolution(in_32_lanes, tiled::variant::float8_e4m3_16, float8_e4m3, float32),
+            convolution(in_32_lanes, tiled::variant::float8_e5m2_16, float8_e5m2, float32),
+            convolution(in_32_lanes, tiled::variant::int8_16, int8, int32),
+            convolution(in_32_lanes, tiled::variant::uint8_16, uint8, uint32),
+            convolution(in_32_lanes, tiled::variant::float16_16_to_float32, float16, float32),
+            convolution(in_32_lanes, tiled::variant::bfloat16_16_to_float32, bfloat16, float32),
+            convolution(in_32_lanes, tiled::variant::int8_16_to_float32, int8, float32),
+            convolution(in_8_lanes, tiled::variant::float16_8, float16, float16),
+            convolution(in_8_lanes, tiled::variant::int8_8, int8, int32),
+            convolution(in_8_lanes, tiled::variant::uint8_8, uint8, uint32),
+            convolution(in_8_lanes, tiled::variant::float16_8_to_float32, float16, float32),
+            convolution(in_8_lanes, tiled::variant::int8_8_to_float32, int8, float32),
         };
 
-        constexpr auto slope_in_64_lanes(summed_tiles::variant variant, ml::dtype dtype,
-                                         ml::dtype sum) noexcept -> backend::slope_tiling {
+        constexpr auto slope(const tile_shape& shape, summed_tiles::variant variant, ml::dtype dtype) noexcept
+            -> backend::slope_tiling {
             return {
                 .variant = std::to_underlying(variant),
                 .dtype = dtype,
-                .sum = sum,
-                .side = 16,
-                .lanes = 64,
-            };
-        }
-
-        constexpr auto slope_in_8_lanes(summed_tiles::variant variant, ml::dtype dtype,
-                                        ml::dtype sum) noexcept -> backend::slope_tiling {
-            return {
-                .variant = std::to_underlying(variant),
-                .dtype = dtype,
-                .sum = sum,
-                .side = 8,
-                .lanes = 8,
+                .sum = sum_of(dtype),
+                .side = shape.side,
+                .lanes = shape.lanes,
             };
         }
 
         constexpr auto slopes = std::array{
-            slope_in_64_lanes(summed_tiles::variant::float16_16, ml::dtype::float16, ml::dtype::float32),
-            slope_in_64_lanes(summed_tiles::variant::bfloat16_16, ml::dtype::bfloat16, ml::dtype::float32),
-            slope_in_64_lanes(summed_tiles::variant::float8_e4m3_16, ml::dtype::float8_e4m3,
-                              ml::dtype::float32),
-            slope_in_64_lanes(summed_tiles::variant::float8_e5m2_16, ml::dtype::float8_e5m2,
-                              ml::dtype::float32),
-            slope_in_64_lanes(summed_tiles::variant::int8_16, ml::dtype::int8, ml::dtype::int32),
-            slope_in_8_lanes(summed_tiles::variant::float16_8, ml::dtype::float16, ml::dtype::float32),
-            slope_in_8_lanes(summed_tiles::variant::int8_8, ml::dtype::int8, ml::dtype::int32),
+            slope(in_64_lanes, summed_tiles::variant::float16_16, float16),
+            slope(in_64_lanes, summed_tiles::variant::bfloat16_16, bfloat16),
+            slope(in_64_lanes, summed_tiles::variant::float8_e4m3_16, float8_e4m3),
+            slope(in_64_lanes, summed_tiles::variant::float8_e5m2_16, float8_e5m2),
+            slope(in_64_lanes, summed_tiles::variant::int8_16, int8),
+            slope(in_8_lanes, summed_tiles::variant::float16_8, float16),
+            slope(in_8_lanes, summed_tiles::variant::int8_8, int8),
         };
 
         auto dtype_of(gpu::vk::component_type component) -> std::optional<ml::dtype> {

@@ -32,11 +32,11 @@
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
+#include "rei/ml/tests/custom.hpp"
 #include "rei/ml/tests/shaders/divide.hpp"
 #include "rei/ml/tests/shaders/same.hpp"
 #include "rei/ml/tests/shaders/warp.hpp"
 #include "rei/ml/tests/shaders/warp_slopes.hpp"
-#include "rei/ml/tests/support.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -55,59 +55,21 @@ namespace {
     const auto warp_words = std::ranges::to<words>(shaders::warp::spirv);
     const auto warp_slopes_words = std::ranges::to<words>(shaders::warp_slopes::spirv);
 
-    class ml_custom : public ml::tests::engines {
+    class ml_custom : public ml::tests::custom_kernels {
       protected:
-        static auto path_in(const std::string& variable) -> std::filesystem::path {
-            const auto* const path = std::getenv(variable.c_str());
-            EXPECT_NE(path, nullptr) << variable << " is set by the test's target";
-
-            return path != nullptr ? path : "";
-        }
-
         template <typename ValueType> static auto bytes_of(const ValueType& value) -> std::vector<std::byte> {
             return std::ranges::to<std::vector>(std::as_bytes(std::span{&value, 1}));
+        }
+
+        static auto divide(const std::variant<words, std::string>& source, const ml::array& numbers,
+                           std::uint32_t divisor) -> std::vector<ml::array> {
+            return custom_kernels::divide({.source = source, .name = "divide"}, numbers, divisor);
         }
 
         static auto divide(const std::variant<words, std::string>& source, const words& numbers,
                            std::uint32_t divisor) -> std::vector<ml::array> {
             return divide(source, array_of<std::uint32_t>(ml::dtype::uint32, {numbers.size()}, numbers),
                           divisor);
-        }
-
-        static auto divide(const std::variant<words, std::string>& source, const ml::array& numbers,
-                           std::uint32_t divisor) -> std::vector<ml::array> {
-            const auto count = static_cast<std::uint32_t>(*numbers.shape().elements());
-
-            return ml::run(
-                {
-                    .source = source,
-                    .groups = {(count + 3) / 4, 1, 1},
-                    .constants = bytes_of(shaders::divide::constants{.count = count, .divisor = divisor}),
-                    .name = "divide",
-                },
-                {numbers},
-                {
-                    {.dtype = ml::dtype::uint32, .shape = numbers.shape()},
-                    {.dtype = ml::dtype::uint32, .shape = numbers.shape()},
-                    {.dtype = ml::dtype::uint32, .shape = {divisor}, .zeroed = true},
-                });
-        }
-
-        auto expect_divided(const std::vector<ml::array>& results, const words& numbers,
-                            std::uint32_t divisor) const -> void {
-            auto quotients = words{};
-            auto remainders = words{};
-            auto counts = words(divisor);
-            for (const auto number : numbers) {
-                quotients.push_back(number / divisor);
-                remainders.push_back(number % divisor);
-                counts[number % divisor]++;
-            }
-
-            ASSERT_EQ(results.size(), 3U);
-            EXPECT_EQ(values_of<std::uint32_t>(results[0]), quotients);
-            EXPECT_EQ(values_of<std::uint32_t>(results[1]), remainders);
-            EXPECT_EQ(values_of<std::uint32_t>(results[2]), counts);
         }
 
         static auto warp(const ml::array& picture, const ml::array& positions) -> ml::array {

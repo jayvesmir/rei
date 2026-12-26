@@ -15,6 +15,7 @@
 #include "rei/ml/backend/cpu/types.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/threefry.hpp"
 #include "rei/ml/dtype.hpp"
@@ -60,7 +61,7 @@ namespace rei::ml::backend::cpu {
 
         auto rows_of(const cpu::view& indices) -> std::vector<std::uint32_t> {
             const auto layout = cpu::merged(indices.extents, std::array{indices.strides});
-            auto rows = std::vector<std::uint32_t>(cpu::elements(indices.extents));
+            auto rows = std::vector<std::uint32_t>(backend::elements(indices.extents));
             cpu::read<std::uint32_t>(indices, layout, 0, 0, rows);
 
             return rows;
@@ -81,7 +82,7 @@ namespace rei::ml::backend::cpu {
             zeros.strides[1].fill(0);
 
             const auto stride = places.strides[0][places.rank - 1];
-            const auto width = cpu::elements(extents);
+            const auto width = backend::elements(extents);
             const auto wanted = rows_of(indices);
             cpu::in_words_of(table.dtype, [&]<typename WordType> -> void {
                 static constexpr auto zero = std::array<WordType, 1>{};
@@ -111,7 +112,7 @@ namespace rei::ml::backend::cpu {
         auto add_rows(const cpu::view& slopes, const cpu::view& indices, const cpu::writable_view& result,
                       cpu::thread_pool& pool) -> void {
             const auto rows = result.extents[0];
-            const auto width = cpu::elements(result.extents.subspan(1));
+            const auto width = backend::elements(result.extents.subspan(1));
             const auto wanted = rows_of(indices);
             auto begins = std::vector<std::uint64_t>(rows + 1);
             for (const auto row : wanted) {
@@ -147,17 +148,6 @@ namespace rei::ml::backend::cpu {
                 };
                 cpu::in_parts(pool, rows, rows_of_a_part(width), add_up);
             });
-        }
-
-        auto digits_of(ml::dtype dtype) noexcept -> std::uint32_t {
-            switch (dtype) {
-            case ml::dtype::float16:
-                return 11;
-            case ml::dtype::bfloat16:
-                return 8;
-            default:
-                return 24;
-            }
         }
 
         auto horner(float value, std::span<const float> factors) noexcept -> float {
@@ -208,7 +198,7 @@ namespace rei::ml::backend::cpu {
         cpu::in_words_of(result.dtype, [&]<typename WordType> -> void {
             const auto from = cpu::elements_in<WordType>(source.bytes);
             const auto into = cpu::elements_in<WordType>(result.bytes);
-            cpu::in_parts(pool, cpu::elements(result.extents), cpu::elements_of_a_part,
+            cpu::in_parts(pool, backend::elements(result.extents), cpu::elements_of_a_part,
                           [&](std::uint64_t first, std::uint64_t count) -> void {
                               copy_range(from, into, layout, first, count);
                           });
@@ -234,7 +224,7 @@ namespace rei::ml::backend::cpu {
                     cpu::scatter(std::span<const TargetType>{converted}, layout, 0, first + done, into);
                 });
             };
-            cpu::in_parts(pool, cpu::elements(result.extents), cpu::elements_of_a_part, convert_part);
+            cpu::in_parts(pool, backend::elements(result.extents), cpu::elements_of_a_part, convert_part);
         };
         cpu::in_words_of(source.dtype, [&]<typename SourceType> -> void {
             cpu::in_words_of(result.dtype, [&]<typename TargetType> -> void {
@@ -272,7 +262,7 @@ namespace rei::ml::backend::cpu {
     auto compute(const nodes::random& node, [[maybe_unused]] std::span<const cpu::view> inputs,
                  const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
         const auto layout = cpu::merged(result.extents, std::array{result.strides});
-        const auto digits = digits_of(result.dtype);
+        const auto digits = ml::detail::random_digits_of(result.dtype);
         const auto draw_part = [&](std::uint64_t first, std::uint64_t count) -> void {
             auto held = std::array<float, cpu::most_at_once>{};
             cpu::in_blocks(count, [&](std::size_t done, std::size_t size) -> void {
@@ -281,6 +271,6 @@ namespace rei::ml::backend::cpu {
                 cpu::store<float>(numbers, result, layout, 0, first + done);
             });
         };
-        cpu::in_parts(pool, cpu::elements(result.extents), cpu::elements_of_a_part, draw_part);
+        cpu::in_parts(pool, backend::elements(result.extents), cpu::elements_of_a_part, draw_part);
     }
 } // namespace rei::ml::backend::cpu

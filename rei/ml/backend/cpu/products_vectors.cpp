@@ -11,6 +11,7 @@
 #include "rei/ml/backend/cpu/sides.hpp"
 #include "rei/ml/backend/cpu/targets.hpp"
 #include "rei/ml/backend/cpu/threads.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/dtype.hpp"
 
 #undef HWY_TARGET_INCLUDE
@@ -242,18 +243,16 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
         auto multiply(std::span<const cpu::sides<word_of<FactorType>>> pairs,
                       const cpu::totals<word_of<FactorType>>& totals, cpu::thread_pool& pool) -> void {
             constexpr auto wide = std::uint64_t{columns_of_a_tile<word_of<FactorType>>};
-            const auto parts = [](std::uint64_t whole, std::uint64_t part) -> std::uint64_t {
-                return (whole + part - 1) / part;
-            };
             auto inner = std::uint64_t{};
             for (const auto& pair : pairs) {
                 inner += pair.inner;
             }
 
             const auto products_of_a_panel = std::min(totals.rows, rows_of_a_block) * inner * wide;
-            const auto columns_of_a_block = parts(products_of_a_block, products_of_a_panel) * wide;
-            const auto blocks_of_a_row = parts(totals.columns, columns_of_a_block);
-            pool.run(parts(totals.rows, rows_of_a_block) * blocks_of_a_row, [&](std::uint64_t part) -> void {
+            const auto columns_of_a_block = backend::parts(products_of_a_block, products_of_a_panel) * wide;
+            const auto blocks_of_a_row = backend::parts(totals.columns, columns_of_a_block);
+            const auto blocks_of_a_column = backend::parts(totals.rows, rows_of_a_block);
+            pool.run(blocks_of_a_column * blocks_of_a_row, [&](std::uint64_t part) -> void {
                 const auto row = part / blocks_of_a_row * rows_of_a_block;
                 const auto column = part % blocks_of_a_row * columns_of_a_block;
                 multiply_block<FactorType>(

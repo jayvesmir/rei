@@ -42,6 +42,12 @@ namespace rei::ml::backend {
         std::uint32_t offset;
     };
 
+    struct loop {
+        std::uint32_t count;
+        std::uint32_t row;
+        std::array<std::uint32_t, 3> groups;
+    };
+
     struct grid {
         std::uint32_t row;
         std::array<std::uint32_t, 3> groups;
@@ -118,9 +124,21 @@ namespace rei::ml::backend {
         -> std::array<std::uint32_t, ml::detail::max_rank>;
     [[nodiscard]] auto strides_of(const backend::tensor& tensor)
         -> std::array<std::uint32_t, ml::detail::max_rank>;
-    [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto is_in_place(const backend::tensor& source, const backend::tensor& result) -> bool;
-    [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> backend::grid;
+    template <typename RecordType>
+    auto in_scratch(backend::recorder& recorder, ml::dtype dtype, backend::extents extents,
+                    const RecordType& record) -> std::expected<backend::tensor, rei::error> {
+        auto made = recorder.scratch(dtype, std::move(extents));
+        if (made) {
+            if (auto recorded = record(*made); !recorded) {
+                return std::unexpected(std::move(recorded).error());
+            }
+        }
+
+        return made;
+    }
+
+    [[nodiscard]] auto loop_over(std::uint64_t count, std::uint32_t local_size) -> backend::loop;
     [[nodiscard]] auto grid_over(const backend::facts& facts, std::uint64_t down, std::uint64_t across)
         -> backend::grid;
     [[nodiscard]] auto check_words(const backend::facts& facts, ml::dtype dtype)

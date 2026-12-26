@@ -33,15 +33,20 @@ namespace {
     constexpr auto mebibyte = std::uint64_t{1024 * 1024};
     constexpr auto never_issued = gpu::vk::ticket{.queue = 0, .value = 1'000'000};
 
-    auto counted(std::size_t count, float first = 0.0F) -> std::vector<float> {
-        return std::views::iota(0uz, count) | std::views::transform([&](std::size_t index) -> float {
-                   return first + static_cast<float>(index);
-               }) |
-               std::ranges::to<std::vector>();
-    }
-
     class ml_vk_engine : public ml::tests::engines {
       protected:
+        [[nodiscard]] auto buffer_to_fill(std::uint64_t size) const
+            -> std::shared_ptr<const gpu::vk::buffer> {
+            auto buffer = gpu::vk::buffer::make(device(), {
+                                                              .size = size,
+                                                              .usage = gpu::vk::buffer_usage::storage_buffer |
+                                                                       gpu::vk::buffer_usage::transfer_dst,
+                                                          });
+            EXPECT_TRUE(buffer) << buffer.error();
+
+            return std::make_shared<const gpu::vk::buffer>(std::move(*buffer));
+        }
+
         [[nodiscard]] auto image_of(gpu::vk::format format, gpu::vk::extent extent,
                                     std::span<const std::byte> texels) const -> gpu::vk::image {
             auto image = gpu::vk::image::make(device(), {
@@ -393,13 +398,7 @@ namespace {
         const auto of_image = count_on(ml::reshape(engine().from_image(image), {side, side}));
         EXPECT_EQ(values_of<float>(of_image), expected);
 
-        auto made = gpu::vk::buffer::make(device(), {
-                                                        .size = std::span{fives}.size_bytes(),
-                                                        .usage = gpu::vk::buffer_usage::storage_buffer |
-                                                                 gpu::vk::buffer_usage::transfer_dst,
-                                                    });
-        ASSERT_TRUE(made) << made.error();
-        const auto buffer = std::make_shared<const gpu::vk::buffer>(std::move(*made));
+        const auto buffer = buffer_to_fill(std::span{fives}.size_bytes());
         static_cast<void>(keep_graphics_busy());
         auto commands = device().queue().record("fill");
         commands.upload(*buffer, std::as_bytes(std::span{fives}));
@@ -417,13 +416,7 @@ namespace {
         }
 
         const auto numbers = counted(256);
-        auto made = gpu::vk::buffer::make(device(), {
-                                                        .size = 1024,
-                                                        .usage = gpu::vk::buffer_usage::storage_buffer |
-                                                                 gpu::vk::buffer_usage::transfer_dst,
-                                                    });
-        ASSERT_TRUE(made) << made.error();
-        const auto buffer = std::make_shared<const gpu::vk::buffer>(std::move(*made));
+        const auto buffer = buffer_to_fill(1024);
 
         const auto wrapped = engine().wrap(buffer, ml::dtype::float32, {4, 50}, 20);
         ASSERT_FALSE(wrapped.error());

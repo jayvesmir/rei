@@ -9,7 +9,6 @@
 #include <iterator>
 #include <numeric>
 #include <optional>
-#include <ranges>
 #include <source_location>
 #include <span>
 #include <string>
@@ -27,7 +26,7 @@
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/kernel.hpp"
 #include "rei/ml/shape.hpp"
-#include "rei/ml/tests/support.hpp"
+#include "rei/ml/tests/custom.hpp"
 
 namespace ml = rei::ml;
 namespace gpu = rei::gpu;
@@ -56,15 +55,8 @@ namespace {
         }
     )"};
 
-    class ml_metal_custom : public ml::tests::engines {
+    class ml_metal_custom : public ml::tests::custom_kernels {
       protected:
-        static auto path_in(const char* variable) -> std::filesystem::path {
-            const auto* const path = std::getenv(variable);
-            EXPECT_NE(path, nullptr) << variable << " is set by the test's target";
-
-            return path != nullptr ? path : "";
-        }
-
         auto open_with_slang(std::vector<std::filesystem::path> search_paths = {}) -> void {
             open_metal({
                 .compiler =
@@ -86,38 +78,6 @@ namespace {
 
             auto file = std::ifstream{path_in("REI_ML_TESTS_DIVIDE_SLANG"), std::ios::binary};
             return {.source = std::string{std::istreambuf_iterator<char>{file}, {}}};
-        }
-
-        static auto divided(ml::kernel kernel, const ml::array& numbers, std::uint32_t divisor)
-            -> std::vector<ml::array> {
-            const auto count = static_cast<std::uint32_t>(*numbers.shape().elements());
-            const auto constants = std::array{count, divisor};
-            kernel.groups = {(count + 3) / 4, 1, 1};
-            kernel.constants = std::ranges::to<std::vector>(std::as_bytes(std::span{constants}));
-
-            return ml::run(std::move(kernel), {numbers},
-                           {
-                               {.dtype = ml::dtype::uint32, .shape = numbers.shape()},
-                               {.dtype = ml::dtype::uint32, .shape = numbers.shape()},
-                               {.dtype = ml::dtype::uint32, .shape = {divisor}, .zeroed = true},
-                           });
-        }
-
-        auto expect_divided(const std::vector<ml::array>& results, const words& numbers,
-                            std::uint32_t divisor) const -> void {
-            auto quotients = words{};
-            auto remainders = words{};
-            auto counts = words(divisor);
-            for (const auto number : numbers) {
-                quotients.push_back(number / divisor);
-                remainders.push_back(number % divisor);
-                counts[number % divisor]++;
-            }
-
-            ASSERT_EQ(results.size(), 3U);
-            EXPECT_EQ(values_of<std::uint32_t>(results[0]), quotients);
-            EXPECT_EQ(values_of<std::uint32_t>(results[1]), remainders);
-            EXPECT_EQ(values_of<std::uint32_t>(results[2]), counts);
         }
     };
 
@@ -145,10 +105,10 @@ namespace {
             SCOPED_TRACE(language == ml::shader_language::slang ? "in Slang" : "in Metal");
             const auto kernel = divide_in(language);
             const auto results = std::array{
-                divided(kernel, whole, 10),
-                divided(kernel, turned, 7),
-                divided(kernel, second_row, 100),
-                divided(kernel, off_an_alignment, 9),
+                divide(kernel, whole, 10),
+                divide(kernel, turned, 7),
+                divide(kernel, second_row, 100),
+                divide(kernel, off_an_alignment, 9),
             };
             {
                 auto threads = std::vector<std::jthread>{};
@@ -161,8 +121,8 @@ namespace {
             expect_divided(results[2], of_second_row, 100);
             expect_divided(results[3], of_the_rest, 9);
 
-            const auto first = divided(kernel, whole, 1000);
-            const auto after_the_first = divided(kernel, first[1] + 3U, 9);
+            const auto first = divide(kernel, whole, 1000);
+            const auto after_the_first = divide(kernel, first[1] + 3U, 9);
             auto remainders = words{};
             for (const auto number : numbers) {
                 remainders.push_back((number % 1000) + 3);

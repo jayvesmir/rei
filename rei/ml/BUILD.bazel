@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
 load("//rei:copts.bzl", "CXXOPTS")
 load("//rei/gpu:metal/shaders.bzl", "metal_shaders")
 load("//rei/gpu:vk/shaders.bzl", "kernel_interface", "slang_spirv", "spirv_table")
@@ -82,11 +83,13 @@ cc_library(
         "norm.cpp",
         "parameters.cpp",
         "pool.cpp",
+        "products.cpp",
         "random.cpp",
         "recurrent.cpp",
         "sgd.cpp",
         "shape.cpp",
         "tensor.cpp",
+        "views.cpp",
     ],
 
     hdrs = [
@@ -96,6 +99,7 @@ cc_library(
         "convert.hpp",
         "convolution.hpp",
         "detail/arrays.hpp",
+        "detail/entries.hpp",
         "detail/first_values.hpp",
         "detail/graph.hpp",
         "detail/optimizer.hpp",
@@ -198,8 +202,11 @@ cc_library(
         "backend/chains.cpp",
         "backend/engine.cpp",
         "backend/memory.cpp",
+        "backend/neural/groups.cpp",
+        "backend/neural/text.cpp",
         "backend/places.cpp",
         "backend/plan.cpp",
+        "backend/refusals.cpp",
         "backend/sums.cpp",
         "backend/tails.cpp",
         "backend/waiting.cpp",
@@ -209,10 +216,14 @@ cc_library(
         "backend/awaiter.hpp",
         "backend/chains.hpp",
         "backend/engine.hpp",
+        "backend/evaluation.hpp",
         "backend/memory.hpp",
+        "backend/neural/groups.hpp",
+        "backend/neural/text.hpp",
         "backend/places.hpp",
         "backend/plan.hpp",
         "backend/pool.hpp",
+        "backend/refusals.hpp",
         "backend/small_vector.hpp",
         "backend/sums.hpp",
         "backend/tails.hpp",
@@ -239,6 +250,9 @@ cc_library(
         "backend/gpu/choices.cpp",
         "backend/gpu/conversion.cpp",
         "backend/gpu/convolution.cpp",
+        "backend/gpu/convolution_plain.cpp",
+        "backend/gpu/convolution_tiles.cpp",
+        "backend/gpu/copy.cpp",
         "backend/gpu/custom.cpp",
         "backend/gpu/dispatch.cpp",
         "backend/gpu/elementwise.cpp",
@@ -251,7 +265,7 @@ cc_library(
         "backend/gpu/recorder.cpp",
         "backend/gpu/reduction.cpp",
         "backend/gpu/scatter.cpp",
-        "backend/gpu/selection.cpp",
+        "backend/gpu/slope_tiles.cpp",
         "backend/gpu/steps.cpp",
         "backend/gpu/unfold.cpp",
         "backend/gpu/winograd.cpp",
@@ -260,6 +274,7 @@ cc_library(
     hdrs = [
         "backend/gpu/chain.hpp",
         "backend/gpu/choices.hpp",
+        "backend/gpu/convolution.hpp",
         "backend/gpu/custom.hpp",
         "backend/gpu/dispatch.hpp",
         "backend/gpu/facts.hpp",
@@ -344,6 +359,28 @@ cc_library(
     visibility = ["//rei/ml:__subpackages__"],
 )
 
+objc_library(
+    name = "neural",
+
+    srcs = ["backend/neural/unit.mm"],
+    hdrs = ["backend/neural/unit.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/gpu:metal",
+    ],
+
+    linkopts = [
+        "-Wl,-framework,Foundation",
+        "-Wl,-framework,IOSurface",
+    ],
+
+    target_compatible_with = ["@platforms//os:macos"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
 cc_library(
     name = "metal",
     include_prefix = "ml",
@@ -370,6 +407,7 @@ cc_library(
         ":kernels_metal",
         ":metal_rules",
         ":ml",
+        ":neural",
         "//rei/core:error",
         "//rei/gpu:metal",
     ],

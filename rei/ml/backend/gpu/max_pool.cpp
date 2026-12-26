@@ -40,8 +40,8 @@ namespace rei::ml::backend {
             const auto from_value = recorder.bind(value);
             const auto from_other = recorder.bind(other);
             const auto onto = recorder.bind(target);
-            const auto count = backend::elements(std::span{target.extents}.first<4>());
-            const auto grid = backend::grid_of(count, kernel::local_size.width);
+            const auto loop = backend::loop_over(backend::elements(std::span{target.extents}.first<4>()),
+                                                 kernel::local_size.width);
 
             return recorder.run(
                 {.kernel = "max_pool", .variant = choice.variant, .constants = constants.values()},
@@ -52,8 +52,8 @@ namespace rei::ml::backend {
                     .result = onto.range,
                 },
                 kernel::constants{
-                    .count = static_cast<std::uint32_t>(count),
-                    .row = grid.row,
+                    .count = loop.count,
+                    .row = loop.row,
                     .channels = static_cast<std::uint32_t>(value.extents[1]),
                     .from = picture_of(over_pixels ? value : other),
                     .to = picture_of(target),
@@ -62,7 +62,7 @@ namespace rei::ml::backend {
                     .value = backend::operand_of<kernel::operand>(value, from_value),
                     .slope = backend::operand_of<kernel::operand>(other, from_other),
                 },
-                grid.groups, std::array{value, other}, target);
+                loop.groups, std::array{value, other}, target);
         }
     } // namespace
 
@@ -83,15 +83,13 @@ namespace rei::ml::backend {
         const auto is_wide = static_cast<kernel::variant>(choice.variant) == kernel::variant::float64;
         auto extents = slope.extents;
         extents.push_back(2);
-        const auto shares =
-            recorder.scratch(is_wide ? ml::dtype::float64 : ml::dtype::float32, std::move(extents));
-        if (!shares) {
-            return std::unexpected(shares.error());
-        }
-
-        return record_sweep(recorder, node, choice, sweep::shares, value, slope, *shares)
-            .and_then([&] -> backend::recorded {
-                return record_sweep(recorder, node, choice, sweep::slopes, value, *shares, result);
+        return backend::in_scratch(
+                   recorder, is_wide ? ml::dtype::float64 : ml::dtype::float32, std::move(extents),
+                   [&](const backend::tensor& shares) -> backend::recorded {
+                       return record_sweep(recorder, node, choice, sweep::shares, value, slope, shares);
+                   })
+            .and_then([&](const backend::tensor& shares) -> backend::recorded {
+                return record_sweep(recorder, node, choice, sweep::slopes, value, shares, result);
             });
     }
 } // namespace rei::ml::backend

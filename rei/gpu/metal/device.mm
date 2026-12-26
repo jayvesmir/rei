@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -20,6 +21,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/metal/commands.hpp"
+#include "rei/gpu/metal/detail/outside_work.hpp"
 #include "rei/gpu/metal/detail/state.hpp"
 #include "rei/gpu/metal/device.hpp"
 #include "rei/gpu/metal/error_code.hpp"
@@ -52,6 +54,36 @@ namespace rei::gpu::metal {
         const auto slots = std::span{static_cast<metal::ticket*>(finished.contents), finish_slots};
 
         return std::atomic_ref{slots[ticket % finish_slots]}.load(std::memory_order_acquire) == ticket;
+    }
+
+    auto device::state::begin() -> std::expected<metal::ticket, rei::error> {
+        const auto lock = std::scoped_lock{completing};
+        if (failure) {
+            return std::unexpected(failure->error);
+        }
+
+        return running.emplace_back(submitted + 1);
+    }
+
+    auto device::state::end(metal::ticket ticket, std::optional<rei::error> error) -> void {
+        {
+            const auto lock = std::scoped_lock{completing};
+            if (std::erase(running, ticket) == 0) {
+                return;
+            }
+            if (error && (!failure || ticket < failure->ticket)) {
+                failure = {.ticket = ticket, .error = std::move(*error)};
+            }
+        }
+        completed.notify_all();
+
+        if (event.signaledValue < ticket) {
+            [event notifyListener:MTLSharedEventListener.sharedListener
+                          atValue:ticket - 1
+                            block:^(id<MTLSharedEvent> reached, std::uint64_t) {
+                              reached.signaledValue = ticket;
+                            }];
+        }
     }
 
     device::device(std::shared_ptr<device::state> state) noexcept : m_state(std::move(state)) {}
@@ -192,65 +224,81 @@ namespace rei::gpu::metal {
 
         @autoreleasepool {
             const auto order = std::scoped_lock{state->submitting};
-            const auto ticket = state->submitted + 1;
-            {
-                const auto lock = std::scoped_lock{state->completing};
-                if (state->failure) {
-                    return std::unexpected(state->failure->error);
-                }
-                state->running.push_back(ticket);
+            const auto begun = state->begin();
+            if (!begun) {
+                return begun;
             }
 
-            if (!done(latest)) {
-                id<MTLCommandBuffer> gate = [state->queue commandBuffer];
-                [gate encodeWaitForEvent:state->event value:latest];
+            const auto ticket = *begun;
+            const auto before = std::max(latest, state->outside);
+            id<MTLCommandBuffer> gate = nil;
+            if (done(before)) {
+                [recorded.encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+                [recorded.encoder setComputePipelineState:state->finish];
+                [recorded.encoder setBytes:&ticket length:sizeof(ticket) atIndex:0];
+                [recorded.encoder setBuffer:state->finished offset:0 atIndex:1];
+                [recorded.encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+            } else {
+                gate = [state->queue commandBuffer];
+                [gate encodeWaitForEvent:state->event value:before];
                 [gate commit];
             }
-
-            [recorded.encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
-            [recorded.encoder setComputePipelineState:state->finish];
-            [recorded.encoder setBytes:&ticket length:sizeof(ticket) atIndex:0];
-            [recorded.encoder setBuffer:state->finished offset:0 atIndex:1];
-            [recorded.encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1)
-                             threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
             [recorded.encoder endEncoding];
             recorded.encoder = nil;
 
             [recorded.buffer encodeSignalEvent:state->event value:ticket];
             [recorded.buffer addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
-              if (buffer.status == MTLCommandBufferStatusCompleted) {
-                  {
-                      const auto lock = std::scoped_lock{state->completing};
-                      std::erase(state->running, ticket);
-                  }
-                  state->completed.notify_all();
+              if (buffer.status == MTLCommandBufferStatusCompleted && gate.error == nil) {
+                  state->end(ticket, {});
                   return;
               }
 
               @autoreleasepool {
-                  const auto no_memory = buffer.error.code == MTLCommandBufferErrorOutOfMemory;
+                  NSError* const problem = gate.error != nil ? gate.error : buffer.error;
+                  const auto no_memory = problem.code == MTLCommandBufferErrorOutOfMemory;
                   const auto code =
                       no_memory ? metal::error_code::out_of_memory : metal::error_code::device_lost;
-                  auto failure = device::state::failed_submission{
-                      .ticket = ticket,
-                      .error = rei::error{code, std::format("{}, ticket {}, failed: {}", what, ticket,
-                                                            detail::reason(buffer.error))},
-                  };
-
-                  const auto lock = std::scoped_lock{state->completing};
-                  std::erase(state->running, ticket);
-                  if (!state->failure || ticket < state->failure->ticket) {
-                      state->failure = std::move(failure);
-                  }
+                  const auto gave_up =
+                      gate.error != nil
+                          ? std::format("the GPU gave up after some 5 s of waiting for ticket {}, work "
+                                        "outside Metal such as the neural engine's: ",
+                                        before)
+                          : std::string{};
+                  state->end(ticket, rei::error{code, std::format("{}, ticket {}, failed: {}{}", what, ticket,
+                                                                  gave_up, detail::reason(problem))});
               }
-              state->completed.notify_all();
-              state->event.signaledValue = ticket;
             }];
             [recorded.buffer commit];
             state->submitted = ticket;
 
             return ticket;
         }
+    }
+
+    auto detail::submit(const metal::device& device,
+                        const std::function<auto(const detail::outside_work& work)->void>& start)
+        -> std::expected<metal::ticket, rei::error> {
+        const auto state = device.m_state;
+        const auto order = std::scoped_lock{state->submitting};
+        const auto begun = state->begin();
+        if (!begun) {
+            return begun;
+        }
+
+        const auto ticket = *begun;
+        state->submitted = ticket;
+        state->outside = ticket;
+        start({
+            .event = (__bridge void*)state->event,
+            .waits_for = ticket - 1,
+            .signals = ticket,
+            .ended = [state, ticket](std::optional<rei::error> failure) -> void {
+                state->end(ticket, std::move(failure));
+            },
+        });
+
+        return ticket;
     }
 
     auto device::wait(metal::ticket ticket, std::optional<std::chrono::nanoseconds> timeout) const

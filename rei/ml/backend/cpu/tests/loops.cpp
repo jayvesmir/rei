@@ -11,9 +11,9 @@
 #include <limits>
 #include <optional>
 #include <random>
-#include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "gtest/gtest.h"

@@ -44,6 +44,7 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/devices.hpp"
 #include "rei/ml/tests/support.hpp"
+#include "rei/ml/tests/tensors.hpp"
 #include "rei/ml/vk/engine.hpp"
 #include "rei/ml/vk/tuning.hpp"
 #include "rei/ml/vk/tuning_file.hpp"
@@ -67,25 +68,15 @@ namespace {
     class ml_tuning : public ml::tests::engines {
       protected:
         static auto whole_numbers(ml::dtype dtype, const ml::shape& shape) -> ml::array {
-            const auto codes = [&] -> std::array<std::uint32_t, 5> {
-                switch (dtype) {
-                case ml::dtype::uint8:
-                    return {0, 1, 2, 3, 4};
-                case ml::dtype::float8_e4m3:
-                    return {0xC0, 0xB8, 0x00, 0x38, 0x40};
-                case ml::dtype::float8_e5m2:
-                    return {0xC0, 0xBC, 0x00, 0x3C, 0x40};
-                default:
-                    return {0xFE, 0xFF, 0x00, 0x01, 0x02};
-                }
-            }();
+            const auto lowest = dtype == ml::dtype::uint8 ? 0 : -2;
+            const auto numbers = std::views::iota(std::uint64_t{0}, *shape.elements()) |
+                                 std::views::transform([=](std::uint64_t index) -> std::int64_t {
+                                     return static_cast<std::int64_t>(index * 7 % 11 % 5) + lowest;
+                                 }) |
+                                 std::ranges::to<std::vector>();
+            const auto given = ml::bits(dtype) == 8 ? dtype : ml::dtype::int8;
 
-            auto tensor = *ml::tensor::make(ml::bits(dtype) == 8 ? dtype : ml::dtype::int8, shape);
-            for (auto i = 0uz; i < tensor.bytes().size(); i++) {
-                tensor.bytes()[i] = static_cast<std::byte>(codes[i * 7 % 11 % codes.size()]);
-            }
-
-            return ml::convert(ml::array{std::move(tensor)}, dtype);
+            return ml::convert(ml::array{ml::tests::tensor_of(given, shape, numbers)}, dtype);
         }
 
         static auto operations_in(ml::dtype dtype) -> std::vector<operation> {

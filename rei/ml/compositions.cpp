@@ -1,9 +1,13 @@
 #include <cmath>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <numbers>
+#include <optional>
 #include <ranges>
 #include <source_location>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "rei/ml/array.hpp"
@@ -13,68 +17,75 @@
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml {
+    namespace {
+        using detail::located;
+
+        struct exponentials {
+            located below;
+            located powers;
+            located total;
+        };
+
+        auto exponentials_of(std::string_view name, const ml::array& value, std::int32_t axis,
+                             std::source_location location) -> std::expected<exponentials, ml::array> {
+            if (auto refused = detail::refused_unless_floating(name, {value}, location)) {
+                return std::unexpected(std::move(*refused));
+            }
+            if (const auto along = detail::axis_in(name, value, axis, location); !along) {
+                return std::unexpected(along.error());
+            }
+
+            const auto wide = located{detail::widened(value, location), location};
+            const auto below = wide - ml::detach(ml::max(wide, {axis}, location), location);
+            const auto powers = located{ml::exp(below, ml::precision::full, location), location};
+
+            return exponentials{
+                .below = below,
+                .powers = powers,
+                .total = {ml::sum(powers, {axis}, location), location},
+            };
+        }
+    } // namespace
+
     auto gelu(const ml::array& value, std::source_location location) -> ml::array {
         if (const auto refused = detail::refused_unless_floating("gelu", {value}, location)) {
             return *refused;
         }
 
         constexpr auto cubic = 0.044715;
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto wide = here(detail::widened(value, location));
-        const auto bent = here(here(wide * wide) * cubic) + 1;
+        const auto wide = located{detail::widened(value, location), location};
+        const auto bent = (wide * wide * cubic) + 1;
         const auto slope = std::sqrt(2 * std::numbers::inv_pi);
-        const auto share = here(ml::tanh(here(wide * here(bent)) * slope, ml::precision::full, location)) + 1;
+        const auto share =
+            located{ml::tanh(wide * bent * slope, ml::precision::full, location), location} + 1;
 
-        return ml::convert(here(wide * here(share)) * 0.5, value.dtype(), location);
+        return ml::convert(wide * share * 0.5, value.dtype(), location);
     }
 
     auto softmax(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
-        if (const auto refused = detail::refused_unless_floating("softmax", {value}, location)) {
-            return *refused;
-        }
-        if (!detail::axis_of(axis, value.shape().extents().size())) {
-            return detail::refused("softmax", {value}, ml::error_code::invalid_argument,
-                                   detail::missing_axis(axis), location);
+        const auto found = exponentials_of("softmax", value, axis, location);
+        if (!found) {
+            return found.error();
         }
 
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto wide = detail::widened(value, location);
-        const auto largest = ml::detach(ml::max(wide, {axis}, location), location);
-        const auto powers = ml::exp(here(wide) - here(largest), ml::precision::full, location);
-
-        return ml::convert(here(powers) / here(ml::sum(powers, {axis}, location)), value.dtype(), location);
+        return ml::convert(found->powers / found->total, value.dtype(), location);
     }
 
     auto log_softmax(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
-        if (const auto refused = detail::refused_unless_floating("log_softmax", {value}, location)) {
-            return *refused;
-        }
-        if (!detail::axis_of(axis, value.shape().extents().size())) {
-            return detail::refused("log_softmax", {value}, ml::error_code::invalid_argument,
-                                   detail::missing_axis(axis), location);
+        const auto found = exponentials_of("log_softmax", value, axis, location);
+        if (!found) {
+            return found.error();
         }
 
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        const auto wide = detail::widened(value, location);
-        const auto largest = ml::detach(ml::max(wide, {axis}, location), location);
-        const auto below = here(wide) - here(largest);
-        const auto powers = ml::exp(below, ml::precision::full, location);
-        const auto total = ml::log(ml::sum(powers, {axis}, location), ml::precision::full, location);
-
-        return ml::convert(here(below) - here(total), value.dtype(), location);
+        return ml::convert(found->below - ml::log(found->total, ml::precision::full, location), value.dtype(),
+                           location);
     }
 
     auto pad(const ml::array& value, std::int32_t axis, ml::margins margins, double number,
              std::source_location location) -> ml::array {
-        if (value.error()) {
-            return value;
-        }
-
-        auto extents = std::ranges::to<std::vector>(value.shape().extents());
-        const auto along = detail::axis_of(axis, extents.size());
+        const auto along = detail::axis_in("pad", value, axis, location);
         if (!along) {
-            return detail::refused("pad", {value}, ml::error_code::invalid_argument,
-                                   detail::missing_axis(axis), location);
+            return along.error();
         }
 
         const auto is_wider = margins.before != 0 || margins.after != 0;
@@ -83,6 +94,7 @@ namespace rei::ml {
                                    detail::missing_number(value.dtype()), location);
         }
 
+        auto extents = std::ranges::to<std::vector>(value.shape().extents());
         const auto filled = [&](std::uint64_t count) -> ml::array {
             extents[*along] = count;
             return ml::full(ml::shape{extents}, number, value.dtype(), location);

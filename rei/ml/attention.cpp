@@ -14,10 +14,12 @@
 #include "rei/ml/error_code.hpp"
 
 namespace rei::ml {
+    using detail::located;
+
     auto causal_mask(std::uint64_t count, std::source_location location) -> ml::array {
         const auto places = detail::counted(ml::dtype::uint32, count, location);
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
-        return here(places) <= here(ml::reshape(places, {count, 1}, location));
+
+        return located{places, location} <= ml::reshape(places, {count, 1}, location);
     }
 
     auto attention(const ml::array& query, const ml::array& key, const ml::array& value,
@@ -38,9 +40,9 @@ namespace rei::ml {
                                    location);
         }
 
-        const auto here = [&](const ml::array& array) -> ml::operand { return {array, location}; };
         const auto scale = 1 / std::sqrt(static_cast<double>(keys.back()));
-        const auto scores = ml::matmul(here(query) * scale, detail::turned(key, location), location);
+        const auto scores =
+            ml::matmul(located{query, location} * scale, detail::turned(key, location), location);
         if (!mask || scores.error()) {
             return ml::matmul(ml::softmax(scores, -1, location), value, location);
         }
@@ -55,8 +57,8 @@ namespace rei::ml {
                 std::format("the mask does not broadcast to the scores, {}", scores.shape()), location);
         }
 
-        const auto seen = ml::select(visible, here(scores), -std::numeric_limits<double>::infinity());
-        const auto shares = ml::select(visible, here(ml::softmax(seen, -1, location)), 0);
+        const auto seen = ml::select(visible, {scores, location}, -std::numeric_limits<double>::infinity());
+        const auto shares = ml::select(visible, {ml::softmax(seen, -1, location), location}, 0);
         return ml::matmul(shares, value, location);
     }
 } // namespace rei::ml

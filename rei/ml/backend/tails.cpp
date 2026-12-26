@@ -27,7 +27,7 @@ namespace rei::ml::backend {
             return node != nullptr && *node == wanted;
         }
 
-        auto is_one_a_channel(const ml::array& factor) -> bool {
+        auto is_one_number_per_channel(const ml::array& factor) -> bool {
             const auto& source = operation::of(factor);
             if (std::holds_alternative<nodes::full>(source.node())) {
                 return true;
@@ -56,7 +56,7 @@ namespace rei::ml::backend {
             for (const auto side : {0uz, 1uz}) {
                 const auto& before = inputs[side];
                 const auto& factor = inputs[1 - side];
-                if (is_convolution(before) && is_private(before) && is_one_a_channel(factor)) {
+                if (is_convolution(before) && is_private(before) && is_one_number_per_channel(factor)) {
                     return backend::tail_steps{.replaced = {before}, .factor = factor};
                 }
             }
@@ -101,9 +101,7 @@ namespace rei::ml::backend {
         }
 
         const auto& input = source.inputs().front();
-        const auto is_rectifier =
-            unary->function == nodes::function::relu || unary->function == nodes::function::leaky_relu;
-        if (!is_rectifier || !is_private(input)) {
+        if (!backend::is_rectifier(*unary) || !is_private(input)) {
             return std::nullopt;
         }
 
@@ -119,13 +117,13 @@ namespace rei::ml::backend {
     auto join_tails(backend::plan& plan, const backend::tail_rule& takes_a_tail) -> void {
         const auto is_private = [&](const ml::array& array) -> bool {
             const auto& step = plan.steps[plan.index_of(array)];
-            return step.readers == 1 && !step.held && !step.is_replaced && !array.evaluated();
+            return step.is_private_to(1) && !step.is_replaced && !step.group && !array.evaluated();
         };
 
         for (const auto index : std::views::iota(0uz, plan.order.size()) | std::views::reverse) {
             const auto& array = plan.order[index];
             auto& step = plan.steps[index];
-            if (step.is_replaced || array.evaluated()) {
+            if (step.is_replaced || step.group || array.evaluated()) {
                 continue;
             }
 

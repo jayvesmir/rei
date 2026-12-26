@@ -3,11 +3,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
 #include <initializer_list>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -39,6 +39,7 @@ namespace rei::ml::tests {
                 .prefer = m_has_matrices ? options.prefer : ml::preference::plain,
                 .memory_limit = options.memory_limit,
                 .overwrite_freed = options.overwrite_freed,
+                .neural_engine = std::getenv("REI_ML_TESTS_NEURAL_ENGINE") != nullptr,
             };
         }
 

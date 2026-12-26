@@ -28,7 +28,7 @@ namespace rei::ml {
     auto linear::operator()(const ml::array& value, std::source_location location) const -> ml::array {
         const auto product = ml::matmul(value, ml::transpose(weight, {1, 0}, location), location);
 
-        return bias ? ml::operand{product, location} + ml::operand{*bias, location} : product;
+        return bias ? ml::operand{product, location} + *bias : product;
     }
 
     auto linear::parameters() -> ml::parameters {

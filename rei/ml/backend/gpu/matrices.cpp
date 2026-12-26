@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <ranges>
 #include <string_view>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -33,14 +32,6 @@ namespace rei::ml::backend {
         constexpr auto enough_results = std::uint64_t{1} << 20U;
         constexpr auto enough_results_for_wide_lanes = enough_results / 12;
     } // namespace
-
-    auto turned(backend::tensor stack) -> backend::tensor {
-        const auto rows = stack.extents.size() - 2;
-        std::swap(stack.extents[rows], stack.extents[rows + 1]);
-        std::swap(stack.storage.strides[rows], stack.storage.strides[rows + 1]);
-
-        return stack;
-    }
 
     auto multiplies(const backend::facts& facts, std::uint32_t side, ml::dtype element, ml::dtype total,
                     ml::dtype result) -> bool {

@@ -60,11 +60,22 @@ namespace rei::ml::backend {
     struct layout {
         backend::extents extents{};
         std::vector<backend::extents> strides{};
+
+        [[nodiscard]] auto rank() const noexcept -> std::uint32_t {
+            return static_cast<std::uint32_t>(extents.size());
+        }
     };
+
+    constexpr auto bytes_of_a_page = std::uint64_t{16384};
 
     [[nodiscard]] constexpr auto rounded_up(std::uint64_t value, std::uint64_t unit) noexcept
         -> std::uint64_t {
         return ((value + unit - 1) / unit) * unit;
+    }
+
+    [[nodiscard]] constexpr auto rounded_down(std::uint64_t value, std::uint64_t unit) noexcept
+        -> std::uint64_t {
+        return value / unit * unit;
     }
 
     [[nodiscard]] constexpr auto parts(std::uint64_t whole, std::uint64_t part) noexcept -> std::uint64_t {
@@ -73,9 +84,15 @@ namespace rei::ml::backend {
 
     [[nodiscard]] auto bytes_of(ml::dtype dtype, std::span<const std::uint64_t> extents, std::uint64_t most)
         -> std::expected<std::uint64_t, rei::error>;
+    [[nodiscard]] auto rounded_to(ml::dtype dtype, double number) -> std::expected<double, rei::error>;
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto dense_strides(std::span<const std::uint64_t> extents) -> backend::extents;
+    [[nodiscard]] auto strides_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents)
+        -> backend::extents;
+    [[nodiscard]] auto bytes_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents)
+        -> std::uint64_t;
     [[nodiscard]] auto merged(std::span<const backend::tensor> operands) -> backend::layout;
     [[nodiscard]] auto contiguous(const backend::tensor& tensor) -> bool;
+    [[nodiscard]] auto turned(backend::tensor stack) -> backend::tensor;
     [[nodiscard]] auto tensor_of(const ml::array& array) -> backend::tensor;
 } // namespace rei::ml::backend

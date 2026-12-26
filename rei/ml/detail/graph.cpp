@@ -32,6 +32,7 @@
 namespace rei::ml::detail {
     namespace {
         constexpr auto max_elements = std::numeric_limits<std::uint64_t>::max() / 64;
+        constexpr auto alone = std::uint64_t{1} << 63U;
 
         constinit auto next_id = std::atomic<std::uint64_t>{};
         constinit auto host_values = std::mutex{};
@@ -298,6 +299,39 @@ namespace rei::ml::detail {
         }
     }
 
+    claims::claims(std::uint64_t engine, bool shares_leaves) noexcept
+        : m_owner(alone | engine), m_shares_leaves(shares_leaves) {}
+
+    claims::~claims() {
+        for (const auto& each : m_claimed) {
+            auto& users = each.get();
+            if (users.load(std::memory_order_relaxed) == m_owner) {
+                users.store(0, std::memory_order_release);
+            } else {
+                users.fetch_sub(1, std::memory_order_release);
+            }
+        }
+    }
+
+    auto claims::take(detail::operation& source) -> bool {
+        auto& users = source.users();
+        const auto shares = m_shares_leaves && std::holds_alternative<nodes::leaf>(source.node());
+
+        auto now = std::uint64_t{};
+        while (!users.compare_exchange_weak(now, shares ? now + 1 : m_owner, std::memory_order_acquire,
+                                            std::memory_order_relaxed)) {
+            if (now == m_owner) {
+                return true;
+            }
+            if (now != 0 && (!shares || now >= alone)) {
+                return false;
+            }
+        }
+        m_claimed.emplace_back(users);
+
+        return true;
+    }
+
     auto walk::add(const ml::array& array) -> void {
         if (places.add(operation::id_of(array))) {
             order.push_back(array);
@@ -312,14 +346,19 @@ namespace rei::ml::detail {
         }
     }
 
-    auto walk_from(std::span<const ml::array> arrays) -> detail::walk {
-        auto walk = detail::walk{};
+    auto walk_from(std::span<const ml::array> arrays, std::optional<detail::claims> claims) -> detail::walk {
+        auto walk = detail::walk{.claims = std::move(claims)};
         const auto add = [&](const ml::array& array) -> void { walk.add(array); };
 
         std::ranges::for_each(arrays, add);
         auto next = 0uz;
         while (next < walk.order.size()) {
-            const auto& source = operation::of(walk.order[next]);
+            auto& source = operation::of(walk.order[next]);
+            if (walk.claims && !walk.claims->take(source)) {
+                walk.refused = walk.order[next];
+                return walk;
+            }
+
             std::ranges::for_each(source.inputs(), add);
             if (std::holds_alternative<nodes::kernel>(source.node())) {
                 std::ranges::for_each(operation::results_of(walk.order[next]), add);

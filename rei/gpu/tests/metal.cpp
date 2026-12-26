@@ -12,6 +12,7 @@
 #include <functional>
 #include <future>
 #include <initializer_list>
+#include <latch>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -32,6 +33,7 @@
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
 #include "rei/gpu/metal.hpp"
+#include "rei/gpu/metal/detail/outside_work.hpp"
 #include "rei/gpu/tests/failing_device.hpp"
 #include "rei/gpu/tests/frugal_device.hpp"
 
@@ -341,6 +343,63 @@ namespace rei::gpu::tests {
                               "submission 'early' waits for ticket 101, which was never issued"));
     }
 
+    TEST_F(metal_device, work_outside_takes_its_turn) {
+        const auto unchanged = buffer(count * 4);
+        const auto changed = buffer(count * 4);
+        const auto copied = buffer(count * 4);
+        const auto fill = [&](const metal::buffer& values) -> metal::ticket {
+            auto commands = device().record("fill");
+            commands.bind(step("fill_slowly"));
+            commands.bind(0, values);
+            commands.dispatch(count / group);
+            return device().submit(std::move(commands)).value_or(0);
+        };
+        ASSERT_TRUE(device().wait(fill(unchanged)));
+        const auto filled = fill(changed);
+
+        auto may_begin = std::latch{1};
+        auto workers = std::vector<std::jthread>{};
+        const auto change = [&](auto function) -> metal::ticket {
+            const auto ticket =
+                metal::detail::submit(device(), [&](const metal::detail::outside_work& work) -> void {
+                    EXPECT_EQ(work.waits_for, filled + workers.size());
+                    EXPECT_EQ(work.signals, work.waits_for + 1);
+                    workers.emplace_back([&, work, function] -> void {
+                        may_begin.wait();
+                        EXPECT_TRUE(device().wait(work.waits_for, 10s));
+                        std::ranges::transform(view<std::uint32_t>(changed),
+                                               view<std::uint32_t>(changed).begin(), function);
+                        work.ended({});
+                        work.ended(rei::error{metal::error_code::device_lost, "a second report"});
+                    });
+                });
+            EXPECT_TRUE(ticket) << ticket.error();
+
+            return ticket.value_or(0);
+        };
+        const auto increased = change([](std::uint32_t value) -> std::uint32_t { return value + 1; });
+        const auto tripled = change([](std::uint32_t value) -> std::uint32_t { return value * 3; });
+        auto copying = device().record("copy");
+        copying.bind(step("copy"));
+        copying.bind(0, changed);
+        copying.bind(1, copied);
+        copying.dispatch(count / group);
+        const auto last = device().submit(std::move(copying)).value_or(0);
+        EXPECT_EQ(increased, filled + 1);
+        EXPECT_EQ(tripled, filled + 2);
+        EXPECT_EQ(last, filled + 3);
+
+        std::this_thread::sleep_for(20ms);
+        EXPECT_FALSE(device().done(increased));
+        EXPECT_FALSE(device().done(last));
+        may_begin.count_down();
+        const auto waited = device().wait(last, 10s);
+        ASSERT_TRUE(waited) << waited.error();
+        EXPECT_TRUE(std::ranges::equal(view<std::uint32_t>(copied), view<std::uint32_t>(unchanged), {}, {},
+                                       [](std::uint32_t value) -> std::uint32_t { return (value + 1) * 3; }));
+        EXPECT_TRUE(device().submit(device().record("after it")));
+    }
+
     TEST_F(metal_device, pipelines_buffers_and_submissions_leave_nothing_behind) {
 #if __has_feature(address_sanitizer)
         GTEST_SKIP() << "the address sanitizer reports every block ever allocated as in use";
@@ -606,5 +665,61 @@ namespace rei::gpu::tests {
             EXPECT_TRUE(has_error(device->submit(device->record("fourth")), metal::error_code::out_of_memory,
                                   "submission 'second', ticket 2"));
         }
+    }
+
+    TEST(metal_failure, work_outside_that_fails_ends_what_waits_for_it) {
+        const auto is_lost = [](const auto& result) -> testing::AssertionResult {
+            return has_error(result, metal::error_code::device_lost, "the work was lost");
+        };
+
+        auto held = std::vector<metal::detail::outside_work>{};
+        const auto hold = [&](const metal::detail::outside_work& work) -> void { held.push_back(work); };
+        const auto fail = [](const metal::detail::outside_work& work) -> void {
+            work.ended(rei::error{metal::error_code::device_lost, "the work was lost"});
+            work.ended(rei::error{metal::error_code::driver_error, "a second report"});
+        };
+
+        for (const auto fails_at_once : {true, false}) {
+            const auto device = metal::device::make();
+            ASSERT_TRUE(device) << device.error();
+            held.clear();
+
+            const auto first = device->submit(device->record("first"));
+            const auto second = metal::detail::submit(*device, hold);
+            const auto third =
+                fails_at_once ? metal::detail::submit(*device, fail) : metal::detail::submit(*device, hold);
+            ASSERT_TRUE(first && second && third);
+            const auto fourth = device->submit(device->record("fourth"));
+            if (fails_at_once) {
+                EXPECT_TRUE(is_lost(fourth));
+            } else {
+                ASSERT_TRUE(fourth) << fourth.error();
+                fail(held.back());
+            }
+            EXPECT_TRUE(is_lost(device->submit(device->record("fifth"))));
+            EXPECT_TRUE(is_lost(metal::detail::submit(*device, hold)));
+            EXPECT_TRUE(device->wait(*first));
+
+            std::this_thread::sleep_for(20ms);
+            EXPECT_FALSE(device->done(*second));
+            held.front().ended({});
+            ASSERT_TRUE(device->wait(*second, 10s));
+            EXPECT_TRUE(is_lost(device->wait(*third, 10s)));
+            EXPECT_TRUE(is_lost(device->wait(fourth.value_or(*third), 10s)));
+        }
+
+        constexpr auto the_gate = 2U;
+        const auto impatient = tests::failing_device{the_gate, tests::last_signal::missing};
+        const auto device = metal::device::adopt(impatient.handle());
+        ASSERT_TRUE(device) << device.error();
+        held.clear();
+        const auto slow = metal::detail::submit(*device, hold);
+        const auto behind = device->submit(device->record("behind it"));
+        ASSERT_TRUE(slow && behind);
+        held.front().ended({});
+        EXPECT_TRUE(has_error(device->wait(*behind, 10s), metal::error_code::out_of_memory,
+                              "submission 'behind it', ticket 2, failed: the GPU gave up after some 5 s of "
+                              "waiting for ticket 1, work outside Metal such as the neural engine's: "));
+        EXPECT_TRUE(device->wait(*slow, 10s));
     }
 } // namespace rei::gpu::tests

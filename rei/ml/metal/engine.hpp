@@ -28,6 +28,7 @@ namespace rei::ml::metal {
         ml::preference prefer{ml::preference::speed};
         std::optional<std::uint64_t> memory_limit{};
         bool overwrite_freed{false};
+        bool neural_engine{false};
         gpu::metal::shader_compiler_options compiler{};
         std::string name{};
     };

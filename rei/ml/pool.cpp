@@ -13,7 +13,6 @@
 #include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
-#include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/pool.hpp"
 #include "rei/ml/shape.hpp"

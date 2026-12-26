@@ -24,6 +24,16 @@ namespace rei::ml::backend {
         return *places.find(operation::id_of(array));
     }
 
+    auto add_reader(std::vector<backend::read_step>& reads, std::size_t step) -> void {
+        const auto place =
+            std::ranges::lower_bound(reads, step, std::ranges::greater{}, &backend::read_step::step);
+        if (place != reads.end() && place->step == step) {
+            place->readers++;
+        } else {
+            reads.insert(place, {.step = step, .readers = 1});
+        }
+    }
+
     auto is_computed(const ml::detail::node& node) -> bool {
         return std::visit(
             []<typename NodeType>(const NodeType&) -> bool {
@@ -32,9 +42,16 @@ namespace rei::ml::backend {
             node);
     }
 
-    auto plan_of(std::span<const ml::array> arrays) -> backend::plan {
-        auto [order, places] = ml::detail::walk_from(arrays);
-        auto made = backend::plan{.order = std::move(order), .places = std::move(places)};
+    auto is_rectifier(const nodes::unary& node) noexcept -> bool {
+        return node.function == nodes::function::relu || node.function == nodes::function::leaky_relu;
+    }
+
+    auto plan_of(ml::detail::walk walk) -> backend::plan {
+        auto made = backend::plan{
+            .order = std::move(walk.order),
+            .places = std::move(walk.places),
+            .claims = std::move(walk.claims),
+        };
         made.steps.resize(made.order.size());
 
         for (const auto& [array, step] : std::views::zip(made.order, made.steps)) {
@@ -64,6 +81,10 @@ namespace rei::ml::backend {
         return made;
     }
 
+    auto plan_of(std::span<const ml::array> arrays) -> backend::plan {
+        return backend::plan_of(ml::detail::walk_from(arrays));
+    }
+
     auto explained(const backend::plan& plan) -> std::vector<ml::engine_step> {
         auto steps = std::vector<ml::engine_step>{};
         for (const auto& [array, step] : std::views::zip(plan.order, plan.steps)) {
@@ -87,6 +108,12 @@ namespace rei::ml::backend {
             }
             for (const auto& [index, is_turned] : step.sum.value_or(backend::sum_of_products{})) {
                 names.push_back(name_of(plan.order[index]));
+            }
+            if (step.group) {
+                const auto& joined = plan.groups[*step.group].steps;
+                for (const auto index : joined | std::views::take(joined.size() - 1)) {
+                    names.push_back(name_of(plan.order[index]));
+                }
             }
             names.push_back(name_of(array));
 

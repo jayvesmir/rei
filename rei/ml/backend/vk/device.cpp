@@ -336,8 +336,8 @@ namespace rei::ml::backend::vk {
             std::min(largest, VkDeviceSize{properties.properties.limits.maxStorageBufferRange});
 
         return {
-            .bound = bound / backend::memory_unit * backend::memory_unit,
-            .allocated = largest / backend::memory_unit * backend::memory_unit,
+            .bound = backend::rounded_down(bound, backend::memory_unit),
+            .allocated = backend::rounded_down(largest, backend::memory_unit),
             .under_way = most_under_way,
         };
     }

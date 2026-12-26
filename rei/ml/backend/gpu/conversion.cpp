@@ -102,7 +102,7 @@ namespace rei::ml::backend {
         const auto result_format = format_of(result.dtype);
         const auto constants = kernel::specializations{
             .from_encoding = std::to_underlying(source_format.encoding),
-            .rank = static_cast<std::uint32_t>(layout.extents.size()),
+            .rank = layout.rank(),
             .from_bits = ml::bits(source.dtype),
             .from_exponent_bits = source_format.exponent_bits,
             .to_encoding = std::to_underlying(result_format.encoding),
@@ -114,8 +114,7 @@ namespace rei::ml::backend {
             .hides_nan = scaling.hides_nan,
         };
 
-        const auto count = backend::elements(result.extents);
-        const auto grid = backend::grid_of(count, kernel::local_size.width);
+        const auto loop = backend::loop_over(backend::elements(result.extents), kernel::local_size.width);
 
         const auto exponents =
             scaling.exponents.empty() ? std::span{&source, 1} : std::span{scaling.exponents};
@@ -130,12 +129,12 @@ namespace rei::ml::backend {
                 .result = recorder.bind(result).range,
             },
             kernel::constants{
-                .count = static_cast<std::uint32_t>(count),
-                .row = grid.row,
+                .count = loop.count,
+                .row = loop.row,
                 .extents = backend::words(layout.extents),
                 .source = {.offset = from.offset, .strides = backend::words(layout.strides[0])},
             },
-            grid.groups, {&source, 1}, result);
+            loop.groups, {&source, 1}, result);
     }
 
     auto converted(backend::recorder& recorder, const backend::tensor& source, ml::dtype dtype,
@@ -144,13 +143,9 @@ namespace rei::ml::backend {
             return source;
         }
 
-        auto result = recorder.scratch(dtype, source.extents);
-        if (result) {
-            if (auto recorded = backend::convert(recorder, source, *result, scaling); !recorded) {
-                return std::unexpected(std::move(recorded).error());
-            }
-        }
-
-        return result;
+        return backend::in_scratch(recorder, dtype, source.extents,
+                                   [&](const backend::tensor& result) -> backend::recorded {
+                                       return backend::convert(recorder, source, result, scaling);
+                                   });
     }
 } // namespace rei::ml::backend

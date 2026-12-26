@@ -8,6 +8,7 @@
 #include <ranges>
 #include <source_location>
 #include <span>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/error_code.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/tests/checks.hpp"
@@ -83,15 +85,15 @@ namespace {
             m_engine.emplace(host_device{m_host, limits}, options);
         }
 
+        [[nodiscard]] static auto make_another(const backend::limits& limits) -> shared_engine {
+            return shared_engine{
+                host_device{std::make_shared<ml::tests::host>(), limits},
+                ml::tests::engine_options{},
+            };
+        }
+
         [[nodiscard]] auto host() const -> ml::tests::host& { return *m_host; }
         [[nodiscard]] auto engine() -> engine_with_guests& { return *m_engine; }
-
-        static auto counted(std::uint64_t count, float first) -> std::vector<float> {
-            return std::views::iota(std::uint64_t{0}, count) |
-                   std::views::transform(
-                       [&](std::uint64_t index) -> float { return first + static_cast<float>(index); }) |
-                   std::ranges::to<std::vector>();
-        }
 
         static auto tensor_in(const ml::array& array) -> std::optional<std::span<const std::byte>> {
             const auto* const tensor =
@@ -107,9 +109,7 @@ namespace {
         }
 
         [[nodiscard]] auto values_of(const ml::array& array) -> std::vector<float> {
-            const auto read = engine().read(array);
-            EXPECT_TRUE(read) << read.error();
-            return read ? std::ranges::to<std::vector>(*read->values<float>()) : std::vector<float>{};
+            return checks::values_of(engine(), array);
         }
     };
 
@@ -131,10 +131,7 @@ namespace {
         ASSERT_TRUE(evaluate({&turned, 1}));
         const auto in_rows =
             std::weak_ptr{std::any_cast<ml::detail::given_tensor>(operation::output_of(rows).value)};
-        auto other = shared_engine{
-            host_device{std::make_shared<ml::tests::host>(), in_turn},
-            ml::tests::engine_options{},
-        };
+        auto other = make_another(in_turn);
         ASSERT_TRUE(other.evaluate(std::array{rows + rows}, {}));
         EXPECT_FALSE(tensor_in(rows));
         EXPECT_FALSE(in_rows.expired());
@@ -165,6 +162,56 @@ namespace {
             EXPECT_FALSE(next.evaluated());
             EXPECT_EQ(values_of(next), counted(large, 2.0F));
         }
+    }
+
+    TEST_F(ml_steps, a_second_engine_is_refused_what_the_first_computes_with) {
+        const auto ones = std::vector<float>(8, 1.0F);
+        const auto is_told = [](const auto& result, std::string_view reason) -> bool {
+            return has_error(result, ml::error_code::invalid_argument) &&
+                   result.error().detail().ends_with(reason);
+        };
+        const auto is_refused = [&](const auto& result) -> bool {
+            return is_told(result, "float32 [8]: another engine computes with it at this moment");
+        };
+
+        for (const auto is_computed : {false, true}) {
+            SCOPED_TRACE(is_computed ? "a step" : "a tensor");
+            make_engine(in_turn);
+            auto second = make_another(in_turn);
+            const auto met = is_computed ? floats({8}, ones) * 1.0F : floats({8}, ones);
+            const auto apart = floats({8}, ones);
+            host().meanwhile = [&] -> void {
+                EXPECT_TRUE(is_refused(second.evaluate({&met, 1}, {})));
+                EXPECT_TRUE(is_refused(second.evaluate(std::array{apart + met}, {})));
+                EXPECT_TRUE(is_refused(second.explain(std::array{apart + met})));
+            };
+            ASSERT_TRUE(evaluate(std::array{met + 1.0F}));
+            EXPECT_FALSE(host().meanwhile);
+            EXPECT_EQ(values_of(apart + met), std::vector<float>(8, 2.0F));
+            EXPECT_TRUE(is_told(second.evaluate({&met, 1}, {}), "another engine holds its value"));
+        }
+
+        make_engine(at_once);
+        auto alike = make_another(at_once);
+        auto alone = make_another(in_turn);
+        const auto given = floats({8}, ones);
+        const auto computed = given * 2.0F;
+        host().meanwhile = [&] -> void {
+            const auto sum = alike.read(given + 1.0F);
+            ASSERT_TRUE(sum) << sum.error();
+            EXPECT_EQ(sum->values<float>()->front(), 2.0F);
+            EXPECT_TRUE(is_refused(alike.evaluate({&computed, 1}, {})));
+            EXPECT_TRUE(is_refused(alone.evaluate(std::array{given + 1.0F}, {})));
+            EXPECT_TRUE(alone.read(given));
+        };
+        ASSERT_TRUE(evaluate({&computed, 1}));
+        EXPECT_FALSE(host().meanwhile);
+
+        host().room = 0;
+        EXPECT_TRUE(has_error(engine().evaluate(std::array{given + 1.0F}, {}),
+                              std::make_error_code(std::errc::not_enough_memory)));
+        EXPECT_TRUE(engine().explain(std::array{given + 1.0F}));
+        EXPECT_TRUE(alone.evaluate(std::array{given + 1.0F}, {}));
     }
 
     TEST_F(ml_steps, what_the_host_writes_goes_where_no_submission_reads) {

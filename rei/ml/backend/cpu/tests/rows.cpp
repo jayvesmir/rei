@@ -6,10 +6,9 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
-#include <functional>
 #include <limits>
 #include <numbers>
-#include <numeric>
+#include <ranges>
 #include <span>
 #include <tuple>
 #include <utility>
@@ -20,11 +19,13 @@
 #include "rei/ml/backend/cpu/rows.hpp"
 #include "rei/ml/backend/cpu/tests/support.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
+#include "rei/ml/convert.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/threefry.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
+#include "rei/ml/tests/tensors.hpp"
 
 namespace ml = rei::ml;
 namespace cpu = rei::ml::backend::cpu;
@@ -101,24 +102,17 @@ namespace {
     });
 
     auto filled(ml::dtype dtype, const ml::shape& shape, std::uint64_t word) -> ml::tensor {
-        auto tensor = *ml::tensor::make(dtype, shape);
-        const auto width = ml::bits(dtype) / 8;
-        for (auto i = 0uz; i < tensor.elements(); i++) {
-            std::memcpy(&tensor.bytes()[i * width], &word, width);
-        }
-
-        return tensor;
+        return ml::tests::tensor_of_words(dtype, shape, std::vector(*shape.elements(), word));
     }
 
     auto patterned(ml::dtype dtype, const ml::shape& shape, std::uint64_t first = 1) -> ml::tensor {
-        auto tensor = *ml::tensor::make(dtype, shape);
-        const auto width = ml::bits(dtype) / 8;
-        for (auto i = 0uz; i < tensor.elements(); i++) {
-            const auto word = (first + i) * 0x0102040810204081U;
-            std::memcpy(&tensor.bytes()[i * width], &word, width);
-        }
+        const auto words = std::views::iota(first, first + *shape.elements()) |
+                           std::views::transform([](std::uint64_t index) -> std::uint64_t {
+                               return index * 0x0102040810204081U;
+                           }) |
+                           std::ranges::to<std::vector>();
 
-        return tensor;
+        return ml::tests::tensor_of_words(dtype, shape, words);
     }
 
     auto element_of(const ml::tensor& tensor, std::uint64_t element) -> std::span<const std::byte> {

@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <ranges>
 #include <span>
@@ -14,6 +13,7 @@
 #include "rei/ml/backend/cpu/types.hpp"
 #include "rei/ml/backend/cpu/values.hpp"
 #include "rei/ml/backend/cpu/views.hpp"
+#include "rei/ml/backend/memory.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 
@@ -61,7 +61,7 @@ namespace rei::ml::backend::cpu {
             for (const auto& link : chain) {
                 work += work_of_a_block(link);
             }
-            const auto elements = cpu::elements(result.extents);
+            const auto elements = backend::elements(result.extents);
             const auto of_all = ((elements / cpu::most_at_once) + 1) * work;
             const auto parts = std::max({
                 std::min<std::uint64_t>(of_all / least_work_of_a_part, pool.threads()),
@@ -69,7 +69,7 @@ namespace rei::ml::backend::cpu {
                 std::uint64_t{1},
             });
             const auto together = parts * elements_of_a_piece;
-            const auto of_a_part = (elements + together - 1) / together * elements_of_a_piece;
+            const auto of_a_part = backend::parts(elements, together) * elements_of_a_piece;
             const auto compute_part = [&](std::uint64_t first, std::uint64_t count) -> void {
                 auto reader = cpu::chain_reader<ValueType>{chain, inputs, layout, dtype};
                 const auto held = reader.block_of_the_last_link();
@@ -108,25 +108,5 @@ namespace rei::ml::backend::cpu {
         cpu::in_type_of(dtype, [&]<typename ValueType> -> void {
             compute_in<ValueType>(dtype, chain, inputs, result, pool);
         });
-    }
-
-    auto compute(const nodes::unary& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
-    }
-
-    auto compute(const nodes::binary& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
-    }
-
-    auto compute(const nodes::comparison& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
-    }
-
-    auto compute(const nodes::select& node, std::span<const cpu::view> inputs,
-                 const cpu::writable_view& result, cpu::thread_pool& pool) -> void {
-        cpu::compute(std::array{cpu::link{.node = node}}, inputs, result, pool);
     }
 } // namespace rei::ml::backend::cpu

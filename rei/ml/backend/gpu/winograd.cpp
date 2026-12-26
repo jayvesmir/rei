@@ -6,13 +6,14 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 
+#include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/backend/gpu/facts.hpp"
 #include "rei/ml/backend/gpu/kernels.hpp"
-#include "rei/ml/backend/gpu/kernels/matmul.hpp"
 #include "rei/ml/backend/gpu/kernels/winograd_apart.hpp"
 #include "rei/ml/backend/gpu/kernels/winograd_together.hpp"
 #include "rei/ml/backend/gpu/matrices.hpp"
@@ -20,6 +21,7 @@
 #include "rei/ml/backend/gpu/rules.hpp"
 #include "rei/ml/backend/memory.hpp"
 #include "rei/ml/backend/plan.hpp"
+#include "rei/ml/backend/tails.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -160,7 +162,7 @@ namespace rei::ml::backend {
             return slice;
         }
 
-        auto spread(std::span<const std::uint64_t> extents, std::array<std::uint32_t, 2> stride)
+        auto spread_by(std::span<const std::uint64_t> extents, std::array<std::uint32_t, 2> stride)
             -> std::array<std::uint64_t, 4> {
             return {
                 extents[0],
@@ -170,9 +172,9 @@ namespace rei::ml::backend {
             };
         }
 
-        auto take_apart(backend::recorder& recorder, const backend::tensor& source,
-                        const backend::slice& slice, const std::optional<backend::tensor>& seen,
-                        const backend::tensor& target) -> backend::recorded {
+        auto to_points(backend::recorder& recorder, const backend::tensor& source,
+                       const backend::slice& slice, const std::optional<backend::tensor>& seen,
+                       const backend::tensor& target) -> backend::recorded {
             const auto constants = apart::specializations{
                 .tile = slice.side,
                 .chosen = std::to_underlying(slice.transform),
@@ -183,15 +185,16 @@ namespace rei::ml::backend {
             };
 
             const auto channels = source.extents[1];
-            const auto held = target.extents[1];
+            const auto laid_out = target.extents[1];
             const auto from = recorder.bind(source);
             const auto written = std::array{target, seen.value_or(target)};
 
             return recorder.run(
                 {
                     .kernel = "winograd_apart",
-                    .variant = std::to_underlying(held == slice.count ? apart::variant::float32
-                                                                      : apart::variant::float32_in_sixteens),
+                    .variant =
+                        std::to_underlying(laid_out == slice.count ? apart::variant::float32
+                                                                   : apart::variant::float32_in_sixteens),
                     .constants = constants.values(),
                 },
                 apart::arrays{
@@ -213,16 +216,22 @@ namespace rei::ml::backend {
                 },
                 {
                     static_cast<std::uint32_t>(backend::parts(channels, apart::local_size.width)),
-                    static_cast<std::uint32_t>(backend::parts(held, apart::local_size.height)),
+                    static_cast<std::uint32_t>(backend::parts(laid_out, apart::local_size.height)),
                     1,
                 },
                 {&source, 1}, written);
         }
 
-        auto put_together(backend::recorder& recorder, const backend::tensor& source,
-                          const backend::slice& slice, const backend::finish& finish,
-                          const backend::tensor& result) -> backend::recorded {
+        auto from_points(backend::recorder& recorder, const backend::tensor& source,
+                         const backend::slice& slice, const backend::finish& finish,
+                         const backend::tensor& result) -> backend::recorded {
             const auto& [seen, bias, tail, adds] = finish;
+            const auto joined = backend::operands_of(tail, source, result.dtype);
+            if (!joined) {
+                return std::unexpected(joined.error());
+            }
+
+            const auto& [factor, addend, function, leak] = *joined;
             const auto constants = together::specializations{
                 .tile = slice.side,
                 .chosen = std::to_underlying(slice.transform),
@@ -230,24 +239,13 @@ namespace rei::ml::backend {
                 .biased = bias.has_value(),
                 .has_factor = tail.factor.has_value(),
                 .has_addend = tail.addend.has_value(),
-                .function = std::to_underlying(backend::function_of(tail)),
+                .function = std::to_underlying(function),
                 .keeps_zeros = seen.has_value(),
             };
-            const auto leak = backend::leak_of(tail, result.dtype);
-            if (!leak) {
-                return std::unexpected(leak.error());
-            }
-
             const auto channels = source.extents[2];
-            const auto read = std::array{
-                source,
-                bias.value_or(source),
-                tail.factor.value_or(source),
-                tail.addend.value_or(source),
-                seen.value_or(source),
-            };
-            const auto& [sums, shift, factor, addend, marked] = read;
-            const auto bound_bias = recorder.bind(shift);
+            const auto shift = bias.value_or(source);
+            const auto marks = seen.value_or(source);
+            const auto bound_shift = recorder.bind(shift);
             const auto bound_factor = recorder.bind(factor);
             const auto bound_addend = recorder.bind(addend);
 
@@ -260,11 +258,11 @@ namespace rei::ml::backend {
                     .constants = constants.values(),
                 },
                 together::arrays{
-                    .source = recorder.bind(sums).range,
-                    .bias = bound_bias.range,
+                    .source = recorder.bind(source).range,
+                    .bias = bound_shift.range,
                     .scales = bound_factor.range,
                     .addend = bound_addend.range,
-                    .seen = recorder.bind(marked).range,
+                    .seen = recorder.bind(marks).range,
                     .result = recorder.bind(result).range,
                 },
                 together::constants{
@@ -278,19 +276,19 @@ namespace rei::ml::backend {
                     .across = static_cast<std::uint32_t>(slice.across),
                     .height = static_cast<std::uint32_t>(result.extents[2]),
                     .width = static_cast<std::uint32_t>(result.extents[3]),
-                    .bias = bound_bias.offset,
+                    .bias = bound_shift.offset,
                     .bias_stride = static_cast<std::uint32_t>(shift.storage.strides[0]),
                     .factor = bound_factor.offset,
                     .factor_stride = backend::strides_of(factor)[1],
                     .addend = backend::operand_of<together::operand>(addend, bound_addend),
-                    .leak = static_cast<float>(*leak),
+                    .leak = static_cast<float>(leak),
                 },
                 {
                     static_cast<std::uint32_t>(backend::parts(channels, together::local_size.width)),
                     static_cast<std::uint32_t>(backend::parts(slice.count, together::local_size.height)),
                     1,
                 },
-                read, result);
+                std::array{source, shift, factor, addend, marks}, result);
         }
 
         auto size_of(std::uint64_t points, std::uint64_t rows, std::uint64_t inner,
@@ -304,12 +302,68 @@ namespace rei::ml::backend {
         }
 
         template <typename SizeType>
-        auto held_tiles(const backend::facts& facts, std::uint64_t count, const SizeType& size_with)
+        auto count_with_filling(const backend::facts& facts, std::uint64_t count, const SizeType& size_with)
             -> std::uint64_t {
             const auto together = backend::rounded_up(count, tiles_held_together);
             const auto choice = backend::choose_for_stacks(facts, size_with(together), false);
 
             return choice.path == ml::path::hardware ? together : count;
+        }
+
+        template <std::size_t count>
+        auto arrays_of(backend::recorder& recorder, const std::array<backend::extents, count>& wanted)
+            -> std::expected<std::array<backend::tensor, count>, rei::error> {
+            auto made = std::array<backend::tensor, count>{};
+            for (const auto& [array, extents] : std::views::zip(made, wanted)) {
+                auto lent = recorder.scratch(ml::dtype::float32, extents);
+                if (!lent) {
+                    return std::unexpected(std::move(lent).error());
+                }
+                array = std::move(*lent);
+            }
+
+            return made;
+        }
+
+        auto marks_of(backend::recorder& recorder, const backend::tiles& tiles, const backend::share& share,
+                      std::uint64_t read) -> std::expected<std::optional<backend::tensor>, rei::error> {
+            if (tiles.side != large_tile) {
+                return std::nullopt;
+            }
+
+            return recorder.scratch(ml::dtype::uint32,
+                                    {share.tiles, backend::parts(read, apart::local_size.width)});
+        }
+
+        auto finish_of(std::span<const backend::tensor> inputs, const backend::tail& tail,
+                       const std::optional<backend::tensor>& seen, std::uint64_t first, std::uint64_t count)
+            -> backend::finish {
+            const auto part_of_the_channels = [&](const backend::tensor& whole) -> backend::tensor {
+                return part_of(whole, 1, first, count);
+            };
+
+            return {
+                .seen = seen,
+                .bias =
+                    inputs.size() == 3 ? std::optional{part_of(inputs[2], 0, first, count)} : std::nullopt,
+                .tail =
+                    {
+                        .factor = tail.factor.transform(part_of_the_channels),
+                        .addend = tail.addend.transform(part_of_the_channels),
+                        .function = tail.function,
+                    },
+            };
+        }
+
+        auto share_of_a_convolution(const backend::tiles& tiles, std::uint64_t read, std::uint64_t made,
+                                    std::uint64_t largest_buffer) noexcept -> backend::share {
+            const auto in_blocks = share_in_blocks(tiles, read, made);
+            const auto slices = backend::parts(tiles.count, in_blocks.tiles);
+            const auto bytes = tiles.points * read * made * sizeof(float);
+            const auto keeps_all_weights = slices > 1 && bytes < slices * bytes_of_the_cache &&
+                                           bytes <= std::min(most_bytes_of_the_weights, largest_buffer);
+
+            return keeps_all_weights ? share_of(tiles, read, made) : in_blocks;
         }
 
         auto convolve(backend::recorder& recorder, const nodes::convolve& node, std::uint32_t side,
@@ -319,41 +373,29 @@ namespace rei::ml::backend {
             const auto read = value.extents[1];
             const auto made = result.extents[1];
             const auto tiles = tiles_over(result.extents, side);
-            const auto bytes = tiles.points * read * made * sizeof(float);
-            auto share = share_in_blocks(tiles, read, made);
-            const auto slices = backend::parts(tiles.count, share.tiles);
-            if (slices > 1 && bytes < slices * bytes_of_the_cache &&
-                bytes <= std::min(most_bytes_of_the_weights, recorder.facts().largest_buffer)) {
-                share = share_of(tiles, read, made);
-            }
-            const auto held_of = [&](std::uint64_t count) -> std::uint64_t {
-                return held_tiles(recorder.facts(), count, [&](std::uint64_t rows) -> backend::product_size {
-                    return size_of(tiles.points, rows, read, share.channels);
-                });
+            const auto share = share_of_a_convolution(tiles, read, made, recorder.facts().largest_buffer);
+            const auto with_filling = [&](std::uint64_t count) -> std::uint64_t {
+                return count_with_filling(recorder.facts(), count,
+                                          [&](std::uint64_t rows) -> backend::product_size {
+                                              return size_of(tiles.points, rows, read, share.channels);
+                                          });
             };
-            const auto held = held_of(share.tiles);
+            const auto laid_out = with_filling(share.tiles);
 
-            const auto weights = recorder.scratch(ml::dtype::float32, {tiles.points, read, share.channels});
-            if (!weights) {
-                return std::unexpected(weights.error());
-            }
-            const auto pictures = recorder.scratch(ml::dtype::float32, {tiles.points, held, read});
-            if (!pictures) {
-                return std::unexpected(pictures.error());
-            }
-            const auto sums = recorder.scratch(ml::dtype::float32, {tiles.points, held, share.channels});
-            if (!sums) {
-                return std::unexpected(sums.error());
+            const auto arrays =
+                arrays_of(recorder, std::array{
+                                        backend::extents{tiles.points, read, share.channels},
+                                        backend::extents{tiles.points, laid_out, read},
+                                        backend::extents{tiles.points, laid_out, share.channels},
+                                    });
+            if (!arrays) {
+                return std::unexpected(arrays.error());
             }
 
-            auto seen = std::optional<backend::tensor>{};
-            if (side == large_tile) {
-                auto marks = recorder.scratch(ml::dtype::uint32,
-                                              {share.tiles, backend::parts(read, apart::local_size.width)});
-                if (!marks) {
-                    return std::unexpected(std::move(marks).error());
-                }
-                seen = std::move(*marks);
+            const auto& [weights, pictures, sums] = *arrays;
+            const auto seen = marks_of(recorder, tiles, share, read);
+            if (!seen) {
+                return std::unexpected(seen.error());
             }
 
             const auto is_reversed = node.target == nodes::role::first;
@@ -370,49 +412,36 @@ namespace rei::ml::backend {
             for (auto first = std::uint64_t{0}; first < tiles.count; first += share.tiles) {
                 auto slice = slice_over(tiles, first, share.tiles, padding);
                 slice.stride = node.options.stride;
-                const auto rows = held_of(slice.count);
-                const auto picture = cut_to(*pictures, rows, read);
-                if (auto taken = take_apart(recorder, value, slice, seen, picture); !taken) {
+                const auto rows = with_filling(slice.count);
+                const auto picture = cut_to(pictures, rows, read);
+                if (auto taken = to_points(recorder, value, slice, *seen, picture); !taken) {
                     return taken;
                 }
 
                 for (auto begin = std::uint64_t{0}; begin < made; begin += share.channels) {
                     const auto channels = std::min(share.channels, made - begin);
-                    const auto block_of = [&](const backend::tensor& whole) -> backend::tensor {
-                        return part_of(whole, 1, begin, channels);
-                    };
-                    const auto taps = cut_to(*weights, read, channels);
-                    const auto sum = cut_to(*sums, rows, channels);
+                    const auto taps = cut_to(weights, read, channels);
+                    const auto sum = cut_to(sums, rows, channels);
                     if (first == 0 || share.channels < made) {
-                        const auto taken = take_apart(recorder, block_of(weight),
-                                                      {
-                                                          .transform = transform::weights,
-                                                          .side = side,
-                                                          .count = read,
-                                                          .reversed = is_reversed,
-                                                      },
-                                                      std::nullopt, taps);
+                        const auto taken = to_points(recorder, part_of(weight, 1, begin, channels),
+                                                     {
+                                                         .transform = transform::weights,
+                                                         .side = side,
+                                                         .count = read,
+                                                         .reversed = is_reversed,
+                                                     },
+                                                     std::nullopt, taps);
                         if (!taken) {
                             return taken;
                         }
                     }
 
-                    const auto finish = backend::finish{
-                        .seen = seen,
-                        .bias = inputs.size() == 3 ? std::optional{part_of(inputs[2], 0, begin, channels)}
-                                                   : std::nullopt,
-                        .tail =
-                            {
-                                .factor = tail.factor.transform(block_of),
-                                .addend = tail.addend.transform(block_of),
-                                .function = tail.function,
-                            },
-                    };
+                    const auto finish = finish_of(inputs, tail, *seen, begin, channels);
                     const auto done =
                         backend::multiply_stacks(recorder, std::array{picture, taps}, adds_in_parts, sum)
                             .and_then([&] -> backend::recorded {
-                                return put_together(recorder, sum, over_results(slice), finish,
-                                                    block_of(result));
+                                return from_points(recorder, sum, over_results(slice), finish,
+                                                   part_of(result, 1, begin, channels));
                             });
                     if (!done) {
                         return done;
@@ -430,59 +459,58 @@ namespace rei::ml::backend {
             const auto& value = inputs[1];
             const auto made = result.extents[0];
             const auto read = result.extents[1];
-            const auto tiles = tiles_over(spread(slope.extents, node.options.stride), side);
+            const auto tiles = tiles_over(spread_by(slope.extents, node.options.stride), side);
             const auto share = share_in_blocks(tiles, read, made);
-            const auto held_of = [&](std::uint64_t count) -> std::uint64_t {
-                return held_tiles(recorder.facts(), count, [&](std::uint64_t inner) -> backend::product_size {
-                    return size_of(tiles.points, share.channels, inner, read);
-                });
+            const auto with_filling = [&](std::uint64_t count) -> std::uint64_t {
+                return count_with_filling(recorder.facts(), count,
+                                          [&](std::uint64_t inner) -> backend::product_size {
+                                              return size_of(tiles.points, share.channels, inner, read);
+                                          });
             };
-            const auto held = held_of(share.tiles);
+            const auto laid_out = with_filling(share.tiles);
 
-            const auto sums = recorder.scratch(ml::dtype::float32, {tiles.points, share.channels, read});
-            if (!sums) {
-                return std::unexpected(sums.error());
-            }
-            const auto pictures = recorder.scratch(ml::dtype::float32, {tiles.points, held, read});
-            if (!pictures) {
-                return std::unexpected(pictures.error());
-            }
-            const auto slopes = recorder.scratch(ml::dtype::float32, {tiles.points, held, share.channels});
-            if (!slopes) {
-                return std::unexpected(slopes.error());
+            const auto arrays =
+                arrays_of(recorder, std::array{
+                                        backend::extents{tiles.points, share.channels, read},
+                                        backend::extents{tiles.points, laid_out, read},
+                                        backend::extents{tiles.points, laid_out, share.channels},
+                                    });
+            if (!arrays) {
+                return std::unexpected(arrays.error());
             }
 
+            const auto& [sums, pictures, slopes] = *arrays;
             constexpr auto adds_in_parts = true;
             for (auto first = std::uint64_t{0}; first < tiles.count; first += share.tiles) {
                 const auto slice = slice_over(tiles, first, share.tiles, node.options.padding);
                 auto over_slopes = over_results(slice);
                 over_slopes.stride = node.options.stride;
-                const auto inner = held_of(slice.count);
-                const auto picture = cut_to(*pictures, inner, read);
-                if (auto taken = take_apart(recorder, value, slice, std::nullopt, picture); !taken) {
+                const auto inner = with_filling(slice.count);
+                const auto picture = cut_to(pictures, inner, read);
+                if (auto taken = to_points(recorder, value, slice, std::nullopt, picture); !taken) {
                     return taken;
                 }
 
                 for (auto begin = std::uint64_t{0}; begin < made; begin += share.channels) {
                     const auto channels = std::min(share.channels, made - begin);
-                    const auto other = cut_to(*slopes, inner, channels);
-                    const auto sum = cut_to(*sums, channels, read);
+                    const auto other = cut_to(slopes, inner, channels);
+                    const auto sum = cut_to(sums, channels, read);
                     const auto done =
-                        take_apart(recorder, part_of(slope, 1, begin, channels), over_slopes, std::nullopt,
-                                   other)
+                        to_points(recorder, part_of(slope, 1, begin, channels), over_slopes, std::nullopt,
+                                  other)
                             .and_then([&] -> backend::recorded {
                                 return backend::multiply_stacks(recorder,
                                                                 std::array{backend::turned(other), picture},
                                                                 adds_in_parts, sum);
                             })
                             .and_then([&] -> backend::recorded {
-                                return put_together(recorder, sum,
-                                                    {
-                                                        .transform = transform::weights,
-                                                        .side = side,
-                                                        .count = channels,
-                                                    },
-                                                    {.adds = first > 0}, part_of(result, 0, begin, channels));
+                                return from_points(recorder, sum,
+                                                   {
+                                                       .transform = transform::weights,
+                                                       .side = side,
+                                                       .count = channels,
+                                                   },
+                                                   {.adds = first > 0}, part_of(result, 0, begin, channels));
                             });
                     if (!done) {
                         return done;
@@ -502,9 +530,9 @@ namespace rei::ml::backend {
 
         auto pictures_of(const nodes::convolve& node, const ml::array& array) -> backend::pictures {
             const auto inputs = ml::detail::operation::of(array).inputs();
-            const auto first = spread(inputs[0].shape().extents(), node.options.stride);
+            const auto first = spread_by(inputs[0].shape().extents(), node.options.stride);
             const auto& other = node.target == nodes::role::second ? inputs[1] : array;
-            const auto second = spread(other.shape().extents(), {1, 1});
+            const auto second = spread_by(other.shape().extents(), {1, 1});
 
             return node.target == nodes::role::second ? pictures{.read = second, .made = first}
                                                       : pictures{.read = first, .made = second};

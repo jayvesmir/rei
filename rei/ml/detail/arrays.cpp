@@ -3,6 +3,7 @@
 #include <ranges>
 #include <source_location>
 #include <utility>
+#include <variant>
 
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/arrays.hpp"
@@ -11,6 +12,33 @@
 #include "rei/ml/tensor.hpp"
 
 namespace rei::ml::detail {
+    located::located(ml::array array, std::source_location location) noexcept
+        : ml::operand(std::move(array), location) {}
+
+    located::operator ml::array() const {
+        return std::get<ml::array>(value());
+    }
+
+    auto operator-(const detail::located& value) -> detail::located {
+        return {ml::operator-(value), value.location()};
+    }
+
+    auto operator+(const detail::located& left, const ml::operand& right) -> detail::located {
+        return {ml::operator+(left, right), left.location()};
+    }
+
+    auto operator-(const detail::located& left, const ml::operand& right) -> detail::located {
+        return {ml::operator-(left, right), left.location()};
+    }
+
+    auto operator*(const detail::located& left, const ml::operand& right) -> detail::located {
+        return {ml::operator*(left, right), left.location()};
+    }
+
+    auto operator/(const detail::located& left, const ml::operand& right) -> detail::located {
+        return {ml::operator/(left, right), left.location()};
+    }
+
     auto every_axis(const ml::array& value) -> ml::axes {
         return std::views::iota(0, static_cast<std::int32_t>(value.shape().extents().size())) |
                std::ranges::to<ml::axes>();
