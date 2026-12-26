@@ -30,12 +30,9 @@ namespace rei::ml::backend {
     template <typename RecordType>
     auto record_in(backend::recorder& recorder, ml::dtype dtype, const backend::tensor& result,
                    const RecordType& record, const backend::scaling& scaling = {}) -> backend::recorded {
-        const auto held = recorder.scratch(dtype, result.extents);
-        if (!held) {
-            return std::unexpected(held.error());
-        }
-
-        return record(*held).and_then(
-            [&] -> backend::recorded { return backend::convert(recorder, *held, result, scaling); });
+        return backend::in_scratch(recorder, dtype, result.extents, record)
+            .and_then([&](const backend::tensor& held) -> backend::recorded {
+                return backend::convert(recorder, held, result, scaling);
+            });
     }
 } // namespace rei::ml::backend

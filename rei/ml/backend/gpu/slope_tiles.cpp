@@ -161,12 +161,10 @@ namespace rei::ml::backend {
                 return sums;
             }
 
-            return recorder.scratch(ml::dtype::float32, whole)
-                .and_then([&](backend::tensor joined) -> std::expected<backend::tensor, rei::error> {
-                    return backend::add_up(recorder, sums, joined).transform([&] -> backend::tensor {
-                        return std::move(joined);
-                    });
-                });
+            return backend::in_scratch(recorder, ml::dtype::float32, whole,
+                                       [&](const backend::tensor& joined) -> backend::recorded {
+                                           return backend::add_up(recorder, sums, joined);
+                                       });
         }
     } // namespace
 

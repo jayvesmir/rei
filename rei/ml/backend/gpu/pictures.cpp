@@ -161,15 +161,15 @@ namespace rei::ml::backend {
             const auto axis = result.extents[2] <= slope.extents[2] ? 2uz : 3uz;
             auto extents = slope.extents;
             extents[axis] = result.extents[axis];
-            const auto between = recorder.scratch(total, std::move(extents));
-            if (!between) {
-                return std::unexpected(between.error());
-            }
 
-            return gather(recorder, kind, slope, axis, total, *between).and_then([&] -> backend::recorded {
-                return gather(recorder, backend::variant_of<variant>(total, ml::path::hardware), *between,
-                              5 - axis, total, result);
-            });
+            return backend::in_scratch(recorder, total, std::move(extents),
+                                       [&](const backend::tensor& between) -> backend::recorded {
+                                           return gather(recorder, kind, slope, axis, total, between);
+                                       })
+                .and_then([&](const backend::tensor& between) -> backend::recorded {
+                    return gather(recorder, backend::variant_of<variant>(total, ml::path::hardware), between,
+                                  5 - axis, total, result);
+                });
         }
 
         auto sample(backend::recorder& recorder, kernels::sample::variant variant,

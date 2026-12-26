@@ -143,13 +143,9 @@ namespace rei::ml::backend {
             return source;
         }
 
-        auto result = recorder.scratch(dtype, source.extents);
-        if (result) {
-            if (auto recorded = backend::convert(recorder, source, *result, scaling); !recorded) {
-                return std::unexpected(std::move(recorded).error());
-            }
-        }
-
-        return result;
+        return backend::in_scratch(recorder, dtype, source.extents,
+                                   [&](const backend::tensor& result) -> backend::recorded {
+                                       return backend::convert(recorder, source, result, scaling);
+                                   });
     }
 } // namespace rei::ml::backend

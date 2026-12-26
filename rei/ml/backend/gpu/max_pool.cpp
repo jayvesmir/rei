@@ -83,15 +83,13 @@ namespace rei::ml::backend {
         const auto is_wide = static_cast<kernel::variant>(choice.variant) == kernel::variant::float64;
         auto extents = slope.extents;
         extents.push_back(2);
-        const auto shares =
-            recorder.scratch(is_wide ? ml::dtype::float64 : ml::dtype::float32, std::move(extents));
-        if (!shares) {
-            return std::unexpected(shares.error());
-        }
-
-        return record_sweep(recorder, node, choice, sweep::shares, value, slope, *shares)
-            .and_then([&] -> backend::recorded {
-                return record_sweep(recorder, node, choice, sweep::slopes, value, *shares, result);
+        return backend::in_scratch(
+                   recorder, is_wide ? ml::dtype::float64 : ml::dtype::float32, std::move(extents),
+                   [&](const backend::tensor& shares) -> backend::recorded {
+                       return record_sweep(recorder, node, choice, sweep::shares, value, slope, shares);
+                   })
+            .and_then([&](const backend::tensor& shares) -> backend::recorded {
+                return record_sweep(recorder, node, choice, sweep::slopes, value, shares, result);
             });
     }
 } // namespace rei::ml::backend

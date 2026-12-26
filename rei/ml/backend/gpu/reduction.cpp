@@ -228,14 +228,13 @@ namespace rei::ml::backend {
         operands.append_range(inputs);
         auto layout = backend::merged(operands);
         if (layout.extents != alone.extents) {
-            const auto between = recorder.scratch(result.dtype, extents);
-            if (!between) {
-                return std::unexpected(between.error());
-            }
-
-            return backend::record(recorder, chain, inputs, *between).and_then([&] -> backend::recorded {
-                return backend::record(recorder, node, choice, {&*between, 1}, result);
-            });
+            return backend::in_scratch(recorder, result.dtype, extents,
+                                       [&](const backend::tensor& between) -> backend::recorded {
+                                           return backend::record(recorder, chain, inputs, between);
+                                       })
+                .and_then([&](const backend::tensor& between) -> backend::recorded {
+                    return backend::record(recorder, node, choice, {&between, 1}, result);
+                });
         }
 
         layout.strides.erase(layout.strides.begin(), layout.strides.begin() + 2);

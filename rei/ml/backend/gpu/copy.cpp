@@ -177,14 +177,10 @@ namespace rei::ml::backend {
 
     auto copied(backend::recorder& recorder, const backend::tensor& source, backend::extents extents)
         -> std::expected<backend::tensor, rei::error> {
-        auto result = recorder.scratch(source.dtype, std::move(extents));
-        if (result) {
-            if (auto recorded = backend::copy(recorder, source, *result); !recorded) {
-                return std::unexpected(std::move(recorded).error());
-            }
-        }
-
-        return result;
+        return backend::in_scratch(recorder, source.dtype, std::move(extents),
+                                   [&](const backend::tensor& result) -> backend::recorded {
+                                       return backend::copy(recorder, source, result);
+                                   });
     }
 
     auto choose(const backend::facts& facts, [[maybe_unused]] const nodes::concatenate& node,
