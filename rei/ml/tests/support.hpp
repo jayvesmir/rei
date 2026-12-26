@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <initializer_list>
@@ -12,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -19,10 +22,12 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/tests.hpp"
+#include "rei/formats/safetensors.hpp"
 #include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/convert.hpp"
 #include "rei/ml/dtype.hpp"
+#include "rei/ml/model.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/engine.hpp"
@@ -147,6 +152,22 @@ namespace rei::ml::tests {
                           : std::vector<ValueType>{};
         }
 
+        static auto reference() -> const ml::model& {
+            static const auto model = [] -> ml::model {
+                const auto* const file = std::getenv("ML_REFERENCE");
+                if (file == nullptr) {
+                    ADD_FAILURE() << "ML_REFERENCE should name reference.safetensors";
+                    return {};
+                }
+
+                auto opened = rei::formats::safetensors::open(file);
+                EXPECT_TRUE(opened) << opened.error();
+                return opened ? std::move(*opened) : ml::model{};
+            }();
+
+            return model;
+        }
+
         template <typename HostType>
         static auto numbers(ml::dtype dtype, ml::shape shape, const std::vector<HostType>& values)
             -> ml::array {
@@ -179,6 +200,57 @@ namespace rei::ml::tests {
         [[nodiscard]] auto rounded(ml::dtype dtype, const std::vector<HostType>& values) const
             -> std::vector<HostType> {
             return read<HostType>(numbers<HostType>(dtype, {values.size()}, values));
+        }
+
+        static auto part_of_a_larger_one(const ml::array& value, const ml::axes& order) -> ml::array {
+            const auto rank = static_cast<std::int32_t>(order.size());
+            auto larger = ml::transpose(value, order);
+            for (auto axis = 0; axis < rank; axis++) {
+                auto extents = std::ranges::to<std::vector>(larger.shape().extents());
+                extents[axis] = 1;
+                auto filled = *ml::tensor::make(value.dtype(), ml::shape{std::move(extents)});
+                std::ranges::fill(filled.bytes(), std::byte{0xFF});
+                const auto around = ml::array{std::move(filled)};
+                larger = ml::concatenate({around, larger, around}, axis);
+            }
+
+            auto result = ml::transpose(larger, order);
+            for (auto axis = 0; axis < rank; axis++) {
+                result = ml::slice(result, axis, {.begin = 1, .end = 1 + value.shape().extents()[axis]});
+            }
+
+            return result;
+        }
+
+        [[nodiscard]] auto built_matrices() const -> std::vector<ml::dtype> {
+            using gpu::vk::component_type;
+
+            const auto entries = device().cooperative_matrices();
+            EXPECT_TRUE(entries) << entries.error();
+
+            auto listed = std::vector<ml::dtype>{};
+            for (const auto& [dtype, element, total, smallest] : {
+                     std::tuple{ml::dtype::float16, component_type::float16, component_type::float32, 8U},
+                     std::tuple{ml::dtype::bfloat16, component_type::bfloat16, component_type::float32, 16U},
+                     std::tuple{ml::dtype::float8_e4m3, component_type::float8_e4m3, component_type::float32,
+                                16U},
+                     std::tuple{ml::dtype::float8_e5m2, component_type::float8_e5m2, component_type::float32,
+                                16U},
+                     std::tuple{ml::dtype::int8, component_type::sint8, component_type::sint32, 8U},
+                     std::tuple{ml::dtype::uint8, component_type::uint8, component_type::uint32, 8U},
+                 }) {
+                if (std::ranges::any_of(
+                        *entries, [&](const gpu::vk::cooperative_matrix_properties& entry) -> bool {
+                            return entry.left == element && entry.right == element && entry.addend == total &&
+                                   entry.result == total && !entry.saturating &&
+                                   entry.scope == gpu::vk::scope::subgroup && entry.rows == entry.columns &&
+                                   entry.rows == entry.inner && (entry.rows == smallest || entry.rows == 16);
+                        })) {
+                    listed.push_back(dtype);
+                }
+            }
+
+            return listed;
         }
     };
 } // namespace rei::ml::tests

@@ -1,10 +1,13 @@
 #pragma once
 
+#include <array>
 #include <concepts>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -78,6 +81,19 @@ namespace rei::ml {
 
     enum class precision : std::uint8_t { full, native };
 
+    struct range {
+        std::uint64_t begin{};
+        std::uint64_t end{};
+    };
+
+    struct convolution_options {
+        std::array<std::uint32_t, 2> stride{1, 1};
+        std::array<std::uint32_t, 2> padding{};
+        std::array<std::uint32_t, 2> dilation{1, 1};
+        std::uint32_t groups{1};
+        std::optional<ml::dtype> multiply_in{};
+    };
+
     [[nodiscard]] auto operator-(const ml::operand& value) -> ml::array;
     [[nodiscard]] auto operator+(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto operator-(const ml::operand& left, const ml::operand& right) -> ml::array;
@@ -110,6 +126,11 @@ namespace rei::ml {
                                std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto relu(const ml::array& value,
                             std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto leaky_relu(const ml::array& value, double slope,
+                                  std::source_location location = std::source_location::current())
+        -> ml::array;
+    [[nodiscard]] auto absolute(const ml::array& value,
+                                std::source_location location = std::source_location::current()) -> ml::array;
 
     [[nodiscard]] auto sum(const ml::array& value,
                            std::source_location location = std::source_location::current()) -> ml::array;
@@ -119,7 +140,25 @@ namespace rei::ml {
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto max(const ml::array& value, const ml::axes& axes,
                            std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto mean(const ml::array& value,
+                            std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto mean(const ml::array& value, const ml::axes& axes,
+                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto matmul(const ml::array& left, const ml::array& right,
+                              std::source_location location = std::source_location::current()) -> ml::array;
+
+    [[nodiscard]] auto convolve(const ml::array& value, const ml::array& weight,
+                                const std::optional<ml::array>& bias,
+                                const ml::convolution_options& options = {},
+                                std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto convolve_transposed(const ml::array& value, const ml::array& weight,
+                                           const std::optional<ml::array>& bias,
+                                           const ml::convolution_options& options = {},
+                                           std::source_location location = std::source_location::current())
+        -> ml::array;
+    [[nodiscard]] auto resize(const ml::array& value, std::array<std::uint64_t, 2> size,
+                              std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto sample(const ml::array& value, const ml::array& positions,
                               std::source_location location = std::source_location::current()) -> ml::array;
 
     [[nodiscard]] auto broadcast(const ml::array& value, const ml::shape& shape,
@@ -129,6 +168,14 @@ namespace rei::ml {
                                std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto transpose(const ml::array& value, const ml::axes& order,
                                  std::source_location location = std::source_location::current())
+        -> ml::array;
+    [[nodiscard]] auto slice(const ml::array& value, std::int32_t axis, ml::range range,
+                             std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto concatenate(std::initializer_list<ml::array> values, std::int32_t axis,
+                                   std::source_location location = std::source_location::current())
+        -> ml::array;
+    [[nodiscard]] auto concatenate(std::span<const ml::array> values, std::int32_t axis,
+                                   std::source_location location = std::source_location::current())
         -> ml::array;
     [[nodiscard]] auto convert(const ml::array& value, ml::dtype target,
                                std::source_location location = std::source_location::current()) -> ml::array;

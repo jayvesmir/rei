@@ -55,6 +55,8 @@ namespace rei::gpu::vk {
         auto flush() -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto size() const noexcept -> std::uint64_t;
+        [[nodiscard]] auto usage() const noexcept -> vk::buffer_usage;
+        [[nodiscard]] auto device() const noexcept -> vk::device;
         [[nodiscard]] auto address() const noexcept -> std::optional<std::uint64_t>;
         [[nodiscard]] auto handle() const noexcept -> VkBuffer;
     };

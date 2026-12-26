@@ -3,12 +3,14 @@
 #include <cstdint>
 #include <format>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
 #include <source_location>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -19,6 +21,8 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
+#include "rei/ml/parameters.hpp"
+#include "rei/ml/shape.hpp"
 
 namespace rei::ml {
     namespace {
@@ -86,6 +90,10 @@ namespace rei::ml {
                 return slope * (result * (one - result));
             case nodes::function::relu:
                 return ml::select(input > 0, slope, 0);
+            case nodes::function::leaky_relu:
+                return ml::select(input > 0, slope, slope * ml::operand{node.parameter, step.location});
+            case nodes::function::absolute:
+                return ml::select(input > 0, slope, step.here(ml::select(input < 0, -slope, 0)));
             }
 
             std::unreachable();
@@ -166,6 +174,51 @@ namespace rei::ml {
                            : ml::matmul(other, step.slope, step.location);
         }
 
+        template <typename NodeType>
+        auto pull_role(NodeType node, const step& step, std::vector<ml::array> others) -> ml::array {
+            if (step.slope.error()) {
+                return step.slope;
+            }
+
+            const auto target = std::uint64_t{std::to_underlying(node.target)};
+            const auto wanted = step.input < target ? step.input : step.input + 1;
+            const auto place = wanted < target ? target - 1 : target;
+            others.insert(std::next(others.begin(), static_cast<std::ptrdiff_t>(place)), step.slope);
+            node.target = static_cast<nodes::role>(wanted);
+
+            const auto& input = step.inputs[step.input];
+            return operation::make(node, std::move(others), *slope_dtype(input.dtype()), input.shape(),
+                                   step.location);
+        }
+
+        auto pull(const nodes::convolve& node, const step& step) -> std::optional<ml::array> {
+            if (step.input == 2) {
+                return ml::reshape(ml::sum(step.slope, {0, 2, 3}, step.location), step.inputs[2].shape(),
+                                   step.location);
+            }
+
+            const auto& other = step.inputs[1 - step.input];
+            return pull_role(node, step, {ml::convert(other, *slope_dtype(other.dtype()), step.location)});
+        }
+
+        auto pull(const nodes::resize& node, const step& step) -> std::optional<ml::array> {
+            return pull_role(node, step, {});
+        }
+
+        auto pull(const nodes::sample& node, const step& step) -> std::optional<ml::array> {
+            if (node.target == nodes::role::second) {
+                return operation::failed(rei::error{
+                    ml::error_code::no_kernel,
+                    "gradients of sample: its slope for the positions has no gradient of its own",
+                    step.location,
+                });
+            }
+
+            const auto& positions = step.inputs[1];
+            return step.input == 0 ? pull_role(node, step, {positions})
+                                   : pull_role(node, step, {step.inputs[0], positions});
+        }
+
         auto pull([[maybe_unused]] const nodes::broadcast& node, const step& step)
             -> std::optional<ml::array> {
             const auto& shape = step.inputs[0].shape();
@@ -196,16 +249,85 @@ namespace rei::ml {
             return ml::transpose(step.slope, inverse, step.location);
         }
 
+        auto pull([[maybe_unused]] const nodes::slice& node, [[maybe_unused]] const step& step)
+            -> std::optional<ml::array> {
+            return std::nullopt;
+        }
+
+        auto pull(const nodes::concatenate& node, const step& step) -> std::optional<ml::array> {
+            auto begin = std::uint64_t{};
+            for (const auto& before : step.inputs.first(step.input)) {
+                begin += before.shape().extents()[node.axis];
+            }
+
+            const auto extent = step.inputs[step.input].shape().extents()[node.axis];
+            return ml::slice(step.slope, static_cast<std::int32_t>(node.axis),
+                             {.begin = begin, .end = begin + extent}, step.location);
+        }
+
         auto pull([[maybe_unused]] const nodes::detach& node, [[maybe_unused]] const step& step)
             -> std::optional<ml::array> {
             return std::nullopt;
         }
 
+        struct cutout {
+            std::uint32_t axis;
+            ml::range range;
+            ml::array slope;
+        };
+
         struct reached {
             ml::array array;
             bool is_wanted{false};
             std::optional<ml::array> slope;
+            std::vector<cutout> cutouts{};
         };
+
+        auto added(const std::optional<ml::array>& known, const ml::array& more,
+                   std::source_location location) -> ml::array {
+            return known ? ml::operand{*known, location} + ml::operand{more, location} : more;
+        }
+
+        auto join_cutouts(reached& place, std::source_location location) -> void {
+            std::ranges::stable_sort(place.cutouts, {}, [](const cutout& each) -> auto {
+                return std::tuple{each.axis, each.range.begin, each.range.end};
+            });
+
+            while (!place.cutouts.empty()) {
+                const auto axis = place.cutouts.front().axis;
+                const auto dtype = place.cutouts.front().slope.dtype();
+                auto extents = std::ranges::to<std::vector>(place.array.shape().extents());
+                const auto whole = extents[axis];
+
+                auto row = std::vector<ml::array>{};
+                auto overlapping = std::vector<cutout>{};
+                auto last = ml::range{};
+                const auto fill_up_to = [&](std::uint64_t end) -> void {
+                    if (end > last.end) {
+                        extents[axis] = end - last.end;
+                        row.push_back(ml::full(ml::shape{extents}, 0, dtype, location));
+                    }
+                };
+
+                for (const auto& each : place.cutouts) {
+                    const auto [begin, end] = each.range;
+                    if (each.axis == axis && begin >= last.end) {
+                        fill_up_to(begin);
+                        row.push_back(each.slope);
+                        last = each.range;
+                    } else if (each.axis == axis && begin == last.begin && end == last.end) {
+                        row.back() = added(row.back(), each.slope, location);
+                    } else {
+                        overlapping.push_back(each);
+                    }
+                }
+                fill_up_to(whole);
+
+                const auto joined = ml::concatenate(row, static_cast<std::int32_t>(axis), location);
+                place.slope = added(place.slope, joined, location);
+                place.cutouts = std::move(overlapping);
+            }
+        }
 
         auto takes_slope(const detail::node& node, const ml::array& input) -> bool {
             return !std::holds_alternative<nodes::detach>(node) && slope_dtype(input.dtype()).has_value();
@@ -283,11 +405,12 @@ namespace rei::ml {
         }
 
         graph.at(operation::id_of(loss)).slope = ml::full(loss.shape(), 1, *dtype, location);
-        for (const auto& place : graph | std::views::values | std::views::reverse) {
+        for (auto& place : graph | std::views::values | std::views::reverse) {
             if (!place.is_wanted) {
                 continue;
             }
 
+            join_cutouts(place, location);
             const auto& source = operation::of(place.array);
             const auto inputs = source.inputs();
             for (auto i = 0uz; i < inputs.size(); i++) {
@@ -297,6 +420,16 @@ namespace rei::ml {
 
                 auto& target = graph.at(operation::id_of(inputs[i]));
                 if (!target.is_wanted) {
+                    continue;
+                }
+
+                if (const auto* const slice = std::get_if<nodes::slice>(&source.node())) {
+                    const auto end = slice->begin + place.array.shape().extents()[slice->axis];
+                    target.cutouts.push_back({
+                        .axis = slice->axis,
+                        .range = {.begin = slice->begin, .end = end},
+                        .slope = *place.slope,
+                    });
                     continue;
                 }
 
@@ -310,7 +443,7 @@ namespace rei::ml {
                 const auto slope =
                     std::visit([&](const auto& node) -> std::optional<ml::array> { return pull(node, step); },
                                source.node());
-                target.slope = target.slope ? step.here(*target.slope) + *slope : *slope;
+                target.slope = added(target.slope, *slope, location);
             }
         }
 
@@ -330,5 +463,16 @@ namespace rei::ml {
         }
 
         return slopes;
+    }
+
+    auto gradients(const ml::array& loss, const ml::parameters& parameters, std::source_location location)
+        -> std::vector<ml::array> {
+        const auto arrays = parameters.entries() |
+                            std::views::transform([](const ml::parameters::entry& entry) -> const ml::array& {
+                                return entry.array;
+                            }) |
+                            std::ranges::to<std::vector<ml::array>>();
+
+        return ml::gradients(loss, arrays, location);
     }
 } // namespace rei::ml

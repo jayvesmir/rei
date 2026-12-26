@@ -12,7 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -109,7 +109,8 @@ namespace rei::ml::vk::detail {
                 host == gpu::vk::host_access::none ? spare.pass < m_pass : spare.submission <= m_finished;
 
             if (spare.host == host && free && held >= size && held <= 2 * size &&
-                (!best || held <= m_spare[*best].buffer.size())) {
+                (!best || held <= m_spare[*best].buffer.size()) &&
+                (!spare.held_until || m_device.done(*spare.held_until))) {
                 best = i;
             }
         }
@@ -145,6 +146,7 @@ namespace rei::ml::vk::detail {
 
     auto pool::_take_back(gpu::vk::buffer buffer, gpu::vk::host_access host) -> void {
         const auto lock = std::scoped_lock{m_mutex};
+        const auto held = m_held.extract(buffer.handle());
 
         m_memory.used -= buffer.size();
         m_memory.spare += buffer.size();
@@ -154,6 +156,7 @@ namespace rei::ml::vk::detail {
             .pass = m_pass,
             .submission = m_submitted,
             .evaluation = m_evaluation,
+            .held_until = held ? std::optional{held.mapped()} : std::nullopt,
         });
     }
 
@@ -174,6 +177,11 @@ namespace rei::ml::vk::detail {
         }
 
         return detail::shared_buffer{*lease, &(*lease)->buffer};
+    }
+
+    auto pool::hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void {
+        const auto lock = std::scoped_lock{m_mutex};
+        m_held.insert_or_assign(buffer.handle(), until);
     }
 
     auto pool::next_evaluation() -> void {
@@ -233,9 +241,14 @@ namespace rei::ml::vk::detail {
     }
 
     struct recorder::state {
+        struct written {
+            std::uint64_t begin;
+            std::uint64_t end;
+        };
+
         struct open_pass {
             gpu::vk::compute_pass pass;
-            std::unordered_set<VkBuffer> writes{};
+            std::unordered_multimap<VkBuffer, state::written> writes{};
 
             explicit open_pass(gpu::vk::commands& commands)
                 : pass(commands.compute({.concurrent = true, .name = "kernels"})) {}
@@ -310,10 +323,15 @@ namespace rei::ml::vk::detail {
         };
     }
 
-    auto recorder::ready(std::span<const detail::tensor> reads) -> void {
+    auto recorder::ready(std::span<const detail::tensor> operands) -> void {
         const auto& open = m_state->open;
-        if (open && std::ranges::any_of(reads, [&](const detail::tensor& read) -> bool {
-                return open->writes.contains(read.storage.buffer->handle());
+        if (open && std::ranges::any_of(operands, [&](const detail::tensor& operand) -> bool {
+                const auto range = bind(operand).range;
+                const auto [first, last] = open->writes.equal_range(range.buffer.handle());
+
+                return std::any_of(first, last, [&](const auto& write) -> bool {
+                    return range.offset < write.second.end && write.second.begin < range.offset + *range.size;
+                });
             })) {
             m_state->close();
         }
@@ -324,10 +342,13 @@ namespace rei::ml::vk::detail {
         auto& open = m_state->open;
 
         ready(reads);
+        ready({&writes, 1});
         if (!open) {
             open.emplace(m_state->commands);
         }
-        open->writes.insert(writes.storage.buffer->handle());
+        const auto range = bind(writes).range;
+        open->writes.emplace(range.buffer.handle(),
+                             state::written{.begin = range.offset, .end = range.offset + *range.size});
 
         return open->pass;
     }
@@ -373,6 +394,15 @@ namespace rei::ml::vk::detail {
         });
 
         return result;
+    }
+
+    auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes> {
+        auto strides = tensor.storage.strides;
+        for (auto i = 0uz; i < strides.size(); i++) {
+            strides[i] = tensor.extents[i] == 1 ? 0 : strides[i];
+        }
+
+        return detail::words(strides);
     }
 
     auto merged(std::span<const detail::tensor> operands) -> detail::layout {

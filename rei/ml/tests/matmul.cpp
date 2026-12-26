@@ -170,35 +170,6 @@ namespace {
         }
 
       protected:
-        [[nodiscard]] auto built_matrices() const -> std::vector<ml::dtype> {
-            const auto entries = device().cooperative_matrices();
-            EXPECT_TRUE(entries) << entries.error();
-
-            auto listed = std::vector<ml::dtype>{};
-            for (const auto& [dtype, element, total, smallest] : {
-                     std::tuple{ml::dtype::float16, component_type::float16, component_type::float32, 8U},
-                     std::tuple{ml::dtype::bfloat16, component_type::bfloat16, component_type::float32, 16U},
-                     std::tuple{ml::dtype::float8_e4m3, component_type::float8_e4m3, component_type::float32,
-                                16U},
-                     std::tuple{ml::dtype::float8_e5m2, component_type::float8_e5m2, component_type::float32,
-                                16U},
-                     std::tuple{ml::dtype::int8, component_type::sint8, component_type::sint32, 8U},
-                     std::tuple{ml::dtype::uint8, component_type::uint8, component_type::uint32, 8U},
-                 }) {
-                if (std::ranges::any_of(
-                        *entries, [&](const gpu::vk::cooperative_matrix_properties& entry) -> bool {
-                            return entry.left == element && entry.right == element && entry.addend == total &&
-                                   entry.result == total && !entry.saturating &&
-                                   entry.scope == gpu::vk::scope::subgroup && entry.rows == entry.columns &&
-                                   entry.rows == entry.inner && (entry.rows == smallest || entry.rows == 16);
-                        })) {
-                    listed.push_back(dtype);
-                }
-            }
-
-            return listed;
-        }
-
         auto check(ml::dtype dtype, const extents& size, const range& range, ml::path path) -> void {
             const auto [rows, inner, columns] = size;
             SCOPED_TRACE(std::format("{} {} x {} x {}", dtype, rows, inner, columns));

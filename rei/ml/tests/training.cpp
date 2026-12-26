@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <set>
@@ -16,16 +17,19 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/engine.hpp"
+#include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
 #include "rei/ml/shape.hpp"
 #include "rei/ml/tests/support.hpp"
 #include "rei/ml/vk/engine.hpp"
 
 namespace ml = rei::ml;
+namespace gpu = rei::gpu;
 
 namespace {
     using ml::detail::operation;
@@ -39,6 +43,8 @@ namespace {
         std::string_view name;
         ml::shape shape{3, 5};
         float lowest{-0.9375F};
+        bool has_second_order{true};
+        bool scatters{false};
         graph output;
     };
 
@@ -82,6 +88,16 @@ namespace {
             const auto other = constant({3, 5}, -1.0F);
             const auto positive = constant({3, 5}, 0.875F);
             const auto matrix = constant({5, 4}, -1.0F);
+            const auto weight = constant({4, 1, 2, 2}, -1.0F);
+            const auto uneven = ml::convolution_options{
+                .stride = {2, 1},
+                .padding = {1, 1},
+                .dilation = {1, 2},
+                .groups = 2,
+            };
+            const auto picture = constant({2, 2, 4, 3}, -3.0F) * 0.25F;
+            const auto features = constant({2, 4, 3, 2}, -3.0F) * 0.25F;
+            const auto positions = constant({2, 2, 2, 3}, -0.9375F);
 
             return {
                 {
@@ -114,6 +130,16 @@ namespace {
                 {
                     .name = "relu",
                     .output = [=](operand input) -> ml::array { return squared(ml::relu(input)); },
+                },
+                {
+                    .name = "leaky_relu",
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::leaky_relu(input, 0.25));
+                    },
+                },
+                {
+                    .name = "absolute",
+                    .output = [](operand input) -> ml::array { return ml::absolute(input) * input; },
                 },
                 {
                     .name = "add",
@@ -215,6 +241,77 @@ namespace {
                         return squared(ml::transpose(input, {2, 0, 1}));
                     },
                 },
+                {
+                    .name = "slices that overlap",
+                    .output = [=](operand input) -> ml::array {
+                        return ml::slice(input, 1, {.begin = 0, .end = 3}) *
+                               ml::slice(input, 1, {.begin = 0, .end = 3}) *
+                               ml::slice(input, 1, {.begin = 2, .end = 5});
+                    },
+                },
+                {
+                    .name = "concatenate",
+                    .output = [=](operand input) -> ml::array {
+                        const auto column = ml::slice(input, 1, {.begin = 1, .end = 2});
+                        return squared(ml::concatenate({input, squared(input), column}, 1));
+                    },
+                },
+                {
+                    .name = "convolve the input",
+                    .shape = {1, 2, 4, 3},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve(input, weight, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the input, transposed",
+                    .shape = {1, 4, 3, 2},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve_transposed(input, weight, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the weight",
+                    .shape = {4, 1, 2, 2},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve(picture, input, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the weight, transposed",
+                    .shape = {4, 1, 2, 2},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve_transposed(features, input, std::nullopt, uneven));
+                    },
+                },
+                {
+                    .name = "convolve the bias",
+                    .shape = {4},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::convolve(picture, weight, input, uneven));
+                    },
+                },
+                {
+                    .name = "resize one axis down and one up",
+                    .shape = {1, 2, 4, 3},
+                    .output = [=](operand input) -> ml::array { return squared(ml::resize(input, {3, 5})); },
+                },
+                {
+                    .name = "sample the value",
+                    .shape = {2, 1, 2, 3},
+                    .scatters = true,
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::sample(input, positions));
+                    },
+                },
+                {
+                    .name = "sample the positions",
+                    .shape = {2, 2, 2, 3},
+                    .has_second_order = false,
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::sample(ml::slice(picture, 3, {.begin = 0, .end = 2}), input));
+                    },
+                },
             };
         }
 
@@ -302,9 +399,12 @@ namespace {
             return;
         }
 
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
         auto differentiated = std::set<std::string_view>{};
         for (const auto& rule : rules()) {
-            expect_slopes_match_differences(rule, rule.output);
+            if (!rule.scatters || adds) {
+                expect_slopes_match_differences(rule, rule.output);
+            }
 
             const auto output = rule.output(constant(rule.shape, 1.0F));
             for (const auto& array : ml::detail::reachable(std::array{output})) {
@@ -362,10 +462,39 @@ namespace {
             return;
         }
 
+        const auto adds = device().has(gpu::vk::feature::shader_buffer_float32_atomic_add_ext);
         for (const auto& rule : rules()) {
-            expect_slopes_match_differences(
-                rule, [&](const ml::array& input) -> ml::array { return slope_of(rule.output, input); });
+            if (rule.scatters && !adds) {
+                continue;
+            }
+
+            const auto slope = [&](const ml::array& input) -> ml::array {
+                return slope_of(rule.output, input);
+            };
+            if (rule.has_second_order) {
+                expect_slopes_match_differences(rule, slope);
+                continue;
+            }
+
+            const auto refused = slope_of(slope, constant(rule.shape, rule.lowest));
+            ASSERT_TRUE(refused.error()) << rule.name;
+            EXPECT_EQ(refused.error()->code(), ml::error_code::no_kernel);
         }
+    }
+
+    TEST_F(ml_training, slopes_at_a_kink_are_those_of_pytorch) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto input = floats({3}, {-2.0F, 0.0F, 3.0F});
+        const auto slope_through = [&](const ml::array& output) -> std::vector<float> {
+            return values_of<float>(ml::gradients(ml::sum(output), {input}).front());
+        };
+        EXPECT_EQ(slope_through(ml::relu(input)), (std::vector{0.0F, 0.0F, 1.0F}));
+        EXPECT_EQ(slope_through(ml::leaky_relu(input, 0.25)), (std::vector{0.25F, 0.25F, 1.0F}));
+        EXPECT_EQ(slope_through(ml::absolute(input)), (std::vector{-1.0F, 0.0F, 1.0F}));
     }
 
     TEST_F(ml_training, a_two_layer_network_learns_its_target) {

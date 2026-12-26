@@ -14,8 +14,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include <vulkan/vulkan_core.h>
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
@@ -66,6 +69,7 @@ namespace rei::ml::vk::detail {
             std::uint64_t pass;
             std::uint64_t submission;
             std::uint64_t evaluation;
+            std::optional<gpu::vk::ticket> held_until;
         };
 
         gpu::vk::device m_device;
@@ -74,6 +78,7 @@ namespace rei::ml::vk::detail {
 
         mutable std::mutex m_mutex{};
         std::vector<pool::spare_buffer> m_spare{};
+        std::unordered_map<VkBuffer, gpu::vk::ticket> m_held{};
         ml::engine_memory m_memory{};
         std::uint64_t m_pass{};
         std::uint64_t m_evaluation{};
@@ -89,6 +94,7 @@ namespace rei::ml::vk::detail {
 
         auto lend(std::uint64_t size) -> std::expected<detail::shared_buffer, rei::error>;
         auto lend(std::span<const std::byte> content) -> std::expected<detail::shared_buffer, rei::error>;
+        auto hold(const gpu::vk::buffer& buffer, gpu::vk::ticket until) -> void;
 
         auto next_evaluation() -> void;
         auto next_pass() -> void;
@@ -132,7 +138,7 @@ namespace rei::ml::vk::detail {
             -> std::expected<gpu::vk::compute_pipeline, rei::error>;
         auto scratch(ml::dtype dtype, std::vector<std::uint64_t> extents)
             -> std::expected<detail::tensor, rei::error>;
-        auto ready(std::span<const detail::tensor> reads) -> void;
+        auto ready(std::span<const detail::tensor> operands) -> void;
         auto pass(std::span<const detail::tensor> reads, const detail::tensor& writes)
             -> gpu::vk::compute_pass&;
         auto commands() -> gpu::vk::commands&;
@@ -143,6 +149,7 @@ namespace rei::ml::vk::detail {
     [[nodiscard]] auto elements(std::span<const std::uint64_t> extents) noexcept -> std::uint64_t;
     [[nodiscard]] auto words(std::span<const std::uint64_t> values)
         -> std::array<std::uint32_t, detail::max_axes>;
+    [[nodiscard]] auto steps_of(const detail::tensor& tensor) -> std::array<std::uint32_t, detail::max_axes>;
     [[nodiscard]] auto merged(std::span<const detail::tensor> operands) -> detail::layout;
     [[nodiscard]] auto grid_of(std::uint64_t count, std::uint32_t local_size) -> detail::grid;
     [[nodiscard]] auto supports(const detail::facts& facts, ml::dtype dtype, vk::level level) -> bool;
@@ -188,6 +195,39 @@ namespace rei::ml::vk::detail {
         }
 
         return VariantType::float32;
+    }
+
+    template <typename OperandType>
+    auto operand_of(const detail::tensor& tensor, const detail::binding& bound) -> OperandType {
+        const auto steps = detail::steps_of(tensor);
+
+        return {
+            .offset = bound.offset,
+            .batch = steps[0],
+            .channel = steps[1],
+            .row = steps[2],
+            .column = steps[3],
+        };
+    }
+
+    template <typename VariantType>
+    constexpr auto plain_variant(ml::dtype dtype, ml::path path) noexcept -> VariantType {
+        if constexpr (requires { VariantType::int32; }) {
+            if (dtype == ml::dtype::int32 || dtype == ml::dtype::uint32) {
+                return VariantType::int32;
+            }
+        }
+
+        switch (dtype) {
+        case ml::dtype::float16:
+            return VariantType::float16;
+        case ml::dtype::bfloat16:
+            return VariantType::bfloat16;
+        case ml::dtype::float64:
+            return path == ml::path::converted ? VariantType::float64_narrowed : VariantType::float64;
+        default:
+            return VariantType::float32;
+        }
     }
 
     template <typename VariantType>

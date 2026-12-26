@@ -13,6 +13,7 @@
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/buffer.hpp"
 #include "rei/gpu/vk/device.hpp"
+#include "rei/gpu/vk/image.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
@@ -52,7 +53,18 @@ namespace rei::ml::vk {
                                 std::source_location location = std::source_location::current()) const
             -> ml::array;
 
+        [[nodiscard]] auto from_image(const gpu::vk::image& image,
+                                      std::initializer_list<gpu::vk::ticket> after = {},
+                                      std::source_location location = std::source_location::current()) const
+            -> ml::array;
+        [[nodiscard]] auto to_image(const ml::array& texels, const gpu::vk::image& image) const
+            -> std::expected<gpu::vk::ticket, rei::error>;
+
         [[nodiscard]] auto path(const ml::array& array) const -> std::optional<ml::path>;
+        [[nodiscard]] auto explain(std::initializer_list<ml::array> arrays) const
+            -> std::expected<std::vector<ml::engine_step>, rei::error>;
+        [[nodiscard]] auto explain(std::span<const ml::array> arrays) const
+            -> std::expected<std::vector<ml::engine_step>, rei::error>;
         [[nodiscard]] auto memory() const -> ml::engine_memory;
         auto trim() const -> void;
     };

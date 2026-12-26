@@ -27,6 +27,8 @@ typealias kind = ELEMENT;
 StructuredBuffer<kind.stored> source;
 RWStructuredBuffer<kind.value> result;
 
+static const uint burst = 8u;
+
 T join<T : __BuiltinArithmeticType>(T left, T right) {
     return operation(chosen) == operation.sum ? left + right : max(left, right);
 }
@@ -42,8 +44,17 @@ void reduce(uint3 thread : SV_DispatchThreadID) {
     const pair at = place(index, rank, pushed.extents, pushed.source, pushed.piece);
     kind.value total = kind.widen(source[at.first]);
     const uint joins = min((pushed.folded - 1u - at.second) / pushed.pieces, most - 1u);
-    for (uint i = 1u; i <= joins; i++) {
-        total = join(total, kind.widen(source[at.first + (i * pushed.pieces * pushed.stride)]));
+    const uint step = pushed.pieces * pushed.stride;
+    for (uint first = 1u; first <= joins; first += burst) {
+        kind.value found[burst];
+        [unroll]
+        for (uint i = 0u; i < burst; i++) {
+            found[i] = kind.widen(source[at.first + (min(first + i, joins) * step)]);
+        }
+        [unroll]
+        for (uint i = 0u; i < burst; i++) {
+            total = first + i <= joins ? join(total, found[i]) : total;
+        }
     }
     result[index] = total;
 }

@@ -5,8 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -51,10 +53,90 @@ namespace {
         return values;
     }
 
+    struct joined_part {
+        std::uint64_t begin;
+        std::uint64_t extent;
+        std::uint64_t before;
+        std::uint64_t after;
+    };
+
+    constexpr auto joined_parts = std::to_array<joined_part>({
+        {.begin = 0, .extent = 8, .before = 8, .after = 8},
+        {.begin = 1, .extent = 8, .before = 8, .after = 8},
+        {.begin = 0, .extent = 8, .before = 1, .after = 7},
+        {.begin = 4, .extent = 8, .before = 4, .after = 4},
+        {.begin = 0, .extent = 8, .before = 8, .after = 1},
+        {.begin = 0, .extent = 6, .before = 8, .after = 2},
+    });
+
     class ml_engine : public ml::tests::engines {
       protected:
         static auto floats(ml::shape shape, const std::vector<float>& values) -> ml::array {
             return array_of<float>(ml::dtype::float32, std::move(shape), values);
+        }
+
+        [[nodiscard]] auto image_of(gpu::vk::format format, gpu::vk::extent extent,
+                                    std::span<const std::byte> texels) const -> gpu::vk::image {
+            auto image = gpu::vk::image::make(device(), {
+                                                            .format = format,
+                                                            .extent = extent,
+                                                            .usage = gpu::vk::image_usage::sampled |
+                                                                     gpu::vk::image_usage::transfer_src |
+                                                                     gpu::vk::image_usage::transfer_dst,
+                                                        });
+            EXPECT_TRUE(image) << image.error();
+
+            auto commands = device().queue().record("texels");
+            commands.upload(*image, texels);
+            const auto uploaded = device().queue().submit(std::move(commands));
+            EXPECT_TRUE(uploaded) << uploaded.error();
+
+            return std::move(*image);
+        }
+
+        template <typename WordType> auto check_joined(ml::dtype dtype) const -> void {
+            const auto strides = std::array<std::uint64_t, 3>{408, 24, 1};
+            auto words = std::vector<WordType>(16 * 408);
+            std::ranges::iota(words, WordType{1});
+            const auto whole = array_of<WordType>(dtype, {16, 17, 24}, words);
+
+            auto order = ml::axes{0, 1, 2};
+            do {
+                const auto turned = ml::transpose(whole, order);
+                for (const auto axis : {0, 1, 2}) {
+                    for (const auto& [begin, extent, before, after] : joined_parts) {
+                        SCOPED_TRACE(
+                            std::format("{} in the order {}: {} from {} between {} and {} on axis {}", dtype,
+                                        order, extent, begin, before, after, axis));
+                        const auto zeros = [&](std::uint64_t width) -> ml::array {
+                            auto extents = std::ranges::to<std::vector>(turned.shape().extents());
+                            extents[axis] = width;
+                            return ml::full(ml::shape{extents}, 0, dtype);
+                        };
+                        const auto part = ml::slice(turned, axis, {.begin = begin, .end = begin + extent});
+                        const auto joined = ml::concatenate({zeros(before), part, zeros(after)}, axis);
+
+                        auto expected = std::vector<WordType>(*joined.shape().elements());
+                        for (auto i = 0uz; i < expected.size(); i++) {
+                            auto rest = i;
+                            auto from = 0uz;
+                            auto inside = true;
+                            for (const auto place : {2, 1, 0}) {
+                                const auto length = joined.shape().extents()[place];
+                                auto here = rest % length;
+                                rest /= length;
+                                if (place == axis) {
+                                    inside = here >= before && here < before + extent;
+                                    here += begin - before;
+                                }
+                                from += here * strides[order[place]];
+                            }
+                            expected[i] = inside ? words[from] : WordType{0};
+                        }
+                        EXPECT_EQ(values_of<WordType>(joined), expected);
+                    }
+                }
+            } while (std::ranges::next_permutation(order).found);
         }
     };
 
@@ -218,6 +300,86 @@ namespace {
         }
     }
 
+    TEST_F(ml_engine, a_slice_is_free_and_a_concatenation_copies_once) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto base = floats({4, 6}, counted(24)) + 0.0F;
+        ASSERT_TRUE(engine().evaluate({base}));
+        engine().trim();
+        const auto one_buffer = engine().memory().used;
+
+        const auto rows = ml::slice(base, 0, {.begin = 1, .end = 4});
+        const auto block = ml::slice(rows, 1, {.begin = 2, .end = 5});
+        const auto turned = ml::slice(ml::transpose(block, {1, 0}), 0, {.begin = 1, .end = 3});
+        const auto split = ml::slice(ml::reshape(rows, {3, 2, 3}), 1, {.begin = 1, .end = 2});
+        ASSERT_TRUE(engine().evaluate({rows, block, turned, split}));
+        EXPECT_EQ(engine().memory().used, one_buffer);
+        EXPECT_EQ(engine().memory().spare, 0U);
+
+        EXPECT_EQ(values_of<float>(rows), counted(18, 6.0F));
+        EXPECT_EQ(values_of<float>(block),
+                  (std::vector{8.0F, 9.0F, 10.0F, 14.0F, 15.0F, 16.0F, 20.0F, 21.0F, 22.0F}));
+        EXPECT_EQ(values_of<float>(turned), (std::vector{9.0F, 15.0F, 21.0F, 10.0F, 16.0F, 22.0F}));
+        EXPECT_EQ(values_of<float>(split),
+                  (std::vector{9.0F, 10.0F, 11.0F, 15.0F, 16.0F, 17.0F, 21.0F, 22.0F, 23.0F}));
+
+        const auto joined = ml::concatenate({rows, base}, 0);
+        ASSERT_TRUE(engine().evaluate({joined}));
+        EXPECT_EQ(engine().memory().used, 2 * one_buffer);
+        EXPECT_EQ(engine().memory().spare, 0U);
+        EXPECT_EQ(engine().path(joined), std::nullopt);
+
+        check_joined<std::uint8_t>(ml::dtype::uint8);
+        check_joined<std::uint16_t>(ml::dtype::uint16);
+        check_joined<std::uint32_t>(ml::dtype::uint32);
+        check_joined<std::uint64_t>(ml::dtype::uint64);
+    }
+
+    TEST_F(ml_engine, explain_lists_what_evaluate_would_compute) {
+        make_engine({gpu::vk::feature::shader_float64});
+        if (!ready()) {
+            return;
+        }
+
+        const auto base = floats({2, 3}, counted(6)) + 1.0F;
+        ASSERT_TRUE(engine().evaluate({base}));
+        const auto used = engine().memory().used;
+
+        const auto here = std::source_location::current();
+        const auto product = ml::matmul(ml::transpose(base, {1, 0}), base, here);
+        const auto joined = ml::concatenate({product, ml::full({1, 3}, 2)}, 0);
+        const auto halves = ml::convert(joined, ml::dtype::float16);
+        const auto total = ml::sum(ml::reshape(halves, {12}));
+        const auto computed = std::vector{product, joined, halves, total};
+
+        const auto steps = engine().explain({total});
+        ASSERT_TRUE(steps) << steps.error();
+        EXPECT_FALSE(total.evaluated());
+        EXPECT_EQ(engine().memory().used, used);
+        ASSERT_TRUE(engine().evaluate(computed));
+        const auto names = std::vector<std::string>{"matmul", "concatenate", "convert", "sum"};
+        ASSERT_EQ(steps->size(), names.size());
+        for (const auto& [step, name, array] : std::views::zip(*steps, names, computed)) {
+            EXPECT_EQ(step.operation, name);
+            EXPECT_EQ(step.dtype, array.dtype());
+            EXPECT_EQ(step.shape, array.shape());
+            EXPECT_EQ(step.path, engine().path(array));
+        }
+        EXPECT_EQ(steps->front().location.line(), here.line());
+        EXPECT_TRUE(engine().explain({total})->empty());
+
+        const auto refused = ml::full({2}, 1, ml::dtype::float64) + 1;
+        const auto explained = engine().explain({refused});
+        const auto evaluated = engine().evaluate({refused});
+        ASSERT_FALSE(explained);
+        ASSERT_FALSE(evaluated);
+        EXPECT_EQ(explained.error().code(), evaluated.error().code());
+        EXPECT_EQ(explained.error().detail(), evaluated.error().detail());
+    }
+
     TEST_F(ml_engine, a_failure_leaves_every_array_as_it_was) {
         make_engine();
         if (!ready()) {
@@ -289,6 +451,218 @@ namespace {
         EXPECT_EQ(engine().memory().peak, 0U);
         EXPECT_EQ(std::ranges::to<std::vector>(*other->read(theirs)->values<float>()),
                   (std::vector{0.0F, 2.0F, 4.0F, 6.0F}));
+    }
+
+    TEST_F(ml_engine, a_buffer_that_cannot_be_read_is_refused_at_the_callers_line) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto elsewhere = gpu::vk::device::make(device().instance());
+        ASSERT_TRUE(elsewhere) << elsewhere.error();
+        const auto buffer_of = [](const gpu::vk::device& owner,
+                                  gpu::vk::buffer_usage usage) -> std::shared_ptr<const gpu::vk::buffer> {
+            auto made = gpu::vk::buffer::make(owner, {.size = 16, .usage = usage});
+            EXPECT_TRUE(made) << made.error();
+            return made ? std::make_shared<const gpu::vk::buffer>(std::move(*made)) : nullptr;
+        };
+
+        for (const auto& [buffer, reason] : {
+                 std::pair{buffer_of(device(), gpu::vk::buffer_usage::transfer_dst), "storage_buffer"},
+                 std::pair{buffer_of(*elsewhere, gpu::vk::buffer_usage::storage_buffer), "another device"},
+             }) {
+            const auto refused = engine().wrap(buffer, ml::dtype::float32, {4});
+            const auto line = std::source_location::current().line() - 1;
+            ASSERT_TRUE(refused.error());
+            EXPECT_EQ(refused.error()->code(), ml::error_code::invalid_argument);
+            EXPECT_TRUE(refused.error()->detail().contains(reason)) << refused.error()->detail();
+            EXPECT_EQ(refused.error()->location().line(), line);
+            EXPECT_FALSE(engine().evaluate({refused + 1.0F}));
+        }
+        EXPECT_FALSE(
+            engine()
+                .wrap(buffer_of(device(), gpu::vk::buffer_usage::storage_buffer), ml::dtype::float32, {4})
+                .error());
+        EXPECT_EQ(std::format("{} {} {}", ml::path::hardware, ml::path::generic, ml::path::converted),
+                  "hardware generic converted");
+    }
+
+    TEST_F(ml_engine, an_image_becomes_an_array_and_goes_back_to_one) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        struct layout {
+            gpu::vk::format format;
+            ml::dtype dtype;
+            std::uint64_t channels;
+        };
+        const auto extent = gpu::vk::extent{.width = 5, .height = 3};
+        auto numbers = std::vector<std::uint8_t>(240);
+        std::ranges::iota(numbers, std::uint8_t{1});
+        const auto bytes = std::as_bytes(std::span{numbers});
+        for (const auto& [format, dtype, channels] : std::vector<layout>{
+                 {.format = gpu::vk::format::r8_unorm, .dtype = ml::dtype::uint8, .channels = 1},
+                 {.format = gpu::vk::format::b8g8r8a8_srgb, .dtype = ml::dtype::uint8, .channels = 4},
+                 {.format = gpu::vk::format::r16g16_uint, .dtype = ml::dtype::uint16, .channels = 2},
+                 {.format = gpu::vk::format::r16g16b16a16_sfloat, .dtype = ml::dtype::float16, .channels = 4},
+                 {.format = gpu::vk::format::r32g32b32a32_sfloat, .dtype = ml::dtype::float32, .channels = 4},
+             }) {
+            const auto texels = bytes.first(15 * channels * ml::bits(dtype) / 8);
+            const auto array = engine().from_image(image_of(format, extent, texels));
+            EXPECT_EQ(array.dtype(), dtype);
+            EXPECT_EQ(array.shape(), (ml::shape{3, 5, channels}));
+            const auto read = engine().read(array);
+            ASSERT_TRUE(read) << read.error();
+            EXPECT_TRUE(std::ranges::equal(read->bytes(), texels));
+        }
+
+        numbers.resize(60);
+        const auto host = array_of<std::uint8_t>(ml::dtype::uint8, {3, 5, 4}, numbers);
+        const auto values = ml::convert(host, ml::dtype::float32);
+        const auto turned = ml::convert(ml::transpose(values, {1, 0, 2}), ml::dtype::uint8);
+        const auto padded = ml::concatenate(
+            {
+                ml::full({22}, 0, ml::dtype::uint8),
+                ml::reshape(host, {60}),
+                ml::full({2}, 0, ml::dtype::uint8),
+                ml::reshape(host, {60}),
+            },
+            0);
+        const auto part = [&](std::uint64_t begin) -> ml::array {
+            return ml::reshape(ml::slice(padded, 0, {.begin = begin, .end = begin + 60}), {3, 5, 4});
+        };
+        auto buffer = gpu::vk::buffer::make(device(), {
+                                                          .size = 60,
+                                                          .usage = gpu::vk::buffer_usage::storage_buffer,
+                                                          .host = gpu::vk::host_access::write,
+                                                      });
+        ASSERT_TRUE(buffer) << buffer.error();
+        ASSERT_TRUE(buffer->write(std::as_bytes(std::span{numbers})));
+        const auto wrapped = engine().wrap(std::make_shared<const gpu::vk::buffer>(std::move(*buffer)),
+                                           ml::dtype::uint8, {3, 5, 4});
+
+        const auto nothing = std::vector<std::uint8_t>(60);
+        for (const auto& texels : {
+                 host,
+                 ml::convert(values, ml::dtype::uint8),
+                 ml::transpose(turned, {1, 0, 2}),
+                 part(22),
+                 part(84),
+                 wrapped,
+             }) {
+            const auto image =
+                image_of(gpu::vk::format::r8g8b8a8_unorm, extent, std::as_bytes(std::span{nothing}));
+            const auto copied = engine().to_image(texels, image);
+            ASSERT_TRUE(copied) << copied.error();
+            EXPECT_EQ(values_of<std::uint8_t>(engine().from_image(image)), numbers);
+        }
+
+        const auto image =
+            image_of(gpu::vk::format::r8g8b8a8_unorm, extent, std::as_bytes(std::span{nothing}));
+        EXPECT_FALSE(engine().to_image(values, image));
+        EXPECT_FALSE(engine().to_image(turned, image));
+        for (const auto& options : std::vector<gpu::vk::image_options>{
+                 {
+                     .format = gpu::vk::format::d16_unorm,
+                     .extent = extent,
+                     .usage = gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled,
+                 },
+                 {
+                     .format = gpu::vk::format::r8_unorm,
+                     .extent = extent,
+                     .usage = gpu::vk::image_usage::transfer_src | gpu::vk::image_usage::sampled,
+                     .array_layers = 2,
+                 },
+                 {
+                     .format = gpu::vk::format::r8_unorm,
+                     .extent = extent,
+                     .usage = gpu::vk::image_usage::sampled,
+                 },
+             }) {
+            const auto unreadable = gpu::vk::image::make(device(), options);
+            ASSERT_TRUE(unreadable) << unreadable.error();
+            const auto refused = engine().from_image(*unreadable);
+            const auto line = std::source_location::current().line() - 1;
+            ASSERT_TRUE(refused.error());
+            EXPECT_EQ(refused.error()->location().line(), line);
+        }
+    }
+
+    TEST_F(ml_engine, a_buffer_is_lent_again_only_after_its_image_copy) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        constexpr auto side = 512U;
+        constexpr auto count = side * side;
+        const auto sevens = std::vector<std::uint8_t>(4 * count, 7);
+        const auto image = image_of(gpu::vk::format::r8g8b8a8_unorm, {.width = side, .height = side},
+                                    std::as_bytes(std::span{sevens}));
+        const auto plus = [](float value) -> ml::array { return ml::full({side, side}, 1.0F) + value; };
+        ASSERT_TRUE(engine().evaluate({plus(1.0F), ml::convert(plus(1.0F), ml::dtype::uint8)}));
+
+        auto blocks = std::vector<gpu::vk::buffer>{};
+        for (auto i = 0; i < 2; i++) {
+            auto block = gpu::vk::buffer::make(device(), {
+                                                             .size = 64 * mebibyte,
+                                                             .usage = gpu::vk::buffer_usage::transfer_src |
+                                                                      gpu::vk::buffer_usage::transfer_dst,
+                                                         });
+            ASSERT_TRUE(block) << block.error();
+            blocks.push_back(std::move(*block));
+        }
+        const auto keep_graphics_busy = [&] -> void {
+            engine().trim();
+            auto commands = device().queue().record("busy");
+            for (auto i = 0; i < 16; i++) {
+                commands.copy(blocks[0], blocks[1]);
+                commands.copy(blocks[1], blocks[0]);
+            }
+            EXPECT_TRUE(device().queue().submit(std::move(commands)));
+        };
+
+        keep_graphics_busy();
+        EXPECT_FALSE(engine().from_image(image).error());
+        const auto after_dead_array = plus(2.0F);
+        ASSERT_TRUE(engine().evaluate({after_dead_array}));
+        ASSERT_TRUE(device().wait_idle());
+        EXPECT_EQ(values_of<float>(after_dead_array), std::vector<float>(count, 3.0F));
+
+        keep_graphics_busy();
+        ASSERT_TRUE(engine().to_image(ml::convert(ml::full({side, side, 4}, 5.0F), ml::dtype::uint8), image));
+        ASSERT_TRUE(engine().evaluate({plus(4.0F)}));
+        EXPECT_EQ(values_of<std::uint8_t>(engine().from_image(image)),
+                  std::vector<std::uint8_t>(4 * count, 5));
+
+        keep_graphics_busy();
+        EXPECT_EQ(values_of<float>(ml::convert(engine().from_image(image), ml::dtype::float32)),
+                  std::vector<float>(4 * count, 5.0F));
+
+        const auto other = image_of(gpu::vk::format::r8g8b8a8_unorm, {.width = side, .height = side},
+                                    std::as_bytes(std::span{sevens}));
+        const auto early = engine().from_image(image);
+        keep_graphics_busy();
+        const auto late = engine().from_image(other);
+        EXPECT_EQ(values_of<std::uint8_t>((early * 10) + late), std::vector<std::uint8_t>(4 * count, 57));
+
+        engine().trim();
+        auto read_late = std::optional{plus(8.0F)};
+        ASSERT_TRUE(engine().evaluate({*read_late}));
+        auto slow = ml::full({4 * mebibyte}, 0.0F);
+        for (auto i = 0; i < 64; i++) {
+            slow = slow + 1.0F;
+        }
+        const auto result = *read_late + ml::max(slow);
+        ASSERT_TRUE(engine().evaluate({result}));
+        read_late.reset();
+        ASSERT_TRUE(engine().evaluate({ml::full({2}, 1.0F) + 1.0F}));
+        const auto texels = engine().from_image(image);
+        EXPECT_EQ(values_of<float>(result), std::vector<float>(count, 73.0F));
+        EXPECT_EQ(values_of<std::uint8_t>(texels), std::vector<std::uint8_t>(4 * count, 5));
     }
 
     TEST_F(ml_engine, two_threads_evaluate_on_one_engine) {

@@ -8,6 +8,8 @@ enum operation : uint {
     tanh,
     sigmoid,
     relu,
+    leaky_relu,
+    absolute,
 }
 
 [vk::constant_id(0)] const uint chosen = 0u;
@@ -18,6 +20,7 @@ struct sizes {
     uint row;
     uint extents[max_rank];
     placement source;
+    uint slope[2];
 }
 
 [[vk::push_constant]] ConstantBuffer<sizes> pushed;
@@ -43,7 +46,7 @@ T hyperbolic_tangent<T : __BuiltinFloatingPointType>(T x) {
 }
 #endif
 
-T apply<T : __BuiltinFloatingPointType>(T x) {
+T apply<T : __BuiltinFloatingPointType>(T x, T slope) {
     switch (operation(chosen)) {
 #if !defined(NO_FUNCTIONS)
     case operation.exp:
@@ -61,6 +64,10 @@ T apply<T : __BuiltinFloatingPointType>(T x) {
         return T(1) / x;
     case operation.relu:
         return x < T(0) ? T(0) : x;
+    case operation.leaky_relu:
+        return x > T(0) ? x : x * slope;
+    case operation.absolute:
+        return abs(x);
     default:
         return x;
     }
@@ -75,5 +82,10 @@ void unary(uint3 thread : SV_DispatchThreadID) {
     }
 
     const pair at = place(index, rank, pushed.extents, pushed.source, pushed.source);
-    result[index] = kind.narrow(apply<kind.value>(kind.widen(source[at.first])));
+#if defined(NO_FUNCTIONS)
+    const double slope = asdouble(pushed.slope[0], pushed.slope[1]);
+#else
+    const float slope = float64_bits.widen(uint2(pushed.slope[0], pushed.slope[1]));
+#endif
+    result[index] = kind.narrow(apply<kind.value>(kind.widen(source[at.first]), kind.value(slope)));
 }

@@ -42,6 +42,8 @@ namespace rei::ml::detail {
             "tanh",
             "sigmoid",
             "relu",
+            "leaky_relu",
+            "absolute",
         });
         constexpr auto binary_names = std::to_array<std::string_view>({
             "add",
@@ -67,13 +69,18 @@ namespace rei::ml::detail {
             "convert",
             "reduce",
             "matmul",
+            "convolve",
+            "resize",
+            "sample",
             "broadcast",
             "reshape",
             "transpose",
+            "slice",
+            "concatenate",
             "detach",
         });
 
-        static_assert(function_names.size() == std::to_underlying(nodes::function::relu) + 1uz);
+        static_assert(function_names.size() == std::to_underlying(nodes::function::absolute) + 1uz);
         static_assert(binary_names.size() == std::to_underlying(nodes::binary::minimum) + 1uz);
         static_assert(comparison_names.size() == std::to_underlying(nodes::comparison::less_equal) + 1uz);
         static_assert(node_names.size() == std::variant_size_v<detail::node>);

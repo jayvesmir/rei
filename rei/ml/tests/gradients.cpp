@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <any>
 #include <array>
 #include <cstdint>
@@ -62,12 +63,50 @@ namespace rei::ml::tests {
         EXPECT_EQ(slope.dtype(), ml::dtype::float32);
         EXPECT_EQ(slope.shape(), small.shape());
 
+        const auto picture = ml::reshape(small, {1, 1, 2, 2});
+        const auto of_picture = ml::gradients(ml::sum(ml::convolve(picture, picture, {})), {picture}).front();
+        ASSERT_FALSE(of_picture.error()) << of_picture.error()->detail();
+        EXPECT_EQ(of_picture.dtype(), ml::dtype::float32);
+        EXPECT_EQ(of_picture.shape(), picture.shape());
+
         for (const auto dtype : {ml::dtype::bfloat16, ml::dtype::float16, ml::dtype::float64}) {
             const auto typed = ml::full({2}, 1, dtype);
             const auto own = ml::gradients(ml::sum(typed * typed), {typed}).front();
             ASSERT_FALSE(own.error()) << own.error()->detail();
             EXPECT_EQ(own.dtype(), dtype);
         }
+    }
+
+    TEST(ml_gradients, slopes_of_slices_are_joined_into_one_array) {
+        const auto pictures = ml::full({2, 13, 4}, 1);
+        const auto flow = ml::slice(pictures, 1, {.begin = 0, .end = 4});
+        const auto mask = ml::slice(pictures, 1, {.begin = 4, .end = 5});
+        const auto features = ml::slice(pictures, -2, {.begin = 7, .end = 13});
+        const auto loss =
+            ml::sum(flow * flow) + ml::sum(mask * mask) + ml::sum(mask * 3) + ml::sum(features * features);
+
+        const auto slope = ml::gradients(loss, {pictures}).front();
+        ASSERT_FALSE(slope.error()) << slope.error()->detail();
+        EXPECT_EQ(slope.shape(), pictures.shape());
+
+        const auto& joined = operation::of(slope);
+        ASSERT_TRUE(std::holds_alternative<nodes::concatenate>(joined.node()));
+        ASSERT_EQ(joined.inputs().size(), 4U);
+        EXPECT_EQ(joined.inputs()[2].shape(), (ml::shape{2, 2, 4}));
+        EXPECT_TRUE(std::holds_alternative<nodes::full>(operation::of(joined.inputs()[2]).node()));
+
+        const auto overlapping =
+            ml::sum(flow * flow) + ml::sum(ml::slice(pictures, 1, {.begin = 3, .end = 13}) * 2) +
+            ml::sum(ml::slice(pictures, 2, {.begin = 1, .end = 2}) * 5) + ml::sum(pictures);
+        const auto layers = ml::gradients(overlapping, {pictures}).front();
+        ASSERT_FALSE(layers.error()) << layers.error()->detail();
+        EXPECT_EQ(layers.shape(), pictures.shape());
+        EXPECT_EQ(std::ranges::count_if(detail::reachable(std::array{layers}),
+                                        [](const ml::array& array) -> bool {
+                                            return std::holds_alternative<nodes::concatenate>(
+                                                operation::of(array).node());
+                                        }),
+                  3);
     }
 
     TEST(ml_gradients,

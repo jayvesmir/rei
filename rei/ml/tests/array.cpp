@@ -152,6 +152,22 @@ namespace rei::ml::tests {
         expect(ml::reshape(wide, {7}), ml::error_code::shape_mismatch, "reshape of float32 [64, 2]");
         expect(ml::broadcast(wide, {64, 3}), ml::error_code::shape_mismatch, "broadcast of float32 [64, 2]");
         expect(ml::broadcast(wide, {2}), ml::error_code::shape_mismatch, "broadcast of float32 [64, 2]");
+        expect(ml::mean(wide, {2}), ml::error_code::invalid_argument, "mean of float32 [64, 2]");
+        expect(ml::absolute(counts), ml::error_code::no_kernel, "absolute of uint8 [2]");
+        expect(ml::slice(wide, 2, {.begin = 0, .end = 1}), ml::error_code::invalid_argument,
+               "slice of float32 [64, 2]");
+        expect(ml::slice(wide, -1, {.begin = 1, .end = 3}), ml::error_code::invalid_argument,
+               "slice of float32 [64, 2]");
+        expect(ml::slice(wide, 0, {.begin = 5, .end = 5}), ml::error_code::invalid_argument,
+               "slice of float32 [64, 2]");
+        expect(ml::concatenate({}, 0), ml::error_code::invalid_argument, "concatenate of 0 arrays on axis 0");
+        expect(ml::concatenate({two}, 1), ml::error_code::invalid_argument,
+               "concatenate of 1 arrays on axis 1");
+        expect(ml::concatenate({two, counts}, 0), ml::error_code::shape_mismatch,
+               "concatenate of 2 arrays on axis 0");
+        expect(ml::concatenate({wide, wide, ml::full({64, 2, 1}, 1)}, 0), ml::error_code::shape_mismatch,
+               "concatenate of 3 arrays on axis 0");
+        expect(ml::resize(wide, {4, 4}), ml::error_code::shape_mismatch, "resize of float32 [64, 2]");
         expect(ml::full({2}, 0.5, ml::dtype::int32), ml::error_code::invalid_argument, "full of 0.5");
         expect(ml::array{*ml::tensor::make(ml::dtype::float32, {0, 3})}, ml::error_code::invalid_argument,
                "array of float32 [0, 3]");
@@ -159,6 +175,77 @@ namespace rei::ml::tests {
                "matmul of float32 [1099511627776, 1] and float32 [1, 1099511627776]");
         expect(ml::full({huge, 1}, 1) + ml::full({1, huge}, 1), ml::error_code::too_large,
                "add of float32 [1099511627776, 1] and float32 [1, 1099511627776]");
+    }
+
+    TEST(ml_array, a_convolution_that_does_not_fit_names_both_shapes) {
+        const auto pictures = ml::full({2, 6, 9, 8}, 1);
+        const auto weights = ml::full({4, 3, 3, 2}, 1);
+        const auto options = ml::convolution_options{
+            .stride = {2, 3},
+            .padding = {1, 0},
+            .dilation = {2, 1},
+            .groups = 2,
+        };
+        EXPECT_EQ(ml::convolve(pictures, weights, ml::full({4}, 1), options).shape(),
+                  (ml::shape{2, 4, 4, 3}));
+        EXPECT_EQ(
+            ml::convolve_transposed(ml::full({2, 4, 4, 3}, 1), weights, ml::full({6}, 1), options).shape(),
+            (ml::shape{2, 6, 9, 8}));
+
+        const auto refused = [&](const ml::array& made, ml::error_code code,
+                                 std::string_view wrong = {}) -> void {
+            ASSERT_TRUE(made.error());
+            EXPECT_EQ(made.error()->code(), code);
+            EXPECT_TRUE(made.error()->detail().contains(wrong)) << made.error()->detail();
+            EXPECT_TRUE(made.error()->detail().contains(
+                std::format("float32 {} and float32 {}: ", pictures.shape(), weights.shape())))
+                << made.error()->detail();
+        };
+        const auto with = [&](const ml::convolution_options& changed) -> ml::array {
+            return ml::convolve(pictures, weights, {}, changed);
+        };
+        const auto mismatch = ml::error_code::shape_mismatch;
+        const auto invalid = ml::error_code::invalid_argument;
+        refused(with({}), mismatch);
+        refused(with({.groups = 0}), invalid, "groups 0");
+        refused(with({.stride = {1, 0}, .groups = 2}), invalid, "strides [1, 0]");
+        refused(with({.dilation = {5, 1}, .groups = 2}), mismatch, "dilations [5, 1]");
+        refused(with({.groups = 2, .multiply_in = ml::dtype::float32}), invalid);
+        refused(with({.groups = 2, .multiply_in = ml::dtype::uint8}), invalid,
+                "uint8 is not one of [float16, bfloat16, float8_e4m3, float8_e5m2, int8]");
+        refused(ml::convolve(pictures, weights, ml::full({6}, 1), options), mismatch);
+        refused(ml::convolve(pictures, weights, ml::full({4}, 1, ml::dtype::float16), options), mismatch);
+        refused(ml::convolve_transposed(pictures, weights, {}, {.groups = 2}), mismatch);
+
+        const auto single = ml::full({1, 4, 1, 1}, 1);
+        EXPECT_FALSE(ml::convolve_transposed(single, weights, {}, {.padding = {1, 0}}).error());
+        EXPECT_TRUE(ml::convolve_transposed(single, weights, {}, {.padding = {1, 1}}).error());
+
+        const auto half = ml::full({1, 4, 3, 3}, 1, ml::dtype::float16);
+        EXPECT_FALSE(ml::convolve(half, half, {}).error());
+        EXPECT_TRUE(ml::convolve(half, half, {}, {.multiply_in = ml::dtype::bfloat16}).error());
+        EXPECT_FALSE(ml::convolve(half, half, {}, {.multiply_in = ml::dtype::int8}).error());
+
+        const auto small = ml::full({1, 4, 3, 3}, 1, ml::dtype::int8);
+        EXPECT_FALSE(ml::convolve(small, small, ml::full({1}, 1, ml::dtype::int32)).error());
+        EXPECT_TRUE(ml::convolve(small, small, ml::full({1}, 1, ml::dtype::int8)).error());
+        EXPECT_TRUE(ml::convolve(small, small, {}, {.multiply_in = ml::dtype::float8_e4m3}).error());
+
+        const auto endless = ml::full({1, 1, huge, 1}, 1);
+        EXPECT_EQ(refusal(ml::convolve(endless, ml::full({1, 1, 1, 1}, 1), {})),
+                  make_error_code(ml::error_code::too_large));
+
+        const auto positions = ml::full({2, 2, 5, 7}, 1);
+        EXPECT_EQ(ml::sample(pictures, positions).shape(), (ml::shape{2, 6, 5, 7}));
+        EXPECT_TRUE(ml::sample(pictures, ml::full({1, 2, 5, 7}, 1)).error());
+        EXPECT_TRUE(ml::sample(pictures, ml::convert(positions, ml::dtype::float16)).error());
+        EXPECT_EQ(ml::resize(pictures, {3, 16}).shape(), (ml::shape{2, 6, 3, 16}));
+        const auto flat = ml::resize(pictures, {0, 16});
+        ASSERT_TRUE(flat.error());
+        EXPECT_TRUE(flat.error()->detail().contains("[0, 16]")) << flat.error()->detail();
+        EXPECT_EQ(operation::id_of(ml::resize(pictures, {9, 8})), operation::id_of(pictures));
+        EXPECT_EQ(operation::id_of(ml::slice(pictures, 1, {.begin = 0, .end = 6})),
+                  operation::id_of(pictures));
     }
 
     TEST(ml_array, the_first_error_travels_through_every_operator) {
@@ -197,12 +284,23 @@ namespace rei::ml::tests {
             ml::tanh(broken),
             ml::sigmoid(broken),
             ml::relu(broken),
+            ml::leaky_relu(broken, 0.2),
+            ml::absolute(broken),
+            ml::mean(broken),
             ml::sum(broken),
             ml::sum(broken, {5}),
             ml::max(broken),
             ml::max(broken, {5}),
             ml::matmul(broken, other),
             ml::matmul(half, broken),
+            ml::convolve(broken, other, {}),
+            ml::convolve(half, broken, {}),
+            ml::convolve_transposed(half, half, broken),
+            ml::resize(broken, {0, 0}),
+            ml::sample(broken, other),
+            ml::sample(half, broken),
+            ml::slice(broken, 5, {}),
+            ml::concatenate({half, broken}, 5),
             ml::broadcast(broken, {0}),
             ml::reshape(broken, {7}),
             ml::transpose(broken, {5}),
@@ -236,6 +334,12 @@ namespace rei::ml::tests {
             {ml::dtype::int32, ml::dtype::int32},         {ml::dtype::uint32, ml::dtype::uint32},
             {ml::dtype::float8_e4m3, ml::dtype::float32}, {ml::dtype::float8_e5m2, ml::dtype::float32},
         };
+        const auto multiplied_only = std::set{
+            ml::dtype::int16,
+            ml::dtype::uint16,
+            ml::dtype::int32,
+            ml::dtype::uint32,
+        };
         const auto inconvertible = std::set{ml::dtype::complex64, ml::dtype::float8_e8m0};
 
         const auto mask = ml::full({8, 1}, 1) > 0;
@@ -266,6 +370,14 @@ namespace rei::ml::tests {
             EXPECT_EQ(refusal(product), products.contains(dtype) ? std::nullopt : no_kernel) << name;
             if (!product.error()) {
                 EXPECT_EQ(product.dtype(), products.at(dtype)) << name;
+            }
+
+            const auto picture = ml::reshape(array, {1, 1, 8, 8});
+            const auto convolved = ml::convolve(picture, picture, {});
+            EXPECT_EQ(refusal(convolved), multiplied_only.contains(dtype) ? no_kernel : refusal(product))
+                << name;
+            if (!convolved.error()) {
+                EXPECT_EQ(convolved.dtype(), products.at(dtype)) << name;
             }
 
             const auto turned = ml::reshape(ml::transpose(array, {1, 0}), {4, 16});

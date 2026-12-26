@@ -114,6 +114,22 @@ namespace {
                     return left - std::max(right, 0.0);
                 },
             });
+            result.push_back({
+                .name = "maximum leaky_relu",
+                .on_arrays = [](operand left, operand right) -> ml::array {
+                    return ml::maximum(left, ml::leaky_relu(std::get<ml::array>(right.value()), 0.375));
+                },
+                .on_values = [](HostType left, HostType right) -> HostType {
+                    return std::max(left, right > 0.0 ? right : right * 0.375);
+                },
+            });
+            result.push_back({
+                .name = "add absolute",
+                .on_arrays = [](operand left, operand right) -> ml::array {
+                    return left + ml::absolute(std::get<ml::array>(right.value()));
+                },
+                .on_values = [](HostType left, HostType right) -> HostType { return left + std::abs(right); },
+            });
         }
 
         return result;
@@ -253,7 +269,10 @@ namespace {
 
             const auto whole = numbers<HostType>(dtype, {2, 3, 5}, high);
             const auto partly = numbers<HostType>(dtype, {2, 1, 5}, {high.begin(), high.begin() + 10});
-            const auto turned = ml::transpose(numbers<HostType>(dtype, {5, 3}, low), {1, 0});
+            auto behind_others = std::vector<HostType>(3, high.back());
+            behind_others.append_range(low);
+            const auto longer = numbers<HostType>(dtype, {6, 3}, behind_others);
+            const auto turned = ml::transpose(ml::slice(longer, 0, {.begin = 1, .end = 6}), {1, 0});
 
             const auto columns = read<HostType>(turned);
             ASSERT_EQ(columns.size(), low.size());
@@ -353,6 +372,8 @@ namespace {
                      ml::maximum(left, right),
                      ml::minimum(left, right),
                      ml::relu(left),
+                     ml::leaky_relu(left, 0.2),
+                     ml::absolute(left),
                      -left,
                  }) {
                 EXPECT_EQ(engine().path(made), path);
@@ -387,6 +408,10 @@ namespace {
             ml::dtype::float16, {4}, std::vector<std::uint16_t>{0x0000, 0x7C00, 0xFC00, 0x7E00});
         EXPECT_EQ(values_of<std::uint16_t>(-special),
                   (std::vector<std::uint16_t>{0x8000, 0xFC00, 0x7C00, 0x7E00}));
+        EXPECT_EQ(values_of<std::uint16_t>(ml::absolute(-special)),
+                  (std::vector<std::uint16_t>{0x0000, 0x7C00, 0x7C00, 0x7E00}));
+        EXPECT_EQ(values_of<std::uint16_t>(ml::leaky_relu(special, 0.2)),
+                  (std::vector<std::uint16_t>{0x0000, 0x7C00, 0xFC00, 0x7E00}));
 
         const auto far = numbers<double>(ml::dtype::float16, {4}, {-30.0, -16.0, 12.0, 100.0});
         EXPECT_EQ(values_of<std::uint16_t>(ml::exp(far)),
@@ -512,6 +537,8 @@ namespace {
         const auto doubles = numbers<double>(ml::dtype::float64, {4}, start);
         EXPECT_EQ(engine().path(doubles + 1), ml::path::hardware);
         EXPECT_EQ(read<double>(doubles + 1), (std::vector{fine + 1.0, -1.5, 1e300, 1.0}));
+        EXPECT_EQ(read<double>(ml::leaky_relu(doubles, 0.1)),
+                  (std::vector{fine, -2.5 * 0.1, 1e300, 0x1p-140}));
         EXPECT_FALSE(engine().evaluate({ml::exp(doubles)}));
 
         make_engine({}, {.narrow_float64 = true});

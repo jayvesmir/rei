@@ -19,6 +19,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/formats:safetensors",
         "//rei/gpu:vk",
         "//rei/ml",
         "//rei/ml:vk",
@@ -38,6 +39,7 @@ cc_test(
         "convert.cpp",
         "gradients.cpp",
         "model.cpp",
+        "parameters.cpp",
         "tensor.cpp",
     ],
 
@@ -78,6 +80,7 @@ cc_test(
 )
 
 ENGINE_TESTS = {
+    "convolution": ["convolution.cpp"],
     "engine": ["engine.cpp"],
     "kernels": [
         "conversions.cpp",
@@ -85,6 +88,8 @@ ENGINE_TESTS = {
         "reductions.cpp",
     ],
     "matmul": ["matmul.cpp"],
+    "optimizer": ["optimizer.cpp"],
+    "pictures": ["pictures.cpp"],
     "training": ["training.cpp"],
 }
 
@@ -92,12 +97,17 @@ ENGINE_TESTS = {
     cc_test(
         name = name,
         size = "medium",
+        timeout = "long" if name == "convolution" else None,
+        shard_count = 6 if name == "convolution" else None,
 
         srcs = srcs,
+        data = ["data/reference.safetensors"],
+        env = {"ML_REFERENCE": "$(rootpath data/reference.safetensors)"},
 
         deps = [
             ":support",
             "//rei/core:error",
+            "//rei/formats:safetensors",
             "//rei/gpu:vk",
             "//rei/ml",
             "//rei/ml:error",

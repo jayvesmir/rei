@@ -10,6 +10,7 @@
 #include "rei/ml/engine.hpp"
 #include "rei/ml/vk/detail/kernels.hpp"
 #include "rei/ml/vk/detail/recorder.hpp"
+#include "rei/ml/vk/detail/scaling.hpp"
 #include "rei/ml/vk/kernels/convert.hpp"
 
 namespace rei::ml::vk::detail {
@@ -75,6 +76,11 @@ namespace rei::ml::vk::detail {
 
     auto convert(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result)
         -> detail::recorded {
+        return detail::convert(recorder, source, result, detail::scaling{});
+    }
+
+    auto convert(detail::recorder& recorder, const detail::tensor& source, const detail::tensor& result,
+                 const detail::scaling& scaling) -> detail::recorded {
         namespace kernel = kernels::convert;
 
         const auto from = recorder.bind(source);
@@ -85,7 +91,7 @@ namespace rei::ml::vk::detail {
             }
 
             return detail::copy(recorder, source, *padded).and_then([&] -> detail::recorded {
-                return detail::convert(recorder, *padded, result);
+                return detail::convert(recorder, *padded, result, scaling);
             });
         }
 
@@ -105,6 +111,10 @@ namespace rei::ml::vk::detail {
             .to_encoding = std::to_underlying(result_format.encoding),
             .to_bits = ml::bits(result.dtype),
             .to_exponent_bits = result_format.exponent_bits,
+            .scales = static_cast<std::uint32_t>(scaling.exponents.size()),
+            .top = scaling.top,
+            .way = std::to_underlying(scaling.way),
+            .hides_nan = scaling.hides_nan,
         };
         const auto pipeline = detail::pipeline_of<kernel::set_0, kernel::constants>(
             recorder, "convert", *variant, constants.values());
@@ -115,10 +125,16 @@ namespace rei::ml::vk::detail {
         const auto count = detail::elements(result.extents);
         const auto grid = detail::grid_of(count, kernel::local_size.width);
 
+        const auto exponents =
+            scaling.exponents.empty() ? std::span{&source, 1} : std::span{scaling.exponents};
+        recorder.ready(exponents);
+
         auto& pass = recorder.pass({&source, 1}, result);
         pass.bind(*pipeline);
         pass.push_descriptors(kernel::set_0{
             .source = from.range,
+            .first_exponent = recorder.bind(exponents.front()).range,
+            .second_exponent = recorder.bind(exponents.back()).range,
             .result = recorder.bind(result).range,
         });
         pass.push_constants(kernel::constants{

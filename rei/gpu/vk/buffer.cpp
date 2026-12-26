@@ -282,6 +282,14 @@ namespace rei::gpu::vk {
         return m_state->size;
     }
 
+    auto buffer::usage() const noexcept -> vk::buffer_usage {
+        return m_state->usage;
+    }
+
+    auto buffer::device() const noexcept -> vk::device {
+        return vk::device{m_state->device};
+    }
+
     auto buffer::address() const noexcept -> std::optional<std::uint64_t> {
         return m_state->address;
     }
