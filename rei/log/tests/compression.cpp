@@ -57,7 +57,8 @@ namespace rei::log::tests {
 
         auto wait_until_gone(const std::filesystem::path& path) -> void {
             const auto end = std::chrono::steady_clock::now() + 30s;
-            while (std::filesystem::exists(path)) {
+            auto refused = std::error_code{};
+            while (std::filesystem::exists(path, refused) || refused) {
                 ASSERT_LT(std::chrono::steady_clock::now(), end) << path;
                 std::this_thread::sleep_for(1ms);
             }

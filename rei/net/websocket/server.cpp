@@ -9,6 +9,7 @@
 #include "rei/core/error.hpp"
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
+#include "rei/net/http/detail.hpp"
 #include "rei/net/http/server.hpp"
 #include "rei/net/tls/error_code.hpp"
 #include "rei/net/websocket.hpp"
@@ -95,7 +96,8 @@ namespace rei::net::websocket {
                 return std::unexpected(connection.error());
             }
 
-            auto ran = handler(*connection);
+            auto ran = http::detail::guarded(
+                [&] -> std::expected<void, rei::error> { return handler(*connection); });
             (void)connection->close(ran ? close_code::normal : close_code::internal_error);
             if (ran) {
                 return {};

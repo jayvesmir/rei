@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -445,6 +446,47 @@ namespace rei::net::tests {
             ASSERT_TRUE(dropped) << dropped.error();
             ASSERT_TRUE(dropped->send("x"));
             ASSERT_TRUE(dropped->receive());
+        }
+
+        const std::scoped_lock lock{mutex};
+        EXPECT_EQ(errors, std::vector<std::string>{"boom"});
+    }
+
+    TEST(websocket_client_server, a_throwing_handler_closes_with_1011_and_the_server_goes_on) {
+        std::mutex mutex;
+        std::vector<std::string> errors;
+
+        {
+            http::router router;
+            ASSERT_TRUE(router.route("GET /throw", [](http::request& request) -> http::response {
+                return websocket::accept(request, {.connection = quiet},
+                                         [](websocket::connection&) -> std::expected<void, rei::error> {
+                                             throw std::runtime_error{"boom"};
+                                         });
+            }));
+            ASSERT_TRUE(router.route("GET /echo", [](http::request& request) -> http::response {
+                return websocket::accept(request, {.connection = quiet}, echo);
+            }));
+
+            const tests::test_server server{router,
+                                            {
+                                                .on_error = [&](const rei::error& error) -> void {
+                                                    const std::scoped_lock lock{mutex};
+                                                    errors.push_back(error.detail());
+                                                },
+                                            }};
+
+            auto failing = websocket::connect(ws_url(server.port(), "/throw"), {.connection = quiet});
+            ASSERT_TRUE(failing) << failing.error();
+            EXPECT_TRUE(tests::has_error(failing->receive(), websocket::error_code::closed));
+            ASSERT_TRUE(failing->close_status());
+            EXPECT_EQ(failing->close_status()->code, websocket::close_code::internal_error);
+
+            auto echoing = websocket::connect(ws_url(server.port(), "/echo"), {.connection = quiet});
+            ASSERT_TRUE(echoing) << echoing.error();
+            ASSERT_TRUE(echoing->send("hello"));
+            EXPECT_EQ(echoing->receive().transform(&websocket::message::text), "hello");
+            EXPECT_TRUE(echoing->close());
         }
 
         const std::scoped_lock lock{mutex};

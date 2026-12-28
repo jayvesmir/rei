@@ -3,13 +3,18 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
+#include <functional>
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <type_traits>
 #include <utility>
 
 #include "rei/core/error.hpp"
+#include "rei/core/error_code.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/http/error_code.hpp"
 
@@ -89,5 +94,22 @@ namespace rei::net::http::detail {
                         std::source_location location = std::source_location::current())
         -> std::unexpected<rei::error> {
         return std::unexpected(rei::error{http::make_error_code(code), std::move(detail), location});
+    }
+
+    template <typename Call> auto guarded(Call&& call) -> std::invoke_result_t<Call> {
+#if defined(__cpp_exceptions)
+        try {
+            return std::invoke(std::forward<Call>(call));
+        } catch (const std::system_error& failed) {
+            return std::unexpected(rei::error{failed.code(), failed.what()});
+        } catch (const std::exception& failed) {
+            return std::unexpected(rei::error{core::error_code::unknown, failed.what()});
+        } catch (...) {
+            return std::unexpected(
+                rei::error{core::error_code::unknown, "an exception that is no std::exception"});
+        }
+#else
+        return std::invoke(std::forward<Call>(call));
+#endif
     }
 } // namespace rei::net::http::detail

@@ -26,6 +26,7 @@
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/http/connection.hpp"
+#include "rei/net/http/detail.hpp"
 #include "rei/net/http/error_code.hpp"
 #include "rei/net/http/h1.hpp"
 #include "rei/net/http/server.hpp"
@@ -228,7 +229,8 @@ namespace rei::net::http {
                 }
 
                 for (auto ended = !response.body.streamed(); !ended;) {
-                    const auto read = response.body.read(buffer);
+                    const auto read = detail::guarded(
+                        [&] -> std::expected<std::size_t, rei::error> { return response.body.read(buffer); });
                     if (!read) {
                         return std::unexpected(read.error());
                     }
@@ -454,7 +456,10 @@ namespace rei::net::http {
 
     auto server::_report(const rei::error& error) const -> void {
         if (m_options.on_error) {
-            m_options.on_error(error);
+            (void)detail::guarded([&] -> std::expected<void, rei::error> {
+                m_options.on_error(error);
+                return {};
+            });
         }
     }
 
@@ -626,7 +631,8 @@ namespace rei::net::http {
 
             auto closing = !h1::keeps_alive(request.m_head.version, request.m_head.headers);
 
-            auto result = m_handler(request);
+            auto result = detail::guarded(
+                [&] -> std::expected<http::response, rei::error> { return m_handler(request); });
             const auto upgrading =
                 result && result->status == http::status::switching_protocols && request.m_upgrade;
             if (result && std::to_underlying(result->status) < 200 && !upgrading) {
@@ -679,10 +685,12 @@ namespace rei::net::http {
                     session.connection.reset();
                 }
 
-                auto ran = handler({
-                    .stream = std::move(released.stream),
-                    .buffered = std::move(released.buffered),
-                    .stop = m_stop.get_token(),
+                auto ran = detail::guarded([&] -> std::expected<void, rei::error> {
+                    return handler({
+                        .stream = std::move(released.stream),
+                        .buffered = std::move(released.buffered),
+                        .stop = m_stop.get_token(),
+                    });
                 });
                 if (!ran && !is_peer_failure(ran.error().code())) {
                     _report(ran.error());
