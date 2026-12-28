@@ -74,7 +74,7 @@ cc_library(
     ],
 
     deps = [
-        "//rei/ml",
+        "//rei/ml:arrays",
         "//rei/ml:backend_core",
         "@highway//:hwy",
         "@highway//:math",
@@ -109,7 +109,7 @@ cc_library(
     deps = [
         ":cpu",
         "//rei/core:error",
-        "//rei/ml",
+        "//rei/ml:arrays",
         "//rei/ml:backend_core",
         "//rei/ml:error",
         "@highway//:hwy",
@@ -135,7 +135,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
-        "//rei/ml",
+        "//rei/ml:arrays",
         "//rei/ml:backend_core",
         "//rei/ml:cpu",
     ],

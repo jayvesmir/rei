@@ -58,7 +58,7 @@ cc_test(
     deps = [
         "//rei/core:error",
         "//rei/gpu:vk",
-        "//rei/ml",
+        "//rei/ml:arrays",
         "//rei/ml:vk",
         "//rei/ml/tests:bench_vk",
         "@googletest//:gtest_main",

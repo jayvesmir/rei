@@ -29,7 +29,7 @@ cc_test(
         "//rei/core:mapped_file",
         "//rei/formats:safetensors",
         "//rei/gpu:vk",
-        "//rei/ml",
+        "//rei/ml:arrays",
         "//rei/ml:vk",
         "//rei/ml/tests:bench_vk",
         "//rei/ml/tests/loaders:typed_float16",
