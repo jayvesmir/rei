@@ -57,7 +57,7 @@ cc_library(
 )
 
 cc_library(
-    name = "ml",
+    name = "arrays",
     include_prefix = "ml",
 
     srcs = [
@@ -236,8 +236,8 @@ cc_library(
     ],
 
     deps = [
+        ":arrays",
         ":error",
-        ":ml",
         "//rei/core:error",
     ],
 
@@ -295,9 +295,9 @@ cc_library(
     ] + [":" + kernel + "_interface" for kernel in KERNELS],
 
     deps = [
+        ":arrays",
         ":backend_core",
         ":error",
-        ":ml",
         "//rei/core:error",
     ],
 
@@ -337,10 +337,10 @@ cc_library(
     ],
 
     deps = [
+        ":arrays",
         ":backend_core",
         ":backend_gpu",
         ":error",
-        ":ml",
         "//rei/core:error",
         "//rei/gpu:vk",
     ],
@@ -356,8 +356,8 @@ cc_library(
     hdrs = ["backend/metal/rules.hpp"],
 
     deps = [
+        ":arrays",
         ":backend_gpu",
-        ":ml",
     ],
 
     cxxopts = CXXOPTS,
@@ -406,12 +406,12 @@ cc_library(
     ],
 
     deps = [
+        ":arrays",
         ":backend_core",
         ":backend_gpu",
         ":error",
         ":kernels_metal",
         ":metal_rules",
-        ":ml",
         ":neural",
         "//rei/core:error",
         "//rei/gpu:metal",
@@ -435,9 +435,9 @@ cc_library(
     ],
 
     deps = [
+        ":arrays",
         ":backend_core",
         ":error",
-        ":ml",
         "//rei/core:error",
         "//rei/ml/backend/cpu",
         "//rei/ml/backend/cpu:device",
@@ -459,8 +459,8 @@ cc_library(
     ],
 
     deps = [
+        ":arrays",
         ":backend_core",
-        ":ml",
         ":vk",
         "//rei/core:error",
         "//rei/gpu:vk",
@@ -482,9 +482,9 @@ cc_library(
     ],
 
     deps = [
+        ":arrays",
         ":backend_core",
         ":metal",
-        ":ml",
         "//rei/core:error",
         "//rei/gpu:metal",
     ],
@@ -503,10 +503,10 @@ cc_library(
     hdrs = ["engine.hpp"],
 
     deps = [
+        ":arrays",
         ":backend_core",
         ":cpu",
         ":error",
-        ":ml",
         "//rei/core:error",
     ] + select(
         {
@@ -518,6 +518,19 @@ cc_library(
         },
         no_match_error = "--@rei//rei/ml:backend: metal runs on macOS only, this system has vk and cpu",
     ),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "ml",
+    include_prefix = "ml",
+
+    deps = [
+        ":arrays",
+        ":engine",
+    ],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

@@ -9,7 +9,7 @@ cc_library(
     hdrs = ["support.hpp"],
 
     deps = [
-        "//rei/ml",
+        "//rei/ml:arrays",
         "//rei/ml/backend/cpu",
         "@googletest//:gtest",
         "@highway//:hwy",
@@ -27,7 +27,7 @@ cc_library(
 
         deps = [
             ":support",
-            "//rei/ml",
+            "//rei/ml:arrays",
             "//rei/ml/backend/cpu",
             "//rei/ml/tests:support",
             "@googletest//:gtest_main",

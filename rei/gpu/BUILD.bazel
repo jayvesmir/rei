@@ -196,6 +196,19 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+cc_library(
+    name = "gpu",
+    include_prefix = "gpu",
+
+    deps = [":vk"] + select({
+        "@platforms//os:macos": [":metal"],
+        "//conditions:default": [],
+    }),
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
 SLANG_PLATFORMS = {
     "linux_aarch64": ["@platforms//os:linux", "@platforms//cpu:aarch64"],
     "linux_x86_64": ["@platforms//os:linux", "@platforms//cpu:x86_64"],

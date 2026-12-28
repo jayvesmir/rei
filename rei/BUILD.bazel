@@ -11,6 +11,7 @@ cc_library(
         "//rei/log",
         "//rei/log:compression",
         "//rei/log:otlp",
+        "//rei/log:system",
         "//rei/ml",
         "//rei/net",
         "//rei/crypto",
