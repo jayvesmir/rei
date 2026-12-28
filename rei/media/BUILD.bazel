@@ -1017,3 +1017,17 @@ cc_library(
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "media",
+    include_prefix = "media",
+
+    deps = [
+        ":audio",
+        ":image",
+        ":speaker",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
