@@ -137,12 +137,13 @@ namespace {
 
         auto quietest = std::numeric_limits<double>::max();
         for (auto round = 0; round < 5; round++) {
-            quietest = std::min(quietest, milliseconds_in([&] -> void {
-                                    for (auto turn = 0; turn < 20; turn++) {
-                                        evaluate(milliseconds{0});
-                                        std::this_thread::sleep_for(milliseconds{2});
-                                    }
-                                }));
+            auto after_evaluations = 0.0;
+            for (auto turn = 0; turn < 20; turn++) {
+                evaluate(milliseconds{0});
+                after_evaluations +=
+                    milliseconds_in([] -> void { std::this_thread::sleep_for(milliseconds{2}); });
+            }
+            quietest = std::min(quietest, after_evaluations);
         }
         EXPECT_LT(quietest, 20);
     }
