@@ -15,6 +15,12 @@ namespace rei::media {
     namespace {
         namespace layer3 = detail::layer3;
 
+        // Layer III's Huffman tables, scale factor bands from 16 kHz up, pretab, slen, scale factor
+        // partitions and synthesis window are tables of ISO/IEC 11172-3 (Table B.8 for the bands of MPEG-1)
+        // and ISO/IEC 13818-3. Their numbers, and those of the bands below 16 kHz (MPEG-2.5), were taken from
+        // mpegaudiodec_common.c in FFmpeg's libavcodec (https://github.com/FFmpeg/FFmpeg, Copyright (c) 2002
+        // Fabrice Bellard, LGPL 2.1 or later), the window from mpegaudiodsp_data.c there (LGPL 2.1 or later),
+        // whose packing it keeps: one half, times 65536.
         constexpr auto table_1 = std::to_array<layer3::huffman_code>({
             {.code = 0b1, .length = 1},
             {.code = 0b001, .length = 3},

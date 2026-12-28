@@ -1,7 +1,8 @@
 # Third-party code
 
 rei is under the MIT license in [LICENSE.md](LICENSE.md). Some of its files hold code or numbers that come from other
-projects. Each section below names those files and carries the notice of the project they come from.
+projects. Each section below names those files and the project they come from. All but the one on FFmpeg also carry that
+project's notice.
 
 Libraries that rei links are not listed. Each of them comes with its own license.
 
@@ -155,6 +156,24 @@ Permission to use, copy, modify, and distribute this
 software is freely granted, provided that this notice
 is preserved.
 ```
+
+## FFmpeg
+
+Two files of rei have numbers from libavcodec, a part of [FFmpeg](https://github.com/FFmpeg/FFmpeg). The files that
+they come from are under the GNU Lesser General Public License, version 2.1 or later. rei took only the numbers of their
+tables and no code. The synthesis window also keeps the packing that it has there. The numbers are the ones in FFmpeg 8.0.
+
+- `rei/media/audio/mp3_tables.cpp`: the Huffman tables, the scale factor bands, `pretab`, `slen` and `lsf_partitions`,
+  from `mpegaudiodec_common.c` (Copyright (c) 2002 Fabrice Bellard), and `window_half`, one half of the synthesis window
+  times 65536, from `mpegaudiodsp_data.c` (its header names no author)
+- `rei/media/audio/aac_tables.cpp`: the Huffman codes, the scale factor band offsets and the TNS limits, from `aactab.c`
+  (Copyright (c) 2005-2006 Oded Shimon, Copyright (c) 2006-2007 Maxim Gavrilov)
+
+The tables themselves are those of the standards:
+
+- MP3: ISO/IEC 11172-3 (Table B.8 for the scale factor bands of MPEG-1) and ISO/IEC 13818-3. The scale factor bands at 8,
+  11.025 and 12 kHz belong to MPEG-2.5 instead.
+- AAC: ISO/IEC 13818-7 and ISO/IEC 14496-3
 
 ## Patched projects
 

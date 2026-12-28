@@ -11,6 +11,10 @@
 
 namespace rei::media::detail {
     namespace {
+        // AAC's Huffman codes, scale factor band offsets and TNS limits are tables of ISO/IEC 13818-7 and
+        // ISO/IEC 14496-3. Their numbers were taken from aactab.c in FFmpeg's libavcodec
+        // (https://github.com/FFmpeg/FFmpeg, Copyright (c) 2005-2006 Oded Shimon, Copyright (c) 2006-2007
+        // Maxim Gavrilov, LGPL 2.1 or later).
         constexpr auto scalefactor_codes = std::to_array<detail::aac_code>({
             {.bits = 0x3ffe8, .length = 18}, {.bits = 0x3ffe6, .length = 18}, {.bits = 0x3ffe7, .length = 18},
             {.bits = 0x3ffe5, .length = 18}, {.bits = 0x7fff5, .length = 19}, {.bits = 0x7fff1, .length = 19},
