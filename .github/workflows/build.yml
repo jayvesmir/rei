@@ -37,6 +37,8 @@ jobs:
 
     env:
       CC: ${{ matrix.compiler }}
+      # Without it a build rewrites an outdated lock file of nsh's crates and passes.
+      CARGO_BAZEL_LOCKFILE_MODE: error
 
     steps:
       - uses: actions/checkout@v7
