@@ -124,6 +124,21 @@ namespace rei::formats::tests {
         EXPECT_EQ(tests::text(settings), "{}");
     }
 
+    TEST(json_object, takes_a_name_from_a_text_it_holds) {
+        json::object chain{{"0", "1"}};
+        for (auto i = 1; i < 5000; i++) {
+            const auto& last = chain.find(std::to_string(i - 1))->get();
+            chain.set(*last.as_string(), std::to_string(i + 1));
+        }
+
+        auto expected = 0;
+        for (const auto& [key, value] : chain) {
+            EXPECT_EQ(key, std::to_string(expected));
+            expected++;
+        }
+        EXPECT_EQ(expected, 5000);
+    }
+
     TEST(json_array, grows_inserts_and_erases) {
         json::array items{1, "two", json::array{3}};
         items.push_back(4.5);

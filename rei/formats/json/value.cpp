@@ -490,9 +490,10 @@ namespace rei::formats::json {
             return m_node.slots[(*found * 2) + 1];
         }
 
+        json::value name{key};
         auto* slots = detail::room(m_node, 2);
         const auto count = size();
-        slots[count * 2] = detail::text_node(key);
+        slots[count * 2] = detail::take(detail::access::held(name));
         slots[(count * 2) + 1] = detail::take(detail::access::held(item));
         detail::resize(m_node, count + 1);
 
