@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -19,6 +20,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/core/error_code.hpp"
 #include "rei/net/endpoint.hpp"
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
@@ -897,6 +899,112 @@ namespace rei::net::tests {
         EXPECT_TRUE(cleared->contains("not upgraded"));
         EXPECT_TRUE(cleared->contains("HTTP/1.1 500 Internal Server Error\r\n"));
         EXPECT_FALSE(cleared->contains("101"));
+    }
+
+    TEST(http_client_server, a_throwing_handler_is_answered_500_and_the_connection_goes_on) {
+        std::mutex mutex;
+        std::vector<rei::error> errors;
+
+        http::router router;
+        ASSERT_TRUE(router.route("GET /runtime",
+                                 [](http::request&) -> http::response { throw std::runtime_error{"boom"}; }));
+        ASSERT_TRUE(router.route("GET /system", [](http::request&) -> http::response {
+            throw std::system_error{std::make_error_code(std::errc::no_such_file_or_directory)};
+        }));
+        ASSERT_TRUE(
+            router.route("GET /other", [](http::request&) -> http::response { throw std::int32_t{7}; }));
+        ASSERT_TRUE(
+            router.route("GET /fine", [](http::request&) -> http::response { return {.body = "fine"}; }));
+
+        const test_server server{router,
+                                 {
+                                     .on_error = [&](const rei::error& error) -> void {
+                                         const std::scoped_lock lock{mutex};
+                                         errors.push_back(error);
+                                         throw std::runtime_error{"on_error"};
+                                     },
+                                 }};
+
+        auto socket = connect_to(server.port());
+        ASSERT_TRUE(socket) << socket.error();
+        for (const std::string_view path : {"/runtime", "/system", "/other"}) {
+            ASSERT_TRUE(send_text(*socket, std::format("GET {} HTTP/1.1\r\nHost: a\r\n\r\n", path)));
+            const auto failed = receive_text(*socket, "\r\n\r\n");
+            ASSERT_TRUE(failed) << failed.error();
+            EXPECT_TRUE(failed->starts_with("HTTP/1.1 500 Internal Server Error\r\n")) << path;
+        }
+
+        ASSERT_TRUE(send_text(*socket, "GET /fine HTTP/1.1\r\nHost: a\r\n\r\n"));
+        const auto answered = receive_text(*socket, "\r\n\r\nfine");
+        ASSERT_TRUE(answered) << answered.error();
+        EXPECT_TRUE(answered->starts_with("HTTP/1.1 200 OK\r\n"));
+
+        const std::scoped_lock lock{mutex};
+        ASSERT_EQ(errors.size(), 3uz);
+        EXPECT_EQ(errors[0].detail(), "boom");
+        EXPECT_EQ(errors[1].code(), std::errc::no_such_file_or_directory);
+        EXPECT_EQ(errors[2].code(), core::error_code::unknown);
+    }
+
+    TEST(http_client_server, a_throwing_body_reader_or_upgrade_handler_ends_only_its_connection) {
+        std::mutex mutex;
+        std::vector<std::string> errors;
+        std::atomic<std::int32_t> reads{};
+
+        {
+            http::router router;
+            ASSERT_TRUE(router.route("GET /stream", [&reads](http::request&) -> http::response {
+                const auto reader =
+                    [&reads](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+                    if (reads++ > 0) {
+                        throw std::runtime_error{"reader"};
+                    }
+
+                    std::ranges::fill(out, std::byte{'x'});
+                    return out.size();
+                };
+
+                return {.body = http::body{reader}};
+            }));
+            ASSERT_TRUE(router.route("GET /raw", [](http::request& request) -> http::response {
+                request.on_upgrade([](http::upgrade) -> std::expected<void, rei::error> {
+                    throw std::runtime_error{"upgrade"};
+                });
+
+                return {
+                    .status = http::status::switching_protocols,
+                    .headers = {{.name = "Upgrade", .value = "x-test"},
+                                {.name = "Connection", .value = "Upgrade"}},
+                };
+            }));
+            ASSERT_TRUE(
+                router.route("GET /fine", [](http::request&) -> http::response { return {.body = "fine"}; }));
+
+            const test_server server{router,
+                                     {
+                                         .on_error = [&](const rei::error& error) -> void {
+                                             const std::scoped_lock lock{mutex};
+                                             errors.push_back(error.detail());
+                                         },
+                                     }};
+            http::client client;
+
+            const auto cut = exchange_raw(server.port(), "GET /stream HTTP/1.1\r\nHost: a\r\n\r\n");
+            ASSERT_TRUE(cut) << cut.error();
+            EXPECT_TRUE(cut->starts_with("HTTP/1.1 200 OK\r\n"));
+            EXPECT_TRUE(cut->ends_with("xx\r\n"));
+
+            const auto upgraded = exchange_raw(server.port(), "GET /raw HTTP/1.1\r\nHost: a\r\n\r\n");
+            ASSERT_TRUE(upgraded) << upgraded.error();
+            EXPECT_TRUE(upgraded->starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+
+            const auto answered = client.send({.url = server.url("/fine")});
+            ASSERT_TRUE(answered) << answered.error();
+            EXPECT_EQ(answered->body.text(), "fine");
+        }
+
+        const std::scoped_lock lock{mutex};
+        EXPECT_EQ(errors, (std::vector<std::string>{"reader", "upgrade"}));
     }
 
     TEST(http_client_server, stop_wakes_an_idle_tls_connection_that_waits_for_readiness) {
