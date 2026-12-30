@@ -401,10 +401,20 @@ namespace rei::crypto::tests {
 
     TEST(compression_zstd, matches_a_frame_from_pythons_zstd_in_both_directions) {
         const auto hello = bytes_of("Hello");
-        const auto frame = unhex("28 b5 2f fd 20 05 29 00 00 48 65 6c 6c 6f");
+        const auto frame = unhex("28 b5 2f fd 24 05 29 00 00 48 65 6c 6c 6f 44 7d b2 75");
 
         EXPECT_EQ(crypto::compress<compression_format::zstd>(hello), frame);
         EXPECT_EQ(crypto::decompress<compression_format::zstd>(frame, std::nullopt), hello);
+    }
+
+    TEST(compression_zstd, a_flipped_bit_in_the_packed_text_is_corrupt_data) {
+        const auto corrupt = std::unexpected(rei::error{crypto::error_code::corrupt_data});
+        auto packed = crypto::compress<compression_format::zstd>(bytes_of("Hello"));
+        ASSERT_TRUE(packed) << packed.error();
+        ASSERT_EQ(packed->at(9), std::byte{'H'});
+
+        packed->at(9) ^= std::byte{0x01};
+        EXPECT_EQ(crypto::decompress<compression_format::zstd>(*packed, std::nullopt), corrupt);
     }
 
     TEST(compression_brotli, matches_a_stream_from_the_brotli_tool_in_both_directions) {
