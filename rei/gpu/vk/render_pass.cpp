@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -388,6 +389,9 @@ namespace rei::gpu::vk {
         scope.vertex_inputs = bound.vertex_inputs;
 
         self.device->table.vkCmdBindPipeline(self.pool.buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, bound.handle);
+        if (bound.blends_with_constants) {
+            self.device->table.vkCmdSetBlendConstants(self.pool.buffer, scope.blend_constants.data());
+        }
     }
 
     auto render_pass::bind(std::uint32_t set, const vk::descriptor_set& descriptors) -> void {
@@ -507,6 +511,16 @@ namespace rei::gpu::vk {
             .extent = {.width = area.width, .height = area.height},
         };
         self.device->table.vkCmdSetScissor(self.pool.buffer, 0, 1, &rectangle);
+    }
+
+    auto render_pass::blend_constants(const std::array<float, 4>& constants) -> void {
+        if (!_open("blend_constants")) {
+            return;
+        }
+
+        auto& self = *m_commands.m_state;
+        self.render->blend_constants = constants;
+        self.device->table.vkCmdSetBlendConstants(self.pool.buffer, constants.data());
     }
 
     auto render_pass::draw(const vk::draw_options& options) -> void {

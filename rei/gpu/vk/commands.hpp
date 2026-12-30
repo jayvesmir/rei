@@ -145,6 +145,7 @@ namespace rei::gpu::vk {
                                std::uint64_t offset = 0) -> void;
         auto viewport(const vk::area& area, float min_depth = 0.0f, float max_depth = 1.0f) -> void;
         auto scissor(const vk::area& area) -> void;
+        auto blend_constants(const std::array<float, 4>& constants) -> void;
 
         auto draw(const vk::draw_options& options) -> void;
         auto draw_indexed(const vk::draw_indexed_options& options) -> void;

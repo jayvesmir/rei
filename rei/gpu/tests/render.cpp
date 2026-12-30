@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -174,6 +175,79 @@ namespace rei::gpu::tests {
                       "home",
                       "submit halves: first use: target undefined → shader_read; ticket 1",
                   }));
+    }
+
+    TEST_F(vulkan, blend_constants_are_zero_until_a_pass_sets_them_and_outlive_a_bind) {
+        const auto queue = device().queue();
+        const auto target = vk::image::make(
+            device(), {
+                          .format = vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = 16, .height = 16},
+                          .usage = vk::image_usage::color_attachment | vk::image_usage::transfer_src,
+                          .name = "target",
+                      });
+        const auto readback = vk::buffer::make(device(), {
+                                                             .size = 16 * 16 * sizeof(pixel),
+                                                             .usage = vk::buffer_usage::transfer_dst,
+                                                             .host = vk::host_access::read_write,
+                                                             .name = "readback",
+                                                         });
+        const auto vertices = green_triangle(device());
+        const auto vertex_shader = shaders::triangle::vertex();
+        const auto fragment_shader = shaders::triangle::fragment();
+        ASSERT_TRUE(target) << target.error();
+        ASSERT_TRUE(readback) << readback.error();
+        ASSERT_TRUE(vertices) << vertices.error();
+        ASSERT_TRUE(vertex_shader) << vertex_shader.error();
+        ASSERT_TRUE(fragment_shader) << fragment_shader.error();
+
+        const auto drawing =
+            [&](std::optional<vk::blend> blend) -> std::expected<vk::graphics_pipeline, rei::error> {
+            return vk::graphics_pipeline::make(
+                device(), {
+                              .vertex = *vertex_shader,
+                              .fragment = *fragment_shader,
+                              .vertex_input = {vk::vertex_layout(&vertex::position, &vertex::color)},
+                              .color = {{.format = target->format(), .blend = blend}},
+                          });
+        };
+        const auto opaque = drawing(std::nullopt);
+        const auto scaled = drawing(vk::blend{
+            .src_color = vk::blend_factor::constant_color,
+            .src_alpha = vk::blend_factor::one_minus_constant_alpha,
+        });
+        ASSERT_TRUE(opaque) << opaque.error();
+        ASSERT_TRUE(scaled) << scaled.error();
+
+        auto commands = queue.record();
+        for (const auto row : {0, 1}) {
+            auto pass = commands.render({
+                .color = {{.target = *target, .load = row == 0 ? vk::load_op::clear : vk::load_op::load}},
+            });
+            const auto draw_at = [&](std::int32_t column) -> void {
+                pass.scissor({.x = column, .y = row, .width = 1, .height = 1});
+                pass.draw({.vertices = 3});
+            };
+            pass.bind_vertex_buffer(0, *vertices);
+            pass.bind(*scaled);
+            draw_at(0);
+            pass.blend_constants({1.0f, 0.2f, 1.0f, 0.6f});
+            draw_at(1);
+            pass.bind(*opaque);
+            draw_at(2);
+            pass.bind(*scaled);
+            draw_at(3);
+        }
+        commands.copy(*target, *readback);
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+
+        const auto drawn = read<pixel>(*readback);
+        const auto expected =
+            std::vector<pixel>{{0, 0, 0, 255}, {0, 51, 0, 102}, {0, 255, 0, 255}, {0, 51, 0, 102}};
+        EXPECT_TRUE(std::ranges::equal(std::span{drawn}.first(4), expected));
+        EXPECT_TRUE(std::ranges::equal(std::span{drawn}.subspan(16, 4), expected));
     }
 
     TEST_F(vulkan, a_depth_target_with_stencil_is_sampled_by_a_later_pass_through_its_depth) {
