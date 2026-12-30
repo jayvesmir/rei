@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -50,7 +51,7 @@ namespace rei::formats::json {
                 }
 
                 const auto* owned = header_of(held).owned;
-                return !is_loose(held) && owned != nullptr && !owned->dirty;
+                return !is_loose(held) && owned != nullptr && !owned->dirty.load(std::memory_order_relaxed);
             }
 
             auto resize(node& held, std::size_t size) noexcept -> void {
@@ -319,7 +320,7 @@ namespace rei::formats::json {
 
         auto touch(node& held) noexcept -> void {
             if (is_owner(held) && header_of(held).owned != nullptr) {
-                header_of(held).owned->dirty = true;
+                header_of(held).owned->dirty.store(true, std::memory_order_relaxed);
             }
         }
 

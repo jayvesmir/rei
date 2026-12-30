@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -332,7 +333,7 @@ namespace rei::formats::json {
                 auto capacity = smallest_estimate;
                 if (detail::kind_of(root) >= kind::array && detail::is_owner(root)) {
                     if (const auto* owned = detail::header_of(root).owned;
-                        owned != nullptr && !owned->dirty) {
+                        owned != nullptr && !owned->dirty.load(std::memory_order_relaxed)) {
                         capacity += owned->text + (owned->slots * bytes_per_slot);
                     }
                 }
