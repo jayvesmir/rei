@@ -12,14 +12,27 @@ cc_test(
         "mapped_file.cpp",
         "url.cpp",
         "utf8.cpp",
+        "web_platform_tests.cpp",
     ],
 
-    data = ["@idna_test_v2//file"],
-    env = {"IDNA_TEST_V2": "$(rootpath @idna_test_v2//file)"},
+    data = [
+        "@idna_test_v2//file",
+        "@wpt_setters_tests//file",
+        "@wpt_toascii//file",
+        "@wpt_urltestdata//file",
+    ],
+
+    env = {
+        "IDNA_TEST_V2": "$(rootpath @idna_test_v2//file)",
+        "WPT_SETTERS_TESTS": "$(rootpath @wpt_setters_tests//file)",
+        "WPT_TOASCII": "$(rootpath @wpt_toascii//file)",
+        "WPT_URLTESTDATA": "$(rootpath @wpt_urltestdata//file)",
+    },
 
     deps = [
         "//rei/core",
         "//rei/core:idna",
+        "//rei/formats:json",
         "@googletest//:gtest_main",
     ],
 
