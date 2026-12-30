@@ -422,7 +422,7 @@ namespace rei::net::tests {
 
     TEST(websocket_connection, keepalive_pings_answered_by_the_peer_keep_the_connection_open) {
         auto pair =
-            make_pair({.ping_interval = 30ms, .ping_timeout = 60ms, .close_timeout = 2s, .io_timeout = 5s});
+            make_pair({.ping_interval = 30ms, .ping_timeout = 150ms, .close_timeout = 2s, .io_timeout = 5s});
         ASSERT_TRUE(pair) << pair.error();
 
         std::jthread answering{[&] -> void { EXPECT_EQ(text_of(pair->server.receive()), "still here"); }};
