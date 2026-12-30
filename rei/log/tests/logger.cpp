@@ -195,6 +195,18 @@ namespace rei::log::tests {
         EXPECT_EQ(kept.records().back().logger, std::nullopt);
     }
 
+    TEST(log_logger, sinks_may_follow_the_name_without_options) {
+        const auto kept = log::memory{};
+        const auto other = log::memory{};
+        const auto out = log::logger{"net", kept, other};
+
+        out.debug("one");
+        out.info("two");
+        ASSERT_EQ(kept.records().size(), 1);
+        EXPECT_EQ(kept.records()[0].logger, "net");
+        EXPECT_EQ(other.records().size(), 1);
+    }
+
     TEST(log_logger, a_moved_from_logger_still_writes) {
         const auto kept = log::memory{};
         auto first = log::logger{"net", {}, kept}.with(log::field("user", "ann"));
