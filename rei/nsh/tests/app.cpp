@@ -146,7 +146,9 @@ namespace rei::nsh::tests {
         EXPECT_NE(logged.find("a comparison failed: an exception was thrown (rei.nsh): unequal"),
                   std::string::npos)
             << logged;
-        EXPECT_NE(logged.find("nsh failed (rei.nsh): a binding gave up"), std::string::npos) << logged;
+        EXPECT_NE(logged.find("ERROR: a callback failed: nsh failed (rei.nsh): a binding gave up"),
+                  std::string::npos)
+            << logged;
         EXPECT_NE(logged.find("WARN nsh_core"), std::string::npos) << logged;
         EXPECT_NE(logged.find("unknown classes: not-a-real-class"), std::string::npos) << logged;
         EXPECT_NE(named.find(log_file.string()), std::string::npos) << named;

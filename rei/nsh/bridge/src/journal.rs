@@ -1,4 +1,5 @@
 use std::{
+    any::type_name,
     cell::RefCell,
     fs::{File, OpenOptions},
     io::Write,
@@ -9,6 +10,7 @@ use std::{
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::abi::{failure, status};
+use crate::element::cpp_root;
 
 const unknown_prefix: &str = "unknown classes: ";
 
@@ -89,7 +91,16 @@ impl Log for bridge_log {
             .unwrap_or_else(PoisonError::into_inner)
             .as_mut()
         {
-            open._write(&format!("{} {}: {text}", record.level(), record.target()));
+            let line = match record.target() {
+                "js" => {
+                    let said = text
+                        .strip_prefix(type_name::<cpp_root>())
+                        .map_or(text.clone(), |rest| format!("a callback{rest}"));
+                    format!("{}: {said}", record.level())
+                }
+                target => format!("{} {target}: {text}", record.level()),
+            };
+            open._write(&line);
         }
     }
 

@@ -156,6 +156,14 @@ pub unsafe extern "C" fn rei_nsh_headless_run_for(
 ) -> i32 {
     guard(failure, || {
         unsafe { driver(app) }?.step(|run| {
+            if !run.clock().is_manual() {
+                return Err((
+                    status::step,
+                    "run_for needs a manual clock: start the app with testing::clock::manual"
+                        .to_owned(),
+                ));
+            }
+
             run.run_for(Duration::from_millis(milliseconds))
                 .map_err(|text| (status::step, text))
         })

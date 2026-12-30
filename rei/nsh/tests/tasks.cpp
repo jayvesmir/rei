@@ -283,6 +283,7 @@ namespace rei::nsh::tests {
         step = system->run_for(10ms);
         ASSERT_FALSE(step);
         EXPECT_EQ(step.error().code(), nsh::error_code::step);
+        EXPECT_NE(step.error().detail().find("testing::clock::manual"), std::string::npos) << step.error();
         step = system->run_for(-1ms);
         ASSERT_FALSE(step);
         EXPECT_EQ(step.error().code(), std::make_error_code(std::errc::invalid_argument));
