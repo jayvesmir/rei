@@ -1,5 +1,9 @@
 #pragma once
 
+#if (defined(_MSVC_LANG) ? _MSVC_LANG : __cplusplus) <= 202002L
+#error "Rei requires C++23: load CXXOPTS from @rei//rei:copts.bzl and set cxxopts = CXXOPTS in your target"
+#endif
+
 #include <format>
 #include <source_location>
 #include <string>
