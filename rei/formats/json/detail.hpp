@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -31,7 +32,7 @@ namespace rei::formats::json::detail {
         chunk* chunks;
         std::size_t slots;
         std::size_t text;
-        bool dirty;
+        std::atomic<bool> dirty;
     };
 
     struct header {
