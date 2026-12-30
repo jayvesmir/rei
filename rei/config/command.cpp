@@ -377,6 +377,7 @@ namespace rei::config {
             }
         }
 
+        std::string missing;
         for (const detail::entry& entry : _active_entries()) {
             const auto assigned = assign(entry, layers);
             if (!assigned) {
@@ -386,11 +387,14 @@ namespace rei::config {
                 continue;
             }
 
-            return std::unexpected(
-                rei::error{error_code::missing_required,
-                           entry.kind == detail::entry_kind::argument
-                               ? std::format("missing required argument <{}>", entry.value_name)
-                               : std::format("missing required option '--{}'", *entry.long_name)});
+            missing += missing.empty() ? "missing required " : ", ";
+            missing += entry.kind == detail::entry_kind::argument
+                           ? std::format("argument <{}>", entry.value_name)
+                           : std::format("option '--{}'", *entry.long_name);
+        }
+
+        if (!missing.empty()) {
+            return std::unexpected(rei::error{error_code::missing_required, std::move(missing)});
         }
 
         return {};

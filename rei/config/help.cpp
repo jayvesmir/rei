@@ -101,6 +101,9 @@ namespace rei::config {
         auto describe(const detail::entry& entry) -> std::vector<std::string> {
             auto words = split_words(entry.help);
 
+            if (entry.required && entry.kind == detail::entry_kind::option) {
+                words.emplace_back("[required]");
+            }
             if (const auto shown = entry.target->shown_default(); !shown.empty() && !entry.required) {
                 words.push_back(std::format("[default: {}]", shown));
             }
