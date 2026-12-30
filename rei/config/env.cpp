@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <expected>
+#include <format>
 #include <functional>
 #include <ranges>
 #include <span>
@@ -19,6 +20,7 @@
 
 #include "rei/config/config.hpp"
 #include "rei/config/detail.hpp"
+#include "rei/config/error_code.hpp"
 #include "rei/core/ascii.hpp"
 #include "rei/core/error.hpp"
 
@@ -131,6 +133,14 @@ namespace rei::config {
 
             const detail::entry& entry = *match;
             if (prefixed && !entry.env_derived) {
+                if (!_derives_name_of(key)) {
+                    _warn(rei::error{
+                        error_code::unknown_key,
+                        std::format("{}: '{}' is {}", name, key,
+                                    entry.env_name ? std::format("read from {}", *entry.env_name)
+                                                   : "not read from the environment"),
+                    });
+                }
                 continue;
             }
 

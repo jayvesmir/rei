@@ -65,42 +65,6 @@ namespace rei::config {
                        return is_segment(std::string_view{segment});
                    });
         }
-
-        auto assign(const detail::entry& entry, std::span<const config::layer> layers)
-            -> std::expected<bool, rei::error> {
-            std::vector<std::reference_wrapper<const config::value>> winning;
-
-            for (const auto& layer : layers | std::views::reverse) {
-                for (const auto& value : layer) {
-                    if (value.key == entry.key) {
-                        winning.emplace_back(value);
-                    }
-                }
-
-                if (!winning.empty()) {
-                    break;
-                }
-            }
-
-            if (winning.empty()) {
-                return false;
-            }
-
-            const auto texts = std::ranges::to<std::vector<std::string_view>>(
-                winning | std::views::transform(&config::value::text));
-
-            if (auto assigned = entry.target->assign(texts); !assigned) {
-                const auto& rejected = winning[assigned.error().index].get();
-                const auto named = rejected.origin.line == 0 && !rejected.origin.source.empty();
-
-                return std::unexpected(rei::error{
-                    error_code::invalid_value,
-                    std::format("{}{}{}", detail::origin_prefix(rejected.origin),
-                                named ? "" : std::format("{}: ", entry.key), assigned.error().reason)});
-            }
-
-            return true;
-        }
     } // namespace
 
     auto detail::origin_prefix(const config::origin& origin) -> std::string {
@@ -300,6 +264,70 @@ namespace rei::config {
         return keys;
     }
 
+    auto command::_derives_name_of(std::string_view key) const -> bool {
+        return std::ranges::any_of(m_entries,
+                                   [&](const detail::entry& candidate) -> bool {
+                                       return candidate.env_derived && candidate.key == key;
+                                   }) ||
+               std::ranges::any_of(m_subcommands, [&](const config::command& child) -> bool {
+                   return child._derives_name_of(key);
+               });
+    }
+
+    auto command::_warn(const rei::error& warning) const -> void {
+        if (m_on_warning) {
+            m_on_warning(warning);
+        } else {
+            log::warning(log::console{{.format = log::pattern{"{level}: {message}"}, .color = false}}, "{}",
+                         warning.detail());
+        }
+    }
+
+    auto command::_assign(const detail::entry& entry, std::span<const config::layer> layers) const
+        -> std::expected<bool, rei::error> {
+        std::vector<std::reference_wrapper<const config::value>> winning;
+
+        for (const auto& layer : layers | std::views::reverse) {
+            for (const auto& value : layer) {
+                if (value.key == entry.key) {
+                    winning.emplace_back(value);
+                }
+            }
+
+            if (!winning.empty()) {
+                break;
+            }
+        }
+
+        if (winning.empty()) {
+            return false;
+        }
+
+        const auto texts = std::ranges::to<std::vector<std::string_view>>(
+            winning | std::views::transform(&config::value::text));
+
+        if (auto assigned = entry.target->assign(texts); !assigned) {
+            const auto& rejected = winning[assigned.error().index].get();
+            const auto named = rejected.origin.line == 0 && !rejected.origin.source.empty();
+
+            return std::unexpected(rei::error{error_code::invalid_value,
+                                              std::format("{}{}{}", detail::origin_prefix(rejected.origin),
+                                                          named ? "" : std::format("{}: ", entry.key),
+                                                          assigned.error().reason)});
+        }
+
+        const auto& used = winning.back().get().origin;
+        if (winning.size() > 1 && used.line != 0 && entry.target->kind() != detail::binding_kind::list) {
+            _warn(rei::error{
+                error_code::unsupported_value,
+                std::format("{}{}: takes one value, so only the last of {} is used",
+                            detail::origin_prefix(used), entry.key, winning.size()),
+            });
+        }
+
+        return true;
+    }
+
     auto command::load(int argc, const char* const* argv) -> std::expected<void, rei::error> {
         auto args = read_args(argc, argv);
         if (!args) {
@@ -321,7 +349,7 @@ namespace rei::config {
         if (option != entries.end()) {
             const detail::entry& entry = *option;
 
-            const auto given = assign(entry, layers);
+            const auto given = _assign(entry, layers);
             if (!given) {
                 return std::unexpected(given.error());
             }
@@ -363,23 +391,15 @@ namespace rei::config {
 
                 unknown.push_back(value.key);
 
-                const auto warning =
-                    rei::error{error_code::unknown_key,
-                               std::format("{}unknown key '{}'{}", detail::origin_prefix(value.origin),
-                                           value.key, detail::did_you_mean(value.key, keys))};
-
-                if (m_on_warning) {
-                    m_on_warning(warning);
-                } else {
-                    log::warning(log::console{{.format = log::pattern{"{level}: {message}"}, .color = false}},
-                                 "{}", warning.detail());
-                }
+                _warn(rei::error{error_code::unknown_key,
+                                 std::format("{}unknown key '{}'{}", detail::origin_prefix(value.origin),
+                                             value.key, detail::did_you_mean(value.key, keys))});
             }
         }
 
         std::string missing;
         for (const detail::entry& entry : _active_entries()) {
-            const auto assigned = assign(entry, layers);
+            const auto assigned = _assign(entry, layers);
             if (!assigned) {
                 return std::unexpected(assigned.error());
             }

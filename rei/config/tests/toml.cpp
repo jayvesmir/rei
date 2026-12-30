@@ -99,6 +99,15 @@ level = "warn"
         ASSERT_EQ(warnings.size(), 1u);
         EXPECT_EQ(warnings[0].detail(), "site.toml:6: unknown key 'htpp.host'; did you mean 'http.host'?");
 
+        ASSERT_TRUE(use("[http]\nport = [80, 443]\nindex_files = [\"a.html\", \"b.html\"]\n"));
+        EXPECT_EQ(bound.port, 443);
+        ASSERT_EQ(warnings.size(), 2u);
+        EXPECT_EQ(warnings[1].code(), config::error_code::unsupported_value);
+        EXPECT_EQ(warnings[1].detail(),
+                  "site.toml:2: http.port: takes one value, so only the last of 2 is used");
+
+        EXPECT_TRUE(tests::fails_with(use("[http]\nport = 80.5\n"), config::error_code::invalid_value,
+                                      "site.toml:2: http.port: '80.5' is not a whole number"));
         EXPECT_TRUE(tests::fails_with(use("[http]\nport = 70000\n"), config::error_code::invalid_value,
                                       "site.toml:2: http.port: 70000 is out of range (0 to 65535)"));
         EXPECT_TRUE(tests::fails_with(use("[http]\nport = 70000\n", {}), config::error_code::invalid_value,

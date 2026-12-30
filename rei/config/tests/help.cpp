@@ -151,7 +151,7 @@ Options:
                                       config::error_code::missing_required,
                                       "missing required option '--token'"));
         EXPECT_TRUE(tests::fails_with(tests::load(app, {"--port", "lots"}), config::error_code::invalid_value,
-                                      "--port: 'lots' is not a number"));
+                                      "--port: 'lots' is not a whole number"));
     }
 
     TEST(config_help, report_prints_and_suggests_an_exit_code) {
