@@ -37,7 +37,7 @@ load("@rei//rei:copts.bzl", "CXXOPTS")
 ...
 cc_binary(
     ...
-    deps = ["@rei//rei/core"]
+    deps = ["@rei//rei/core"],
     cxxopts = CXXOPTS
 )
 ```
