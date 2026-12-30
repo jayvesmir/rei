@@ -87,7 +87,8 @@ namespace rei::media::tests {
 
         for (const auto& [file, format] : saves) {
             ASSERT_TRUE(image.save(directory / file)) << file;
-            EXPECT_EQ(media::image_decoder::make(written(directory / file))->format(), format) << file;
+            const auto bytes = written(directory / file);
+            EXPECT_EQ(media::image_decoder::make(bytes)->format(), format) << file;
         }
 
         ASSERT_TRUE(media::save(image.pixels(), directory / "pixels.avif"));

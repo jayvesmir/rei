@@ -308,6 +308,9 @@ namespace rei::media {
             return _open<0>({}, data, options);
         }
 
+        static auto make(std::vector<std::byte>&& data, const media::decode_options& options = {})
+            -> std::expected<basic_image_decoder, rei::error> = delete;
+
         basic_image_decoder(const basic_image_decoder& other) = delete;
         basic_image_decoder(basic_image_decoder&& other) noexcept = default;
         auto operator=(const basic_image_decoder& other) -> basic_image_decoder& = delete;
