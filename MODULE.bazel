@@ -1,6 +1,7 @@
 module(
     name = "rei",
     version = "0.1.0",
+    bazel_compatibility = [">=8.1.0"],
 )
 
 bazel_dep(name = "rules_cc", version = "0.2.28")
@@ -46,7 +47,7 @@ use_repo(vulkan_sdk, "vulkan_sdk_1.4.370.0")
 register_toolchains("@vulkan_sdk_1.4.370.0//:all", dev_dependency = True)
 
 # Rust for nsh's bridge, and the crates of Native Shell it links.
-rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust", dev_dependency = True)
 
 rust.toolchain(
     edition = "2024",
@@ -78,7 +79,7 @@ rust.toolchain(
 )
 use_repo(rust, "rust_toolchains")
 
-register_toolchains("@rust_toolchains//:all")
+register_toolchains("@rust_toolchains//:all", dev_dependency = True)
 
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 
