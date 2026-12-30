@@ -67,6 +67,16 @@ namespace rei::core::tests {
         EXPECT_TRUE(mapped->bytes().empty());
     }
 
+    TEST(mapped_file, a_file_still_open_for_writing_is_mapped_as_far_as_it_is_written) {
+        const auto file = std::filesystem::path{::testing::TempDir()} / "mapped_file_open.log";
+        auto output = std::ofstream{file, std::ios::binary | std::ios::trunc};
+        output << "line" << std::flush;
+
+        const auto mapped = core::mapped_file::open(file);
+        ASSERT_TRUE(mapped.has_value()) << mapped.error().detail();
+        EXPECT_EQ(mapped->bytes().size(), 4u);
+    }
+
     TEST(mapped_file, a_missing_file_is_an_error_that_names_the_path) {
         const auto directory = std::filesystem::path{::testing::TempDir()};
         const auto missing = directory / u8"mapped_file_\u65E5\u672C.bin";

@@ -56,8 +56,9 @@ namespace rei::core {
     auto mapped_file::open(const std::filesystem::path& file)
         -> std::expected<core::mapped_file, rei::error> {
 #if defined(_WIN32)
-        auto* const handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                         FILE_ATTRIBUTE_NORMAL, nullptr);
+        auto* const handle =
+            CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (handle == INVALID_HANDLE_VALUE) {
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(GetLastError()), std::system_category()},
@@ -79,7 +80,8 @@ namespace rei::core {
             return core::mapped_file{std::span<const std::byte>{}};
         }
 
-        auto* const mapping = CreateFileMappingW(handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        auto* const mapping = CreateFileMappingW(handle, nullptr, PAGE_READONLY,
+                                                 static_cast<DWORD>(size.HighPart), size.LowPart, nullptr);
         if (mapping == nullptr) {
             const auto code = GetLastError();
             CloseHandle(handle);
