@@ -81,6 +81,15 @@ namespace rei::ml {
             m_native);
     }
 
+    auto engine::evaluate(const ml::array& array) const -> std::expected<engine::ticket, rei::error> {
+        return evaluate(std::span{&array, 1});
+    }
+
+    auto engine::evaluate(const ml::parameters& parameters) const
+        -> std::expected<engine::ticket, rei::error> {
+        return evaluate(ml::detail::arrays_of(parameters));
+    }
+
     auto engine::wait(const engine::ticket& ticket) const -> std::expected<void, rei::error> {
         return std::visit(
             [&](const auto& native) -> std::expected<void, rei::error> {

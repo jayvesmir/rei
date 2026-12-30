@@ -55,6 +55,16 @@ namespace rei::ml::metal {
         return m_state->evaluate(arrays, {after.begin(), after.size()});
     }
 
+    auto engine::evaluate(const ml::array& array, std::initializer_list<engine::ticket> after) const
+        -> std::expected<engine::ticket, rei::error> {
+        return evaluate(std::span{&array, 1}, after);
+    }
+
+    auto engine::evaluate(const ml::parameters& parameters, std::initializer_list<engine::ticket> after) const
+        -> std::expected<engine::ticket, rei::error> {
+        return evaluate(ml::detail::arrays_of(parameters), after);
+    }
+
     auto engine::wait(engine::ticket ticket) const -> std::expected<void, rei::error> {
         return m_state->wait(ticket);
     }

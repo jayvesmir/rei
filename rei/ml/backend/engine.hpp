@@ -420,17 +420,12 @@ namespace rei::ml::backend {
         }
 
         [[nodiscard]] auto read(const ml::parameters& parameters) -> std::expected<ml::model, rei::error> {
-            const auto entries = parameters.entries();
-            const auto array_of = [](const ml::parameters::entry& entry) -> ml::array {
-                return entry.array.get();
-            };
-            const auto arrays = entries | std::views::transform(array_of) | std::ranges::to<std::vector>();
-            if (auto evaluated = evaluate(arrays, {}); !evaluated) {
+            if (auto evaluated = evaluate(ml::detail::arrays_of(parameters), {}); !evaluated) {
                 return std::unexpected(std::move(evaluated).error());
             }
 
             auto made = ml::model{};
-            for (const auto& [name, array, kind] : entries) {
+            for (const auto& [name, array, kind] : parameters.entries()) {
                 auto added =
                     read(array.get()).and_then([&](ml::tensor tensor) -> std::expected<void, rei::error> {
                         return made.add(name, std::move(tensor));

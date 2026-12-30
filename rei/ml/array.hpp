@@ -127,6 +127,10 @@ namespace rei::ml {
     [[nodiscard]] auto operator-(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto operator*(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto operator/(const ml::operand& left, const ml::operand& right) -> ml::array;
+    auto operator+=(ml::array& left, const ml::operand& right) -> ml::array&;
+    auto operator-=(ml::array& left, const ml::operand& right) -> ml::array&;
+    auto operator*=(ml::array& left, const ml::operand& right) -> ml::array&;
+    auto operator/=(ml::array& left, const ml::operand& right) -> ml::array&;
     [[nodiscard]] auto maximum(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto minimum(const ml::operand& left, const ml::operand& right) -> ml::array;
     [[nodiscard]] auto power(const ml::operand& base, const ml::operand& exponent) -> ml::array;

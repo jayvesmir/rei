@@ -55,6 +55,13 @@ namespace rei::ml {
                std::ranges::to<std::vector>();
     }
 
+    auto detail::arrays_of(const ml::parameters& parameters) -> std::vector<ml::array> {
+        return parameters.entries() |
+               std::views::transform(
+                   [](const ml::parameters::entry& entry) -> ml::array { return entry.array.get(); }) |
+               std::ranges::to<std::vector>();
+    }
+
     auto assign(const ml::parameters& parameters, const ml::model& model)
         -> std::expected<std::vector<std::string>, rei::error> {
         auto found = std::vector<std::reference_wrapper<const ml::tensor_view>>{};
