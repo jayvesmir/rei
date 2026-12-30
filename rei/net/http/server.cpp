@@ -501,15 +501,19 @@ namespace rei::net::http {
         // Registered before the thread starts, so run() can't miss it while waiting for sessions to end.
         const auto session = _register();
 
+#if defined(__cpp_exceptions)
         try {
+#endif
             std::thread{[this, session, socket = std::move(socket)] mutable -> void {
                 _serve(*session, std::move(socket));
                 _unregister(session);
             }}.detach();
+#if defined(__cpp_exceptions)
         } catch (const std::system_error& error) {
             _unregister(session);
             _report(rei::error{error.code(), "failed to start a connection thread"});
         }
+#endif
     }
 
     auto server::serve(net::socket socket) -> void {

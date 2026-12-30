@@ -87,16 +87,20 @@ namespace rei::ml::backend {
     auto waiting_thread::add(ml::wait_handler turn) -> void {
         auto lock = std::unique_lock{m_line->mutex};
         if (!m_thread.joinable()) {
+#if defined(__cpp_exceptions)
             try {
+#endif
                 m_thread = std::jthread{[line = m_line] -> void {
                     line::served_here = line.get();
                     line->serve();
                 }};
+#if defined(__cpp_exceptions)
             } catch (const std::system_error& error) {
                 lock.unlock();
                 turn(std::unexpected(rei::error{error.code(), "the engine gets no thread to wait in"}));
                 return;
             }
+#endif
         }
 
         m_line->turns.push_back(std::move(turn));

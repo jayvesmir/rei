@@ -81,13 +81,17 @@ namespace rei::ml::backend::cpu {
 
     thread_pool::thread_pool(std::size_t threads) {
         const auto guard = cpu::blocking_signals{};
+#if defined(__cpp_exceptions)
         try {
+#endif
             while (m_helpers.size() + 1 < threads) {
                 m_helpers.emplace_back([this] -> void { _help(); });
             }
+#if defined(__cpp_exceptions)
         } catch (const std::system_error&) {
             return;
         }
+#endif
     }
 
     thread_pool::~thread_pool() {
