@@ -249,15 +249,23 @@ namespace {
                 const auto vectors = row_major ? numeric.matrix.row_count : numeric.matrix.column_count;
                 const auto components = row_major ? numeric.matrix.column_count : numeric.matrix.row_count;
 
-                mirrored.size = vectors * numeric.matrix.stride;
-                mirrored.type = numeric.matrix.stride == components * width
-                                    ? std::format("std::array<{}, {}>", scalar, vectors * components)
-                                    : std::format("std::array<std::array<{}, {}>, {}>", scalar,
-                                                  numeric.matrix.stride / width, vectors);
+                const auto stride =
+                    numeric.matrix.stride != 0 ? numeric.matrix.stride : member.array.stride / vectors;
+
+                mirrored.size = vectors * stride;
+                mirrored.type =
+                    stride == components * width
+                        ? std::format("std::array<{}, {}>", scalar, vectors * components)
+                        : std::format("std::array<std::array<{}, {}>, {}>", scalar, stride / width, vectors);
             } else if ((type.type_flags & SPV_REFLECT_TYPE_FLAG_VECTOR) != 0) {
                 mirrored.size = numeric.vector.component_count * width;
                 mirrored.type = std::format("std::array<{}, {}>", scalar, numeric.vector.component_count);
             }
+        }
+
+        if (mirrored.size == 0) {
+            return std::unexpected(std::format(
+                "{} '{}' has a size of 0 bytes in the module, so it can't be mirrored", what, reflected));
         }
 
         if (is_array) {

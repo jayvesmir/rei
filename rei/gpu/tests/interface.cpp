@@ -317,7 +317,7 @@ namespace rei::gpu::tests {
                                                     .name = "scene",
                                                 });
         const auto results = vk::buffer::make(device(), {
-                                                            .size = 6 * sizeof(float),
+                                                            .size = 7 * sizeof(float),
                                                             .usage = vk::buffer_usage::storage_buffer,
                                                             .host = vk::host_access::read_write,
                                                             .name = "results",
@@ -325,6 +325,8 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(scene) << scene.error();
         ASSERT_TRUE(results) << results.error();
 
+        auto turn = std::array<float, 16>{};
+        turn[(3 * 4) + 2] = 5.5f;
         const auto written = shaders::gather::scene_data{
             .lights = {{
                 {.value = {.direction = {0.25f, 0.0f, 0.0f}, .intensity = 1.0f, .color = {1.0f, 1.0f, 1.0f}}},
@@ -333,6 +335,7 @@ namespace rei::gpu::tests {
             .weights = {{{.value = 0.5f}, {.value = 1.5f}, {.value = 3.5f}}},
             .tint = {0.0f, 4.5f, 0.0f},
             .count = 7,
+            .turns = {{{}, turn}},
         };
         ASSERT_TRUE(scene->write(std::as_bytes(std::span{&written, 1})));
 
@@ -356,7 +359,7 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(ticket) << ticket.error();
         ASSERT_TRUE(device().wait(*ticket));
 
-        EXPECT_EQ(read<float>(*results), (std::vector<float>{0.25f, 2.5f, 0.75f, 3.5f, 4.5f, 7.0f}));
+        EXPECT_EQ(read<float>(*results), (std::vector<float>{0.25f, 2.5f, 0.75f, 3.5f, 4.5f, 7.0f, 5.5f}));
     }
 
     TEST_F(vulkan, variants_of_one_source_share_an_interface_and_compute_differently) {
