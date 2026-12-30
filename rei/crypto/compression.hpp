@@ -77,7 +77,10 @@ namespace rei::crypto {
             .and_then([&](crypto::compressor<Format> made) -> std::expected<void, rei::error> {
                 return made.compress_chunk(data, true, out);
             })
-            .transform([&] -> std::vector<std::byte> { return std::move(out); });
+            .transform([&] -> std::vector<std::byte> {
+                out.shrink_to_fit();
+                return std::move(out);
+            });
     }
 
     template <crypto::compression_format Format>
