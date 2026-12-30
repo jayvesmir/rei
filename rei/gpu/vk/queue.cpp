@@ -714,16 +714,18 @@ namespace rei::gpu::vk {
             return abandon(detail::vulkan_error(result, "vkQueueSubmit2"));
         }
 
+        const auto ticket = vk::ticket{.queue = queue.index, .value = value};
         for (const auto& use : recorded.frames) {
             const auto frame_lock = std::scoped_lock{use.generation->mutex};
             auto& slot = use.generation->slots[use.index];
 
-            slot.awaited = true;
+            if (!slot.awaited) {
+                slot.awaited = ticket;
+            }
             slot.fresh = false;
             slot.signaled++;
         }
 
-        const auto ticket = vk::ticket{.queue = queue.index, .value = value};
         queue.submitted = value;
         {
             const auto device_lock = std::scoped_lock{device.mutex};

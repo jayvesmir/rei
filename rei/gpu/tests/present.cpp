@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdint>
 #include <format>
 #include <memory>
 #include <optional>
@@ -161,6 +162,36 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(next) << next.error();
         EXPECT_TRUE(swapchain->present(std::move(*next)));
         held = std::unexpected(rei::error{vk::error_code::surface_unavailable});
+
+        ASSERT_TRUE(device().wait_idle());
+    }
+
+    TEST_F(vulkan, a_loop_that_never_waits_acquires_with_semaphores_no_pending_submit_waits_on) {
+        if (!surface()) {
+            GTEST_SKIP() << "no driver here has a headless surface";
+        }
+
+        constexpr auto work = std::uint64_t{32} * 1024 * 1024;
+        const auto queue = device().queue();
+        const auto source =
+            vk::buffer::make(device(), {.size = work, .usage = vk::buffer_usage::transfer_src});
+        const auto target =
+            vk::buffer::make(device(), {.size = work, .usage = vk::buffer_usage::transfer_dst});
+        auto swapchain = vk::swapchain::make(device(), {.surface = *surface(), .extent = square});
+        ASSERT_TRUE(source) << source.error();
+        ASSERT_TRUE(target) << target.error();
+        ASSERT_TRUE(swapchain) << swapchain.error();
+
+        for (auto i = 0; i < 100; i++) {
+            auto frame = swapchain->acquire(square);
+            ASSERT_TRUE(frame) << frame.error();
+
+            auto commands = queue.record("frame");
+            commands.copy(*source, *target);
+            commands.render({.color = {{.target = frame->image()}}}).end();
+            ASSERT_TRUE(queue.submit(std::move(commands)));
+            ASSERT_TRUE(swapchain->present(std::move(*frame)));
+        }
 
         ASSERT_TRUE(device().wait_idle());
     }

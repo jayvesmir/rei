@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <format>
 #include <functional>
@@ -518,9 +519,14 @@ namespace rei::gpu::vk {
             std::vector<VkSemaphore> rendered;
             std::uint32_t signaled{};
             std::uint64_t acquisitions{};
-            bool awaited{};
+            std::optional<vk::ticket> awaited{};
             bool fresh{true};
             bool held{};
+        };
+
+        struct spare_semaphore {
+            VkSemaphore handle{};
+            vk::ticket ticket{};
         };
 
         std::shared_ptr<vk::device::state> device;
@@ -533,7 +539,7 @@ namespace rei::gpu::vk {
 
         std::mutex mutex;
         std::vector<generation::slot> slots;
-        std::vector<VkSemaphore> spare;
+        std::deque<generation::spare_semaphore> spare;
         std::uint32_t held{};
         std::uint64_t presented{};
         std::atomic<bool> stale{};

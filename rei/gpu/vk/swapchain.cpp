@@ -47,7 +47,8 @@ namespace rei::gpu::vk {
             return;
         }
 
-        auto semaphores = std::move(spare);
+        auto semaphores = spare | std::views::transform(&generation::spare_semaphore::handle) |
+                          std::ranges::to<std::vector>();
         for (const auto& slot : slots) {
             if (slot.acquired != VK_NULL_HANDLE) {
                 semaphores.push_back(slot.acquired);
@@ -362,7 +363,7 @@ namespace rei::gpu::vk {
             }
 
             VkSemaphore semaphore{};
-            if (generation.spare.empty()) {
+            if (generation.spare.empty() || !vk::device{self.device}.done(generation.spare.front().ticket)) {
                 const auto info = VkSemaphoreCreateInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
                 if (const auto result =
                         context.table.vkCreateSemaphore(context.handle, &info, nullptr, &semaphore);
@@ -370,8 +371,8 @@ namespace rei::gpu::vk {
                     return std::unexpected(detail::vulkan_error(result, "vkCreateSemaphore", what));
                 }
             } else {
-                semaphore = generation.spare.back();
-                generation.spare.pop_back();
+                semaphore = generation.spare.front().handle;
+                generation.spare.pop_front();
             }
             lock.unlock();
 
@@ -382,7 +383,7 @@ namespace rei::gpu::vk {
 
             lock.lock();
             if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-                generation.spare.push_back(semaphore);
+                generation.spare.push_front({.handle = semaphore});
                 if (result != VK_ERROR_OUT_OF_DATE_KHR) {
                     return std::unexpected(detail::vulkan_error(result, "vkAcquireNextImageKHR", what));
                 }
@@ -392,13 +393,13 @@ namespace rei::gpu::vk {
             }
 
             auto& slot = generation.slots[index];
-            if (slot.acquired != VK_NULL_HANDLE) {
-                generation.spare.push_back(slot.acquired);
+            if (slot.awaited) {
+                generation.spare.push_back({.handle = slot.acquired, .ticket = *slot.awaited});
             }
             slot.acquired = semaphore;
             slot.signaled = 0;
             slot.acquisitions++;
-            slot.awaited = false;
+            slot.awaited.reset();
             slot.held = true;
             generation.held++;
             generation.stale = generation.stale || result == VK_SUBOPTIMAL_KHR;
