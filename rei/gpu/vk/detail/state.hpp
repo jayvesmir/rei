@@ -255,6 +255,7 @@ namespace rei::gpu::vk {
             std::vector<vk::set_layout> sets;
             std::vector<std::vector<std::uint32_t>> reads;
             std::uint32_t push_constant_size{};
+            bool reads_constants{};
             bool writes{};
             bool uses_images{};
             bool adopted{};
@@ -614,6 +615,7 @@ namespace rei::gpu::vk {
             VkPipelineBindPoint bind_point{};
             std::shared_ptr<const detail::pipeline_state> pipeline;
             std::vector<state::bound_set> sets;
+            std::optional<std::uint32_t> constants;
             bool wrote{};
 
             [[nodiscard]] auto label() const -> std::string { return detail::quoted(name, kind); }
@@ -730,7 +732,7 @@ namespace rei::gpu::vk {
                   const std::shared_ptr<vk::descriptor_set::state>& descriptors) -> void;
         auto push_descriptors(state::scope& scope, std::uint32_t set,
                               std::span<const vk::descriptor> descriptors) -> void;
-        auto push_constants(const state::scope& scope, std::span<const std::byte> data) -> void;
+        auto push_constants(state::scope& scope, std::span<const std::byte> data) -> void;
         auto readable(const state::scope& scope, std::string_view call) -> bool;
     };
 } // namespace rei::gpu::vk

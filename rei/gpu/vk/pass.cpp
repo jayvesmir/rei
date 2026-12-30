@@ -102,7 +102,7 @@ namespace rei::gpu::vk {
                                              resolved.writes.data());
     }
 
-    auto commands::state::push_constants(const state::scope& scope, std::span<const std::byte> data) -> void {
+    auto commands::state::push_constants(state::scope& scope, std::span<const std::byte> data) -> void {
         if (!scope.pipeline || scope.pipeline->adopted) {
             fail(vk::error_code::invalid_argument,
                  std::format("push_constants in {}: {}", scope.label(),
@@ -120,6 +120,7 @@ namespace rei::gpu::vk {
             return;
         }
 
+        scope.constants = pipeline.push_constant_size;
         device->table.vkCmdPushConstants(pool.buffer, pipeline.layout, VK_SHADER_STAGE_ALL, 0,
                                          pipeline.push_constant_size, data.data());
     }
@@ -155,6 +156,14 @@ namespace rei::gpu::vk {
                     return false;
                 }
             }
+        }
+
+        if (pipeline.reads_constants && scope.constants != pipeline.push_constant_size) {
+            fail(vk::error_code::invalid_argument,
+                 std::format("{} in {}: {} reads push constants, and its {} bytes aren't pushed", call,
+                             scope.label(), detail::quoted(pipeline.name, pipeline.kind),
+                             pipeline.push_constant_size));
+            return false;
         }
 
         return true;

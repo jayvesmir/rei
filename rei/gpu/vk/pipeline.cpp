@@ -181,6 +181,7 @@ namespace rei::gpu::vk {
                                        used.type == vk::descriptor_type::storage_image;
             }
 
+            pipeline.reads_constants = pipeline.reads_constants || source.push_constant_size > 0;
             pipeline.writes = pipeline.writes || source.writes;
         }
 
