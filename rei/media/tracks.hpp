@@ -171,10 +171,19 @@ namespace rei::media {
                             { sink.sync() } -> std::same_as<std::expected<void, rei::error>>;
                         };
 
+    class file_sink;
+
+    namespace detail {
+        [[nodiscard]] auto discarding_sink() noexcept -> media::file_sink;
+    } // namespace detail
+
     class file_sink {
       private:
+        friend auto detail::discarding_sink() noexcept -> media::file_sink;
+
         std::optional<std::intptr_t> m_file;
 
+        file_sink() noexcept = default;
         explicit file_sink(std::intptr_t file) noexcept;
 
       public:
@@ -542,12 +551,16 @@ namespace rei::media {
       public:
         static auto create(const std::filesystem::path& file, std::span<const media::track_info> tracks)
             -> std::expected<basic_muxer, rei::error> {
+            const auto container = ContainerType{};
+            if (const auto checked = container.create(detail::discarding_sink(), tracks); !checked) {
+                return std::unexpected(detail::in_file(checked.error(), file));
+            }
+
             auto sink = media::file_sink::create(file);
             if (!sink) {
                 return std::unexpected(std::move(sink).error());
             }
 
-            const auto container = ContainerType{};
             return container.create(std::move(*sink), tracks)
                 .transform([&](writer created) -> basic_muxer { return {std::move(created), tracks}; })
                 .transform_error(
