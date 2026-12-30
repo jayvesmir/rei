@@ -212,6 +212,7 @@ cc_test(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:version",
         "//rei/crypto:compression",
         "//rei/formats:json",
         "//rei/log",

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <format>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -19,15 +20,19 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/url.hpp"
+#include "rei/core/version.hpp"
 #include "rei/log/otlp.hpp"
 #include "rei/log/record.hpp"
 #include "rei/net/http/client.hpp"
 
 namespace rei::log::detail {
-    inline constexpr auto rei_version = std::string_view{"0.1.0"};
     inline constexpr auto protobuf_type = std::string_view{"application/x-protobuf"};
     inline constexpr auto json_type = std::string_view{"application/json"};
     inline constexpr auto wait_past_the_end = std::chrono::milliseconds{1000};
+
+    [[nodiscard]] inline auto rei_version() -> std::string {
+        return std::format("{}.{}.{}", REI_VERSION_MAJOR, REI_VERSION_MINOR, REI_VERSION_PATCH);
+    }
 
     namespace wire {
         struct field {

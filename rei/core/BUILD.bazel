@@ -105,6 +105,16 @@ cc_library(
 )
 
 cc_library(
+    name = "version",
+    include_prefix = "core",
+
+    hdrs = ["version.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "mapped_file",
     include_prefix = "core",
 
@@ -131,6 +141,7 @@ cc_library(
         ":mapped_file",
         ":url",
         ":utf8",
+        ":version",
     ],
 
     cxxopts = CXXOPTS,

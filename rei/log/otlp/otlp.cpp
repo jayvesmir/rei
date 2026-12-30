@@ -137,7 +137,7 @@ namespace rei::log {
                     {"service.name", program ? "unknown_service:" + *program : "unknown_service"},
                     {"telemetry.sdk.language", "cpp"},
                     {"telemetry.sdk.name", "rei"},
-                    {"telemetry.sdk.version", std::string{rei_version}},
+                    {"telemetry.sdk.version", detail::rei_version()},
                 };
                 const auto put = [&attributes](const std::string& name, const std::string& text) -> void {
                     const auto same =
@@ -452,7 +452,7 @@ namespace rei::log {
         client.max_body_size =
             std::min(client.max_body_size.value_or(detail::largest_answer), detail::largest_answer);
         if (!client.headers.find("User-Agent")) {
-            client.headers.add("User-Agent", std::format("rei-OTLP-Exporter-Cpp/{}", detail::rei_version));
+            client.headers.add("User-Agent", std::format("rei-OTLP-Exporter-Cpp/{}", detail::rei_version()));
         }
         if (endpoint->scheme() == "https" && !client.tls) {
             auto connector = net::tls::roots::system().and_then(
