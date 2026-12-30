@@ -3,6 +3,7 @@
 
 #include "gtest/gtest.h"
 
+#include "rei/net/error_code.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/tests/support.hpp"
 
@@ -39,5 +40,7 @@ namespace rei::net::tests {
         auto socket = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
         ASSERT_TRUE(socket) << socket.error();
         EXPECT_TRUE(has_error(socket->connect({.address = "", .port = 80}), std::errc::invalid_argument));
+
+        EXPECT_EQ(net::make_error_code(net::error_code::host_not_found), std::errc::address_not_available);
     }
 } // namespace rei::net::tests

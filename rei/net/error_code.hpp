@@ -9,6 +9,7 @@ namespace rei::net {
         connection_closed = 1,
         timed_out,
         protocol_error,
+        host_not_found,
     };
 
     namespace detail {
@@ -25,6 +26,8 @@ namespace rei::net {
                     return "connection timed out";
                 case error_code::protocol_error:
                     return "protocol error";
+                case error_code::host_not_found:
+                    return "host not found";
                 }
 
                 return "unknown network error";
@@ -39,6 +42,8 @@ namespace rei::net {
                     return std::make_error_condition(std::errc::timed_out);
                 case error_code::protocol_error:
                     return std::make_error_condition(std::errc::protocol_error);
+                case error_code::host_not_found:
+                    return std::make_error_condition(std::errc::address_not_available);
                 default:
                     return {code, *this};
                 }

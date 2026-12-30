@@ -95,6 +95,16 @@ namespace rei::net::tests {
         EXPECT_EQ(*received, "late");
     }
 
+    TEST(socket_timeout, a_connect_past_its_deadline_names_the_address) {
+        auto socket = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
+        ASSERT_TRUE(socket) << socket.error();
+
+        socket->set_deadline(std::chrono::steady_clock::now() - 1ms);
+        const auto late = socket->connect({.address = "127.0.0.1", .port = 80});
+        ASSERT_TRUE(has_error(late, net::error_code::timed_out));
+        EXPECT_EQ(late.error().detail(), "failed to connect socket to [127.0.0.1]:80");
+    }
+
     TEST(socket_timeout, waits_for_readiness_end_at_their_deadline_or_when_bytes_arrive) {
         auto pair = make_tcp_pair();
         ASSERT_TRUE(pair) << pair.error();

@@ -144,9 +144,11 @@ namespace rei::net::backend::detail {
             const auto result = ::getaddrinfo(endpoint.address.empty() ? nullptr : endpoint.address.c_str(),
                                               service.c_str(), &hints, &addresses);
             if (result != 0) {
-                return std::unexpected(
-                    rei::error{detail::socket_error_code(result),
-                               std::format("failed to resolve [{}]:{}", endpoint.address, endpoint.port)});
+                const auto code = result == WSAHOST_NOT_FOUND
+                                      ? net::make_error_code(net::error_code::host_not_found)
+                                      : detail::socket_error_code(result);
+                return std::unexpected(rei::error{
+                    code, std::format("failed to resolve [{}]:{}", endpoint.address, endpoint.port)});
             }
 
             const std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> owner(addresses, ::freeaddrinfo);
@@ -279,7 +281,9 @@ namespace rei::net::backend::detail {
             while (true) {
                 auto ready = detail::wait_ready(handle, readiness::connected, deadline);
                 if (!ready) {
-                    return std::unexpected(ready.error());
+                    return std::unexpected(
+                        rei::error{ready.error().code(), std::format("failed to connect socket to [{}]:{}",
+                                                                     endpoint.address, endpoint.port)});
                 }
                 if (*ready) {
                     break;
@@ -505,7 +509,9 @@ namespace rei::net::backend {
 
         const auto wait_end = _wait_end();
         if (!wait_end) {
-            return std::unexpected(wait_end.error());
+            return std::unexpected(
+                rei::error{wait_end.error().code(), std::format("failed to connect socket to [{}]:{}",
+                                                                endpoint.address, endpoint.port)});
         }
 
         if (*wait_end && m_protocol == net::transport_protocol::tcp) {
