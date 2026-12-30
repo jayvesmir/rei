@@ -107,8 +107,9 @@ cc_library(
         "//rei/core:error",
         ":common",
         ":socket",
-        "@aws-lc//:ssl",
     ],
+
+    implementation_deps = ["@aws-lc//:ssl"],
 
     linkopts = select({
         "@platforms//os:windows": ["crypt32.lib"],
@@ -276,8 +277,9 @@ cc_library(
         "//rei/crypto:compression_deflate",
         "//rei/crypto:hash",
         ":http",
-        "@aws-lc//:crypto",
     ],
+
+    implementation_deps = ["@aws-lc//:crypto"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]
@@ -295,8 +297,9 @@ cc_library(
         ":any_stream",
         ":common",
         ":websocket",
-        "@aws-lc//:crypto",
     ],
+
+    implementation_deps = ["@aws-lc//:crypto"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]

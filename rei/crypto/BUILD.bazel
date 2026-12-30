@@ -15,8 +15,9 @@ cc_library(
 
     deps = [
         "//rei/core:error",
-        "@aws-lc//:crypto"
     ],
+
+    implementation_deps = ["@aws-lc//:crypto"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
