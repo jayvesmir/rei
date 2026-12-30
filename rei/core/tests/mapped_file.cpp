@@ -103,4 +103,17 @@ namespace rei::core::tests {
         EXPECT_EQ(unread.error().code(), std::errc::no_such_device);
 #endif
     }
+
+    TEST(mapped_file, a_folder_and_a_file_without_a_size_are_refused) {
+        const auto folder = core::mapped_file::open(::testing::TempDir());
+        ASSERT_FALSE(folder.has_value());
+        EXPECT_EQ(folder.error().code(), std::errc::is_a_directory);
+
+#if defined(__linux__)
+        const auto unsized_file = core::mapped_file::open("/proc/self/status");
+        ASSERT_FALSE(unsized_file.has_value());
+        EXPECT_EQ(unsized_file.error().code(), std::errc::no_such_device);
+        EXPECT_TRUE(unsized_file.error().detail().contains("size of 0")) << unsized_file.error().detail();
+#endif
+    }
 } // namespace rei::core::tests
