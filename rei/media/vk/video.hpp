@@ -24,6 +24,7 @@
 #include "rei/gpu/vk/image.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 #include "rei/media/audio.hpp"
+#include "rei/media/audio/aac.hpp"
 #include "rei/media/audio/core.hpp"
 #include "rei/media/audio/opus.hpp"
 #include "rei/media/error_code.hpp"
@@ -722,4 +723,6 @@ namespace rei::media::vk {
     };
 
     using video_writer = vk::basic_video_writer<media::basic_muxer<media::matroska>, vk::video_encoder>;
+    using mp4_writer = vk::basic_video_writer<media::basic_muxer<media::mp4>,
+                                              vk::basic_video_encoder<media::h264>, media::aac>;
 } // namespace rei::media::vk

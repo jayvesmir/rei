@@ -984,6 +984,7 @@ cc_library(
     ],
 
     deps = [
+        ":aac",
         ":audio",
         ":audio_core",
         ":av1",

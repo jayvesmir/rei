@@ -22,9 +22,7 @@ namespace rei::media {
         template <typename ContainerType, typename CodecType>
         auto write(const media::sound& sound, const std::filesystem::path& file, const CodecType& encoding)
             -> std::expected<void, rei::error> {
-            using writer = media::basic_audio_writer<media::basic_muxer<ContainerType>,
-                                                     media::basic_audio_encoder<CodecType>>;
-            auto output = writer::create(file, sound.info(), encoding);
+            auto output = media::audio_writer<CodecType, ContainerType>::create(file, sound.info(), encoding);
             if (!output) {
                 return std::unexpected(std::move(output).error());
             }

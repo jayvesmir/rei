@@ -18,4 +18,8 @@ namespace rei::media {
     using audio_decoder =
         media::basic_audio_decoder<media::pcm, media::flac, media::aac, media::opus, media::mp3>;
     using audio = media::basic_audio<media::demuxer, media::audio_decoder>;
+
+    template <media::encoding_audio_codec CodecType, media::writable_container ContainerType>
+    using audio_writer =
+        media::basic_audio_writer<media::basic_muxer<ContainerType>, media::basic_audio_encoder<CodecType>>;
 } // namespace rei::media
