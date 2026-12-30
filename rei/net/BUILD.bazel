@@ -160,6 +160,7 @@ cc_library(
 
     deps = [
         "//rei/core:ascii",
+        "//rei/core:bytes",
         "//rei/core:error",
     ],
 
@@ -200,6 +201,7 @@ cc_library(
 
     deps = [
         "//rei/core:ascii",
+        "//rei/core:bytes",
         "//rei/core:error",
         ":any_stream",
         ":common",
@@ -273,6 +275,7 @@ cc_library(
 
     deps = [
         "//rei/core:ascii",
+        "//rei/core:bytes",
         "//rei/core:error",
         "//rei/core:utf8",
         "//rei/crypto:compression_deflate",

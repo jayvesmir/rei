@@ -26,6 +26,16 @@ cc_library(
 )
 
 cc_library(
+    name = "bytes",
+    include_prefix = "core",
+
+    hdrs = ["bytes.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "path_text",
     include_prefix = "core",
 
@@ -116,6 +126,7 @@ cc_library(
 
     deps = [
         ":ascii",
+        ":bytes",
         ":error",
         ":mapped_file",
         ":url",

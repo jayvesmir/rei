@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 
+#include "rei/core/bytes.hpp"
 #include "rei/core/error.hpp"
 #include "rei/net/websocket/error_code.hpp"
 
@@ -49,9 +50,7 @@ namespace rei::net::websocket {
         websocket::kind kind{websocket::kind::binary};
         std::span<const std::byte> bytes;
 
-        [[nodiscard]] auto text() const noexcept -> std::string_view {
-            return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-        }
+        [[nodiscard]] auto text() const noexcept -> std::string_view { return core::as_text(bytes); }
     };
 
     struct chunk {

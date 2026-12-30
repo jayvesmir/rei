@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "rei/core/ascii.hpp"
+#include "rei/core/bytes.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
 #include "rei/net/any_stream.hpp"
@@ -423,9 +424,7 @@ namespace rei::net::http {
     }
 
     auto request::text() -> std::expected<std::string_view, rei::error> {
-        return body().transform([](std::span<const std::byte> bytes) -> std::string_view {
-            return std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-        });
+        return body().transform(core::as_text);
     }
 
     auto request::on_upgrade(http::upgrade_handler handler) -> void {

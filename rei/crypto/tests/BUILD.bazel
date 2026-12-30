@@ -11,6 +11,7 @@ cc_test(
     ],
 
     deps = [
+        "//rei/core:bytes",
         "//rei/core:error",
         "//rei/crypto",
         "@googletest//:gtest_main",
