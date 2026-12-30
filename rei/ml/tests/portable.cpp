@@ -116,6 +116,23 @@ namespace {
         EXPECT_EQ(values_of<std::int8_t>(engine(), whole + whole), (std::vector<std::int8_t>{4, -8, 12, 0}));
     }
 
+    TEST_F(ml_portable, one_number_is_read_in_its_own_type_or_refused) {
+        const auto table = floats({2, 3}, {1, 2, 3, 6, 5, 4});
+        const auto total = engine().read<float>(ml::sum(table));
+        ASSERT_TRUE(total) << total.error();
+        EXPECT_EQ(*total, 21.0F);
+
+        const auto place = ml::argmax(ml::reshape(table, {6}), 0);
+        const auto best = engine().read<std::int32_t>(place);
+        ASSERT_TRUE(best) << best.error();
+        EXPECT_EQ(*best, 3);
+
+        EXPECT_TRUE(has_error(engine().read<float>(place), ml::error_code::shape_mismatch));
+        EXPECT_TRUE(has_error(engine().read<float>(table), ml::error_code::shape_mismatch));
+        EXPECT_TRUE(
+            has_error(engine().read<std::int32_t>(ml::argmax(table, 2)), ml::error_code::invalid_argument));
+    }
+
     TEST_F(ml_portable, its_options_reach_the_engine_beneath) {
         constexpr auto large = 0x1p24F;
         constexpr auto length = std::uint64_t{1024};
