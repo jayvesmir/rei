@@ -12,6 +12,7 @@ def _slang_spirv_impl(ctx):
     arguments.add("-matrix-layout-column-major")
     arguments.add_all(ctx.files.deps, map_each = _include_root, before_each = "-I", uniquify = True)
     arguments.add_all(["-D%s=%s" % (name, value) for name, value in ctx.attr.defines.items()])
+    arguments.add_all(ctx.attr.opts)
     arguments.add("-o", ctx.outputs.out)
 
     ctx.actions.run(
@@ -33,12 +34,14 @@ slang_spirv = rule(
     Every entry point keeps its own name, and matrices are column-major. The compiler is Slang's release
     for the machine that runs the build, fetched when the first such target is built. The modules in deps
     are imported by their path from their repository's root: //rei/ml:vk_slang is `import rei.ml.vk.tensor;`.
-    defines are macros: {"TILE": "16"} compiles as if the source began with `#define TILE 16`.""",
+    defines are macros: {"TILE": "16"} compiles as if the source began with `#define TILE 16`. opts are
+    further options for slangc, after rei's own: ["-g"] keeps the source and its names for RenderDoc.""",
     attrs = {
         "src": attr.label(allow_single_file = [".slang"], mandatory = True),
         "out": attr.output(mandatory = True),
         "deps": attr.label_list(allow_files = [".slang"]),
         "defines": attr.string_dict(),
+        "opts": attr.string_list(),
         "_slangc": attr.label(
             default = "//rei/gpu:slangc",
             allow_single_file = True,
