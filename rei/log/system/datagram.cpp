@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #endif
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 
 namespace rei::log::detail {
@@ -37,7 +38,7 @@ namespace rei::log::detail {
         if (path.native().size() >= sizeof(address.sun_path)) {
             return std::unexpected(rei::error{
                 std::make_error_code(std::errc::filename_too_long),
-                "failed to open " + path.string(),
+                "failed to open " + core::detail::path_text(path),
             });
         }
         path.native().copy(address.sun_path, sizeof(address.sun_path) - 1);
@@ -48,7 +49,7 @@ namespace rei::log::detail {
             ::connect(*descriptor.number(), native, sizeof(address)) == -1) {
             return std::unexpected(rei::error{
                 {errno, std::generic_category()},
-                "failed to open " + path.string(),
+                "failed to open " + core::detail::path_text(path),
             });
         }
 

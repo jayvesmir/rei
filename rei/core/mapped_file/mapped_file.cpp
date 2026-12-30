@@ -17,6 +17,7 @@
 #include <unistd.h>
 #endif
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/mapped_file.hpp"
 
@@ -60,7 +61,7 @@ namespace rei::core {
         if (handle == INVALID_HANDLE_VALUE) {
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(GetLastError()), std::system_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
 
@@ -70,7 +71,7 @@ namespace rei::core {
             CloseHandle(handle);
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(code), std::system_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
         if (size.QuadPart == 0) {
@@ -84,7 +85,7 @@ namespace rei::core {
             CloseHandle(handle);
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(code), std::system_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
 
@@ -95,7 +96,7 @@ namespace rei::core {
         if (view == nullptr) {
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(code), std::system_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
 
@@ -108,7 +109,7 @@ namespace rei::core {
         if (descriptor == -1) {
             return std::unexpected(rei::error{
                 {errno, std::generic_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
 
@@ -118,14 +119,14 @@ namespace rei::core {
             ::close(descriptor);
             return std::unexpected(rei::error{
                 {code, std::generic_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
         if (!S_ISREG(status.st_mode)) {
             ::close(descriptor);
             return std::unexpected(rei::error{
                 {ENODEV, std::generic_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
         if (status.st_size == 0) {
@@ -137,7 +138,7 @@ namespace rei::core {
             ::close(descriptor);
             return std::unexpected(rei::error{
                 {EFBIG, std::generic_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
 
@@ -148,7 +149,7 @@ namespace rei::core {
         if (address == MAP_FAILED) {
             return std::unexpected(rei::error{
                 {code, std::generic_category()},
-                "failed to map " + file.string(),
+                "failed to map " + detail::path_text(file),
             });
         }
 

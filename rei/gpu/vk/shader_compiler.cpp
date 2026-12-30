@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/gpu/slang/compiler.hpp"
 #include "rei/gpu/vk/detail/spirv.hpp"
@@ -25,7 +26,8 @@ namespace rei::gpu::vk {
 
         auto in_file(const std::filesystem::path& file) -> auto {
             return [&file](const rei::error& error) -> rei::error {
-                return rei::error{error.code(), std::format("{}: {}", file.string(), error.detail()),
+                return rei::error{error.code(),
+                                  std::format("{}: {}", core::detail::path_text(file), error.detail()),
                                   error.location()};
             };
         }

@@ -11,6 +11,7 @@
 #include <string>
 #include <utility>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
 #include "rei/log/detail/deliver.hpp"
@@ -37,7 +38,8 @@ namespace rei::log {
             const auto failed = m_output.write(rest);
             m_waiting.erase(0, m_waiting.size() - rest.size());
             if (failed) {
-                return std::unexpected(rei::error{failed, "failed to write " + detail::path_text(m_path)});
+                return std::unexpected(
+                    rei::error{failed, "failed to write " + core::detail::path_text(m_path)});
             }
 
             return {};
@@ -124,7 +126,8 @@ namespace rei::log {
 
         auto output = detail::system_file::appending(path);
         if (!output) {
-            return std::unexpected(rei::error{output.error(), "failed to open " + detail::path_text(path)});
+            return std::unexpected(
+                rei::error{output.error(), "failed to open " + core::detail::path_text(path)});
         }
 
         auto rotator = std::optional<detail::rotator>{};

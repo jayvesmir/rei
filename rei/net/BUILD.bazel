@@ -105,6 +105,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:path_text",
         ":common",
         ":socket",
         "@aws-lc//:ssl",

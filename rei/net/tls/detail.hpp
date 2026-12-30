@@ -26,6 +26,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/tls.hpp"
@@ -106,7 +107,7 @@ namespace rei::net::tls {
 
             if (!source.is_open() || source.bad()) {
                 return detail::failure({errno != 0 ? errno : EIO, std::generic_category()},
-                                       "failed to read " + file.string());
+                                       "failed to read " + core::detail::path_text(file));
             }
 
             return text;

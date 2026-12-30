@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/log/detail/deliver.hpp"
 #include "rei/log/detail/output.hpp"
@@ -130,7 +131,7 @@ namespace rei::log::detail {
             }
             if (failed) {
                 return std::unexpected(
-                    rei::error{failed, "failed to list " + detail::path_text(live.parent_path())});
+                    rei::error{failed, "failed to list " + core::detail::path_text(live.parent_path())});
             }
 
             std::ranges::sort(found.whole, {}, &rotated_file::name);
@@ -171,13 +172,13 @@ namespace rei::log::detail {
                     }
                     if (failed) {
                         return std::unexpected(
-                            rei::error{failed, "failed to rename " + detail::path_text(part)});
+                            rei::error{failed, "failed to rename " + core::detail::path_text(part)});
                     }
 
                     std::filesystem::remove(from, failed);
                     if (failed) {
                         return std::unexpected(
-                            rei::error{failed, "failed to remove " + detail::path_text(from)});
+                            rei::error{failed, "failed to remove " + core::detail::path_text(from)});
                     }
 
                     return {};
@@ -212,7 +213,7 @@ namespace rei::log::detail {
         const auto size = failed ? 0 : std::filesystem::file_size(live, failed);
         const auto changed = failed ? file_time{} : std::filesystem::last_write_time(live, failed);
         if (failed) {
-            return std::unexpected(rei::error{failed, "failed to inspect " + detail::path_text(path)});
+            return std::unexpected(rei::error{failed, "failed to inspect " + core::detail::path_text(path)});
         }
 
         auto made = detail::rotator{};
@@ -235,7 +236,7 @@ namespace rei::log::detail {
         for (const auto& partial : found->partial) {
             std::filesystem::remove(partial, failed);
             if (failed) {
-                detail::fail(rei::error{failed, "failed to remove " + detail::path_text(partial)},
+                detail::fail(rei::error{failed, "failed to remove " + core::detail::path_text(partial)},
                              made.m_list->on_error);
             }
         }
@@ -290,7 +291,8 @@ namespace rei::log::detail {
         const auto refused = detail::rename_open_file(m_path, old);
         const auto gone = refused == std::errc::no_such_file_or_directory;
         if (refused && !gone) {
-            return std::unexpected(rei::error{refused, "failed to rename " + detail::path_text(m_path)});
+            return std::unexpected(
+                rei::error{refused, "failed to rename " + core::detail::path_text(m_path)});
         }
 
         auto next = detail::system_file::appending(m_path);
@@ -298,7 +300,8 @@ namespace rei::log::detail {
             if (!gone) {
                 std::ignore = detail::rename_open_file(old, m_path);
             }
-            return std::unexpected(rei::error{next.error(), "failed to open " + detail::path_text(m_path)});
+            return std::unexpected(
+                rei::error{next.error(), "failed to open " + core::detail::path_text(m_path)});
         }
 
         m_size = 0;
@@ -336,7 +339,7 @@ namespace rei::log::detail {
                 std::filesystem::remove(file.path, failed);
                 if (failed && tidied) {
                     tidied = std::unexpected(
-                        rei::error{failed, "failed to remove " + detail::path_text(file.path)});
+                        rei::error{failed, "failed to remove " + core::detail::path_text(file.path)});
                 }
             } else if (rotation.compress && !file.archived && file.path != m_list->current) {
                 m_list->waiting.push_front(file.path);

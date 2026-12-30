@@ -548,6 +548,7 @@ cc_library(
         ":vk",
         "//rei/core:error",
         "//rei/core:mapped_file",
+        "//rei/core:path_text",
         "//rei/formats:json",
     ],
 

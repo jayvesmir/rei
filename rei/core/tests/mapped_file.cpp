@@ -69,12 +69,13 @@ namespace rei::core::tests {
 
     TEST(mapped_file, a_missing_file_is_an_error_that_names_the_path) {
         const auto directory = std::filesystem::path{::testing::TempDir()};
-        const auto missing = directory / "mapped_file_missing.bin";
+        const auto missing = directory / u8"mapped_file_\u65E5\u672C.bin";
+        const auto name = missing.u8string();
 
         const auto mapped = core::mapped_file::open(missing);
         ASSERT_FALSE(mapped.has_value());
         EXPECT_EQ(mapped.error().code(), std::errc::no_such_file_or_directory);
-        EXPECT_NE(mapped.error().detail().find(missing.string()), std::string::npos)
+        EXPECT_TRUE(mapped.error().detail().contains(std::string{name.begin(), name.end()}))
             << mapped.error().detail();
 
         for (const auto& path : {directory, std::filesystem::path{"/dev/null"}}) {
