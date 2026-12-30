@@ -227,8 +227,9 @@ namespace rei::media {
             return std::unexpected(rei::error{
                 media::error_code::not_supported,
                 std::format(
-                    "Opus encodes sound at 48000 Hz only, and this sound is at {} Hz; media::resampler in "
-                    "audio/resample.hpp converts it",
+                    "Opus encodes sound at 48000 Hz only, and this sound is at {} Hz; sound::convert() "
+                    "converts a whole sound, audio_options::rate a file as it is read, media::resampler a "
+                    "stream",
                     info.rate),
             });
         }
