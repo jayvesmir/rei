@@ -39,8 +39,9 @@ cc_library(
 
     deps = [
         "//rei/core:error",
-        "@zlib//:zlib",
     ],
+
+    implementation_deps = ["@zlib//:zlib"],
 
     local_defines = ["ZLIB_CONST"],
 
@@ -64,8 +65,9 @@ cc_library(
 
     deps = [
         "//rei/core:error",
-        "@zstd//:zstd",
     ],
+
+    implementation_deps = ["@zstd//:zstd"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -87,6 +89,9 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+    ],
+
+    implementation_deps = [
         "@brotli//:brotlidec",
         "@brotli//:brotlienc",
     ],

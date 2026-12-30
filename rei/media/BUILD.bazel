@@ -65,8 +65,9 @@ cc_library(
         ":error",
         ":image_core",
         "//rei/core:error",
-        "@libpng//:png",
     ],
+
+    implementation_deps = ["@libpng//:png"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -84,8 +85,9 @@ cc_library(
         ":error",
         ":image_core",
         "//rei/core:error",
-        "@libjpeg_turbo//:jpeg",
     ],
+
+    implementation_deps = ["@libjpeg_turbo//:jpeg"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -101,8 +103,9 @@ cc_library(
 
     deps = [
         ":image_core",
-        "@highway//:hwy",
     ],
+
+    implementation_deps = ["@highway//:hwy"],
 
     cxxopts = CXXOPTS,
     visibility = ["//rei/media:__subpackages__"],
@@ -121,8 +124,9 @@ cc_library(
         ":image_core",
         ":yuv",
         "//rei/core:error",
-        "@libavif//:avif",
     ],
+
+    implementation_deps = ["@libavif//:avif"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -204,8 +208,9 @@ cc_library(
         ":error",
         ":tracks",
         "//rei/core:error",
-        "@highway//:hwy",
     ],
+
+    implementation_deps = ["@highway//:hwy"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -496,8 +501,9 @@ cc_library(
         ":error",
         ":tracks",
         "//rei/core:error",
-        "@opus",
     ],
+
+    implementation_deps = ["@opus"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

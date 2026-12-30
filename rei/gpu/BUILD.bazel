@@ -19,7 +19,7 @@ cc_library(
 
     srcs = ["vk/detail/allocator.cpp"],
 
-    deps = ["@vulkan_memory_allocator"],
+    implementation_deps = ["@vulkan_memory_allocator"],
 
     copts = select({
         "@platforms//os:windows": ["/w"],
@@ -49,8 +49,9 @@ cc_library(
     deps = [
         "//rei/core:error",
         "//rei/core:path_text",
-        "@slang_headers",
     ],
+
+    implementation_deps = ["@slang_headers"],
 
     linkopts = select({
         "@platforms//os:linux": ["-ldl"],
@@ -124,10 +125,13 @@ cc_library(
         "//rei/core:error",
         "//rei/core:path_text",
         "//rei/log",
-        "@spirv_reflect",
-        "@spirv_tools",
         "@volk",
         "@vulkan_headers",
+    ],
+
+    implementation_deps = [
+        "@spirv_reflect",
+        "@spirv_tools",
         "@vulkan_memory_allocator",
     ],
 

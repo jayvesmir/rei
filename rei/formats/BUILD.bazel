@@ -64,6 +64,9 @@ cc_library(
     deps = [
         ":error",
         "//rei/core:error",
+    ],
+
+    implementation_deps = [
         "@highway//:hwy",
         "@zmij",
     ],
