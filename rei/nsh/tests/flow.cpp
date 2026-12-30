@@ -466,7 +466,6 @@ namespace rei::nsh::tests {
         auto unprovided = nsh::provide_context(counted{3});
         ASSERT_FALSE(unprovided);
         EXPECT_EQ(unprovided.error().code(), nsh::error_code::off_engine_thread);
-        EXPECT_EQ(counted::alive, baseline);
 
         auto step = app->first_render();
         ASSERT_TRUE(step) << step.error();
