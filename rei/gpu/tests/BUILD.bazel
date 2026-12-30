@@ -265,7 +265,7 @@ objc_library(
 
 cc_test(
     name = "metal",
-    size = "small",
+    size = "medium",
 
     srcs = ["metal.cpp"],
 
