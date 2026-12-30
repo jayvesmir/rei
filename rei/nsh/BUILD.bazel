@@ -258,7 +258,33 @@ cc_library(
 )
 
 cc_library(
+    name = "no_backend",
+
+    deps = select(
+        {":none": []},
+        no_match_error = "no platform backend in this build: choose one with --@rei//rei/nsh:backend: tui for a terminal, gtk for a window on Linux",
+    ),
+
+    tags = ["manual"],
+)
+
+cc_library(
     name = "main",
+
+    deps = [":entry"] + select({
+        ":auto": [":no_backend"],
+        ":auto_macos": [],
+        ":auto_web": [],
+        ":auto_windows": [],
+        "//conditions:default": [],
+    }),
+
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "entry",
 
     srcs = select({
         "@platforms//cpu:wasm32": ["web_main.cpp"],
@@ -276,7 +302,7 @@ cc_library(
     }),
 
     cxxopts = CXXOPTS,
-    visibility = ["//visibility:public"],
+    visibility = ["//rei/nsh:__subpackages__"],
 )
 
 cc_library(
