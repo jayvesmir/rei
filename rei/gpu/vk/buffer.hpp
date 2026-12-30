@@ -1,12 +1,15 @@
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
+#include <type_traits>
 
 #include <vulkan/vulkan_core.h>
 
@@ -15,6 +18,23 @@
 #include "rei/gpu/vk/vocabulary.hpp"
 
 namespace rei::gpu::vk {
+    namespace detail {
+        template <typename ElementType>
+        concept plain_element = std::is_trivially_copyable_v<ElementType> &&
+                                !std::is_pointer_v<ElementType> && !std::ranges::view<ElementType>;
+
+        template <typename RangeType>
+        concept plain_range =
+            std::ranges::contiguous_range<RangeType> && std::ranges::sized_range<RangeType> &&
+            detail::plain_element<std::ranges::range_value_t<RangeType>> &&
+            !std::convertible_to<RangeType, std::span<const std::byte>>;
+
+        template <typename ValueType>
+        concept plain_value = detail::plain_element<ValueType> && !std::ranges::range<ValueType> &&
+                              !std::convertible_to<const ValueType&, std::span<const std::byte>> &&
+                              !requires(const ValueType& value) { *value; };
+    } // namespace detail
+
     struct buffer_options {
         std::uint64_t size;
         vk::buffer_usage usage;
@@ -50,6 +70,29 @@ namespace rei::gpu::vk {
             -> std::expected<void, rei::error>;
         auto read(std::span<std::byte> data, std::uint64_t offset = 0) const
             -> std::expected<void, rei::error>;
+
+        template <detail::plain_range RangeType>
+        auto write(const RangeType& values, std::uint64_t offset = 0) -> std::expected<void, rei::error> {
+            return write(std::as_bytes(std::span{values}), offset);
+        }
+
+        template <detail::plain_value ValueType>
+        auto write(const ValueType& value, std::uint64_t offset = 0) -> std::expected<void, rei::error> {
+            return write(std::as_bytes(std::span{std::addressof(value), 1}), offset);
+        }
+
+        template <detail::plain_range RangeType>
+            requires(std::ranges::borrowed_range<RangeType> &&
+                     !std::is_const_v<std::remove_reference_t<std::ranges::range_reference_t<RangeType>>>)
+        auto read(RangeType&& values, std::uint64_t offset = 0) const -> std::expected<void, rei::error> {
+            return read(std::as_writable_bytes(std::span{values}), offset);
+        }
+
+        template <detail::plain_value ValueType>
+            requires(!std::is_const_v<ValueType>)
+        auto read(ValueType& value, std::uint64_t offset = 0) const -> std::expected<void, rei::error> {
+            return read(std::as_writable_bytes(std::span{std::addressof(value), 1}), offset);
+        }
 
         [[nodiscard]] auto bytes() noexcept -> std::span<std::byte>;
         auto flush() -> std::expected<void, rei::error>;
