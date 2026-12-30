@@ -1,9 +1,11 @@
 #include "rei/ml/backend/open.hpp"
 
 #include <expected>
+#include <format>
 
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/device.hpp"
+#include "rei/gpu/vk/error_code.hpp"
 #include "rei/gpu/vk/instance.hpp"
 #include "rei/ml/backend/engines.hpp"
 #include "rei/ml/engine_types.hpp"
@@ -25,6 +27,19 @@ namespace rei::ml::backend {
                                                         .name = options.name,
                                                     });
             })
-            .transform(&backend::held<ml::vk::engine>);
+            .transform(&backend::held<ml::vk::engine>)
+            .transform_error([](const rei::error& error) -> rei::error {
+                if (error.code() != gpu::vk::error_code::loader_not_found &&
+                    error.code() != gpu::vk::error_code::no_suitable_device) {
+                    return error;
+                }
+
+                return rei::error{
+                    error.code(),
+                    std::format("{}; ml::engine::make({{.kind = ml::engine_kind::cpu}}) needs no Vulkan",
+                                error.detail()),
+                    error.location(),
+                };
+            });
     }
 } // namespace rei::ml::backend
