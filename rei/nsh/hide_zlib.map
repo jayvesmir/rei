@@ -1,0 +1,8 @@
+{
+  local:
+    /* lld refuses an exact name that the program does not define, and accepts a pattern. */
+    [i]nflate;
+    inflate[A-Z]*;
+    [d]eflate;
+    deflate[A-Z]*;
+};
