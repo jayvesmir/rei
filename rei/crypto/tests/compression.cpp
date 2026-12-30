@@ -103,7 +103,7 @@ namespace rei::crypto::tests {
             ASSERT_TRUE(unpacked) << unpacked.error();
             EXPECT_EQ(*unpacked, data);
         }
-        EXPECT_LT(crypto::compress<format>(data)->size(), data.size() / 2);
+        EXPECT_LT(crypto::compress<format>(data)->capacity(), data.size() / 2);
 
         const auto empty = crypto::compress<format>({});
         ASSERT_TRUE(empty) << empty.error();
