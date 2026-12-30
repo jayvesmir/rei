@@ -70,6 +70,7 @@ namespace rei::net::http::h1 {
                     static_cast<std::size_t>(std::min<std::uint64_t>(m_remaining, input.size() - pos));
 
                 m_remaining -= size;
+                m_discarded -= static_cast<std::uint32_t>(std::min<std::size_t>(m_discarded, size));
                 if (m_remaining == 0) {
                     m_state = m_state == state::sized ? state::done : state::chunk_data_cr;
                 }

@@ -134,6 +134,8 @@ namespace rei::net::tests {
 
     TEST(http_body, limits_discarded_extensions_and_trailers) {
         constexpr auto limit = 16uz * 1024;
+        constexpr auto chunk_size = 4uz * 1024;
+        constexpr auto chunks = 512uz;
         const auto with_extension = [](std::size_t size) -> std::string {
             return "5;" + std::string(size - 1, 'a') + "\r\nhello\r\n0\r\n\r\n";
         };
@@ -145,10 +147,26 @@ namespace rei::net::tests {
         EXPECT_EQ(decoded->payload, "hello");
         EXPECT_TRUE(decoded->done);
 
-        // The limit is per body, not per chunk.
+        auto padded = std::string{};
+        auto mostly_extensions = std::string{};
+        for (auto chunk = 0uz; chunk < chunks; chunk++) {
+            padded += "1000" + std::string(60, ' ') + "\r\n" + std::string(chunk_size, 'x') + "\r\n";
+            mostly_extensions += "1;" + std::string(99, 'a') + "\r\nx\r\n";
+        }
+        padded += "0\r\n\r\n";
+        mostly_extensions += "0\r\n\r\n";
+
+        for (const auto piece_size : {1000uz, padded.size()}) {
+            const auto download =
+                tests::decode_in_pieces({.kind = h1::body_kind::chunked}, padded, piece_size);
+            ASSERT_TRUE(download) << download.error();
+            EXPECT_EQ(download->payload.size(), chunks * chunk_size);
+            EXPECT_TRUE(download->done);
+        }
+
         const auto over_limit = with_extension(limit + 1);
-        const auto with_trailer = with_extension(limit).insert(at_limit.size() - 2, "A: 1\r\n");
-        for (const auto& input : {over_limit, with_trailer}) {
+        const auto with_trailer = with_extension(limit).insert(at_limit.size() - 2, "A: 1234\r\n");
+        for (const auto& input : {over_limit, with_trailer, mostly_extensions}) {
             EXPECT_TRUE(tests::has_error(
                 tests::decode_in_pieces({.kind = h1::body_kind::chunked}, input, input.size()),
                 http::error_code::bad_chunk));
