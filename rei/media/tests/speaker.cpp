@@ -272,7 +272,8 @@ namespace rei::media::tests {
                 return media::time_base{.denominator = device.rate}.to_duration(
                     static_cast<media::ticks>(count));
             };
-            EXPECT_TRUE(eventually([&] -> bool { return heard_for() >= 290ms; }));
+            EXPECT_TRUE(eventually([&] -> bool { return heard_for() >= 290ms; }))
+                << heard_for() / 1ms << " of 300 ms heard";
             EXPECT_LE(heard_for(), 310ms);
         }
     } // namespace
