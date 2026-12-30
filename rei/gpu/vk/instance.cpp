@@ -105,8 +105,8 @@ namespace rei::gpu::vk {
             });
         }
 
-        const auto validating = options.validation != vk::validation::none;
-        const auto synchronizing = options.validation == vk::validation::full;
+        const auto optional = options.validation == vk::validation::available;
+        auto validation = optional ? vk::validation::full : options.validation;
 
         auto available = detail::enumerate<VkExtensionProperties>(
             "vkEnumerateInstanceExtensionProperties",
@@ -117,7 +117,7 @@ namespace rei::gpu::vk {
             return std::unexpected(available.error());
         }
 
-        if (validating) {
+        if (validation != vk::validation::none) {
             const auto layers = detail::enumerate<VkLayerProperties>(
                 "vkEnumerateInstanceLayerProperties",
                 [](std::uint32_t* count, VkLayerProperties* items) -> VkResult {
@@ -130,12 +130,18 @@ namespace rei::gpu::vk {
                                        [](const VkLayerProperties& layer) -> std::string_view {
                                            return std::string_view{layer.layerName};
                                        })) {
-                return std::unexpected(rei::error{
-                    vk::error_code::missing_layer,
-                    std::format("the layer {} is not installed", validation_layer),
-                });
-            }
+                if (!optional) {
+                    return std::unexpected(rei::error{
+                        vk::error_code::missing_layer,
+                        std::format("the layer {} is not installed", validation_layer),
+                    });
+                }
 
+                validation = vk::validation::none;
+            }
+        }
+
+        if (validation != vk::validation::none) {
             const auto provided = detail::enumerate<VkExtensionProperties>(
                 "vkEnumerateInstanceExtensionProperties",
                 [](std::uint32_t* count, VkExtensionProperties* items) -> VkResult {
@@ -149,16 +155,23 @@ namespace rei::gpu::vk {
             available->append_range(*provided);
         }
 
-        if (synchronizing && !detail::has_extension(*available, layer_settings)) {
-            return std::unexpected(rei::error{
-                vk::error_code::missing_extension,
-                std::format("{} is too old for validation::full, it lacks {}", validation_layer,
-                            layer_settings),
-            });
+        if (validation == vk::validation::full && !detail::has_extension(*available, layer_settings)) {
+            if (!optional) {
+                return std::unexpected(rei::error{
+                    vk::error_code::missing_extension,
+                    std::format("{} is too old for validation::full, it lacks {}", validation_layer,
+                                layer_settings),
+                });
+            }
+
+            validation = vk::validation::core;
         }
 
+        const auto validating = validation != vk::validation::none;
+        const auto synchronizing = validation == vk::validation::full;
+
         auto state = std::make_shared<instance::state>();
-        state->validation = options.validation;
+        state->validation = validation;
         state->on_message = options.on_message;
         if (!state->on_message) {
             state->on_message = [console = log::console{}](const vk::message& message) -> void {
