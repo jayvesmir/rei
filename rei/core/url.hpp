@@ -63,6 +63,8 @@ namespace rei::core {
         auto record_from_parts(const core::url_parts& parts) -> std::expected<detail::url_record, rei::error>;
         auto record_from_path(const std::filesystem::path& path)
             -> std::expected<detail::url_record, rei::error>;
+        auto path_from_record(const detail::url_record_view& url)
+            -> std::expected<std::filesystem::path, rei::error>;
 
         auto serialize_url(const detail::url_record_view& url) -> std::string;
         auto view_serialized(std::string_view text, const detail::url_record& url)
@@ -121,6 +123,9 @@ namespace rei::core {
             return m_fields.fragment;
         }
         [[nodiscard]] auto serialize() const -> std::string { return detail::serialize_url(m_fields); }
+        [[nodiscard]] auto to_path() const -> std::expected<std::filesystem::path, rei::error> {
+            return detail::path_from_record(m_fields);
+        }
 
         auto operator==(const core::url_view&) const -> bool = default;
     };
@@ -186,6 +191,9 @@ namespace rei::core {
         }
         [[nodiscard]] auto serialize() const -> std::string {
             return detail::serialize_url(detail::fields_cast<std::string_view>(m_fields));
+        }
+        [[nodiscard]] auto to_path() const -> std::expected<std::filesystem::path, rei::error> {
+            return detail::path_from_record(detail::fields_cast<std::string_view>(m_fields));
         }
 
         auto scheme(std::string_view value) -> std::expected<void, rei::error> {

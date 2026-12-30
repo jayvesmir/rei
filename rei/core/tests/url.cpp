@@ -1,4 +1,5 @@
 #include <expected>
+#include <filesystem>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -238,5 +239,45 @@ namespace rei::core::tests {
         EXPECT_EQ(file->serialize(), "file:///tmp/a%20b/%231%25%3F.txt");
 
         EXPECT_TRUE(tests::has_error(core::url::from_path("relative/path"), std::errc::invalid_argument));
+    }
+
+    TEST(url, file_urls_turn_back_into_the_path_they_name) {
+        const std::filesystem::path path{u8"/tmp/a b/#1%?/Grüße.png"};
+        auto file = core::url::from_path(path);
+        ASSERT_TRUE(file) << file.error();
+        EXPECT_EQ(file->to_path(), path);
+        EXPECT_EQ(core::url_view{*file}.to_path(), path);
+
+        const auto path_of = [](std::string_view text) -> std::expected<std::filesystem::path, rei::error> {
+            return core::url::make(text).and_then(&core::url::to_path);
+        };
+        EXPECT_EQ(path_of("file://localhost/tmp/my%20photo.png?query#fragment"),
+                  std::filesystem::path{"/tmp/my photo.png"});
+
+        for (std::string_view text : {
+                 "https://localhost/tmp/photo.png",
+                 "file:///tmp/photo.png%00.txt",
+                 "file:///tmp/..%2Fphoto.png",
+                 "file:///tmp/..%2fphoto.png",
+             }) {
+            EXPECT_TRUE(tests::has_error(path_of(text), std::errc::invalid_argument)) << text;
+        }
+
+#if defined(_WIN32)
+        EXPECT_EQ(path_of("file:///C:/my%20photo.png"), std::filesystem::path{"C:\\my photo.png"});
+        EXPECT_EQ(path_of("file:///c%3A/photo.png"), std::filesystem::path{"c:\\photo.png"});
+        EXPECT_EQ(path_of("file://server/share/photo.png"),
+                  std::filesystem::path{"\\\\server\\share\\photo.png"});
+        for (std::string_view text : {
+                 "file:///C:photo.png",
+                 "file:///C:/..%5Cphoto.png",
+                 "file:///C:/%FF.png",
+             }) {
+            EXPECT_TRUE(tests::has_error(path_of(text), std::errc::invalid_argument)) << text;
+        }
+#else
+        EXPECT_EQ(path_of("file:///tmp/%5C%FF.png"), std::filesystem::path{"/tmp/\\\xFF.png"});
+        EXPECT_TRUE(tests::has_error(path_of("file://server/share/photo.png"), std::errc::invalid_argument));
+#endif
     }
 } // namespace rei::core::tests
