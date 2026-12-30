@@ -66,7 +66,6 @@ namespace rei::core::detail {
     };
 
     auto is_special(std::string_view scheme) -> bool;
-    auto default_port(std::string_view scheme) -> std::optional<std::uint16_t>;
     auto basic_parse(std::string_view raw_input, const detail::url_record_view* base, detail::url_record& url,
                      std::optional<detail::parse_state> state_override = std::nullopt)
         -> std::expected<void, rei::error>;
