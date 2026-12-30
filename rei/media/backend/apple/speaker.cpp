@@ -14,6 +14,7 @@
 #include <span>
 #include <stop_token>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -394,9 +395,20 @@ namespace rei::media::detail {
             state->listening = *std::move(listening);
         }
 
-        state->watcher = std::jthread{
-            [&self = *state](const std::stop_token& stopped) -> void { self.watch(stopped); },
-        };
+#if defined(__cpp_exceptions)
+        try {
+#endif
+            state->watcher = std::jthread{
+                [&self = *state](const std::stop_token& stopped) -> void { self.watch(stopped); },
+            };
+#if defined(__cpp_exceptions)
+        } catch (const std::system_error& error) {
+            return std::unexpected(rei::error{
+                media::error_code::device_failed,
+                std::format("std::jthread failed: {}", error.code().message()),
+            });
+        }
+#endif
         if (hook && hook->opened) {
             hook->opened(state->unit.get());
         }

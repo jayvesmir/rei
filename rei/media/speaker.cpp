@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -28,11 +29,9 @@ namespace rei::media {
         std::mutex mutex;
         std::condition_variable woken;
         bool called{false};
-        std::thread thread;
+        std::jthread thread;
 
-        explicit state_type(detail::speaker_source source) : core(std::move(source)) {
-            thread = std::thread{[this] -> void { serve(); }};
-        }
+        explicit state_type(detail::speaker_source source) : core(std::move(source)) {}
 
         state_type(const state_type& other) = delete;
         state_type(state_type&& other) = delete;
@@ -42,7 +41,6 @@ namespace rei::media {
         ~state_type() {
             abandoned = true;
             wake();
-            thread.join();
         }
 
         auto wake() -> void {
@@ -135,7 +133,21 @@ namespace rei::media {
             source.info.channels = detail::named_layout(source.info.channels.count);
         }
 
-        return speaker{std::make_unique<state_type>(std::move(source))};
+        auto state = std::make_unique<state_type>(std::move(source));
+#if defined(__cpp_exceptions)
+        try {
+#endif
+            state->thread = std::jthread{[&self = *state] -> void { self.serve(); }};
+#if defined(__cpp_exceptions)
+        } catch (const std::system_error& error) {
+            return std::unexpected(rei::error{
+                media::error_code::device_failed,
+                std::format("std::jthread failed: {}", error.code().message()),
+            });
+        }
+#endif
+
+        return speaker{std::move(state)};
     }
 
     auto speaker::play() -> void {
