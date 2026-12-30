@@ -178,6 +178,17 @@ host = "b.example"
         }
     }
 
+    TEST(toml_parse, errors_cut_long_tokens_and_keys_between_characters) {
+        const auto name = std::string(31, 'n');
+
+        EXPECT_EQ(tests::failure("a = " + name + "ee"), "1:5: '" + name + "e...' is not a valid value");
+        EXPECT_EQ(tests::failure("a = " + name + "e"), "1:5: '" + name + "e' is not a valid value");
+
+        const auto key = std::string(127, 'k');
+        EXPECT_EQ(tests::failure("'" + key + "\xC3\xA9' = 1\n'" + key + "\xC3\xA9' = 2"),
+                  "2:1: key '" + key + "...' is defined twice");
+    }
+
     TEST(toml_parse, limits_nesting_to_128_levels) {
         EXPECT_TRUE(toml::parse(tests::nested(128)));
         EXPECT_TRUE(toml::parse(tests::dotted(129) + " = 1"));
