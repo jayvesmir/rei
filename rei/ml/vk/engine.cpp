@@ -8,7 +8,6 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <source_location>
 #include <span>
 #include <string>
@@ -107,7 +106,7 @@ namespace rei::ml::vk {
                 auto memory =
                     backend::bytes_of(array.dtype(), array.shape().extents(), device().limits().bound)
                         .and_then([&](std::uint64_t bytes) -> std::expected<backend::memory, rei::error> {
-                            return _pool().lend(bytes);
+                            return _pool().lend_idle(bytes);
                         });
                 if (!memory) {
                     return std::unexpected(std::move(memory).error());
@@ -116,9 +115,7 @@ namespace rei::ml::vk {
                 const auto graphics = device().native().queue();
                 auto commands = graphics.record("from an image");
                 commands.copy(image, backend::vk::buffer_of(*memory));
-                auto waits = std::ranges::to<std::vector>(after);
-                waits.push_back(_last());
-                const auto ticket = graphics.submit(std::move(commands), waits);
+                const auto ticket = graphics.submit(std::move(commands), after);
                 if (!ticket) {
                     return std::unexpected(ticket.error());
                 }
