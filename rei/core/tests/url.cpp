@@ -159,6 +159,10 @@ namespace rei::core::tests {
         EXPECT_EQ(mail->host(), std::nullopt);
         EXPECT_EQ(mail->serialize(), "mailto:me@example.com%3Fsubject");
 
+        auto rooted = core::url::make({.scheme = "sc", .path = "\t\r\n/a/../b \"c\""});
+        ASSERT_TRUE(rooted) << rooted.error();
+        EXPECT_EQ(rooted->serialize(), "sc:/b%20%22c%22");
+
         EXPECT_TRUE(tests::has_error(core::url::make({.scheme = "https"}), std::errc::invalid_argument));
         EXPECT_TRUE(tests::has_error(core::url::make({.scheme = "1x", .host = "a"}), std::errc::invalid_argument));
         EXPECT_TRUE(
