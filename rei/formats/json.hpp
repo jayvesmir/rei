@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <new>
@@ -447,3 +448,14 @@ namespace rei::formats::json {
 
     auto serialize(const json::value& value) -> std::expected<std::string, rei::error>;
 } // namespace rei::formats::json
+
+template <> struct std::formatter<rei::formats::json::value> : private std::formatter<std::string_view> {
+    using std::formatter<std::string_view>::parse;
+
+    template <typename Context>
+    auto format(const rei::formats::json::value& value, Context& context) const ->
+        typename Context::iterator {
+        const auto text = rei::formats::json::serialize(value).transform_error(&rei::error::message);
+        return std::formatter<std::string_view>::format(text ? *text : text.error(), context);
+    }
+};
