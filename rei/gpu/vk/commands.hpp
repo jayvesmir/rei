@@ -221,6 +221,24 @@ namespace rei::gpu::vk {
             -> void;
         auto upload(const vk::image& destination, std::span<const std::byte> pixels,
                     const vk::image_region& region = {}) -> void;
+
+        template <detail::plain_range RangeType>
+        auto upload(const vk::buffer& destination, const RangeType& values, std::uint64_t offset = 0)
+            -> void {
+            upload(destination, std::as_bytes(std::span{values}), offset);
+        }
+
+        template <detail::plain_value ValueType>
+        auto upload(const vk::buffer& destination, const ValueType& value, std::uint64_t offset = 0) -> void {
+            upload(destination, std::as_bytes(std::span{std::addressof(value), 1}), offset);
+        }
+
+        template <detail::plain_range RangeType>
+        auto upload(const vk::image& destination, const RangeType& pixels,
+                    const vk::image_region& region = {}) -> void {
+            upload(destination, std::as_bytes(std::span{pixels}), region);
+        }
+
         auto copy(const vk::buffer& source, const vk::buffer& destination,
                   const vk::buffer_region& region = {}) -> void;
         auto copy(const vk::buffer& source, const vk::image& destination, const vk::image_region& region = {})

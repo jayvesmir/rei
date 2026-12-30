@@ -24,6 +24,25 @@
 namespace rei::gpu::tests {
     namespace {
         using namespace std::chrono_literals;
+
+        struct reading {
+            std::uint32_t index;
+            float value;
+
+            auto operator==(const reading& other) const noexcept -> bool = default;
+        };
+
+        template <typename DataType>
+        concept writable = requires(vk::buffer& buffer, DataType data) { buffer.write(data); };
+
+        template <typename DataType>
+        concept readable =
+            requires(const vk::buffer& buffer, DataType data) { buffer.read(std::forward<DataType>(data)); };
+
+        static_assert(writable<const std::vector<reading>&> && readable<std::vector<reading>&>);
+        static_assert(readable<std::span<float>> && !readable<std::span<const float>>);
+        static_assert(!writable<const float*> && !writable<std::vector<const float*>>);
+        static_assert(!writable<std::vector<std::string>> && !writable<std::optional<std::uint64_t>>);
     } // namespace
 
     TEST_F(vulkan, a_buffer_is_uploaded_copied_and_read_back_with_the_barriers_rei_owes) {
@@ -69,6 +88,37 @@ namespace rei::gpu::tests {
                                     "submit transfer: ticket 1",
                                     "collect: freed staging",
                                 }));
+    }
+
+    TEST_F(vulkan, values_and_ranges_are_written_uploaded_and_read_without_a_cast_to_bytes) {
+        const auto queue = device().queue();
+        auto buffer = vk::buffer::make(device(), {
+                                                     .size = 4 * sizeof(reading),
+                                                     .usage = vk::buffer_usage::transfer_dst,
+                                                     .host = vk::host_access::read_write,
+                                                     .name = "readings",
+                                                 });
+        ASSERT_TRUE(buffer) << buffer.error();
+
+        const auto written = std::vector<reading>{{.index = 1, .value = 0.5f}, {.index = 2, .value = 1.5f}};
+        const auto last = reading{.index = 4, .value = 3.5f};
+        ASSERT_TRUE(buffer->write(written));
+        ASSERT_TRUE(buffer->write(last, 3 * sizeof(reading)));
+
+        auto commands = queue.record();
+        commands.upload(*buffer, std::array{reading{.index = 5, .value = 4.5f}});
+        commands.upload(*buffer, 2.5f, (2 * sizeof(reading)) + offsetof(reading, value));
+        commands.upload(*buffer, 3U, 2 * sizeof(reading));
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+
+        auto all = std::array<reading, 4>{};
+        auto third = reading{};
+        ASSERT_TRUE(buffer->read(all));
+        ASSERT_TRUE(buffer->read(third, 2 * sizeof(reading)));
+        EXPECT_EQ(all, (std::array{reading{.index = 5, .value = 4.5f}, written[1], third, last}));
+        EXPECT_EQ(third, (reading{.index = 3, .value = 2.5f}));
     }
 
     TEST_F(vulkan, an_image_level_is_uploaded_and_read_back_through_folded_barriers) {
