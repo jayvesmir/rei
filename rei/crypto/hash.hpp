@@ -61,6 +61,8 @@ namespace rei::crypto {
         case hash_function::shake_256:
             return std::nullopt;
         }
+
+        std::unreachable();
     }
 
     template <crypto::hash_function Hash>

@@ -270,14 +270,14 @@ namespace rei::net::http {
         std::string_view method;
         std::string_view target;
         http::version version{http::version::http_1_1};
-        std::vector<http::header> headers;
+        std::vector<http::header> headers{};
     };
 
     struct response_head {
         http::version version{http::version::http_1_1};
         http::status status{http::status::ok};
-        std::string_view reason;
-        std::vector<http::header> headers;
+        std::string_view reason{};
+        std::vector<http::header> headers{};
     };
 
     // Owned fields in insertion order. Names compare ASCII case-insensitively.
@@ -349,7 +349,7 @@ namespace rei::net::http {
 
     struct response {
         http::status status{http::status::ok};
-        http::headers headers;
-        http::body body;
+        http::headers headers{};
+        http::body body{};
     };
 } // namespace rei::net::http
