@@ -867,6 +867,13 @@ namespace rei::media::tests {
             has_error(video_of<demuxer>(prose), media::error_code::unknown_format, "prose.mp4: not a mp4"));
         EXPECT_TRUE(has_error(video_of<demuxer>(written("empty.mp4", {})), media::error_code::unknown_format,
                               "empty.mp4: not a mp4"));
+        for (const auto brand : std::to_array<std::string_view>({"avif", "heic", "heix", "mif1"})) {
+            const auto picture =
+                written("picture.mp4", box("ftyp", {text(brand), words({0}), text("mif1miaf")}));
+            EXPECT_TRUE(has_error(video_of<demuxer>(picture), media::error_code::unknown_format,
+                                  "picture.mp4: not a mp4"))
+                << brand;
+        }
         EXPECT_TRUE(has_error(video_of<demuxer>(scratch() / "missing.mp4"),
                               std::errc::no_such_file_or_directory, "missing.mp4"));
         EXPECT_TRUE(has_error(video_of<demuxer>(scratch()), std::errc::is_a_directory, scratch().string()));

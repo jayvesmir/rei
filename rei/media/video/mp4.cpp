@@ -5152,9 +5152,14 @@ namespace rei::media {
     auto mp4::matches(std::span<const std::byte> head) noexcept -> bool {
         constexpr auto first_boxes =
             std::to_array<std::string_view>({"ftyp", "moov", "mdat", "free", "skip", "wide"});
-        return head.size() >= 8 && std::ranges::any_of(first_boxes, [&](std::string_view type) -> bool {
-                   return std::ranges::equal(head.subspan(4, 4), std::as_bytes(std::span{type}));
-               });
+        constexpr auto pictures =
+            std::to_array<std::string_view>({"ftypavif", "ftypheic", "ftypheix", "ftypmif1"});
+        const auto begins = [&](std::string_view front) -> bool {
+            return detail::begins_with(head.subspan(4), front);
+        };
+
+        return head.size() >= 8 && std::ranges::any_of(first_boxes, begins) &&
+               std::ranges::none_of(pictures, begins);
     }
 
     auto mp4::open(media::file_source source) -> std::expected<mp4::file, rei::error> {
