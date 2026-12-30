@@ -5,12 +5,15 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <format>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <span>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -18,14 +21,31 @@
 #include "rei/core/error.hpp"
 #include "rei/log/detail/deliver.hpp"
 #include "rei/log/detail/pack.hpp"
+#include "rei/log/detail/report.hpp"
 #include "rei/log/record.hpp"
 #include "rei/log/sink.hpp"
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace rei::log {
     namespace {
         inline constexpr auto gathering_time = std::chrono::milliseconds{10};
+        inline constexpr auto exit_limit = std::chrono::seconds{10};
+
+        auto process_id() noexcept -> std::int64_t {
+#if defined(_WIN32)
+            return _getpid();
+#else
+            return getpid();
+#endif
+        }
 
         struct async_state {
+            std::int64_t process{process_id()};
             std::size_t capacity;
             detail::error_handler on_error;
             std::vector<log::any_sink> sinks;
@@ -100,6 +120,64 @@ namespace rei::log {
                 taken.clear();
             }
         }
+
+        auto request_flush(async_state& state) -> std::future<std::expected<void, rei::error>> {
+            auto served = std::promise<std::expected<void, rei::error>>{};
+            auto flushed = served.get_future();
+            {
+                const auto lock = std::scoped_lock{state.mutex};
+                state.flushes.push_back(std::move(served));
+                state.due = true;
+            }
+            state.work.notify_one();
+
+            return flushed;
+        }
+
+        struct running_asyncs {
+            std::mutex mutex;
+            std::vector<std::reference_wrapper<async_state>> states;
+        };
+
+        auto flush_before_exit() -> void;
+
+        auto running() -> running_asyncs& {
+            static auto& asyncs = *new running_asyncs{};
+            [[maybe_unused]] static const auto registered = std::atexit(flush_before_exit);
+            return asyncs;
+        }
+
+        auto flush_before_exit() -> void {
+            if (detail::inside_sink::active()) {
+                return;
+            }
+
+            auto flushes = std::vector<std::future<std::expected<void, rei::error>>>{};
+            {
+                auto& asyncs = running();
+                const auto lock = std::scoped_lock{asyncs.mutex};
+                for (async_state& state : asyncs.states) {
+                    if (state.process == process_id()) {
+                        flushes.push_back(request_flush(state));
+                    }
+                }
+            }
+
+            const auto deadline = std::chrono::steady_clock::now() + exit_limit;
+            for (auto& each : flushes) {
+                if (each.wait_until(deadline) != std::future_status::ready) {
+                    detail::report(rei::error{
+                        std::make_error_code(std::errc::timed_out),
+                        std::format("log::async: lines were still waiting {} s after the call of exit",
+                                    exit_limit.count()),
+                    });
+                    return;
+                }
+                if (const auto flushed = each.get(); !flushed) {
+                    detail::report(flushed.error());
+                }
+            }
+        }
     } // namespace
 
     struct async::worker {
@@ -111,6 +189,12 @@ namespace rei::log {
               thread([shared = state] -> void { serve(*shared); }) {}
 
         ~worker() {
+            {
+                auto& asyncs = running();
+                const auto lock = std::scoped_lock{asyncs.mutex};
+                std::erase_if(asyncs.states,
+                              [this](const async_state& each) -> bool { return &each == state.get(); });
+            }
             {
                 const auto lock = std::scoped_lock{state->mutex};
                 state->ending = true;
@@ -126,7 +210,12 @@ namespace rei::log {
 
     auto async::_start(log::async_options options, std::vector<log::any_sink> sinks)
         -> std::shared_ptr<async::worker> {
-        return std::make_shared<async::worker>(std::move(options), std::move(sinks));
+        auto started = std::make_shared<async::worker>(std::move(options), std::move(sinks));
+        auto& asyncs = running();
+        const auto lock = std::scoped_lock{asyncs.mutex};
+        asyncs.states.emplace_back(*started->state);
+
+        return started;
     }
 
     auto async::write(const log::record& record) const -> std::expected<void, rei::error> {
@@ -169,16 +258,6 @@ namespace rei::log {
             return {};
         }
 
-        auto& state = *m_worker->state;
-        auto served = std::promise<std::expected<void, rei::error>>{};
-        auto flushed = served.get_future();
-        {
-            const auto lock = std::scoped_lock{state.mutex};
-            state.flushes.push_back(std::move(served));
-            state.due = true;
-        }
-        state.work.notify_one();
-
-        return flushed.get();
+        return request_flush(*m_worker->state).get();
     }
 } // namespace rei::log
