@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -15,12 +16,44 @@
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/http/connection.hpp"
+#include "rei/net/http/error_code.hpp"
 #include "rei/net/tests/support.hpp"
+#include "rei/net/transport.hpp"
 
 namespace rei::net::tests {
     using namespace std::chrono_literals;
 
     namespace {
+        class dripping_stream {
+          private:
+            std::string_view m_unread;
+
+          public:
+            explicit dripping_stream(std::string_view input) noexcept : m_unread(input) {}
+
+            auto send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error> {
+                return data.size();
+            }
+            auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
+                if (m_unread.empty()) {
+                    return std::unexpected(rei::error{
+                        net::make_error_code(net::error_code::connection_closed), "no input left"});
+                }
+
+                buffer.front() = static_cast<std::byte>(m_unread.front());
+                m_unread.remove_prefix(1);
+                return 1;
+            }
+            [[nodiscard]] auto readable() const -> bool { return true; }
+            auto shutdown(net::shutdown_mode) -> std::expected<void, rei::error> { return {}; }
+            auto set_timeout(std::optional<std::chrono::milliseconds>) -> std::expected<void, rei::error> {
+                return {};
+            }
+            auto set_deadline(std::optional<std::chrono::steady_clock::time_point>) -> void {}
+
+            [[nodiscard]] auto unread() const -> std::string_view { return m_unread; }
+        };
+
         auto read_whole_body(http::connection<net::socket>& connection, std::size_t piece_size)
             -> std::expected<std::string, rei::error> {
             std::array<std::byte, 64> buffer{};
@@ -101,6 +134,24 @@ namespace rei::net::tests {
         const auto body = read_whole_body(connection, 64);
         ASSERT_TRUE(body) << body.error();
         EXPECT_EQ(*body, "hello");
+    }
+
+    TEST(http_connection, judges_a_head_that_drips_in_at_its_first_bad_line_its_limit_and_its_end) {
+        http::request_head head;
+
+        http::connection complete{dripping_stream{"GET / HTTP/1.1\r\nHost: a\r\n\r\nnext"}};
+        const auto received = complete.read_head(head);
+        ASSERT_TRUE(received) << received.error();
+        EXPECT_EQ(http::find_header(head.headers, "host"), "a");
+        EXPECT_EQ(complete.stream().unread(), "next");
+
+        http::connection malformed{dripping_stream{"GET / HTTP/1.1\r\nbad line\r\nHost: a\r\n\r\n"}};
+        EXPECT_TRUE(tests::has_error(malformed.read_head(head), http::error_code::bad_header));
+        EXPECT_EQ(malformed.stream().unread(), "Host: a\r\n\r\n");
+
+        http::connection large{dripping_stream{"GET /longer HTTP/1.1\r\n\r\n"}, {.max_head_size = 11}};
+        EXPECT_TRUE(tests::has_error(large.read_head(head), http::error_code::head_too_large));
+        EXPECT_EQ(large.stream().unread(), " HTTP/1.1\r\n\r\n");
     }
 
     TEST(http_connection, writes_bodies_that_match_their_framing) {
