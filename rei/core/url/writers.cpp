@@ -210,4 +210,51 @@ namespace rei::core::detail {
 
         return detail::parse_url(input, nullptr);
     }
+
+    auto path_from_record(const detail::url_record_view& url)
+        -> std::expected<std::filesystem::path, rei::error> {
+        if (url.scheme != "file") {
+            return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
+                                              "only file URLs have a file path"});
+        }
+
+        auto decoded = detail::percent_decode(url.path);
+        if (decoded.contains('\0')) {
+            return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
+                                              "file URL has an encoded NUL in its path"});
+        }
+        if (std::ranges::count(decoded, '/') != std::ranges::count(url.path, '/')) {
+            return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
+                                              "file URL has an encoded slash in its path"});
+        }
+
+        const auto has_remote_host = url.host && !url.host->empty() && *url.host != "localhost";
+#if defined(_WIN32)
+        if (decoded.contains('\\')) {
+            return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
+                                              "file URL has an encoded backslash in its path"});
+        }
+        if (!utf8::is_valid(decoded)) {
+            return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
+                                              "path is not valid UTF-8"});
+        }
+
+        if (has_remote_host) {
+            decoded = "//" + std::string{*url.host} + decoded;
+        } else if (decoded.size() > 2 && detail::is_ascii_alpha(decoded[1]) && decoded[2] == ':') {
+            decoded.erase(0, 1);
+            if (!decoded.substr(2).starts_with('/')) {
+                return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
+                                                  "file URL has a drive without an absolute path"});
+            }
+        }
+#else
+        if (has_remote_host) {
+            return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
+                                              "file URL names another host"});
+        }
+#endif
+
+        return std::filesystem::path{std::u8string{decoded.begin(), decoded.end()}}.make_preferred();
+    }
 } // namespace rei::core::detail
