@@ -217,6 +217,9 @@ namespace rei::log::tests {
                 if (ended == lines * letters.size()) {
                     break;
                 }
+                if (ended >= lines * letters.size() / 2) {
+                    ::fcntl(STDERR_FILENO, F_SETFL, O_NONBLOCK);
+                }
                 for (auto i = 0uz; i < 3; i++) {
                     for (auto& writer : writers) {
                         ::pthread_kill(writer.native_handle(), SIGUSR1);
