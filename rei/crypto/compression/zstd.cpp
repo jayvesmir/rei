@@ -65,6 +65,9 @@ namespace rei::crypto {
             }
 
             auto set = ZSTD_CCtx_setParameter(made->m_context.get(), ZSTD_c_compressionLevel, level);
+            if (ZSTD_isError(set) == 0) {
+                set = ZSTD_CCtx_setParameter(made->m_context.get(), ZSTD_c_checksumFlag, 1);
+            }
             if (ZSTD_isError(set) == 0 && options.window_bits) {
                 set = ZSTD_CCtx_setParameter(made->m_context.get(), ZSTD_c_windowLog, *options.window_bits);
             }
