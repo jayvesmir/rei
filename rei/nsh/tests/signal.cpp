@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -10,6 +12,7 @@
 #include <system_error>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -27,6 +30,22 @@ namespace rei::nsh::tests {
     struct opaque {
         std::int32_t value;
     };
+
+    struct opaque_list {
+        std::vector<opaque> items;
+
+        [[nodiscard]] auto begin() const -> std::vector<opaque>::const_iterator { return items.begin(); }
+        [[nodiscard]] auto end() const -> std::vector<opaque>::const_iterator { return items.end(); }
+
+        auto operator==(const opaque_list& other) const -> bool { return items.size() == other.items.size(); }
+    };
+
+    static_assert(detail::is_comparable<opaque_list> &&
+                  detail::is_comparable<std::map<std::string, std::vector<std::int32_t>>> &&
+                  detail::is_comparable<std::filesystem::path> &&
+                  !detail::is_comparable<std::map<std::string, opaque>> &&
+                  !detail::is_comparable<std::array<opaque, 2>> &&
+                  !detail::is_comparable<std::optional<std::vector<std::vector<opaque>>>>);
 
     class counted {
       private:
@@ -195,6 +214,43 @@ namespace rei::nsh::tests {
         EXPECT_EQ(step.error().detail(), "no");
         EXPECT_EQ(name_runs, 3);
         EXPECT_EQ(length_runs, 3);
+    }
+
+    TEST(nsh_signal, a_list_whose_items_have_no_equality_always_notifies) {
+        auto list_runs = std::atomic<std::int32_t>{0};
+        auto copied_runs = std::atomic<std::int32_t>{0};
+
+        auto app = nsh::testing::headless::start([&] -> nsh::view {
+            auto list = nsh::signal{std::vector{opaque{1}}};
+            auto copied = nsh::computed{
+                [=] -> std::expected<std::vector<opaque>, rei::error> { return list.get(); },
+            };
+
+            auto watched = nsh::effect([=, &list_runs] -> std::expected<void, rei::error> {
+                list_runs++;
+                return list.with([](const std::vector<opaque>&) -> void {});
+            });
+            EXPECT_TRUE(watched) << watched.error();
+            watched = nsh::effect([=, &copied_runs] -> std::expected<void, rei::error> {
+                copied_runs++;
+                return copied.with([](const std::vector<opaque>&) -> void {});
+            });
+            EXPECT_TRUE(watched) << watched.error();
+
+            return pressable(
+                "same", [=] -> std::expected<void, rei::error> { return list.set(std::vector{opaque{1}}); });
+        });
+        ASSERT_TRUE(app) << app.error();
+
+        auto step = app->first_render();
+        ASSERT_TRUE(step) << step.error();
+        EXPECT_EQ(list_runs, 1);
+        EXPECT_EQ(copied_runs, 1);
+
+        step = app->press("same");
+        ASSERT_TRUE(step) << step.error();
+        EXPECT_EQ(list_runs, 2);
+        EXPECT_EQ(copied_runs, 2);
     }
 
     TEST(nsh_signal, a_failed_compute_is_the_memo_value_until_its_inputs_change) {

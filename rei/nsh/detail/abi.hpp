@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -1591,6 +1592,23 @@ namespace rei::nsh::detail {
     using expected_for =
         std::expected<typename detail::unwrapped<std::remove_cvref_t<Result>>::type, rei::error>;
 
+    template <typename T> inline constexpr bool is_comparable = std::equality_comparable<T>;
+
+    template <template <typename...> typename ContainerType, typename... Args>
+        requires requires { typename ContainerType<Args...>::allocator_type; }
+    inline constexpr bool is_comparable<ContainerType<Args...>> =
+        std::equality_comparable<ContainerType<Args...>> &&
+        detail::is_comparable<typename ContainerType<Args...>::value_type>;
+
+    template <typename T, std::size_t Size>
+    inline constexpr bool is_comparable<std::array<T, Size>> = detail::is_comparable<T>;
+
+    template <typename T> inline constexpr bool is_comparable<std::optional<T>> = detail::is_comparable<T>;
+
+    template <typename First, typename Second>
+    inline constexpr bool is_comparable<std::pair<First, Second>> =
+        detail::is_comparable<First> && detail::is_comparable<Second>;
+
     inline constexpr auto kept_limit = 32uz;
 
     inline auto failure_text(const rei::error& failed) -> std::string {
@@ -1794,7 +1812,7 @@ namespace rei::nsh::detail {
     template <typename T>
     inline constexpr auto value_vt = rei_nsh_value_vt{
         .eq = [] -> decltype(rei_nsh_value_vt::eq) {
-            if constexpr (std::equality_comparable<T>) {
+            if constexpr (detail::is_comparable<T>) {
                 return detail::same_value<T>;
             } else {
                 return nullptr;
@@ -1806,7 +1824,7 @@ namespace rei::nsh::detail {
     template <typename T>
     inline constexpr auto memo_vt = rei_nsh_value_vt{
         .eq = [] -> decltype(rei_nsh_value_vt::eq) {
-            if constexpr (std::equality_comparable<T>) {
+            if constexpr (detail::is_comparable<T>) {
                 return detail::same_outcome<T>;
             } else {
                 return nullptr;
