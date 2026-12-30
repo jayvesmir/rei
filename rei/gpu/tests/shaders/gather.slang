@@ -9,6 +9,7 @@ struct scene_data {
     float weights[3];
     float3 tint;
     uint count;
+    float4x4 turns[2];
 };
 
 ConstantBuffer<scene_data> scene;
@@ -23,4 +24,5 @@ void gather() {
     results[3] = scene.weights[2];
     results[4] = scene.tint.y;
     results[5] = float(scene.count);
+    results[6] = scene.turns[1][2][3];
 }
