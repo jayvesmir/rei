@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "rei/core/error.hpp"
+#include "rei/net/websocket/error_code.hpp"
 
 namespace rei::net::websocket {
     enum class role : std::uint8_t {

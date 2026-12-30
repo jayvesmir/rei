@@ -17,6 +17,7 @@
 #include "rei/core/error.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/stream.hpp"
+#include "rei/net/tls/error_code.hpp"
 #include "rei/net/transport.hpp"
 
 namespace rei::net::tls {

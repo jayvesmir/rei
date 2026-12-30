@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/net/http/error_code.hpp"
 
 namespace rei::net::http {
     enum class version : std::uint8_t {

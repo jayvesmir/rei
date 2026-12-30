@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
+#include "rei/formats/error_code.hpp"
 
 namespace rei::formats::json {
     enum class kind : std::uint8_t {
