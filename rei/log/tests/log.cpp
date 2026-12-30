@@ -129,6 +129,19 @@ namespace rei::log::tests {
         EXPECT_EQ(std::ranges::count(content, '\n'), 6);
     }
 
+    TEST(log, a_level_comes_back_from_its_name_in_any_case) {
+        using enum log::level;
+        for (const auto level : {trace, debug, info, warning, error, critical}) {
+            EXPECT_EQ(log::parse_level(log::to_string(level)), level);
+        }
+
+        EXPECT_EQ(log::parse_level("INFO"), info);
+        EXPECT_EQ(log::parse_level("Warning"), warning);
+        for (const auto* const name : {"", "warn", "info ", "2"}) {
+            EXPECT_EQ(log::parse_level(name), std::nullopt) << name;
+        }
+    }
+
     TEST(log, free_functions_go_to_stderr_a_sink_or_a_format) {
         static_assert(goes_before_the_text<const log::memory> && goes_before_the_text<const log::any_format>);
         static_assert(!goes_before_the_text<std::int32_t> && !goes_before_the_text<std::string>);
