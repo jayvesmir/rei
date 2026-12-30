@@ -1,0 +1,4 @@
+common --enable_platform_specific_config
+
+build:linux --@rei//rei/nsh:backend=tui
+build:macos --macos_minimum_os=26.0
