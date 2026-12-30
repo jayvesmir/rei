@@ -79,15 +79,21 @@ pub struct handler_option {
 }
 
 impl handler_option {
-    pub unsafe fn take(&mut self) -> Option<Arc<failure_handler>> {
+    pub unsafe fn take(&mut self) -> Option<Arc<app_handler>> {
         match self.kind {
             option_kind::absent => None,
             option_kind::given => {
                 self.kind = option_kind::absent;
                 let handler = unsafe { self.handler.assume_init_read() };
-                Some(Arc::new(failure_handler(handler)))
+                Some(Arc::new(app_handler(handler)))
             }
         }
+    }
+}
+
+impl Drop for handler_option {
+    fn drop(&mut self) {
+        drop(unsafe { self.take() });
     }
 }
 
@@ -95,6 +101,7 @@ impl handler_option {
 pub struct app_options {
     pub log_kind: log_kind,
     pub log_file: string_view,
+    pub on_message: handler_option,
     pub title: text_option,
     pub app_id: text_option,
     pub size: size_option,
@@ -102,10 +109,10 @@ pub struct app_options {
     pub windows: bool,
 }
 
-pub struct failure_handler(closure);
+pub struct app_handler(pub closure);
 
-unsafe impl Send for failure_handler {}
-unsafe impl Sync for failure_handler {}
+unsafe impl Send for app_handler {}
+unsafe impl Sync for app_handler {}
 
 thread_local! {
     static failure_queue: RefCell<Option<UnboundedSender<String>>> = const { RefCell::new(None) };
@@ -130,7 +137,7 @@ pub fn heard(text: &str) {
     });
 }
 
-fn hear_failures(handler: &Arc<failure_handler>) {
+fn hear_failures(handler: &Arc<app_handler>) {
     let handler = handler.clone();
     let (sender, mut receiver) = unbounded_channel::<String>();
     failure_queue.with(|queue| queue.replace(Some(sender)));
@@ -182,11 +189,7 @@ pub fn rooted(windows: bool, props: impl Fn() -> root_props + Send + Sync + 'sta
     }
 }
 
-fn app_root(
-    root: &Arc<root_closure>,
-    handler: Option<Arc<failure_handler>>,
-    windows: bool,
-) -> Root {
+fn app_root(root: &Arc<root_closure>, handler: Option<Arc<app_handler>>, windows: bool) -> Root {
     let root = root.clone();
     rooted(windows, move || {
         if let Some(handler) = &handler {
@@ -221,12 +224,13 @@ unsafe fn log_path(options: &app_options) -> PathBuf {
 #[cfg(not(target_arch = "wasm32"))]
 fn running<T>(
     made: Root,
-    log: PathBuf,
+    options: &mut app_options,
     run: impl FnOnce(Root) -> Result<T, rei_nsh_backend::refusal>,
 ) -> Result<T, failure> {
     outside_callbacks()?;
     install_hook();
-    let _journal = run_journal::begin(log)?;
+    let path = unsafe { log_path(options) };
+    let _journal = run_journal::begin(path, options)?;
     run(made).map_err(refused)
 }
 
@@ -243,11 +247,12 @@ pub unsafe extern "C" fn rei_nsh_run_app(
 ) -> i32 {
     let handler = unsafe { options.on_error.take() };
     let made = app_root(&Arc::new(root_closure(root)), handler, options.windows);
-    let log = unsafe { log_path(&options) };
     let window = unsafe { launch_of(&options) };
 
     guard(failure, || {
-        running(made, log, |given| rei_nsh_backend::run(given, window))
+        running(made, &mut options, |given| {
+            rei_nsh_backend::run(given, window)
+        })
     })
 }
 
@@ -265,10 +270,9 @@ pub unsafe extern "C" fn rei_nsh_run_in_memory(
 ) -> i32 {
     let handler = unsafe { options.on_error.take() };
     let made = app_root(&Arc::new(root_closure(root)), handler, options.windows);
-    let log = unsafe { log_path(&options) };
 
     guard(failure, || {
-        let frame = running(made, log, |given| {
+        let frame = running(made, &mut options, |given| {
             rei_nsh_backend::run_in_memory(given, columns, rows)
         })?;
         unsafe { (shown.append)(shown.data, string_view::from(frame.as_str())) };
