@@ -84,8 +84,8 @@ namespace rei::net::http::h1 {
         explicit body_decoder(h1::body_framing framing) noexcept;
 
         // Returns at most one run of payload per call; call again with the unconsumed rest. Chunk
-        // extensions and trailers are discarded, and more than 16 KB of them fails. Once decoding has
-        // failed, all further input is rejected.
+        // extensions and trailers are discarded, and more than 16 KB of them beyond the size of the
+        // payload fails. Once decoding has failed, all further input is rejected.
         auto decode(std::span<const std::byte> input) -> std::expected<h1::body_slice, rei::error>;
 
         [[nodiscard]] auto done() const noexcept -> bool { return m_state == state::done; }
