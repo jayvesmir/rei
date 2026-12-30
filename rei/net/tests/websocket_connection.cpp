@@ -330,12 +330,12 @@ namespace rei::net::tests {
     }
 
     TEST(websocket_connection, keepalive_fails_with_ping_timeout_against_a_silent_peer) {
+        const auto started = std::chrono::steady_clock::now();
         auto raw =
             make_raw(websocket::role::client,
                      {.ping_interval = 50ms, .ping_timeout = 100ms, .close_timeout = 2s, .io_timeout = 5s});
         ASSERT_TRUE(raw) << raw.error();
 
-        const auto started = std::chrono::steady_clock::now();
         EXPECT_TRUE(tests::has_error(raw->connection.receive(), websocket::error_code::ping_timeout));
         const auto elapsed = std::chrono::steady_clock::now() - started;
         EXPECT_GE(elapsed, 150ms);

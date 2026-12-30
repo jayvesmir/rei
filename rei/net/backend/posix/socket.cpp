@@ -45,8 +45,6 @@ namespace rei::net::backend::detail {
                     return std::make_error_condition(std::errc::not_enough_memory);
                 case EAI_FAMILY:
                     return std::make_error_condition(std::errc::address_family_not_supported);
-                case EAI_NONAME:
-                    return std::make_error_condition(std::errc::address_not_available);
                 default:
                     return {code, *this};
                 }
@@ -124,6 +122,10 @@ namespace rei::net::backend::detail {
 
         // getaddrinfo and getnameinfo report EAI_SYSTEM failures through errno.
         auto address_error_code(std::int32_t result) -> std::error_code {
+            if (result == EAI_NONAME) {
+                return net::make_error_code(net::error_code::host_not_found);
+            }
+
             static const detail::address_error_category category;
             return result == EAI_SYSTEM ? detail::errno_code() : std::error_code(result, category);
         }
@@ -303,7 +305,9 @@ namespace rei::net::backend::detail {
 
             auto ready = detail::wait_ready(descriptor, POLLOUT, deadline);
             if (!ready) {
-                return std::unexpected(ready.error());
+                return std::unexpected(
+                    rei::error{ready.error().code(), std::format("failed to connect socket to [{}]:{}",
+                                                                 endpoint.address, endpoint.port)});
             }
 
             int error{};
@@ -491,7 +495,9 @@ namespace rei::net::backend {
 
         const auto wait_end = _wait_end();
         if (!wait_end) {
-            return std::unexpected(wait_end.error());
+            return std::unexpected(
+                rei::error{wait_end.error().code(), std::format("failed to connect socket to [{}]:{}",
+                                                                endpoint.address, endpoint.port)});
         }
 
         if (!*wait_end) {
