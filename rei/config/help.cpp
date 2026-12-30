@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,18 @@ namespace rei::config {
             std::string label;
             std::vector<std::string> words;
         };
+
+        auto print_if_writable(std::FILE* stream, std::string_view text) -> void {
+#if defined(__cpp_exceptions)
+            try {
+                std::print(stream, "{}", text);
+            } catch (const std::system_error&) {
+                return;
+            }
+#else
+            std::print(stream, "{}", text);
+#endif
+        }
 
         auto edit_distance(std::string_view lhs, std::string_view rhs) -> std::size_t {
             std::vector<std::size_t> before(rhs.size() + 1);
@@ -280,23 +293,26 @@ namespace rei::config {
         const auto& active = _active();
 
         if (error.code() == error_code::help_requested) {
-            std::print("{}", active.help());
+            print_if_writable(stdout, active.help());
             return 0;
         }
         if (error.code() == error_code::version_requested) {
-            std::println("{} {}", m_name, m_version);
+            print_if_writable(stdout, std::format("{} {}\n", m_name, m_version));
             return 0;
         }
 
-        std::println(stderr, "error: {}\n\n{}",
-                     error.detail().empty() ? error.code().message() : error.detail(), active._usage());
+        print_if_writable(stderr,
+                          std::format("error: {}\n\n{}\n",
+                                      error.detail().empty() ? error.code().message() : error.detail(),
+                                      active._usage()));
 
         const auto builtins = active._builtins();
         const auto help = std::ranges::find(builtins, error_code::help_requested, &detail::builtin::code);
 
         if (help != builtins.end()) {
-            std::println(stderr, "\nFor more information, try '{}'.",
-                         help->long_name ? "--help" : std::format("-{}", *help->short_name));
+            print_if_writable(
+                stderr, std::format("\nFor more information, try '{}'.\n",
+                                    help->long_name ? "--help" : std::format("-{}", *help->short_name)));
         }
 
         return 2;
