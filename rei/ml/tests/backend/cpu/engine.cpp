@@ -1,5 +1,6 @@
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -209,6 +210,42 @@ namespace {
             }
         }
         EXPECT_EQ(right, at_once * rounds);
+    }
+
+    TEST_F(ml_cpu_engine, gradients_pass_a_constant_that_another_thread_evaluates) {
+        constexpr auto rounds = 120;
+        constexpr auto parts = 500;
+        const auto shared = another_engine({});
+        auto constant = ml::full({parts}, 0.0F);
+        auto together = std::barrier{2};
+        auto refused = 0;
+        auto failed = 0;
+        {
+            const auto evaluating = std::jthread{[&] -> void {
+                for (auto round = 0; round < rounds; round++) {
+                    auto values = std::vector<ml::array>{};
+                    for (auto part = 0; part < parts; part++) {
+                        values.push_back(ml::full({1}, static_cast<float>(part)));
+                    }
+                    constant = ml::concatenate(values, 0);
+                    values.clear();
+                    together.arrive_and_wait();
+                    refused += shared.evaluate({constant}) ? 0 : 1;
+                    together.arrive_and_wait();
+                }
+            }};
+            for (auto round = 0; round < rounds; round++) {
+                together.arrive_and_wait();
+                const auto weight = ml::full({parts}, 1.0F);
+                const auto loss = ml::sum(constant * weight);
+                for (auto again = 0; again < 10; again++) {
+                    failed += ml::gradients(loss, {weight}).front().error() ? 1 : 0;
+                }
+                together.arrive_and_wait();
+            }
+        }
+        EXPECT_EQ(refused, 0);
+        EXPECT_EQ(failed, 0);
     }
 
     TEST_F(ml_cpu_engine, a_product_names_the_unit_that_multiplies_it) {

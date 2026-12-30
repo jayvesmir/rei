@@ -348,6 +348,7 @@ namespace rei::ml {
             ml::array array;
             std::vector<ml::array> inputs;
             std::shared_ptr<const ml::kernel> kernel;
+            bool let_go;
             bool is_wanted{false};
             std::optional<ml::array> slope;
             std::vector<cutout> cutouts{};
@@ -410,6 +411,7 @@ namespace rei::ml {
 
           public:
             explicit reached_arrays(const ml::array& loss) {
+                const auto lock = operation::hold_host_values();
                 auto walk = detail::walk{};
                 walk.add(loss);
                 auto next = 0uz;
@@ -433,6 +435,7 @@ namespace rei::ml {
                         .array = std::move(array),
                         .inputs = std::ranges::to<std::vector>(source.inputs()),
                         .kernel = own != nullptr ? own->kernel : nullptr,
+                        .let_go = source.let_go(),
                         .slope = std::nullopt,
                     });
                 }
@@ -463,7 +466,7 @@ namespace rei::ml {
                 const auto& source = operation::of(place.array);
                 const auto is_constant = operation::id_of(place.array) <= oldest ||
                                          std::holds_alternative<nodes::detach>(source.node());
-                if (source.let_go() && !place.is_wanted && !is_constant) {
+                if (place.let_go && !place.is_wanted && !is_constant) {
                     return place.array;
                 }
 
