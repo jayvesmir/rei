@@ -764,7 +764,7 @@ namespace rei::formats::toml {
                 }
 
                 if (token == "true" || token == "false") {
-                    return toml::value{token == "true"};
+                    return std::expected<toml::value, rei::error>{std::in_place, token == "true"};
                 }
 
                 const auto dated = token.size() >= 10 && token[4] == '-' &&
