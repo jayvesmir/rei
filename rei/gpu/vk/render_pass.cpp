@@ -23,6 +23,10 @@
 
 namespace rei::gpu::vk {
     auto commands::render(const vk::render_options& options) -> vk::render_pass {
+        if (!m_state) {
+            return vk::render_pass{*this};
+        }
+
         auto& self = *m_state;
 
         if (!self.allowed("render")) {

@@ -466,6 +466,10 @@ namespace rei::gpu::vk {
     commands::~commands() = default;
 
     auto commands::compute(const vk::compute_options& options) -> vk::compute_pass {
+        if (!m_state) {
+            return vk::compute_pass{*this};
+        }
+
         auto& self = *m_state;
 
         if (self.allowed("compute", VK_QUEUE_COMPUTE_BIT)) {
@@ -486,6 +490,10 @@ namespace rei::gpu::vk {
 
     auto commands::upload(const vk::buffer& destination, std::span<const std::byte> data,
                           std::uint64_t offset) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.allowed("upload into a buffer", VK_QUEUE_COMPUTE_BIT) ||
@@ -536,6 +544,10 @@ namespace rei::gpu::vk {
 
     auto commands::upload(const vk::image& destination, std::span<const std::byte> pixels,
                           const vk::image_region& region) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.allowed("upload into an image") ||
@@ -628,6 +640,10 @@ namespace rei::gpu::vk {
 
     auto commands::copy(const vk::buffer& source, const vk::buffer& destination,
                         const vk::buffer_region& region) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.allowed("copy from a buffer", VK_QUEUE_COMPUTE_BIT) ||
@@ -688,6 +704,10 @@ namespace rei::gpu::vk {
 
     auto commands::copy(const vk::buffer& source, const vk::image& destination,
                         const vk::image_region& region) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.allowed("copy from a buffer") ||
@@ -778,6 +798,10 @@ namespace rei::gpu::vk {
 
     auto commands::copy(const vk::image& source, const vk::buffer& destination,
                         const vk::image_region& region) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.allowed("copy from an image") ||
@@ -869,6 +893,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::copy(const vk::image& source, const vk::image& destination) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.allowed("copy from an image") ||
@@ -963,6 +991,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::barrier(std::span<const vk::transition> transitions) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.outside("barrier")) {
@@ -1031,6 +1063,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::release(const vk::image& image, const vk::queue& receiver) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.outside("release") || !self.usable(image.m_state, "release of an image", "image")) {
@@ -1086,6 +1122,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::acquire(const vk::image& image) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.outside("acquire") || !self.usable(image.m_state, "acquire of an image", "image")) {
@@ -1107,6 +1147,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::take(const vk::image& image) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.outside("take") || !self.usable(image.m_state, "take of an image", "image")) {
@@ -1128,6 +1172,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::claim(const vk::image& image) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.outside("claim") || !self.usable(image.m_state, "claim of an image", "image")) {
@@ -1156,6 +1204,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::handle() -> VkCommandBuffer {
+        if (!m_state) {
+            return VK_NULL_HANDLE;
+        }
+
         auto& self = *m_state;
 
         if (!self.failure && !self.pending.empty()) {

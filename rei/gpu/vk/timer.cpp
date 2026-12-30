@@ -122,6 +122,10 @@ namespace rei::gpu::vk {
     }
 
     auto commands::mark(const vk::timer& timer, std::uint32_t index) -> void {
+        if (!m_state) {
+            return;
+        }
+
         auto& self = *m_state;
 
         if (!self.outside("mark") || !self.usable(timer.m_state, "mark", "timer")) {

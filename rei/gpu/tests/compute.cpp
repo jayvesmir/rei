@@ -705,6 +705,100 @@ namespace rei::gpu::tests {
         EXPECT_EQ(read<float>(*values), std::vector<float>(256, 1.0f));
     }
 
+    TEST_F(vulkan, calls_on_submitted_commands_and_on_a_moved_buffer_do_nothing_and_are_reported) {
+        const auto queue = device().queue();
+        auto values = storage(device(), "values", 1.0f);
+        ASSERT_TRUE(values) << values.error();
+        auto bytes = std::vector<std::byte>(4);
+
+        auto commands = queue.record("once");
+        ASSERT_TRUE(queue.submit(std::move(commands)));
+        commands.upload(*values, bytes);
+        commands.copy(*values, *values);
+        commands.barrier(
+            {{.target = *values, .from = vk::access::shader_write, .to = vk::access::shader_read}});
+        commands.compute().dispatch(1);
+        commands.render({}).draw({.vertices = 3});
+        EXPECT_EQ(commands.handle(), VkCommandBuffer{});
+        EXPECT_TRUE(has_error(queue.submit(std::move(commands)), vk::error_code::invalid_argument,
+                              "submit of commands that were already submitted or moved from"));
+
+        const auto taken = std::move(*values);
+        EXPECT_TRUE(has_error(values->write(bytes), vk::error_code::invalid_argument,
+                              "write into a buffer: the buffer was moved from"));
+        EXPECT_TRUE(has_error(values->read(bytes), vk::error_code::invalid_argument,
+                              "read from a buffer: the buffer was moved from"));
+        EXPECT_TRUE(has_error(values->flush(), vk::error_code::invalid_argument,
+                              "flush of a buffer: the buffer was moved from"));
+        ASSERT_TRUE(device().wait_idle());
+    }
+
+    TEST_F(vulkan, push_constants_outlive_a_bind_of_their_size_and_a_dispatch_without_them_is_refused) {
+        const auto queue = device().queue();
+        const auto canvas = vk::image::make(device(), {
+                                                          .format = vk::format::r8g8b8a8_unorm,
+                                                          .extent = {.width = 8, .height = 8},
+                                                          .usage = vk::image_usage::storage,
+                                                          .name = "canvas",
+                                                      });
+        ASSERT_TRUE(canvas) << canvas.error();
+        const auto shader = shaders::fill::compute();
+        ASSERT_TRUE(shader) << shader.error();
+        const auto layout =
+            vk::set_layout::make(device(), {.bindings = shaders::fill::set_0::bindings(), .pushed = true});
+        ASSERT_TRUE(layout) << layout.error();
+
+        const auto filling = [&](std::uint32_t size,
+                                 std::string name) -> std::expected<vk::compute_pipeline, rei::error> {
+            return vk::compute_pipeline::make(device(), {
+                                                            .shader = *shader,
+                                                            .sets = {*layout},
+                                                            .push_constant_size = size,
+                                                            .name = std::move(name),
+                                                        });
+        };
+        const auto first = filling(4 * sizeof(float), "first");
+        const auto second = filling(4 * sizeof(float), "second");
+        const auto wide = filling(8 * sizeof(float), "wide");
+        ASSERT_TRUE(first) << first.error();
+        ASSERT_TRUE(second) << second.error();
+        ASSERT_TRUE(wide) << wide.error();
+
+        const auto dispatch = [&](vk::compute_pass& pass, const vk::compute_pipeline& pipeline) -> void {
+            pass.bind(pipeline);
+            pass.push_descriptors(shaders::fill::set_0{.target = *canvas});
+            pass.dispatch(1);
+        };
+        constexpr auto refusal =
+            std::string_view{"dispatch in an unnamed compute pass: compute pipeline 'second' reads push "
+                             "constants, and its 16 bytes aren't pushed"};
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                auto pass = commands.compute();
+                dispatch(pass, *second);
+            },
+            refusal));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                auto pass = commands.compute();
+                pass.bind(*wide);
+                pass.push_constants(std::array<float, 8>{});
+                dispatch(pass, *second);
+            },
+            refusal));
+
+        auto commands = queue.record();
+        {
+            auto pass = commands.compute();
+            pass.bind(*first);
+            pass.push_constants(std::array<float, 4>{});
+            dispatch(pass, *second);
+        }
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+    }
+
     TEST_F(vulkan, a_compute_pipeline_runs_at_a_pinned_subgroup_size_and_refuses_one_the_device_lacks) {
         const auto queue = device().queue();
         const auto lanes = vk::buffer::make(device(), {
