@@ -199,7 +199,23 @@ namespace rei::net::http {
 
             std::array<char, 24> length{};
             if (!bodiless) {
-                if (const auto size = response.body.size()) {
+                auto size = response.body.size();
+                if (is_head && size == 0 && !response.body.streamed()) {
+                    http::response_head declared;
+                    for (const auto& [name, value] : response.headers) {
+                        if (core::ascii_iequals(name, "content-length") &&
+                            http::find_header(declared.headers, name) != value) {
+                            declared.headers.push_back({.name = name, .value = value});
+                        }
+                    }
+
+                    const auto framing = h1::response_framing(declared, http::to_string(http::method::get));
+                    if (framing && framing->kind == h1::body_kind::sized) {
+                        size = framing->size;
+                    }
+                }
+
+                if (size) {
                     const auto* const end =
                         std::to_chars(length.data(), length.data() + length.size(), *size).ptr;
                     head.headers.push_back(

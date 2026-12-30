@@ -222,6 +222,34 @@ namespace rei::net::tests {
         EXPECT_EQ(route_for("POST"), "any");
     }
 
+    TEST(http_client_server, a_head_answer_keeps_a_valid_length_the_handler_set) {
+        const test_server server{[](http::request& request) -> http::response {
+            if (request.path() == "/differing") {
+                return {.headers = {{"Content-Length", "11"}, {"Content-Length", "12"}}};
+            }
+            if (request.path() == "/invalid") {
+                return {.headers = {{"Content-Length", "+11"}}};
+            }
+
+            return {
+                .headers = {{"Content-Length", "11"}},
+                .body = request.path() == "/text" ? "text" : "",
+            };
+        }};
+        http::client client;
+        const auto length_of = [&](std::string_view method, std::string_view path) -> std::string {
+            const auto response = client.send({.method = std::string{method}, .url = server.url(path)});
+            return response ? std::string{response->headers.find("Content-Length").value_or("none")}
+                            : "failed";
+        };
+
+        EXPECT_EQ(length_of("HEAD", "/empty"), "11");
+        EXPECT_EQ(length_of("GET", "/empty"), "0");
+        EXPECT_EQ(length_of("HEAD", "/text"), "4");
+        EXPECT_EQ(length_of("HEAD", "/differing"), "0");
+        EXPECT_EQ(length_of("HEAD", "/invalid"), "0");
+    }
+
     TEST(http_client_server, connections_are_reused_and_bodies_stream) {
         http::router router;
         ASSERT_TRUE(router.route("GET /port", [](http::request& request) -> http::response {
