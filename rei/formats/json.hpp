@@ -10,6 +10,7 @@
 #include <initializer_list>
 #include <new>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -127,6 +128,19 @@ namespace rei::formats::json {
       public:
         array() noexcept : m_node{.meta = detail::tag(kind::array), .natural = 0} {}
         array(std::initializer_list<json::value> items);
+
+        template <std::ranges::input_range Range>
+            requires std::convertible_to<const std::ranges::range_value_t<const Range>&, json::value>
+        explicit array(const Range& items) : array() {
+            if constexpr (std::ranges::sized_range<const Range>) {
+                reserve(std::ranges::size(items));
+            }
+
+            for (const std::ranges::range_value_t<const Range>& item : items) {
+                push_back(item);
+            }
+        }
+
         array(const array& other) : m_node(detail::clone(other.m_node)) {}
         array(array&& other) noexcept : m_node(detail::take(other.m_node)) {}
         ~array() { detail::release(m_node); }
