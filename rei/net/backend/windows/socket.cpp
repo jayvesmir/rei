@@ -273,7 +273,8 @@ namespace rei::net::backend::detail {
                              &returned, nullptr, nullptr);
         }
 
-        auto finish_connect(backend::native_handle handle, std::chrono::steady_clock::time_point deadline)
+        auto finish_connect(backend::native_handle handle, const net::ip_endpoint& endpoint,
+                            std::chrono::steady_clock::time_point deadline)
             -> std::expected<void, rei::error> {
             while (true) {
                 auto ready = detail::wait_ready(handle, readiness::connected, deadline);
@@ -293,8 +294,9 @@ namespace rei::net::backend::detail {
                     rei::error{detail::last_error_code(), "failed to get connection status"});
             }
             if (error != 0) {
-                return std::unexpected(
-                    rei::error{detail::socket_error_code(error), "failed to connect socket"});
+                return std::unexpected(rei::error{
+                    detail::socket_error_code(error),
+                    std::format("failed to connect socket to [{}]:{}", endpoint.address, endpoint.port)});
             }
 
             return {};
@@ -516,14 +518,17 @@ namespace rei::net::backend {
 
         const auto code = ::WSAGetLastError();
         if (code != WSAEWOULDBLOCK) {
-            return std::unexpected(rei::error{detail::socket_error_code(code), "failed to connect socket"});
+            return std::unexpected(
+                rei::error{detail::socket_error_code(code), std::format("failed to connect socket to [{}]:{}",
+                                                                        endpoint.address, endpoint.port)});
         }
         if (!*wait_end) {
-            return std::unexpected(rei::error{std::make_error_code(std::errc::operation_in_progress),
-                                              "failed to connect socket"});
+            return std::unexpected(rei::error{
+                std::make_error_code(std::errc::operation_in_progress),
+                std::format("failed to connect socket to [{}]:{}", endpoint.address, endpoint.port)});
         }
 
-        return detail::finish_connect(m_socket, **wait_end);
+        return detail::finish_connect(m_socket, endpoint, **wait_end);
     }
 
     auto socket_backend::bind(const net::ip_endpoint& local) -> std::expected<void, rei::error> {
@@ -539,7 +544,9 @@ namespace rei::net::backend {
 
         if (::bind(m_socket, reinterpret_cast<const sockaddr*>(&address->storage), address->size) ==
             SOCKET_ERROR) {
-            return std::unexpected(rei::error{detail::last_error_code(), "failed to bind socket"});
+            return std::unexpected(
+                rei::error{detail::last_error_code(),
+                           std::format("failed to bind socket to [{}]:{}", local.address, local.port)});
         }
 
         return {};

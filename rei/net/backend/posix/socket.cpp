@@ -287,7 +287,8 @@ namespace rei::net::backend::detail {
         }
 
         // Expects a non-blocking descriptor.
-        auto connect_until(backend::native_handle descriptor, const detail::socket_address& address,
+        auto connect_until(backend::native_handle descriptor, const net::ip_endpoint& endpoint,
+                           const detail::socket_address& address,
                            std::chrono::steady_clock::time_point deadline)
             -> std::expected<void, rei::error> {
             if (::connect(descriptor, reinterpret_cast<const sockaddr*>(&address.storage), address.size) ==
@@ -295,7 +296,9 @@ namespace rei::net::backend::detail {
                 return {};
             }
             if (errno != EINPROGRESS && errno != EINTR) {
-                return std::unexpected(rei::error{detail::errno_code(), "failed to connect socket"});
+                return std::unexpected(
+                    rei::error{detail::errno_code(), std::format("failed to connect socket to [{}]:{}",
+                                                                 endpoint.address, endpoint.port)});
             }
 
             auto ready = detail::wait_ready(descriptor, POLLOUT, deadline);
@@ -309,8 +312,9 @@ namespace rei::net::backend::detail {
                 return std::unexpected(rei::error{detail::errno_code(), "failed to get connection status"});
             }
             if (error != 0) {
-                return std::unexpected(
-                    rei::error{std::error_code(error, std::generic_category()), "failed to connect socket"});
+                return std::unexpected(rei::error{
+                    std::error_code(error, std::generic_category()),
+                    std::format("failed to connect socket to [{}]:{}", endpoint.address, endpoint.port)});
             }
 
             return {};
@@ -493,7 +497,9 @@ namespace rei::net::backend {
         if (!*wait_end) {
             if (::connect(m_socket, reinterpret_cast<const sockaddr*>(&address->storage), address->size) ==
                 -1) {
-                return std::unexpected(rei::error{detail::errno_code(), "failed to connect socket"});
+                return std::unexpected(
+                    rei::error{detail::errno_code(), std::format("failed to connect socket to [{}]:{}",
+                                                                 endpoint.address, endpoint.port)});
             }
 
             return {};
@@ -504,7 +510,7 @@ namespace rei::net::backend {
             return non_blocking;
         }
 
-        auto connected = detail::connect_until(m_socket, *address, **wait_end);
+        auto connected = detail::connect_until(m_socket, endpoint, *address, **wait_end);
         auto restored = set_non_blocking(false);
         if (!connected) {
             return connected;
@@ -525,7 +531,9 @@ namespace rei::net::backend {
         }
 
         if (::bind(m_socket, reinterpret_cast<const sockaddr*>(&address->storage), address->size) == -1) {
-            return std::unexpected(rei::error{detail::errno_code(), "failed to bind socket"});
+            return std::unexpected(
+                rei::error{detail::errno_code(),
+                           std::format("failed to bind socket to [{}]:{}", local.address, local.port)});
         }
 
         return {};
