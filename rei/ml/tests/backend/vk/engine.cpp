@@ -375,6 +375,36 @@ namespace {
         EXPECT_EQ(values_of<std::uint8_t>(texels), std::vector<std::uint8_t>(4 * count, 5));
     }
 
+    TEST_F(ml_vk_engine, graphics_after_an_image_copy_do_not_wait_for_a_running_evaluation) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+        if (!device().compute_queue()) {
+            GTEST_SKIP() << "the device has no queue of its own for compute";
+        }
+
+        constexpr auto side = 64U;
+        constexpr auto width = std::uint64_t{2048};
+        const auto numbers = counted(side * side);
+        const auto image = image_of(gpu::vk::format::r32_sfloat, {.width = side, .height = side},
+                                    std::as_bytes(std::span{numbers}));
+        const auto weight = ml::full({width, width}, 1.0F / static_cast<float>(width));
+        auto slow = ml::full({width, width}, 1.0F);
+        for (auto i = 0; i < 100; i++) {
+            slow = ml::matmul(slow, weight);
+        }
+
+        const auto evaluating = engine().evaluate({slow});
+        ASSERT_TRUE(evaluating) << evaluating.error();
+        const auto texels = engine().from_image(image);
+        const auto drawn = device().queue().submit(device().queue().record("frame"));
+        ASSERT_TRUE(drawn) << drawn.error();
+        ASSERT_TRUE(device().wait(*drawn));
+        EXPECT_FALSE(device().done(*evaluating));
+        EXPECT_EQ(values_of<float>(texels), numbers);
+    }
+
     TEST_F(ml_vk_engine, the_first_part_of_an_evaluation_waits_for_what_fills_its_buffers) {
         make_engine();
         if (!ready()) {

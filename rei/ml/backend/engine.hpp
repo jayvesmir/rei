@@ -279,7 +279,6 @@ namespace rei::ml::backend {
       protected:
         [[nodiscard]] auto _pool() const noexcept -> memory_pool& { return *m_pool; }
         [[nodiscard]] auto _number() const noexcept -> std::uint64_t { return m_number; }
-        [[nodiscard]] auto _last() const noexcept -> const engine_state::ticket& { return m_last.ticket; }
 
         template <typename CallType>
         auto _exclusively(const CallType& call) -> std::invoke_result_t<const CallType&> {

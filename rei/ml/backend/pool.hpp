@@ -78,7 +78,7 @@ namespace rei::ml::backend {
         std::uint64_t m_newest_user{};
         std::uint64_t m_finished{};
 
-        auto _lend(std::uint64_t size, backend::use use)
+        auto _lend(std::uint64_t size, backend::use use, bool must_be_idle = false)
             -> std::expected<std::shared_ptr<memory_pool::lease>, rei::error>;
         auto _take_back(memory_pool::lease& lease) -> void;
         [[nodiscard]] static auto _memory_of(const std::shared_ptr<memory_pool::lease>& lease)
@@ -90,6 +90,7 @@ namespace rei::ml::backend {
               m_working_set(device.limits().working_set) {}
 
         auto lend(std::uint64_t size) -> std::expected<backend::memory, rei::error>;
+        auto lend_idle(std::uint64_t size) -> std::expected<backend::memory, rei::error>;
         auto lend(std::span<const std::byte> content) -> std::expected<backend::memory, rei::error>;
         auto workspace(std::uint64_t size) -> std::expected<std::vector<backend::memory>, rei::error>;
         [[nodiscard]] auto lender() -> backend::lender;
@@ -110,7 +111,7 @@ namespace rei::ml::backend {
     };
 
     template <backend::allocates_memory DeviceType>
-    auto memory_pool<DeviceType>::_lend(std::uint64_t size, backend::use use)
+    auto memory_pool<DeviceType>::_lend(std::uint64_t size, backend::use use, bool must_be_idle)
         -> std::expected<std::shared_ptr<memory_pool::lease>, rei::error> {
         const auto is_workspace = use == backend::use::workspaces;
         auto lock = std::unique_lock{m_mutex};
@@ -122,7 +123,7 @@ namespace rei::ml::backend {
             if (is_half_empty && !is_workspace) {
                 break;
             }
-            if ((use == backend::use::numbers && spare.submission > m_finished) ||
+            if ((must_be_idle && spare.submission > m_finished) ||
                 (spare.held_until && !m_device.done(*spare.held_until))) {
                 continue;
             }
@@ -203,10 +204,17 @@ namespace rei::ml::backend {
     }
 
     template <backend::allocates_memory DeviceType>
+    auto memory_pool<DeviceType>::lend_idle(std::uint64_t size)
+        -> std::expected<backend::memory, rei::error> {
+        return _lend(backend::rounded_up(size, backend::memory_unit), backend::use::arrays, true)
+            .transform(&memory_pool::_memory_of);
+    }
+
+    template <backend::allocates_memory DeviceType>
     auto memory_pool<DeviceType>::lend(std::span<const std::byte> content)
         -> std::expected<backend::memory, rei::error> {
         const auto lease =
-            _lend(backend::rounded_up(content.size(), backend::memory_unit), backend::use::numbers);
+            _lend(backend::rounded_up(content.size(), backend::memory_unit), backend::use::numbers, true);
         if (!lease) {
             return std::unexpected(lease.error());
         }
