@@ -3,6 +3,7 @@
 #include <expected>
 #include <format>
 #include <limits>
+#include <new>
 #include <span>
 #include <utility>
 #include <vector>
@@ -100,7 +101,21 @@ namespace rei::ml {
             return std::unexpected(size.error());
         }
 
-        return ml::tensor{dtype, std::move(shape), std::vector<std::byte>(*size)};
+        auto bytes = std::vector<std::byte>{};
+#if defined(__cpp_exceptions)
+        try {
+#endif
+            bytes.resize(*size);
+#if defined(__cpp_exceptions)
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(rei::error{
+                ml::error_code::too_large,
+                std::format("{} {} takes {} bytes, more than the system gives", dtype, shape, *size),
+            });
+        }
+#endif
+
+        return ml::tensor{dtype, std::move(shape), std::move(bytes)};
     }
 
     auto tensor::make(ml::dtype dtype, ml::shape shape, std::vector<std::byte> bytes)
