@@ -120,6 +120,40 @@ Options:
 )");
     }
 
+    TEST(config_help, required_options_are_marked_and_named_together) {
+        std::string user{"nobody"};
+        std::uint16_t port{8080};
+        std::string token;
+        std::string target;
+
+        config::command app{"push", {.env_prefix = "PUSH"}};
+        app.option("user", user, {.help = "Who you are", .required = true});
+        app.option("port", port, {.help = "Port to use"});
+        app.option("token", token, {.help = "Your secret", .required = true});
+        app.argument("target", target, {.help = "Where to push", .required = true});
+
+        EXPECT_EQ(app.help(), R"(Usage: push [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  Where to push [env: PUSH__TARGET]
+
+Options:
+      --user <USER>    Who you are [required] [env: PUSH__USER]
+      --port <PORT>    Port to use [default: 8080] [env: PUSH__PORT]
+      --token <TOKEN>  Your secret [required] [env: PUSH__TOKEN]
+  -h, --help           Print help
+)");
+
+        EXPECT_TRUE(
+            tests::fails_with(tests::load(app, {}), config::error_code::missing_required,
+                              "missing required option '--user', option '--token', argument <TARGET>"));
+        EXPECT_TRUE(tests::fails_with(tests::load(app, {"--user", "ada", "site"}),
+                                      config::error_code::missing_required,
+                                      "missing required option '--token'"));
+        EXPECT_TRUE(tests::fails_with(tests::load(app, {"--port", "lots"}), config::error_code::invalid_value,
+                                      "--port: 'lots' is not a number"));
+    }
+
     TEST(config_help, report_prints_and_suggests_an_exit_code) {
         settings bound;
         config::command app{"fileserver", {.help = "Serves a directory over HTTP", .version = "1.2.0"}};
