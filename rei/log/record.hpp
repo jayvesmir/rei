@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include "rei/core/ascii.hpp"
 #include "rei/log/detail/thread_id.hpp"
 
 namespace rei::log {
@@ -39,6 +40,17 @@ namespace rei::log {
         }
 
         std::unreachable();
+    }
+
+    [[nodiscard]] constexpr auto parse_level(std::string_view name) noexcept -> std::optional<log::level> {
+        using enum log::level;
+        for (const auto candidate : {trace, debug, info, warning, error, critical}) {
+            if (core::ascii_iequals(name, log::to_string(candidate))) {
+                return candidate;
+            }
+        }
+
+        return std::nullopt;
     }
 
     enum class when_full : std::uint8_t {
