@@ -579,21 +579,85 @@ namespace rei::net::tests {
 
 #if defined(__linux__)
     TEST(http_client_server, client_reports_an_answer_that_came_before_the_whole_body_was_sent) {
-        const test_server server{[](http::request&) -> http::response {
+        const auto handler = [](http::request&) -> http::response {
             return {.status = http::status::content_too_large, .body = "too large"};
-        }};
-        http::client client;
+        };
+        const test_server plain{handler};
+        const test_server secure{handler, {.tls = test_acceptor()}};
+        http::client client{{.tls = test_connector()}};
 
-        const auto response = client.send({
-            .method = "POST",
-            .url = server.url("/"),
-            .body = std::string(16uz * 1024 * 1024, 'a'),
-        });
-        ASSERT_TRUE(response) << response.error();
-        EXPECT_EQ(response->status, http::status::content_too_large);
-        EXPECT_EQ(response->body.text(), "too large");
+        for (const auto& url : {plain.url("/"), secure.url("/")}) {
+            const auto response = client.send({
+                .method = "POST",
+                .url = url,
+                .body = std::string(16uz * 1024 * 1024, 'a'),
+            });
+            ASSERT_TRUE(response) << url << ": " << response.error();
+            EXPECT_EQ(response->status, http::status::content_too_large);
+            EXPECT_EQ(response->body.text(), "too large");
+        }
     }
 #endif
+
+    TEST(http_client_server, client_stops_a_body_on_an_early_error_and_sends_the_rest_after_an_early_ok) {
+        constexpr auto body_size = 64uz * 1024 * 1024;
+        constexpr auto received_before_answer = 1024uz * 1024;
+
+        auto listener = listen_locally();
+        ASSERT_TRUE(listener) << listener.error();
+        const auto port = listener->local_endpoint().value().port;
+
+        const auto answer = [&](auto& stream, std::string_view head) -> void {
+            if (receive_exactly(stream, received_before_answer) && send_text(stream, head) &&
+                receive_text(stream, "\r\n0\r\n\r\n")) {
+                (void)send_text(stream, "done");
+            }
+        };
+        std::jthread server{[&] -> void {
+            for (const auto secure : {false, true}) {
+                for (const std::string_view head : {
+                         "HTTP/1.1 103 Early Hints\r\n\r\n"
+                         "HTTP/1.1 413 Content Too Large\r\nContent-Length: 4\r\n\r\nfull",
+                         "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n",
+                     }) {
+                    auto socket = listener->accept();
+                    if (!socket || !socket->set_timeout(5s)) {
+                        return;
+                    }
+
+                    if (!secure) {
+                        answer(*socket, head);
+                    } else if (auto stream = test_acceptor().accept(std::move(*socket))) {
+                        answer(*stream, head);
+                    }
+                }
+            }
+        }};
+
+        http::client client{{.io_timeout = 5s, .tls = test_connector()}};
+        for (const auto* const scheme : {"http", "https"}) {
+            for (const auto expected : {http::status::content_too_large, http::status::ok}) {
+                auto produced = 0uz;
+                const auto response = client.send({
+                    .method = "POST",
+                    .url = std::format("{}://127.0.0.1:{}/", scheme, port),
+                    .body =
+                        http::body{[&](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+                            const auto size = std::min(out.size(), body_size - produced);
+                            std::ranges::fill(out.first(size), std::byte{'a'});
+                            produced += size;
+
+                            return size;
+                        }},
+                });
+
+                ASSERT_TRUE(response) << scheme << ": " << response.error();
+                EXPECT_EQ(response->status, expected);
+                EXPECT_EQ(response->body.text(), expected == http::status::ok ? "done" : "full");
+                EXPECT_EQ(produced == body_size, expected == http::status::ok);
+            }
+        }
+    }
 
     TEST(http_client_server, client_closes_idle_connections_to_origins_it_stopped_using) {
         auto listener = listen_locally();
