@@ -357,6 +357,16 @@ namespace rei::gpu::vk {
             .samples = options.samples,
         };
         state->vertex_inputs = static_cast<std::uint32_t>(bindings.size());
+        state->blends_with_constants =
+            std::ranges::any_of(options.color, [](const vk::color_output& output) -> bool {
+                const auto blend = output.blend.value_or(vk::blend{});
+                return std::ranges::any_of(
+                    std::array{blend.src_color, blend.dst_color, blend.src_alpha, blend.dst_alpha},
+                    [](vk::blend_factor factor) -> bool {
+                        return factor >= vk::blend_factor::constant_color &&
+                               factor <= vk::blend_factor::one_minus_constant_alpha;
+                    });
+            });
 
         auto shaders = std::vector{options.vertex};
         if (options.fragment) {
@@ -449,7 +459,11 @@ namespace rei::gpu::vk {
             .attachmentCount = static_cast<std::uint32_t>(blends.size()),
             .pAttachments = blends.data(),
         };
-        constexpr auto dynamic_states = std::array{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        constexpr auto dynamic_states = std::array{
+            VK_DYNAMIC_STATE_VIEWPORT,
+            VK_DYNAMIC_STATE_SCISSOR,
+            VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+        };
         const auto dynamic = VkPipelineDynamicStateCreateInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
             .dynamicStateCount = static_cast<std::uint32_t>(dynamic_states.size()),

@@ -509,6 +509,7 @@ namespace rei::gpu::vk {
         std::shared_ptr<vk::device::state> device;
         detail::target_formats targets;
         std::uint32_t vertex_inputs{};
+        bool blends_with_constants{};
 
         ~state();
     };
@@ -640,6 +641,7 @@ namespace rei::gpu::vk {
             detail::target_formats formats;
             std::uint32_t vertex_inputs{};
             std::vector<bool> vertex_buffers;
+            std::array<float, 4> blend_constants{};
             bool index_buffer{};
             bool waited{};
         };
