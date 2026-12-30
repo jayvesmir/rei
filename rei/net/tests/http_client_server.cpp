@@ -515,6 +515,40 @@ namespace rei::net::tests {
         }
     }
 
+    TEST(http_client_server, client_skips_a_few_interim_responses_and_gives_up_after_too_many) {
+        auto listener = listen_locally();
+        ASSERT_TRUE(listener) << listener.error();
+        const auto port = listener->local_endpoint().value().port;
+
+        std::jthread server{[&] -> void {
+            auto socket = listener->accept();
+            if (!socket || !socket->set_timeout(5s)) {
+                return;
+            }
+
+            for (const auto count : {3uz, 1000uz}) {
+                if (!receive_text(*socket, "\r\n\r\n")) {
+                    return;
+                }
+
+                std::string answer;
+                for (auto i = 0uz; i < count; i++) {
+                    answer += "HTTP/1.1 103 Early Hints\r\n\r\n";
+                }
+                (void)send_text(*socket, answer + "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        }};
+
+        http::client client{{.io_timeout = 5s}};
+        const auto url = std::format("http://127.0.0.1:{}/", port);
+
+        const auto few = client.send({.url = url});
+        ASSERT_TRUE(few) << few.error();
+        EXPECT_EQ(few->body.text(), "ok");
+
+        EXPECT_TRUE(tests::has_error(client.send({.url = url}), http::error_code::head_too_large));
+    }
+
 #if defined(__linux__)
     TEST(http_client_server, client_reports_an_answer_that_came_before_the_whole_body_was_sent) {
         const test_server server{[](http::request&) -> http::response {

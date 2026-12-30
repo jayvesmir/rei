@@ -50,6 +50,7 @@ namespace rei::net::http {
         using deadline_type = std::optional<std::chrono::steady_clock::time_point>;
 
         constexpr auto copy_size = 16uz * 1024;
+        constexpr auto interim_limit = 100uz;
 
         auto failure(std::error_code code, std::string detail,
                      std::source_location location = std::source_location::current())
@@ -204,7 +205,7 @@ namespace rei::net::http {
 
         auto receive_head(http::connection<net::any_stream>& connection, http::response_head& head,
                           std::string_view method) -> std::expected<void, rei::error> {
-            while (true) {
+            for (auto interim = 0uz; interim <= interim_limit; interim++) {
                 if (auto received = connection.read_head(head, method); !received) {
                     return received;
                 }
@@ -217,6 +218,9 @@ namespace rei::net::http {
                     return {};
                 }
             }
+
+            return failure(http::make_error_code(http::error_code::head_too_large),
+                           "too many interim responses");
         }
 
         struct exchange {
