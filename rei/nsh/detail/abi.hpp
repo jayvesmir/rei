@@ -1722,6 +1722,8 @@ namespace rei::nsh::detail {
                 return std::invoke(run, std::forward<Args>(args)...);
             }
 #if defined(__cpp_exceptions)
+        } catch (const std::bad_expected_access<rei::error>& thrown) {
+            return std::unexpected(thrown.error());
         } catch (const std::system_error& thrown) {
             return std::unexpected(rei::error{thrown.code(), thrown.what()});
         } catch (const std::exception& thrown) {

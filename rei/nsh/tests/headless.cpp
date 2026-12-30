@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -69,6 +70,25 @@ namespace rei::nsh::tests {
         ASSERT_FALSE(missing);
         EXPECT_EQ(missing.error().code(), nsh::error_code::step);
         EXPECT_NE(missing.error().detail().find("`missing`"), std::string::npos) << missing.error();
+    }
+
+    TEST(nsh_headless, a_listener_that_takes_the_value_of_a_failure_fails_with_that_failure) {
+        auto unread = std::expected<std::int32_t, rei::error>{
+            std::unexpect, rei::error{std::make_error_code(std::errc::io_error), "unread"}};
+        auto app = nsh::testing::headless::start([&] -> nsh::view {
+            return nsh::view()
+                .on_press([&] -> void { std::ignore = unread.value(); })
+                .child(nsh::text("read"));
+        });
+        ASSERT_TRUE(app) << app.error();
+
+        auto step = app->wait_for("read");
+        ASSERT_TRUE(step) << step.error();
+        step = app->press("read");
+        ASSERT_FALSE(step);
+        EXPECT_EQ(step.error().code(), unread.error().code());
+        EXPECT_EQ(step.error().detail(), unread.error().detail());
+        EXPECT_EQ(step.error().location().line(), unread.error().location().line());
     }
 
     TEST(nsh_headless, the_screen_follows_a_signal) {
