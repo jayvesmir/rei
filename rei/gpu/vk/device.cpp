@@ -835,7 +835,7 @@ namespace rei::gpu::vk {
             .pValues = &ticket.value,
         };
         const auto nanoseconds = timeout
-                                     ? static_cast<std::uint64_t>(std::max(timeout->count(), std::int64_t{}))
+                                     ? static_cast<std::uint64_t>(std::max<std::int64_t>(timeout->count(), 0))
                                      : std::numeric_limits<std::uint64_t>::max();
 
         const auto result = state.table.vkWaitSemaphores(state.handle, &info, nanoseconds);

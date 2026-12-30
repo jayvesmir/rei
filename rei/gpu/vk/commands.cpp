@@ -469,7 +469,7 @@ namespace rei::gpu::vk {
         auto& self = *m_state;
 
         if (self.allowed("compute", VK_QUEUE_COMPUTE_BIT)) {
-            auto& scope = self.compute.emplace();
+            auto& scope = self.compute.emplace(state::compute_scope{});
             scope.kind = "compute pass";
             scope.name = options.name;
             if (self.device->tracing || self.device->labeling) {
