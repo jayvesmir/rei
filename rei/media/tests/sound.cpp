@@ -27,6 +27,7 @@
 #include "rei/media/error_code.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/tracks.hpp"
+#include "rei/media/video/mp4.hpp"
 
 namespace elsewhere {
     namespace media = rei::media;
@@ -689,6 +690,25 @@ namespace rei::media::tests {
                     ASSERT_NEAR(heard[i], values[i], 0.02) << i;
                 }
             }
+        }
+
+        TEST(media_sound, leaves_the_file_that_was_there_when_its_container_refuses_the_track) {
+            const auto path = scratch() / "kept.mp3";
+            const auto kept = elsewhere::bytes_of(ramp(4));
+            ASSERT_TRUE(media::file_sink::create(path)->write(0, kept));
+
+            const auto sound = media::sound::make(mono_8k, ramp(4));
+            ASSERT_TRUE(sound) << sound.error();
+            EXPECT_TRUE(has_error(sound->save(path, media::flac{}), media::error_code::not_supported,
+                                  "kept.mp3: an MP3 file holds MP3, not flac"));
+            const auto video = media::video_stream{.codec = "vp9", .config = {}, .frames = {}};
+            EXPECT_TRUE(has_error(media::basic_muxer<media::mp4>::create(path, video),
+                                  media::error_code::not_supported, "vp9"));
+
+            auto found = std::vector<std::byte>(kept.size() + 1);
+            EXPECT_EQ(media::file_source::open(path)->read(0, found), kept.size());
+            found.resize(kept.size());
+            EXPECT_EQ(found, kept);
         }
     } // namespace
 } // namespace rei::media::tests

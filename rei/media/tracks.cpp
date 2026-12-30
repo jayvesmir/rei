@@ -295,6 +295,10 @@ namespace rei::media {
 
     auto file_sink::write(std::uint64_t offset, std::span<const std::byte> bytes)
         -> std::expected<void, rei::error> {
+        if (!m_file) {
+            return {};
+        }
+
         for (auto rest = bytes; !rest.empty();) {
             const auto position = offset + (bytes.size() - rest.size());
 #if defined(_WIN32)
@@ -333,6 +337,10 @@ namespace rei::media {
     }
 
     auto file_sink::sync() -> std::expected<void, rei::error> {
+        if (!m_file) {
+            return {};
+        }
+
 #if defined(_WIN32)
         if (FlushFileBuffers(reinterpret_cast<HANDLE>(*m_file)) == 0) {
             return std::unexpected(rei::error{
@@ -358,6 +366,10 @@ namespace rei::media {
 #endif
 
         return {};
+    }
+
+    auto detail::discarding_sink() noexcept -> media::file_sink {
+        return media::file_sink{};
     }
 
     auto detail::sound_clock::place(const media::audio_stream& stream, media::packet& packet) -> void {
