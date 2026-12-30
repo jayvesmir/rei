@@ -359,7 +359,7 @@ namespace {
         auto _add_vulkan() -> void {
             auto instance = gpu::vk::instance::make({.application = "engines"});
             const auto device = instance.and_then([](const gpu::vk::instance& made) -> auto {
-                return gpu::vk::device::make(made, {.prefer = ml::vk::engine::features(), .compute = true});
+                return gpu::vk::device::make(made, ml::vk::engine::device_options());
             });
             if (!device && std::getenv("REI_GPU_VK_REQUIRE_DRIVER") == nullptr) {
                 std::cout << "without Vulkan: " << device.error() << "\n";
