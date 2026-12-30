@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -183,6 +184,7 @@ namespace rei::nsh::tests {
     TEST(nsh_app, a_run_that_cannot_start_frees_its_root_and_says_why) {
         auto baseline = counted::alive.load();
         auto ran = std::atomic<bool>{false};
+        auto when_terminating = std::get_terminate();
 
         if constexpr (backend == built_backend::none || in_terminal) {
             auto refused = nsh::run_app([&ran, held = counted{}] -> nsh::text {
@@ -192,6 +194,7 @@ namespace rei::nsh::tests {
             ASSERT_FALSE(refused);
             EXPECT_FALSE(ran);
             EXPECT_EQ(counted::alive, baseline);
+            EXPECT_EQ(std::get_terminate(), when_terminating);
             if constexpr (in_terminal) {
                 EXPECT_EQ(refused.error().code(), nsh::error_code::platform);
                 EXPECT_NE(refused.error().detail().find("terminal"), std::string::npos) << refused.error();
