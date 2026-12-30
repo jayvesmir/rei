@@ -16,7 +16,10 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/core/tests.hpp"
+#include "rei/formats/convert.hpp"
 #include "rei/formats/error_code.hpp"
+#include "rei/formats/json.hpp"
 #include "rei/formats/toml.hpp"
 
 namespace rei::formats::tests {
@@ -260,6 +263,33 @@ namespace rei::formats::tests {
 
         EXPECT_FALSE(document.find("title").and_then(&toml::value::edit_table));
         EXPECT_FALSE(document.find("http").and_then(&toml::value::edit_array));
+    }
+
+    TEST(toml_value, becomes_json_with_its_dates_as_text) {
+        const toml::date day{1979y / 5 / 27};
+        const toml::table document{
+            {"name", "rei"},
+            {"http", toml::table{{"port", 8080}, {"ratio", 0.5}, {"tls", false}}},
+            {"dates", toml::array{day, toml::time{.hour = 7, .minute = 32},
+                                  toml::date_time{.date = day, .time = {}, .offset = 90min}}},
+        };
+
+        const auto converted = formats::to_json(document);
+        ASSERT_TRUE(converted) << converted.error();
+        EXPECT_EQ(json::serialize(*converted),
+                  R"({"name":"rei","http":{"port":8080,"ratio":0.5,"tls":false},)"
+                  R"("dates":["1979-05-27","07:32:00","1979-05-27T00:00:00+01:30"]})");
+
+        const auto refused = [](const toml::value& value) -> std::string {
+            const auto made = formats::to_json(value);
+            return made ? "converted" : made.error().detail();
+        };
+        EXPECT_EQ(refused(toml::table{
+                      {"http",
+                       toml::table{{"limits", toml::array{1.0, -std::numeric_limits<double>::infinity()}}}}}),
+                  "http.limits[1]: an infinite number can't be written as JSON");
+        EXPECT_EQ(refused(toml::table{{"day", toml::date{2024y / 2 / 30}}}), "day: 2024-2-30 is not a date");
+        EXPECT_EQ(refused(std::numeric_limits<double>::quiet_NaN()), "nan can't be written as JSON");
     }
 
     TEST(formats_error, codes_share_one_category) {
