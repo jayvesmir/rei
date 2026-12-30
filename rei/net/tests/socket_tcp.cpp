@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstddef>
 #include <expected>
+#include <format>
 #include <system_error>
 #include <thread>
 
@@ -159,7 +160,10 @@ namespace rei::net::tests {
         auto timed = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
         ASSERT_TRUE(timed) << timed.error();
         ASSERT_TRUE(timed->set_timeout(1s));
-        EXPECT_TRUE(tests::has_error(timed->connect(*target), std::errc::connection_refused));
+        const auto refused = timed->connect(*target);
+        ASSERT_TRUE(tests::has_error(refused, std::errc::connection_refused));
+        EXPECT_EQ(refused.error().detail(),
+                  std::format("failed to connect socket to [127.0.0.1]:{}", target->port));
 
         // A timed connect to a live listener leaves a usable blocking connection behind.
         auto listener = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);

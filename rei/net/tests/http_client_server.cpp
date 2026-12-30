@@ -515,6 +515,24 @@ namespace rei::net::tests {
         }
     }
 
+#if defined(__linux__)
+    TEST(http_client_server, client_reports_an_answer_that_came_before_the_whole_body_was_sent) {
+        const test_server server{[](http::request&) -> http::response {
+            return {.status = http::status::content_too_large, .body = "too large"};
+        }};
+        http::client client;
+
+        const auto response = client.send({
+            .method = "POST",
+            .url = server.url("/"),
+            .body = std::string(16uz * 1024 * 1024, 'a'),
+        });
+        ASSERT_TRUE(response) << response.error();
+        EXPECT_EQ(response->status, http::status::content_too_large);
+        EXPECT_EQ(response->body.text(), "too large");
+    }
+#endif
+
     TEST(http_client_server, client_closes_idle_connections_to_origins_it_stopped_using) {
         auto listener = listen_locally();
         ASSERT_TRUE(listener) << listener.error();

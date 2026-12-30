@@ -269,13 +269,17 @@ namespace rei::net::http {
                 }
 
                 http::response_head head;
-                auto received =
-                    send_request(connection, where, request).and_then([&] -> std::expected<void, rei::error> {
-                        return receive_head(connection, head, request.method);
-                    });
+                const auto may_retry = reused && retryable;
+                auto received = send_request(connection, where, request);
+                if (received) {
+                    received = receive_head(connection, head, request.method);
+                } else if (!may_retry && received.error().code() == net::error_code::connection_closed &&
+                           connection.stale() && receive_head(connection, head, request.method)) {
+                    received = {};
+                }
                 if (!received) {
                     const auto code = received.error().code();
-                    if (reused && retryable &&
+                    if (may_retry &&
                         (code == net::error_code::connection_closed || code == tls::error_code::truncated)) {
                         continue;
                     }
