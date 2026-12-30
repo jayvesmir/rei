@@ -168,8 +168,8 @@ template <> struct std::formatter<rei::ml::tensor_view> {
         return context.begin();
     }
 
-    static auto format(const rei::ml::tensor_view& tensor, std::format_context& context)
-        -> std::format_context::iterator {
+    template <typename Context>
+    static auto format(const rei::ml::tensor_view& tensor, Context& context) -> typename Context::iterator {
         return std::format_to(context.out(), "{} {}", tensor.dtype(), tensor.shape());
     }
 };
@@ -179,8 +179,8 @@ template <> struct std::formatter<rei::ml::tensor> {
         return context.begin();
     }
 
-    static auto format(const rei::ml::tensor& tensor, std::format_context& context)
-        -> std::format_context::iterator {
+    template <typename Context>
+    static auto format(const rei::ml::tensor& tensor, Context& context) -> typename Context::iterator {
         return std::format_to(context.out(), "{} {}", tensor.dtype(), tensor.shape());
     }
 };

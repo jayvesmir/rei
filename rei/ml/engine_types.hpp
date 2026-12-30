@@ -56,7 +56,8 @@ namespace rei::ml {
 } // namespace rei::ml
 
 template <> struct std::formatter<rei::ml::path> : std::formatter<std::string_view> {
-    auto format(rei::ml::path path, std::format_context& context) const -> std::format_context::iterator {
+    template <typename Context>
+    auto format(rei::ml::path path, Context& context) const -> typename Context::iterator {
         return std::formatter<std::string_view>::format(rei::ml::to_string(path), context);
     }
 };
