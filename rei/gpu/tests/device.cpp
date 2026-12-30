@@ -160,6 +160,25 @@ namespace rei::gpu::tests {
         EXPECT_NE(made->queue().handle(), VK_NULL_HANDLE);
     }
 
+    TEST_F(vulkan, a_physical_device_supports_what_a_device_made_from_it_can_enable) {
+        const auto asked = std::vector{
+            vk::feature::geometry_shader,
+            vk::feature::shader_float16,
+            vk::feature::mesh_shader_ext,
+            vk::feature::invocation_mask_huawei,
+        };
+        const auto& physical = device().physical();
+        const auto made = vk::device::make(instance(), {.prefer = asked, .physical = physical});
+        ASSERT_TRUE(made) << made.error();
+
+        for (const auto feature : asked) {
+            EXPECT_EQ(physical.supports(feature), made->has(feature)) << vk::to_string(feature);
+        }
+        EXPECT_TRUE(physical.supports(vk::feature::timeline_semaphore));
+        EXPECT_GE(physical.api_version, VK_API_VERSION_1_4);
+        EXPECT_EQ(physical.memory_size, made->memory().size);
+    }
+
     TEST_F(vulkan, a_feature_that_two_extensions_offer_is_enabled_only_through_those_the_device_has) {
         const auto options = vk::device_options{
             .prefer =

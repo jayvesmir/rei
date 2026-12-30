@@ -203,11 +203,6 @@ namespace rei::gpu::vk {
                                       VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, encoded_codecs)
                     : std::nullopt;
 
-            const auto available = [&](const detail::extension_requirement& requirement) -> bool {
-                return requirement.is_instance ? std::ranges::contains(instance_extensions, requirement.name)
-                                               : detail::has_extension(*supported, requirement.name);
-            };
-
             auto wanted = std::ranges::to<std::vector>(always_enabled);
             wanted.append_range(options.require);
             const auto required = wanted.size();
@@ -220,14 +215,11 @@ namespace rei::gpu::vk {
                 wanted.push_back(vk::feature::video_encode_av1_khr);
             }
 
-            auto query = detail::feature_chain{};
-            for (const auto feature : wanted) {
-                const auto& info = detail::feature_table[std::to_underlying(feature)];
-                if (std::ranges::all_of(info.extensions, available)) {
-                    query.add(info);
-                }
-            }
-            table.vkGetPhysicalDeviceFeatures2(physical.handle, &query.root());
+            const auto available = detail::available_extensions{
+                .instance = instance_extensions,
+                .device = *supported,
+            };
+            const auto present = detail::supported_features(table, physical.handle, available, wanted);
 
             auto chosen = candidate{
                 .physical = physical,
@@ -245,9 +237,12 @@ namespace rei::gpu::vk {
 
             for (auto i = 0uz; i < wanted.size(); i++) {
                 const auto& info = detail::feature_table[std::to_underlying(wanted[i])];
-                const auto missing = std::ranges::find_if_not(info.extensions, available);
+                const auto missing = std::ranges::find_if_not(
+                    info.extensions, [&](const detail::extension_requirement& requirement) -> bool {
+                        return available.has(requirement);
+                    });
 
-                if (missing == info.extensions.end() && query.has(info)) {
+                if (std::ranges::contains(present, wanted[i])) {
                     chosen.features[std::to_underlying(wanted[i])] = true;
                     for (const auto& requirement : info.extensions) {
                         if (!requirement.is_instance &&

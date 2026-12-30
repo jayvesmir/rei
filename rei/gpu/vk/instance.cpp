@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
@@ -7,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -16,6 +18,7 @@
 #include <vulkan/vulkan_core.h>
 
 #include "rei/core/error.hpp"
+#include "rei/gpu/vk/detail/features.hpp"
 #include "rei/gpu/vk/detail/loader.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/error_code.hpp"
@@ -75,6 +78,10 @@ namespace rei::gpu::vk {
             return VK_FALSE;
         }
     } // namespace
+
+    auto physical_device::supports(vk::feature feature) const noexcept -> bool {
+        return std::ranges::contains(features, feature);
+    }
 
     instance::state::~state() {
         if (handle == VK_NULL_HANDLE) {
@@ -276,18 +283,46 @@ namespace rei::gpu::vk {
             return std::unexpected(handles.error());
         }
 
-        state->physical_devices = *handles |
-                                  std::views::transform([&](VkPhysicalDevice handle) -> vk::physical_device {
-                                      auto properties = VkPhysicalDeviceProperties{};
-                                      state->table.vkGetPhysicalDeviceProperties(handle, &properties);
+        const auto every_feature = std::views::iota(0uz, detail::feature_table.size()) |
+                                   std::views::transform([](std::size_t index) -> vk::feature {
+                                       return static_cast<vk::feature>(index);
+                                   }) |
+                                   std::ranges::to<std::vector>();
+        state->physical_devices =
+            *handles | std::views::transform([&](VkPhysicalDevice handle) -> vk::physical_device {
+                auto properties = VkPhysicalDeviceProperties{};
+                state->table.vkGetPhysicalDeviceProperties(handle, &properties);
 
-                                      return {
-                                          .name = properties.deviceName,
-                                          .type = static_cast<vk::device_type>(properties.deviceType),
-                                          .handle = handle,
-                                      };
-                                  }) |
-                                  std::ranges::to<std::vector>();
+                auto memory = VkPhysicalDeviceMemoryProperties{};
+                state->table.vkGetPhysicalDeviceMemoryProperties(handle, &memory);
+                auto memory_size = std::uint64_t{};
+                for (const auto& heap : std::span{memory.memoryHeaps}.first(memory.memoryHeapCount)) {
+                    if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+                        memory_size = std::max(memory_size, heap.size);
+                    }
+                }
+
+                const auto extensions =
+                    detail::enumerate<VkExtensionProperties>(
+                        "vkEnumerateDeviceExtensionProperties",
+                        [&](std::uint32_t* count, VkExtensionProperties* items) -> VkResult {
+                            return state->table.vkEnumerateDeviceExtensionProperties(handle, nullptr, count,
+                                                                                     items);
+                        })
+                        .value_or(std::vector<VkExtensionProperties>{});
+
+                return {
+                    .name = properties.deviceName,
+                    .type = static_cast<vk::device_type>(properties.deviceType),
+                    .handle = handle,
+                    .api_version = properties.apiVersion,
+                    .memory_size = memory_size,
+                    .features = detail::supported_features(
+                        state->table, handle, {.instance = state->extensions, .device = extensions},
+                        every_feature),
+                };
+            }) |
+            std::ranges::to<std::vector>();
 
         return vk::instance{std::move(state)};
     }

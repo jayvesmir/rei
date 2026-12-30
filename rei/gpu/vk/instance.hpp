@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
@@ -27,6 +28,11 @@ namespace rei::gpu::vk {
         std::string name;
         vk::device_type type;
         VkPhysicalDevice handle;
+        std::uint32_t api_version{};
+        std::uint64_t memory_size{};
+        std::vector<vk::feature> features{};
+
+        [[nodiscard]] auto supports(vk::feature feature) const noexcept -> bool;
     };
 
     struct instance_options {

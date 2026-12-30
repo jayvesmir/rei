@@ -3,6 +3,7 @@
 #include <cstring>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -10,6 +11,7 @@
 #include <vulkan/vulkan_core.h>
 
 #include "rei/gpu/vk/detail/features.hpp"
+#include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/vocabulary.hpp"
 
 namespace rei::gpu::vk {
@@ -72,6 +74,35 @@ namespace rei::gpu::vk {
 
         auto feature_chain::root() noexcept -> VkPhysicalDeviceFeatures2& {
             return *reinterpret_cast<VkPhysicalDeviceFeatures2*>(m_structs.front().data());
+        }
+
+        auto available_extensions::has(const detail::extension_requirement& requirement) const -> bool {
+            return requirement.is_instance ? std::ranges::contains(instance, requirement.name)
+                                           : detail::has_extension(device, requirement.name);
+        }
+
+        auto supported_features(const volk::VolkInstanceTable& table, VkPhysicalDevice physical,
+                                const detail::available_extensions& extensions,
+                                std::span<const vk::feature> wanted) -> std::vector<vk::feature> {
+            auto query = detail::feature_chain{};
+            auto found = std::vector<vk::feature>{};
+            for (const auto feature : wanted) {
+                const auto& info = detail::feature_table[std::to_underlying(feature)];
+                if (std::ranges::all_of(info.extensions,
+                                        [&](const detail::extension_requirement& requirement) -> bool {
+                                            return extensions.has(requirement);
+                                        })) {
+                    query.add(info);
+                    found.push_back(feature);
+                }
+            }
+
+            table.vkGetPhysicalDeviceFeatures2(physical, &query.root());
+            std::erase_if(found, [&](vk::feature feature) -> bool {
+                return !query.has(detail::feature_table[std::to_underlying(feature)]);
+            });
+
+            return found;
         }
     } // namespace detail
 

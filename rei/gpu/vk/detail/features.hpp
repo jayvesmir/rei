@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -11,6 +12,10 @@
 #include <vulkan/vulkan_core.h>
 
 #include "rei/gpu/vk/feature.hpp"
+
+namespace volk {
+    struct VolkInstanceTable;
+} // namespace volk
 
 namespace rei::gpu::vk::detail {
     struct extension_requirement {
@@ -79,4 +84,15 @@ namespace rei::gpu::vk::detail {
         [[nodiscard]] auto has(const detail::feature_info& info) const noexcept -> bool;
         [[nodiscard]] auto root() noexcept -> VkPhysicalDeviceFeatures2&;
     };
+
+    struct available_extensions {
+        std::span<const std::string> instance;
+        std::span<const VkExtensionProperties> device;
+
+        [[nodiscard]] auto has(const detail::extension_requirement& requirement) const -> bool;
+    };
+
+    [[nodiscard]] auto supported_features(const volk::VolkInstanceTable& table, VkPhysicalDevice physical,
+                                          const detail::available_extensions& extensions,
+                                          std::span<const vk::feature> wanted) -> std::vector<vk::feature>;
 } // namespace rei::gpu::vk::detail
