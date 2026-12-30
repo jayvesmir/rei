@@ -197,6 +197,13 @@ namespace rei::gpu::vk {
 
     auto buffer::write(std::span<const std::byte> data, std::uint64_t offset)
         -> std::expected<void, rei::error> {
+        if (!m_state) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                "write into a buffer: the buffer was moved from",
+            });
+        }
+
         auto& state = *m_state;
         const auto what = std::format("write into {}", detail::quoted(state.name, "buffer"));
 
@@ -227,6 +234,13 @@ namespace rei::gpu::vk {
 
     auto buffer::read(std::span<std::byte> data, std::uint64_t offset) const
         -> std::expected<void, rei::error> {
+        if (!m_state) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                "read from a buffer: the buffer was moved from",
+            });
+        }
+
         const auto& state = *m_state;
         const auto what = std::format("read from {}", detail::quoted(state.name, "buffer"));
 
@@ -260,6 +274,13 @@ namespace rei::gpu::vk {
     }
 
     auto buffer::flush() -> std::expected<void, rei::error> {
+        if (!m_state) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                "flush of a buffer: the buffer was moved from",
+            });
+        }
+
         const auto& state = *m_state;
 
         if (state.host == vk::host_access::none) {

@@ -705,6 +705,34 @@ namespace rei::gpu::tests {
         EXPECT_EQ(read<float>(*values), std::vector<float>(256, 1.0f));
     }
 
+    TEST_F(vulkan, calls_on_submitted_commands_and_on_a_moved_buffer_do_nothing_and_are_reported) {
+        const auto queue = device().queue();
+        auto values = storage(device(), "values", 1.0f);
+        ASSERT_TRUE(values) << values.error();
+        auto bytes = std::vector<std::byte>(4);
+
+        auto commands = queue.record("once");
+        ASSERT_TRUE(queue.submit(std::move(commands)));
+        commands.upload(*values, bytes);
+        commands.copy(*values, *values);
+        commands.barrier(
+            {{.target = *values, .from = vk::access::shader_write, .to = vk::access::shader_read}});
+        commands.compute().dispatch(1);
+        commands.render({}).draw({.vertices = 3});
+        EXPECT_EQ(commands.handle(), VkCommandBuffer{});
+        EXPECT_TRUE(has_error(queue.submit(std::move(commands)), vk::error_code::invalid_argument,
+                              "submit of commands that were already submitted or moved from"));
+
+        const auto taken = std::move(*values);
+        EXPECT_TRUE(has_error(values->write(bytes), vk::error_code::invalid_argument,
+                              "write into a buffer: the buffer was moved from"));
+        EXPECT_TRUE(has_error(values->read(bytes), vk::error_code::invalid_argument,
+                              "read from a buffer: the buffer was moved from"));
+        EXPECT_TRUE(has_error(values->flush(), vk::error_code::invalid_argument,
+                              "flush of a buffer: the buffer was moved from"));
+        ASSERT_TRUE(device().wait_idle());
+    }
+
     TEST_F(vulkan, a_compute_pipeline_runs_at_a_pinned_subgroup_size_and_refuses_one_the_device_lacks) {
         const auto queue = device().queue();
         const auto lanes = vk::buffer::make(device(), {
