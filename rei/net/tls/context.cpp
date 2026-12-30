@@ -181,7 +181,7 @@ namespace rei::net::tls {
         }
 
         ERR_clear_error();
-        for (const auto& certificate : *options.roots.m_certificates) {
+        for (const auto& certificate : options.roots.m_certificates->list) {
             if (X509_STORE_add_cert(SSL_CTX_get_cert_store(context->get()), certificate.get()) != 1) {
                 return detail::failure(std::make_error_code(std::errc::invalid_argument),
                                        "unusable root certificate: " + detail::drain_errors());

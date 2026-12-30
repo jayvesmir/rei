@@ -221,11 +221,11 @@ namespace rei::net::tls {
     auto roots::add(const tls::roots& other) -> void {
         auto merged = std::make_shared<roots::certificates>();
 
-        for (const auto& certificate : *m_certificates) {
-            merged->push_back(bssl::UpRef(certificate));
+        for (const auto& certificate : m_certificates->list) {
+            merged->list.push_back(bssl::UpRef(certificate));
         }
-        for (const auto& certificate : *other.m_certificates) {
-            merged->push_back(bssl::UpRef(certificate));
+        for (const auto& certificate : other.m_certificates->list) {
+            merged->list.push_back(bssl::UpRef(certificate));
         }
 
         m_certificates = std::move(merged);

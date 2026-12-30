@@ -12,8 +12,6 @@
 #include <string_view>
 #include <vector>
 
-#include <openssl/base.h>
-
 #include "rei/core/error.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/stream.hpp"
@@ -30,7 +28,7 @@ namespace rei::net::tls {
       private:
         friend class connector;
 
-        using certificates = std::vector<bssl::UniquePtr<X509>>;
+        struct certificates;
 
         std::shared_ptr<const roots::certificates> m_certificates;
 

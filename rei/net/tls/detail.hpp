@@ -123,6 +123,10 @@ namespace rei::net::tls {
         }
     } // namespace detail
 
+    struct roots::certificates {
+        std::vector<bssl::UniquePtr<X509>> list;
+    };
+
     struct identity::chain_and_key {
         std::vector<bssl::UniquePtr<CRYPTO_BUFFER>> chain;
         bssl::UniquePtr<EVP_PKEY> key;
