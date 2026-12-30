@@ -133,12 +133,12 @@ namespace rei::net::http {
         // std::nullopt waits for as long as it takes.
         std::optional<std::chrono::milliseconds> head_timeout{std::chrono::seconds{30}};
         std::optional<std::chrono::milliseconds> io_timeout{std::chrono::seconds{60}};
-        std::optional<std::size_t> max_connections;
+        std::optional<std::size_t> max_connections{};
 
         // Called from connection threads, possibly at the same time.
-        std::function<auto(const rei::error&)->void> on_error;
+        std::function<auto(const rei::error&)->void> on_error{};
 
-        std::optional<tls::acceptor> tls;
+        std::optional<tls::acceptor> tls{};
     };
 
     class server {

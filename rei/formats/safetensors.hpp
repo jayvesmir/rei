@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/formats/error_code.hpp"
 #include "rei/ml/model.hpp"
 
 namespace rei::formats::safetensors {

@@ -17,6 +17,7 @@
 #include "rei/core/error.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/stream.hpp"
+#include "rei/net/tls/error_code.hpp"
 #include "rei/net/transport.hpp"
 
 namespace rei::net::tls {
@@ -64,14 +65,14 @@ namespace rei::net::tls {
     struct connector_options {
         tls::roots roots;
         tls::version minimum_version{tls::version::tls_1_2};
-        std::vector<std::string> application_protocols;
+        std::vector<std::string> application_protocols{};
         std::size_t max_cached_sessions{256};
     };
 
     struct acceptor_options {
         tls::identity identity;
         tls::version minimum_version{tls::version::tls_1_2};
-        std::vector<std::string> application_protocols;
+        std::vector<std::string> application_protocols{};
     };
 
     class stream {

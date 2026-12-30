@@ -16,6 +16,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/formats/dictionary.hpp"
+#include "rei/formats/error_code.hpp"
 
 namespace rei::formats::toml {
     enum class kind : std::uint8_t {

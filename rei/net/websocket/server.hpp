@@ -14,10 +14,10 @@
 
 namespace rei::net::websocket {
     struct server_options {
-        std::vector<std::string> protocols;
-        std::optional<websocket::compression> compression;
+        std::vector<std::string> protocols{};
+        std::optional<websocket::compression> compression{};
         std::optional<std::vector<std::string>> origins{std::vector<std::string>{}};
-        websocket::connection_options connection;
+        websocket::connection_options connection{};
     };
 
     using handler = std::function<auto(websocket::connection& connection)->std::expected<void, rei::error>>;

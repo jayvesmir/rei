@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "rei/core/error.hpp"
+#include "rei/net/websocket/error_code.hpp"
 
 namespace rei::net::websocket {
     enum class role : std::uint8_t {
@@ -40,8 +41,8 @@ namespace rei::net::websocket {
     };
 
     struct close_status {
-        std::optional<websocket::close_code> code;
-        std::string reason;
+        std::optional<websocket::close_code> code{};
+        std::string reason{};
     };
 
     struct message {
@@ -60,7 +61,7 @@ namespace rei::net::websocket {
     };
 
     struct compression {
-        std::optional<std::int32_t> level;
+        std::optional<std::int32_t> level{};
         std::uint8_t send_window_bits{12};
         std::uint8_t receive_window_bits{15};
         bool send_context_takeover{true};
@@ -78,6 +79,6 @@ namespace rei::net::websocket {
         std::optional<std::chrono::milliseconds> ping_timeout{std::chrono::seconds{20}};
         std::optional<std::chrono::milliseconds> close_timeout{std::chrono::seconds{10}};
         std::optional<std::chrono::milliseconds> io_timeout{std::chrono::seconds{60}};
-        std::stop_token stop;
+        std::stop_token stop{};
     };
 } // namespace rei::net::websocket

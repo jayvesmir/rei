@@ -22,7 +22,7 @@ namespace rei::net::http {
         std::optional<std::chrono::milliseconds> connect_timeout{std::chrono::seconds{30}};
         std::optional<std::chrono::milliseconds> io_timeout{std::chrono::seconds{60}};
         // A deadline for the whole exchange. For stream(), it ends with the head.
-        std::optional<std::chrono::milliseconds> timeout;
+        std::optional<std::chrono::milliseconds> timeout{};
         std::uint32_t max_redirects{};
         // std::nullopt lifts a limit.
         std::optional<std::size_t> max_head_size{128uz * 1024};
@@ -33,16 +33,16 @@ namespace rei::net::http {
         std::optional<std::chrono::milliseconds> idle_timeout{std::chrono::seconds{90}};
 
         // Added to every request that doesn't set the same name.
-        http::headers headers;
+        http::headers headers{};
 
-        std::optional<tls::connector> tls;
+        std::optional<tls::connector> tls{};
     };
 
     struct client_request {
         std::string method{"GET"};
         std::string url;
-        http::headers headers;
-        http::body body;
+        http::headers headers{};
+        http::body body{};
     };
 
     // Copies share their connection pool. Safe to use from several threads at once.

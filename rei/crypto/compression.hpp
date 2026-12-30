@@ -24,8 +24,8 @@ namespace rei::crypto {
     };
 
     struct compress_options {
-        std::optional<std::int32_t> level;
-        std::optional<std::uint8_t> window_bits;
+        std::optional<std::int32_t> level{};
+        std::optional<std::uint8_t> window_bits{};
     };
 
     template <crypto::compression_format Format> class compressor {

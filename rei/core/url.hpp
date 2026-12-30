@@ -14,13 +14,13 @@
 namespace rei::core {
     struct url_parts {
         std::string_view scheme;
-        std::string_view username;
-        std::string_view password;
-        std::optional<std::string_view> host;
-        std::optional<std::uint16_t> port;
-        std::string_view path;
-        std::optional<std::string_view> query;
-        std::optional<std::string_view> fragment;
+        std::string_view username{};
+        std::string_view password{};
+        std::optional<std::string_view> host{};
+        std::optional<std::uint16_t> port{};
+        std::string_view path{};
+        std::optional<std::string_view> query{};
+        std::optional<std::string_view> fragment{};
     };
 
     namespace detail {

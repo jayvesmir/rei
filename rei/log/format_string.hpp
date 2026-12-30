@@ -68,8 +68,8 @@ namespace rei::log {
                        detail::formattable<detail::resolved_t<T>>;
 
     template <log::loggable Value>
-    constexpr auto field(std::string_view name, Value&& value) -> detail::field_argument<Value> {
-        return {.name = name, .value = std::forward<Value>(value)};
+    constexpr auto field(std::string_view name, Value&& content) -> detail::field_argument<Value> {
+        return {.name = name, .value = std::forward<Value>(content)};
     }
 
     namespace detail {

@@ -9,6 +9,7 @@
 
 #include "rei/net/backend/socket.hpp"
 #include "rei/net/endpoint.hpp"
+#include "rei/net/error_code.hpp"
 #include "rei/net/stream.hpp"
 #include "rei/net/transport.hpp"
 
