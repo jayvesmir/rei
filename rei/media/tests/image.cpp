@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -321,6 +322,11 @@ namespace rei::media::tests {
         EXPECT_EQ(gray.color(), media::display_p3);
         EXPECT_EQ(gray.icc().size(), 2uz);
         EXPECT_EQ(made->format(), pixel_format::rgb16);
+    }
+
+    TEST(media_image, prints_a_pixel_format_by_its_name) {
+        EXPECT_EQ(std::format("{} {:>6}", pixel_format::gray_alpha16, pixel_format::bgra8),
+                  "gray_alpha16  bgra8");
     }
 
     TEST(media_decoder, tries_the_listed_formats_in_order_and_keeps_a_files_bytes_alive) {
