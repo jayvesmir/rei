@@ -236,6 +236,13 @@ namespace rei::media {
         const auto top =
             from.sample_bytes == 2 || to.sample_bytes == 2 ? std::uint32_t{65535} : std::uint32_t{255};
 
+        const auto reorders =
+            orientation == media::orientation::upright && !reweighs && top == 255 && to.color;
+        auto order = std::array{0uz, 0uz, 0uz};
+        if (from.color) {
+            order = from.bgr == to.bgr ? std::array{0uz, 1uz, 2uz} : std::array{2uz, 1uz, 0uz};
+        }
+
         if (copies && orientation != media::orientation::upright) {
             switch (to_bytes) {
             case 1:
@@ -265,6 +272,26 @@ namespace rei::media {
             const auto row = destination.data.subspan(y * destination_stride, row_bytes);
             if (copies && orientation == media::orientation::upright) {
                 std::ranges::copy(source.data.subspan(y * source_stride, row_bytes), row.begin());
+                continue;
+            }
+
+            if (reorders) {
+                const auto line = source.data.subspan(y * source_stride, source.info.row_bytes());
+                for (auto x = 0uz; x < destination.info.width; x++) {
+                    const auto pixel = line.subspan(x * from_bytes, from_bytes);
+                    const auto target = row.subspan(x * to_bytes, to_bytes);
+                    const auto first = pixel[order[0]];
+                    const auto second = pixel[order[1]];
+                    const auto third = pixel[order[2]];
+                    const auto alpha = from.alpha ? pixel[from_bytes - 1] : std::byte{255};
+
+                    target[0] = first;
+                    target[1] = second;
+                    target[2] = third;
+                    if (to.alpha) {
+                        target[3] = alpha;
+                    }
+                }
                 continue;
             }
 
