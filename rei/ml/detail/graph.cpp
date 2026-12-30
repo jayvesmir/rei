@@ -284,21 +284,21 @@ namespace rei::ml::detail {
     }
 
     auto operation::settle(std::vector<std::any> values) -> void {
+        auto inputs = std::vector<ml::array>{};
+        auto kernel = std::shared_ptr<const ml::kernel>{};
         {
             const auto lock = std::scoped_lock{host_values};
             std::swap(m_first_output.value, values.front());
             for (auto [output, value] : std::views::zip(m_more_outputs, values | std::views::drop(1))) {
                 std::swap(output.value, value);
             }
-        }
 
-        if (!m_inputs.empty()) {
-            m_let_go = true;
-            m_inputs = std::vector<ml::array>{};
-        }
-        if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
-            own->kernel =
-                std::make_shared<const ml::kernel>(ml::kernel{.source = {}, .name = own->kernel->name});
+            m_let_go = m_let_go || !m_inputs.empty();
+            inputs.swap(m_inputs);
+            if (auto* const own = std::get_if<nodes::kernel>(&m_node)) {
+                kernel = std::exchange(own->kernel, std::make_shared<const ml::kernel>(
+                                                        ml::kernel{.source = {}, .name = own->kernel->name}));
+            }
         }
     }
 
