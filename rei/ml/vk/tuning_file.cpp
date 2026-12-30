@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/mapped_file.hpp"
 #include "rei/formats/json.hpp"
@@ -163,12 +164,13 @@ namespace rei::ml::vk {
         const auto document = json::parse({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
         if (!document) {
             const auto& error = document.error();
-            return std::unexpected(
-                rei::error{error.code(), std::format("{}:{}", file.string(), error.detail())});
+            return std::unexpected(rei::error{
+                error.code(), std::format("{}:{}", core::detail::path_text(file), error.detail())});
         }
 
         return table_from(*document).transform_error([&](const std::string& reason) -> rei::error {
-            return rei::error{ml::error_code::invalid_argument, std::format("{}: {}", file.string(), reason)};
+            return rei::error{ml::error_code::invalid_argument,
+                              std::format("{}: {}", core::detail::path_text(file), reason)};
         });
     }
 
@@ -219,7 +221,7 @@ namespace rei::ml::vk {
         if (failure) {
             auto ignored = std::error_code{};
             std::filesystem::remove(partial, ignored);
-            return std::unexpected(rei::error{failure, "failed to write " + file.string()});
+            return std::unexpected(rei::error{failure, "failed to write " + core::detail::path_text(file)});
         }
 
         return {};

@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/utf8.hpp"
 #include "rei/formats/error_code.hpp"
@@ -197,7 +198,7 @@ namespace rei::formats::safetensors {
         if (failure) {
             auto ignored = std::error_code{};
             std::filesystem::remove(partial, ignored);
-            return std::unexpected(rei::error{failure, "failed to write " + file.string()});
+            return std::unexpected(rei::error{failure, "failed to write " + core::detail::path_text(file)});
         }
 
         return {};

@@ -27,6 +27,7 @@
 #include <dlfcn.h>
 #endif
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 
 namespace rei::gpu::slang {
@@ -88,7 +89,7 @@ namespace rei::gpu::slang {
                     : LoadLibraryW(path.c_str());
             if (handle == nullptr) {
                 return std::unexpected(
-                    std::format("{}: {}", path.string(),
+                    std::format("{}: {}", core::detail::path_text(path),
                                 std::system_category().message(static_cast<int>(GetLastError()))));
             }
 #else
@@ -96,7 +97,7 @@ namespace rei::gpu::slang {
             if (handle == nullptr) {
                 const auto* const reason = dlerror();
                 return std::unexpected(reason != nullptr ? std::string{reason}
-                                                         : path.string() + ": not loaded");
+                                                         : core::detail::path_text(path) + ": not loaded");
             }
 #endif
 
@@ -131,7 +132,8 @@ namespace rei::gpu::slang {
             find(library.offset, "spReflectionVariableLayout_GetOffset");
             find(library.space, "spReflectionVariableLayout_GetSpace");
             if (!missing.empty()) {
-                return std::unexpected(std::format("{}: no {}, so not a Slang library", path.string(),
+                return std::unexpected(std::format("{}: no {}, so not a Slang library",
+                                                   core::detail::path_text(path),
                                                    missing | std::views::join_with(std::string_view{", "}) |
                                                        std::ranges::to<std::string>()));
             }
@@ -215,7 +217,7 @@ namespace rei::gpu::slang {
 
             if (!library->directory.empty()) {
                 global->setDownstreamCompilerPath(SLANG_PASS_THROUGH_SPIRV_OPT,
-                                                  library->directory.string().c_str());
+                                                  core::detail::path_text(library->directory).c_str());
             }
         }
 
@@ -234,7 +236,7 @@ namespace rei::gpu::slang {
         });
         const auto directories = options.search_paths |
                                  std::views::transform([](const std::filesystem::path& path) -> std::string {
-                                     return path.string();
+                                     return core::detail::path_text(path);
                                  }) |
                                  std::ranges::to<std::vector>();
         const auto directory_names = directories |
@@ -261,8 +263,9 @@ namespace rei::gpu::slang {
             source.text |
             std::views::transform([](std::byte byte) -> char { return static_cast<char>(byte); }) |
             std::ranges::to<std::string>();
-        const auto name = source.file.empty() ? std::string{"source"} : source.file.stem().string();
-        const auto path = source.file.empty() ? std::string{"source"} : source.file.string();
+        const auto name =
+            source.file.empty() ? std::string{"source"} : core::detail::path_text(source.file.stem());
+        const auto path = source.file.empty() ? std::string{"source"} : core::detail::path_text(source.file);
 
         auto diagnostics = Slang::ComPtr<::slang::IBlob>{};
         auto* const loaded = session->loadModuleFromSourceString(name.c_str(), path.c_str(), text.c_str(),

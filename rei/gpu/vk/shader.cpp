@@ -23,6 +23,7 @@
 #include "spirv-tools/libspirv.hpp"
 #include "spirv_reflect/spirv_reflect.h"
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/detail/local_size.hpp"
 #include "rei/gpu/vk/detail/spirv.hpp"
@@ -304,7 +305,8 @@ namespace rei::gpu::vk {
             if (detail::content_of(data) == detail::shader_content::source) {
                 return std::unexpected(rei::error{
                     vk::error_code::invalid_spirv,
-                    std::format("{} is Slang source, load it through a vk::shader_compiler", file.string()),
+                    std::format("{} is Slang source, load it through a vk::shader_compiler",
+                                core::detail::path_text(file)),
                 });
             }
 
@@ -314,7 +316,8 @@ namespace rei::gpu::vk {
                         return shader::make(words, entry_point);
                     })
                 .transform_error([&](const rei::error& error) -> rei::error {
-                    return rei::error{error.code(), std::format("{}: {}", file.string(), error.detail()),
+                    return rei::error{error.code(),
+                                      std::format("{}: {}", core::detail::path_text(file), error.detail()),
                                       error.location()};
                 });
         });
@@ -349,7 +352,7 @@ namespace rei::gpu::vk {
         if (auto status = std::error_code{}; std::filesystem::is_directory(file, status)) {
             return std::unexpected(rei::error{
                 std::make_error_code(std::errc::is_a_directory),
-                "failed to read " + file.string(),
+                "failed to read " + core::detail::path_text(file),
             });
         }
 
@@ -365,7 +368,7 @@ namespace rei::gpu::vk {
         if (!source.is_open() || source.bad()) {
             return std::unexpected(rei::error{
                 {errno != 0 ? errno : EIO, std::generic_category()},
-                "failed to read " + file.string(),
+                "failed to read " + core::detail::path_text(file),
             });
         }
 

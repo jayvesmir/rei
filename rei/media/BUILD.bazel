@@ -46,6 +46,7 @@ cc_library(
         ":error",
         "//rei/core:ascii",
         "//rei/core:error",
+        "//rei/core:path_text",
     ],
 
     cxxopts = CXXOPTS,
@@ -166,6 +167,7 @@ cc_library(
         ":error",
         ":image_core",
         "//rei/core:error",
+        "//rei/core:path_text",
     ],
 
     cxxopts = CXXOPTS,

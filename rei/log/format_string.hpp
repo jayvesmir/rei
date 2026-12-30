@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <optional>
@@ -49,6 +50,9 @@ namespace rei::log {
         template <typename Value>
         concept failure = std::same_as<Value, rei::error> || std::same_as<Value, std::error_code>;
 
+        template <typename Value>
+        concept shown_as_text = detail::failure<Value> || std::same_as<Value, std::filesystem::path>;
+
         template <typename Value> constexpr auto resolved(Value& value) noexcept -> Value& {
             return value;
         }
@@ -64,7 +68,7 @@ namespace rei::log {
     } // namespace detail
 
     template <typename T>
-    concept loggable = detail::failure<std::remove_cvref_t<detail::resolved_t<T>>> ||
+    concept loggable = detail::shown_as_text<std::remove_cvref_t<detail::resolved_t<T>>> ||
                        detail::formattable<detail::resolved_t<T>>;
 
     template <log::loggable Value>
@@ -77,9 +81,9 @@ namespace rei::log {
         using value_t = decltype(detail::value_of(std::declval<std::remove_reference_t<Arg>&>()));
 
         template <typename Arg>
-        using shown_t =
-            std::conditional_t<detail::failure<std::remove_cvref_t<detail::resolved_t<detail::value_t<Arg>>>>,
-                               std::string, std::remove_cvref_t<detail::resolved_t<detail::value_t<Arg>>>>;
+        using shown_t = std::conditional_t<
+            detail::shown_as_text<std::remove_cvref_t<detail::resolved_t<detail::value_t<Arg>>>>, std::string,
+            std::remove_cvref_t<detail::resolved_t<detail::value_t<Arg>>>>;
 
         enum class text_fault : std::uint8_t {
             no_formatter,

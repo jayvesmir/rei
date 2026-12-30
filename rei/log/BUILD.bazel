@@ -70,6 +70,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:path_text",
         "//rei/core:utf8",
     ],
 
@@ -90,6 +91,7 @@ cc_library(
     deps = [
         ":log",
         "//rei/core:error",
+        "//rei/core:path_text",
         "//rei/crypto:compression",
     ],
 
@@ -184,6 +186,7 @@ cc_library(
         ":log",
         "//rei/core:ascii",
         "//rei/core:error",
+        "//rei/core:path_text",
     ],
 
     cxxopts = CXXOPTS,

@@ -7,7 +7,6 @@
 #include <mutex>
 #include <optional>
 #include <span>
-#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -58,9 +57,4 @@ namespace rei::log::detail {
 
     [[nodiscard]] auto rename_open_file(const std::filesystem::path& from, const std::filesystem::path& into)
         -> std::error_code;
-
-    [[nodiscard]] inline auto path_text(const std::filesystem::path& path) -> std::string {
-        const auto text = path.u8string();
-        return {text.begin(), text.end()};
-    }
 } // namespace rei::log::detail

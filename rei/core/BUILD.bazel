@@ -26,6 +26,16 @@ cc_library(
 )
 
 cc_library(
+    name = "path_text",
+    include_prefix = "core",
+
+    hdrs = ["detail/path_text.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei:__subpackages__"],
+)
+
+cc_library(
     name = "utf8",
     include_prefix = "core",
 
@@ -91,7 +101,10 @@ cc_library(
     srcs = ["mapped_file/mapped_file.cpp"],
     hdrs = ["mapped_file.hpp"],
 
-    deps = [":error"],
+    deps = [
+        ":error",
+        ":path_text",
+    ],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

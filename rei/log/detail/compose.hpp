@@ -4,6 +4,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <memory>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/log/detail/deliver.hpp"
 #include "rei/log/detail/text.hpp"
@@ -67,6 +69,12 @@ namespace rei::log::detail {
         auto text = std::string{};
         detail::append_value_text(text, *detail::error_of(value));
         return text;
+    }
+
+    template <typename Value>
+        requires std::same_as<std::remove_const_t<Value>, std::filesystem::path>
+    auto shown(Value& value) -> std::string {
+        return core::detail::path_text(value);
     }
 
     template <typename Receive, typename... Args>

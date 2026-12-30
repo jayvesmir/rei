@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/crypto/compression.hpp"
 #include "rei/log/detail/output.hpp"
@@ -31,12 +32,12 @@ namespace rei::log {
             const auto source = detail::system_file::reading(from);
             if (!source) {
                 return std::unexpected(
-                    rei::error{source.error(), "failed to open " + detail::path_text(from)});
+                    rei::error{source.error(), "failed to open " + core::detail::path_text(from)});
             }
             const auto target = detail::system_file::replacing(into);
             if (!target) {
                 return std::unexpected(
-                    rei::error{target.error(), "failed to open " + detail::path_text(into)});
+                    rei::error{target.error(), "failed to open " + core::detail::path_text(into)});
             }
             auto compressor = crypto::compressor<Format>::make(options);
             if (!compressor) {
@@ -49,13 +50,13 @@ namespace rei::log {
             for (auto last = false; !last;) {
                 if (detail::packing_stopped()) {
                     return std::unexpected(rei::error{std::make_error_code(std::errc::operation_canceled),
-                                                      "stopped packing " + detail::path_text(from)});
+                                                      "stopped packing " + core::detail::path_text(from)});
                 }
 
                 const auto size = source->read(step);
                 if (!size) {
                     return std::unexpected(
-                        rei::error{size.error(), "failed to read " + detail::path_text(from)});
+                        rei::error{size.error(), "failed to read " + core::detail::path_text(from)});
                 }
                 last = *size == 0;
 
@@ -67,7 +68,8 @@ namespace rei::log {
 
                 auto rest = std::span<const std::byte>{packed};
                 if (const auto failed = target->write(rest)) {
-                    return std::unexpected(rei::error{failed, "failed to write " + detail::path_text(into)});
+                    return std::unexpected(
+                        rei::error{failed, "failed to write " + core::detail::path_text(into)});
                 }
             }
 

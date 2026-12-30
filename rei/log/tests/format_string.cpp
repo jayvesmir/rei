@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <new>
@@ -22,6 +23,7 @@
 #include "rei/log/format_string.hpp"
 #include "rei/log/logger.hpp"
 #include "rei/log/memory.hpp"
+#include "rei/log/print.hpp"
 #include "rei/log/record.hpp"
 
 namespace {
@@ -326,5 +328,26 @@ namespace rei::log::tests {
         out.error("cannot open: {:>4}", open());
         EXPECT_EQ(kept.records().at(0).message, std::format("cannot open: {}: {}", code.message(), detail));
         expect_fields({});
+    }
+
+    TEST(log_format_string, a_path_is_its_utf8_text) {
+        const auto path = std::filesystem::path{u8"\u65E5\u672C \u00E4.txt"};
+        const auto text = std::string_view{"\xE6\x97\xA5\xE6\x9C\xAC \xC3\xA4.txt"};
+        const auto kept = log::memory{};
+        const auto out = log::logger{"", {}, kept};
+
+        out.info("reading {} as {file}", path, path, log::field("other", path));
+        log::info(kept, "reading {} as {file}", path, path, log::field("other", path));
+
+        const auto records = kept.records();
+        ASSERT_EQ(records.size(), 2);
+        for (const auto& record : records) {
+            EXPECT_EQ(record.message, std::format("reading {0} as {0}", text));
+            ASSERT_EQ(record.fields.size(), 2);
+            EXPECT_EQ(record.fields[0].name, "file");
+            EXPECT_EQ(record.fields[0].value, log::value{text});
+            EXPECT_EQ(record.fields[1].name, "other");
+            EXPECT_EQ(record.fields[1].value, log::value{text});
+        }
     }
 } // namespace rei::log::tests

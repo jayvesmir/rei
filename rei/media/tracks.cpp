@@ -25,6 +25,7 @@
 #include <unistd.h>
 #endif
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/bytes.hpp"
@@ -138,7 +139,7 @@ namespace rei::media {
         if (auto status = std::error_code{}; std::filesystem::is_directory(file, status)) {
             return std::unexpected(rei::error{
                 std::make_error_code(std::errc::is_a_directory),
-                "failed to open " + file.string(),
+                "failed to open " + core::detail::path_text(file),
             });
         }
 
@@ -149,7 +150,7 @@ namespace rei::media {
         if (handle == INVALID_HANDLE_VALUE) {
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(GetLastError()), std::system_category()},
-                "failed to open " + file.string(),
+                "failed to open " + core::detail::path_text(file),
             });
         }
 
@@ -158,7 +159,7 @@ namespace rei::media {
         if (GetFileSizeEx(handle, &size) == 0) {
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(GetLastError()), std::system_category()},
-                "failed to find the size of " + file.string(),
+                "failed to find the size of " + core::detail::path_text(file),
             });
         }
 
@@ -168,7 +169,7 @@ namespace rei::media {
         if (descriptor == -1) {
             return std::unexpected(rei::error{
                 {errno, std::generic_category()},
-                "failed to open " + file.string(),
+                "failed to open " + core::detail::path_text(file),
             });
         }
 
@@ -177,7 +178,7 @@ namespace rei::media {
         if (end == -1) {
             return std::unexpected(rei::error{
                 {errno, std::generic_category()},
-                "failed to find the size of " + file.string(),
+                "failed to find the size of " + core::detail::path_text(file),
             });
         }
 
@@ -264,7 +265,7 @@ namespace rei::media {
         if (auto status = std::error_code{}; std::filesystem::is_directory(file, status)) {
             return std::unexpected(rei::error{
                 std::make_error_code(std::errc::is_a_directory),
-                "failed to create " + file.string(),
+                "failed to create " + core::detail::path_text(file),
             });
         }
 
@@ -274,7 +275,7 @@ namespace rei::media {
         if (handle == INVALID_HANDLE_VALUE) {
             return std::unexpected(rei::error{
                 {static_cast<std::int32_t>(GetLastError()), std::system_category()},
-                "failed to create " + file.string(),
+                "failed to create " + core::detail::path_text(file),
             });
         }
 
@@ -285,7 +286,7 @@ namespace rei::media {
         if (descriptor == -1) {
             return std::unexpected(rei::error{
                 {errno, std::generic_category()},
-                "failed to create " + file.string(),
+                "failed to create " + core::detail::path_text(file),
             });
         }
 
