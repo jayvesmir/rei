@@ -27,7 +27,8 @@ namespace rei::crypto {
 
         auto zstd_failure(std::size_t result, std::error_code otherwise) -> rei::error {
             if (ZSTD_getErrorCode(result) == ZSTD_error_memory_allocation) {
-                return rei::error{std::make_error_code(std::errc::not_enough_memory), "zstd can't allocate"};
+                return rei::error{std::make_error_code(std::errc::not_enough_memory),
+                                  "zstd can't allocate its buffers"};
             }
 
             return rei::error{otherwise, std::format("zstd: {}", ZSTD_getErrorName(result))};
@@ -165,7 +166,8 @@ namespace rei::crypto {
                     return std::unexpected(zstd_failure(hint, error_code::corrupt_data));
                 }
                 if (max_size && produced > *max_size) {
-                    return std::unexpected(rei::error{error_code::output_too_large, "output past max_size"});
+                    return std::unexpected(rei::error{error_code::output_too_large,
+                                                      std::format("max_size is {} bytes", *max_size)});
                 }
 
                 const auto consumed = input.pos == input.size;

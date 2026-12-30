@@ -425,4 +425,10 @@ namespace rei::crypto::tests {
                   stream);
         EXPECT_EQ(crypto::decompress<compression_format::brotli>(stream, std::nullopt), hello);
     }
+
+    TEST(compression_brotli, a_large_window_is_named_in_words) {
+        const auto refused = crypto::decompress<compression_format::brotli>(unhex("11 1e"), std::nullopt);
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().detail(), "brotli: a window outside 10 to 24 bits");
+    }
 } // namespace rei::crypto::tests
