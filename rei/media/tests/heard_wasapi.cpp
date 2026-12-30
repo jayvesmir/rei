@@ -35,6 +35,7 @@ namespace rei::media::tests {
     namespace {
         constexpr auto activation_limit = DWORD{10'000};
         constexpr auto packet_limit = DWORD{200};
+        constexpr auto listening_limit = std::chrono::seconds{5};
         constexpr auto buffer_length = REFERENCE_TIME{10'000'000};
 
         using counter_time = std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>>;
@@ -108,13 +109,13 @@ namespace rei::media::tests {
             return {};
         }
 
-        auto find_output() -> outcome {
+        auto find_output() -> std::expected<owned<IMMDevice>, std::string> {
             auto devices = owned<IMMDeviceEnumerator>{};
             if (auto made = checked("CoCreateInstance",
                                     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                                      __uuidof(IMMDeviceEnumerator), std::out_ptr(devices)));
                 !made) {
-                return made;
+                return std::unexpected(std::move(made).error());
             }
 
             auto device = owned<IMMDevice>{};
@@ -123,7 +124,8 @@ namespace rei::media::tests {
                 return std::unexpected("this machine has no sound output");
             }
 
-            return checked("IMMDeviceEnumerator::GetDefaultAudioEndpoint", code);
+            return checked("IMMDeviceEnumerator::GetDefaultAudioEndpoint", code)
+                .transform([&] -> owned<IMMDevice> { return std::move(device); });
         }
 
         auto activate() -> std::expected<owned<IAudioClient>, std::string> {
@@ -189,6 +191,58 @@ namespace rei::media::tests {
                 .SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
             };
         }
+
+        // Windows takes the first 30 ms of a stream at once, and process loopback misses up to all of them in
+        // a program that played nothing before. A stream of silence keeps it listening.
+        class silence {
+          private:
+            owned<IAudioClient> m_client;
+            owned<IAudioRenderClient> m_render;
+            UINT32 m_size{};
+
+          public:
+            [[nodiscard]] auto refill() -> outcome {
+                auto padding = UINT32{};
+                auto asked =
+                    checked("IAudioClient::GetCurrentPadding", m_client->GetCurrentPadding(&padding));
+                if (!asked || padding == m_size) {
+                    return asked;
+                }
+
+                BYTE* data = nullptr;
+                return checked("IAudioRenderClient::GetBuffer", m_render->GetBuffer(m_size - padding, &data))
+                    .and_then([&] -> outcome {
+                        return checked("IAudioRenderClient::ReleaseBuffer",
+                                       m_render->ReleaseBuffer(m_size - padding, AUDCLNT_BUFFERFLAGS_SILENT));
+                    });
+            }
+
+            [[nodiscard]] auto start(IMMDevice& device, const WAVEFORMATEXTENSIBLE& format) -> outcome {
+                if (auto activated =
+                        checked("IMMDevice::Activate", device.Activate(__uuidof(IAudioClient), CLSCTX_ALL,
+                                                                       nullptr, std::out_ptr(m_client)));
+                    !activated) {
+                    return activated;
+                }
+
+                return checked("IAudioClient::Initialize",
+                               m_client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                                    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                                                        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                                                    buffer_length, 0, &format.Format, nullptr))
+                    .and_then([&] -> outcome {
+                        return checked("IAudioClient::GetBufferSize", m_client->GetBufferSize(&m_size));
+                    })
+                    .and_then([&] -> outcome {
+                        return checked(
+                            "IAudioClient::GetService(IAudioRenderClient)",
+                            m_client->GetService(__uuidof(IAudioRenderClient), std::out_ptr(m_render)));
+                    })
+                    .and_then([this] -> outcome { return refill(); })
+                    .and_then(
+                        [this] -> outcome { return checked("IAudioClient::Start", m_client->Start()); });
+            }
+        };
     } // namespace
 
     struct recorder::state_type {
@@ -247,15 +301,36 @@ namespace rei::media::tests {
             }
         }
 
+        auto listen(IAudioCaptureClient& capture, HANDLE arrived) -> outcome {
+            const auto until = std::chrono::steady_clock::now() + listening_limit;
+            while (samples.size() < std::size_t{info.rate / 10} * info.channels.count) {
+                if (std::chrono::steady_clock::now() > until) {
+                    return std::unexpected("process loopback gave no 100 ms of sound within 5 s");
+                }
+
+                WaitForSingleObject(arrived, packet_limit);
+                if (auto kept = keep(capture); !kept) {
+                    return kept;
+                }
+            }
+
+            return {};
+        }
+
         auto record(std::promise<outcome> ready) -> void {
             const auto joined = apartment{};
             const auto arrived = event_handle{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+            auto output = owned<IMMDevice>{};
+            auto quiet = silence{};
             auto client = owned<IAudioClient>{};
             auto capture = owned<IAudioCaptureClient>{};
             const auto format = wave_format(info);
             auto opened =
                 checked("CoInitializeEx", joined.code)
-                    .and_then(find_output)
+                    .and_then([&] -> outcome {
+                        return find_output().transform(
+                            [&](owned<IMMDevice> found) -> void { output = std::move(found); });
+                    })
                     .and_then([&] -> outcome {
                         return activate().transform(
                             [&](owned<IAudioClient> made) -> void { client = std::move(made); });
@@ -275,7 +350,9 @@ namespace rei::media::tests {
                             "IAudioClient::GetService(IAudioCaptureClient)",
                             client->GetService(__uuidof(IAudioCaptureClient), std::out_ptr(capture)));
                     })
-                    .and_then([&] -> outcome { return checked("IAudioClient::Start", client->Start()); });
+                    .and_then([&] -> outcome { return checked("IAudioClient::Start", client->Start()); })
+                    .and_then([&] -> outcome { return quiet.start(*output, format); })
+                    .and_then([&] -> outcome { return listen(*capture, arrived.get()); });
             const auto recording = opened.has_value();
             ready.set_value(std::move(opened));
             if (!recording) {
@@ -286,7 +363,7 @@ namespace rei::media::tests {
             auto kept = outcome{};
             while (kept && WaitForMultipleObjects(static_cast<DWORD>(events.size()), events.data(), FALSE,
                                                   packet_limit) != WAIT_OBJECT_0) {
-                kept = keep(*capture);
+                kept = quiet.refill().and_then([&] -> outcome { return keep(*capture); });
             }
             if (!kept) {
                 std::println("process loopback ended early: {}", kept.error());
