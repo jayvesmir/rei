@@ -30,13 +30,14 @@ namespace rei::core::detail {
         special_query,
         path,
         userinfo,
+        component,
+        form,
     };
 
     // url/encoding.cpp
     auto append_percent_encoded(std::string& output, char unit) -> void;
     auto percent_encode(std::string& output, char unit, detail::encode_set set) -> void;
     auto percent_encode(std::string_view input, detail::encode_set set) -> std::string;
-    auto percent_decode(std::string_view input) -> std::string;
 
     // url/host.cpp
     auto parse_host(std::string_view input, bool is_opaque) -> std::expected<std::string, rei::error>;

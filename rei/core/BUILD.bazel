@@ -84,6 +84,7 @@ cc_library(
 
         "url/encoding.cpp",
         "url/host.cpp",
+        "url/params.cpp",
         "url/parser.cpp",
         "url/serializer.cpp",
         "url/writers.cpp",

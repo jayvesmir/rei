@@ -220,7 +220,7 @@ namespace rei::core::detail {
                                               "only file URLs have a file path"});
         }
 
-        auto decoded = detail::percent_decode(url.path);
+        auto decoded = core::percent_decode(url.path);
         if (decoded.contains('\0')) {
             return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
                                               "file URL has an encoded NUL in its path"});

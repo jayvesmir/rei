@@ -30,6 +30,10 @@ namespace rei::core::detail {
                 return std::string_view{" \"#<>?^`{}"}.contains(unit);
             case encode_set::userinfo:
                 return std::string_view{" \"#<>?^`{}/:;=@[\\]|"}.contains(unit);
+            case encode_set::component:
+                return in_encode_set(unit, encode_set::userinfo) || std::string_view{"$%&+,"}.contains(unit);
+            case encode_set::form:
+                return in_encode_set(unit, encode_set::component) || std::string_view{"!'()~"}.contains(unit);
             }
 
             std::unreachable();
@@ -46,6 +50,8 @@ namespace rei::core::detail {
                      encode_set::special_query,
                      encode_set::path,
                      encode_set::userinfo,
+                     encode_set::component,
+                     encode_set::form,
                  }) {
                 for (auto byte = 0uz; byte < table.size(); byte++) {
                     if (in_encode_set(static_cast<char>(byte), set)) {
@@ -83,27 +89,33 @@ namespace rei::core::detail {
 
         return output;
     }
+} // namespace rei::core::detail
 
-    auto percent_decode(std::string_view input) -> std::string {
-        if (!input.contains('%')) {
-            return std::string{input};
+namespace rei::core {
+    auto percent_encode(std::string_view text) -> std::string {
+        return detail::percent_encode(text, detail::encode_set::component);
+    }
+
+    auto percent_decode(std::string_view text) -> std::string {
+        if (!text.contains('%')) {
+            return std::string{text};
         }
 
         std::string output;
-        for (auto i = 0uz; i < input.size(); i++) {
-            auto hex = input.substr(i + 1, 2);
+        for (auto i = 0uz; i < text.size(); i++) {
+            auto hex = text.substr(i + 1, 2);
 
             std::uint8_t byte{};
-            if (input[i] == '%' && hex.size() == 2 &&
+            if (text[i] == '%' && hex.size() == 2 &&
                 std::from_chars(hex.data(), hex.data() + hex.size(), byte, 16).ptr ==
                     hex.data() + hex.size()) {
                 output += static_cast<char>(byte);
                 i += 2;
             } else {
-                output += input[i];
+                output += text[i];
             }
         }
 
         return output;
     }
-} // namespace rei::core::detail
+} // namespace rei::core

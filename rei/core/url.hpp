@@ -4,10 +4,12 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
@@ -22,6 +24,38 @@ namespace rei::core {
         std::string_view path{};
         std::optional<std::string_view> query{};
         std::optional<std::string_view> fragment{};
+    };
+
+    [[nodiscard]] auto percent_encode(std::string_view text) -> std::string;
+    [[nodiscard]] auto percent_decode(std::string_view text) -> std::string;
+
+    class url_params {
+      public:
+        using param = std::pair<std::string, std::string>;
+
+      private:
+        std::vector<url_params::param> m_params;
+
+      public:
+        url_params() = default;
+        url_params(std::initializer_list<url_params::param> params) : m_params(params) {}
+
+        [[nodiscard]] static auto parse(std::string_view text) -> core::url_params;
+        [[nodiscard]] auto serialize() const -> std::string;
+
+        [[nodiscard]] auto find(std::string_view name) const noexcept -> std::optional<std::string_view>;
+        auto add(std::string_view name, std::string_view value) -> void;
+        auto set(std::string_view name, std::string_view value) -> void;
+        auto remove(std::string_view name) -> void;
+
+        [[nodiscard]] auto begin() const noexcept -> std::vector<url_params::param>::const_iterator {
+            return m_params.begin();
+        }
+        [[nodiscard]] auto end() const noexcept -> std::vector<url_params::param>::const_iterator {
+            return m_params.end();
+        }
+
+        auto operator==(const url_params&) const -> bool = default;
     };
 
     namespace detail {
