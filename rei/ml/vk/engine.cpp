@@ -212,6 +212,10 @@ namespace rei::ml::vk {
         return wanted;
     }
 
+    auto engine::device_options() -> gpu::vk::device_options {
+        return {.prefer = engine::features(), .compute = true};
+    }
+
     auto engine::make(const gpu::vk::device& device, const vk::engine_options& options)
         -> std::expected<vk::engine, rei::error> {
         return backend::vk::device::make(device, options)

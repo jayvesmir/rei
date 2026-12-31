@@ -13,8 +13,7 @@ namespace rei::ml::backend {
     auto open_gpu(const ml::engine_options& options) -> std::expected<backend::engines, rei::error> {
         return gpu::vk::instance::make()
             .and_then([](const gpu::vk::instance& instance) -> std::expected<gpu::vk::device, rei::error> {
-                return gpu::vk::device::make(instance,
-                                             {.prefer = ml::vk::engine::features(), .compute = true});
+                return gpu::vk::device::make(instance, ml::vk::engine::device_options());
             })
             .and_then([&](const gpu::vk::device& device) -> std::expected<ml::vk::engine, rei::error> {
                 return ml::vk::engine::make(device, {

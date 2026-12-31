@@ -204,12 +204,12 @@ namespace rei::ml::tests {
             -> void {
             m_engine.reset();
 
-            auto wanted = ml::vk::engine::features();
-            std::erase_if(wanted, [&](gpu::vk::feature feature) -> bool {
+            auto wanted = ml::vk::engine::device_options();
+            std::erase_if(wanted.prefer, [&](gpu::vk::feature feature) -> bool {
                 return std::ranges::contains(withheld, feature);
             });
 
-            make_device({.prefer = std::move(wanted), .compute = true});
+            make_device(wanted);
             if (!vulkan::ready()) {
                 return;
             }

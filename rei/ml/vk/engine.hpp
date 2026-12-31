@@ -51,6 +51,7 @@ namespace rei::ml::vk {
         using ticket = gpu::vk::ticket;
 
         [[nodiscard]] static auto features() -> std::vector<gpu::vk::feature>;
+        [[nodiscard]] static auto device_options() -> gpu::vk::device_options;
         static auto make(const gpu::vk::device& device, const vk::engine_options& options = {})
             -> std::expected<vk::engine, rei::error>;
 
