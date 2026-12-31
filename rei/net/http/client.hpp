@@ -32,6 +32,7 @@ namespace rei::net::http {
         std::size_t max_idle_per_host{4};
         // std::nullopt keeps an idle connection until the server closes it.
         std::optional<std::chrono::milliseconds> idle_timeout{std::chrono::seconds{90}};
+        bool accept_compressed{};
 
         // Added to every request that doesn't set the same name.
         http::headers headers{};

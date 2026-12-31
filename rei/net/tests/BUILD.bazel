@@ -43,6 +43,7 @@ cc_test(
     ],
 
     deps = [
+        "//rei/crypto:compression_deflate",
         "//rei/net",
         "//rei/net:lookup",
         "@aws-lc//:ssl",

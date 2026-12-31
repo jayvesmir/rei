@@ -28,6 +28,8 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
+#include "rei/crypto/compression.hpp"
+#include "rei/crypto/error_code.hpp"
 #include "rei/net/any_stream.hpp"
 #include "rei/net/endpoint.hpp"
 #include "rei/net/error_code.hpp"
@@ -134,6 +136,10 @@ namespace rei::net::tests {
             }
 
             return text;
+        }
+
+        auto gzip(std::string_view text) -> std::vector<std::byte> {
+            return crypto::compress<crypto::compression_format::gzip>(tests::as_bytes(text)).value();
         }
 
         auto make_folder(std::string_view name,
@@ -356,6 +362,99 @@ namespace rei::net::tests {
         ASSERT_TRUE(uploaded) << uploaded.error();
         EXPECT_EQ(uploaded->body.text(), std::to_string(2 * copy_size));
         EXPECT_EQ(request_calls, 3);
+    }
+
+    TEST(http_client_server, client_asks_for_gzip_and_decompresses_the_answer_when_enabled) {
+        const auto text = patterned_text(100'000);
+        const test_server server{[&](http::request& request) -> http::response {
+            const auto accepted = request.header("Accept-Encoding").value_or("nothing");
+            const auto coding = request.path() == "/unasked" ? "br" : "gzip";
+
+            return {
+                .headers = {{.name = "Content-Encoding", .value = coding},
+                            {.name = "X-Accepted", .value = accepted},
+                            {.name = "X-Port", .value = std::to_string(request.peer().port)}},
+                .body = gzip(text),
+            };
+        }};
+        http::client client{{.accept_compressed = true}};
+
+        const auto sent = client.send({.url = server.url("/")});
+        ASSERT_TRUE(sent) << sent.error();
+        EXPECT_EQ(sent->headers.find("X-Accepted"), "gzip");
+        EXPECT_EQ(sent->body.text(), text);
+        EXPECT_FALSE(sent->headers.find("Content-Encoding"));
+        EXPECT_FALSE(sent->headers.find("Content-Length"));
+
+        auto streamed = client.stream({.url = server.url("/")});
+        ASSERT_TRUE(streamed) << streamed.error();
+        EXPECT_FALSE(streamed->body.size());
+        EXPECT_EQ(read_all(streamed->body).value(), text);
+
+        const auto unasked = client.send({.url = server.url("/unasked")});
+        ASSERT_TRUE(unasked) << unasked.error();
+        EXPECT_EQ(unasked->headers.find("Content-Encoding"), "br");
+        EXPECT_TRUE(std::ranges::equal(unasked->body.bytes(), gzip(text)));
+        EXPECT_EQ(unasked->headers.find("X-Port"), sent->headers.find("X-Port"));
+
+        const auto expect_untouched = [&](const std::expected<http::response, rei::error>& response,
+                                          std::string_view accepted) -> void {
+            ASSERT_TRUE(response) << response.error();
+            EXPECT_EQ(response->headers.find("X-Accepted"), accepted);
+            EXPECT_EQ(response->headers.find("Content-Encoding"), "gzip");
+            EXPECT_EQ(response->headers.find("Content-Length"), std::to_string(gzip(text).size()));
+        };
+        expect_untouched(client.send({
+                             .url = server.url("/"),
+                             .headers = {{.name = "Accept-Encoding", .value = "gzip;q=0.5"}},
+                         }),
+                         "gzip;q=0.5");
+        expect_untouched(client.send({
+                             .url = server.url("/"),
+                             .headers = {{.name = "Range", .value = "bytes=0-9"}},
+                         }),
+                         "nothing");
+        expect_untouched(client.send({.method = "HEAD", .url = server.url("/")}), "nothing");
+        expect_untouched(http::client{}.send({.url = server.url("/")}), "nothing");
+    }
+
+    TEST(http_client_server, client_limits_a_decompressed_body_and_reports_a_broken_one) {
+        const auto zeros = gzip(std::string(1024uz * 1024, '\0'));
+        const test_server server{[&](http::request& request) -> http::response {
+            auto body = zeros;
+            if (request.path() == "/cut") {
+                body.resize(body.size() - 1);
+            } else if (request.path() == "/corrupt") {
+                body.front() = std::byte{};
+            } else if (request.path() == "/nothing") {
+                return {
+                    .headers = {{.name = "Content-Encoding", .value = "gzip"}},
+                    .body = http::body{[](std::span<std::byte>) -> std::expected<std::size_t, rei::error> {
+                        return 0;
+                    }},
+                };
+            }
+
+            return {.headers = {{.name = "Content-Encoding", .value = "gzip"}}, .body = std::move(body)};
+        }};
+
+        http::client client{{.max_body_size = 1024uz * 1024, .accept_compressed = true}};
+        const auto whole = client.send({.url = server.url("/")});
+        ASSERT_TRUE(whole) << whole.error();
+        EXPECT_EQ(whole->body.size(), 1024uz * 1024);
+
+        EXPECT_TRUE(tests::has_error(client.send({.url = server.url("/cut")}),
+                                     crypto::make_error_code(crypto::error_code::truncated_data)));
+        EXPECT_TRUE(tests::has_error(client.send({.url = server.url("/corrupt")}),
+                                     crypto::make_error_code(crypto::error_code::corrupt_data)));
+
+        const auto nothing = client.send({.url = server.url("/nothing")});
+        ASSERT_TRUE(nothing) << nothing.error();
+        EXPECT_TRUE(nothing->body.text().empty());
+
+        http::client smaller{{.max_body_size = (1024uz * 1024) - 1, .accept_compressed = true}};
+        EXPECT_TRUE(tests::has_error(smaller.send({.url = server.url("/")}),
+                                     http::make_error_code(http::error_code::body_too_large)));
     }
 
     TEST(http_client_server, a_served_folder_answers_files_with_their_type_length_and_date) {
