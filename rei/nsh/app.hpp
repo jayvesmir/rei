@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <concepts>
+#include <cstdlib>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -226,10 +229,46 @@ namespace rei::nsh {
                     return {};
                 });
         }
+
+        class terminate_guard {
+          private:
+            static inline std::atomic<std::terminate_handler> m_previous = nullptr;
+            static inline std::recursive_mutex m_ending;
+            bool m_installed = std::get_terminate() != _restore_terminal;
+
+            static auto _restore_terminal() -> void {
+                auto ending = std::scoped_lock{m_ending};
+                rei_nsh_restore_terminal();
+                if (auto previous = m_previous.exchange(nullptr)) {
+                    previous();
+                }
+
+                std::abort();
+            }
+
+          public:
+            terminate_guard() {
+                if (m_installed) {
+                    m_previous = std::get_terminate();
+                    std::set_terminate(_restore_terminal);
+                }
+            }
+
+            terminate_guard(const terminate_guard&) = delete;
+            auto operator=(const terminate_guard&) -> terminate_guard& = delete;
+
+            ~terminate_guard() {
+                auto ended = std::scoped_lock{m_ending};
+                if (m_installed && std::get_terminate() == _restore_terminal) {
+                    std::set_terminate(m_previous);
+                }
+            }
+        };
     } // namespace detail
 
     [[nodiscard]] inline auto run_app(nsh::root made, const nsh::app_options& options = {})
         -> std::expected<void, rei::error> {
+        auto guard = detail::terminate_guard{};
         return detail::launch(rei_nsh_run_app, made, options);
     }
 

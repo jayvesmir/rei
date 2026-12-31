@@ -349,6 +349,13 @@ pub unsafe extern "C" fn rei_nsh_serve(
 }
 
 /// # Safety
+/// No requirement: without a terminal session it does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rei_nsh_restore_terminal() {
+    rei_nsh_backend::restore();
+}
+
+/// # Safety
 /// No requirement: off the engine thread it fails.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_quit(failure: sink) -> i32 {

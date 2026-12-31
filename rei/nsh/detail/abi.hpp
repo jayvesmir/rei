@@ -1375,6 +1375,7 @@ auto rei_nsh_serve(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options op
 auto rei_nsh_web_main() -> void;
 auto rei_nsh_run_in_memory(rei_nsh_sink failure, rei_nsh_fn root, rei_nsh_app_options options,
                            std::uint16_t columns, std::uint16_t rows, rei_nsh_sink shown) -> std::int32_t;
+auto rei_nsh_restore_terminal() -> void;
 auto rei_nsh_quit(rei_nsh_sink failure) -> std::int32_t;
 auto rei_nsh_dispatcher(rei_nsh_sink failure, rei_nsh_queue** out) -> std::int32_t;
 auto rei_nsh_post(rei_nsh_sink failure, rei_nsh_queue* queue, rei_nsh_fn run) -> std::int32_t;
@@ -1721,6 +1722,8 @@ namespace rei::nsh::detail {
                 return std::invoke(run, std::forward<Args>(args)...);
             }
 #if defined(__cpp_exceptions)
+        } catch (const std::bad_expected_access<rei::error>& thrown) {
+            return std::unexpected(thrown.error());
         } catch (const std::system_error& thrown) {
             return std::unexpected(rei::error{thrown.code(), thrown.what()});
         } catch (const std::exception& thrown) {
