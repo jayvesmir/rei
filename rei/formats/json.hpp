@@ -446,4 +446,6 @@ namespace rei::formats::json {
         -> std::expected<json::value, rei::error>;
 
     auto serialize(const json::value& value) -> std::expected<std::string, rei::error>;
+    [[nodiscard]] auto serialize_indented(const json::value& value, std::size_t spaces)
+        -> std::expected<std::string, rei::error>;
 } // namespace rei::formats::json

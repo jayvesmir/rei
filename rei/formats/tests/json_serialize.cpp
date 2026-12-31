@@ -62,6 +62,41 @@ namespace rei::formats::tests {
         EXPECT_EQ(json::parse(*large), json::value{wide});
     }
 
+    TEST(json_serialize, writes_indented_lines) {
+        const json::value document{json::object{
+            {"name", R"(a "quoted", [listed]: {text}\)"},
+            {"numbers", json::array{1, -2.5, json::array{}, json::object{}}},
+            {"nested", json::object{{"deep", json::array{json::object{{"last", nullptr}}}}}},
+        }};
+
+        const auto text = json::serialize_indented(document, 2);
+        EXPECT_EQ(text, R"({
+  "name": "a \"quoted\", [listed]: {text}\\",
+  "numbers": [
+    1,
+    -2.5,
+    [],
+    {}
+  ],
+  "nested": {
+    "deep": [
+      {
+        "last": null
+      }
+    ]
+  }
+})");
+        EXPECT_EQ(json::parse(text.value_or("")), document);
+
+        EXPECT_EQ(json::serialize_indented(json::array{1, true}, 0), "[\n1,\ntrue\n]");
+        EXPECT_EQ(json::serialize_indented(json::object{}, 4), "{}");
+        EXPECT_EQ(json::serialize_indented("alone", 4), R"("alone")");
+
+        const auto refused = json::serialize_indented(json::object{{"bad", "\xFF"}}, 2);
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().detail(), "bad: the string is not valid UTF-8");
+    }
+
     TEST(json_serialize, closes_deep_nesting_within_its_buffer) {
         for (auto depth : {100uz, 128uz, 300uz, 1000uz, 2000uz}) {
             json::value nested = 0;
