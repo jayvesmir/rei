@@ -1,9 +1,11 @@
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <latch>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -406,6 +408,40 @@ namespace rei::net::tests {
         for (const auto& client : clients) {
             EXPECT_EQ(client.close_status()->code, websocket::close_code::going_away);
         }
+    }
+
+    TEST(websocket_client_server, stop_timeout_ends_a_connection_whose_peer_never_answers_the_close) {
+        std::latch opened{1};
+        std::atomic<std::int32_t> reports{};
+
+        http::router router;
+        ASSERT_TRUE(router.route("GET /echo", [&](http::request& request) -> http::response {
+            auto patient = quiet;
+            patient.close_timeout = 20s;
+            patient.io_timeout = 20s;
+
+            return websocket::accept(
+                request, {.connection = patient},
+                [&](websocket::connection& connection) -> std::expected<void, rei::error> {
+                    opened.count_down();
+                    return echo(connection);
+                });
+        }));
+
+        std::optional<test_server> server{std::in_place, router,
+                                          http::server_options{
+                                              .stop_timeout = 500ms,
+                                              .on_error = [&](const rei::error&) -> void { reports++; },
+                                          }};
+        auto silent = connect_to(server->port());
+        ASSERT_TRUE(silent) << silent.error();
+        ASSERT_TRUE(silent->send(tests::as_bytes(upgrade_text(server->port(), "/echo", ""))));
+        opened.wait();
+
+        const auto started = std::chrono::steady_clock::now();
+        server.reset();
+        EXPECT_LT(std::chrono::steady_clock::now() - started, 10s);
+        EXPECT_EQ(reports, 0);
     }
 
     TEST(websocket_client_server, handler_errors_reach_on_error_and_the_peers_doing_does_not) {
