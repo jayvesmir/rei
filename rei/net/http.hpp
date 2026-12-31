@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/bytes.hpp"
 #include "rei/core/error.hpp"
 #include "rei/net/http/error_code.hpp"
 
@@ -341,9 +342,7 @@ namespace rei::net::http {
 
         // Both are empty for a streamed body.
         [[nodiscard]] auto bytes() const noexcept -> std::span<const std::byte> { return m_data; }
-        [[nodiscard]] auto text() const noexcept -> std::string_view {
-            return {reinterpret_cast<const char*>(m_data.data()), m_data.size()};
-        }
+        [[nodiscard]] auto text() const noexcept -> std::string_view { return core::as_text(m_data); }
 
         auto read(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
     };

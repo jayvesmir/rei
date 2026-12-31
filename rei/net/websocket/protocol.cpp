@@ -14,6 +14,7 @@
 
 #include <openssl/rand.h>
 
+#include "rei/core/bytes.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
 #include "rei/core/utf8.hpp"
@@ -35,10 +36,6 @@ namespace rei::net::websocket {
         constexpr auto smallest_compressing_window = std::uint8_t{9};
 
         constexpr std::array deflate_tail{std::byte{0x00}, std::byte{0x00}, std::byte{0xFF}, std::byte{0xFF}};
-
-        auto as_text(std::span<const std::byte> bytes) -> std::string_view {
-            return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-        }
 
         auto is_allowed(std::uint16_t code) -> bool {
             return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) ||
@@ -336,7 +333,7 @@ namespace rei::net::websocket {
                              "a close frame with a code that isn't allowed", output);
             }
 
-            const auto reason = as_text(std::span{m_control}.subspan(2));
+            const auto reason = core::as_text(std::span{m_control}.subspan(2));
             if (!core::utf8::is_valid(reason)) {
                 return _fail(error_code::invalid_utf8, close_code::invalid_payload,
                              "a close reason that isn't UTF-8", output);
@@ -428,7 +425,7 @@ namespace rei::net::websocket {
             }
 
             if (kind == websocket::kind::text &&
-                (!m_received_text.feed(as_text(bytes)) || (last && !m_received_text.complete()))) {
+                (!m_received_text.feed(core::as_text(bytes)) || (last && !m_received_text.complete()))) {
                 return _fail(error_code::invalid_utf8, close_code::invalid_payload,
                              "a text message that isn't UTF-8", output);
             }
@@ -539,7 +536,8 @@ namespace rei::net::websocket {
         }
 
         auto text = m_sending ? m_sent_text : core::utf8::validator{};
-        if (kind == websocket::kind::text && (!text.feed(as_text(bytes)) || (last && !text.complete()))) {
+        if (kind == websocket::kind::text &&
+            (!text.feed(core::as_text(bytes)) || (last && !text.complete()))) {
             return std::unexpected(rei::error{core::error_code::invalid_argument, "text that isn't UTF-8"});
         }
 

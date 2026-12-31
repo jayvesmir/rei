@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/bytes.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/mapped_file.hpp"
 #include "rei/formats/error_code.hpp"
@@ -71,8 +72,7 @@ namespace rei::formats::safetensors {
         }
 
         const auto header_bytes = data.subspan(detail::length_size, static_cast<std::size_t>(length));
-        const auto header =
-            std::string_view{reinterpret_cast<const char*>(header_bytes.data()), header_bytes.size()};
+        const auto header = core::as_text(header_bytes);
         const auto payload = data.subspan(detail::length_size + header_bytes.size());
 
         if (header.starts_with(byte_order_mark)) {

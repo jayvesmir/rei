@@ -87,6 +87,7 @@ cc_library(
     deps = [
         ":error",
         ":json",
+        "//rei/core:bytes",
         "//rei/core:error",
         "//rei/core:mapped_file",
         "//rei/core:path_text",

@@ -1,15 +1,14 @@
 #include <array>
 #include <concepts>
 #include <cstddef>
-#include <cstdint>
 #include <expected>
-#include <format>
 #include <span>
 #include <string>
 #include <string_view>
 
 #include "gtest/gtest.h"
 
+#include "rei/core/bytes.hpp"
 #include "rei/core/error.hpp"
 #include "rei/crypto/hash.hpp"
 
@@ -31,12 +30,7 @@ namespace rei::crypto::tests {
             return "error: " + digest.error().code().message();
         }
 
-        auto text = std::string{};
-        for (auto byte : *digest) {
-            text += std::format("{:02x}", std::to_integer<std::uint8_t>(byte));
-        }
-
-        return text;
+        return core::to_hex(*digest);
     }
 
     auto bytes(std::string_view text) -> std::span<const std::byte> {
