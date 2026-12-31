@@ -7,6 +7,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -263,6 +264,32 @@ namespace {
             before = arrays();
             check({of_weight, of_bias}, ml::error_code::shape_mismatch);
         }
+    }
+
+    TEST_F(ml_optimizer, two_element_types_in_one_call_are_refused_by_name) {
+        auto weight = ml::full({3, 5}, 1.0F, ml::dtype::bfloat16);
+        auto scale = ml::full({5}, 1.0F);
+        const auto parameters = ml::parameters{{"first.weight", weight}, {"norm.scale", scale}};
+        const auto slopes = std::array{ml::full({3, 5}, 0.5F, ml::dtype::bfloat16), ml::full({5}, 0.5F)};
+        const auto before = std::array{operation::id_of(weight), operation::id_of(scale)};
+
+        const auto expect_refusal = [&](const std::vector<ml::array>& result,
+                                        std::string_view wrong) -> void {
+            ASSERT_EQ(result.size(), 1U);
+            ASSERT_TRUE(result.front().error());
+            EXPECT_EQ(result.front().error()->code(), ml::error_code::shape_mismatch);
+            EXPECT_TRUE(result.front().error()->detail().starts_with(wrong)) << *result.front().error();
+            EXPECT_EQ((std::array{operation::id_of(weight), operation::id_of(scale)}), before);
+        };
+
+        auto averages = ml::adamw_state::make(parameters);
+        expect_refusal(ml::adamw(parameters, slopes, averages),
+                       "adamw: first.weight is bfloat16 and norm.scale float32");
+        EXPECT_EQ(averages.steps, 0U);
+
+        auto velocities = ml::sgd_state::make(parameters);
+        expect_refusal(ml::sgd(parameters, slopes, velocities),
+                       "sgd: first.weight is bfloat16 and norm.scale float32");
     }
 
     TEST_F(ml_optimizer, a_step_gives_back_the_running_statistics) {
