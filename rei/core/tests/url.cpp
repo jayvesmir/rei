@@ -2,12 +2,16 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <optional>
 #include <ostream>
+#include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -354,5 +358,44 @@ namespace rei::core::tests {
         ASSERT_TRUE(link->query(text));
         EXPECT_EQ(link->query(), text);
         EXPECT_EQ(core::url_params::parse(*link->query()), params);
+    }
+
+    TEST(url, only_urls_with_a_network_host_have_an_origin) {
+        const auto origin_of = [](std::string_view text) -> std::optional<std::string> {
+            return core::url::make(text).value().origin();
+        };
+        EXPECT_EQ(origin_of("https://me:secret@Example.com:443/a?b#c"), "https://example.com");
+        EXPECT_EQ(origin_of("ws://[::1]:8080/"), "ws://[::1]:8080");
+        EXPECT_EQ(origin_of("blob:https://example.com:8443/3f2c"), "https://example.com:8443");
+        for (std::string_view text : {"file:///tmp/a", "data:,x", "app://host/", "blob:ftp://host/"}) {
+            EXPECT_EQ(origin_of(text), std::nullopt) << text;
+        }
+    }
+
+    TEST(url, urls_are_keys_of_ordered_and_hashed_sets) {
+        std::set<core::url> ordered;
+        std::unordered_set<core::url> hashed;
+        for (std::string_view text : {
+                 "https://b.org/",
+                 "https://a.org/2",
+                 "HTTPS://A.org:443/x/../1",
+                 "https://a.org/1",
+                 "https://a.org/1?",
+             }) {
+            const auto link = core::url::make(text);
+            ASSERT_TRUE(link) << link.error();
+            ordered.insert(*link);
+            hashed.insert(*link);
+            EXPECT_EQ(std::hash<core::url>{}(*link), std::hash<core::url_view>{}(*link));
+        }
+
+        EXPECT_EQ(hashed.size(), 4u);
+        EXPECT_EQ(std::ranges::to<std::vector>(ordered | std::views::transform(&core::url::serialize)),
+                  (std::vector<std::string>{
+                      "https://a.org/1",
+                      "https://a.org/1?",
+                      "https://a.org/2",
+                      "https://b.org/",
+                  }));
     }
 } // namespace rei::core::tests

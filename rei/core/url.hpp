@@ -1,9 +1,12 @@
 #pragma once
 
+#include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -70,6 +73,7 @@ namespace rei::core {
             std::optional<String> fragment;
 
             auto operator==(const url_fields&) const -> bool = default;
+            auto operator<=>(const url_fields&) const -> std::strong_ordering = default;
         };
 
         using url_record = detail::url_fields<std::string>;
@@ -103,6 +107,7 @@ namespace rei::core {
             -> std::expected<std::filesystem::path, rei::error>;
 
         auto serialize_url(const detail::url_record_view& url) -> std::string;
+        auto origin_of(const detail::url_record_view& url) -> std::optional<std::string>;
         auto view_serialized(std::string_view text, const detail::url_record& url)
             -> std::expected<detail::url_record_view, rei::error>;
 
@@ -161,12 +166,16 @@ namespace rei::core {
         [[nodiscard]] auto fragment() const noexcept -> std::optional<std::string_view> {
             return m_fields.fragment;
         }
+        [[nodiscard]] auto origin() const -> std::optional<std::string> {
+            return detail::origin_of(m_fields);
+        }
         [[nodiscard]] auto serialize() const -> std::string { return detail::serialize_url(m_fields); }
         [[nodiscard]] auto to_path() const -> std::expected<std::filesystem::path, rei::error> {
             return detail::path_from_record(m_fields);
         }
 
         auto operator==(const core::url_view&) const -> bool = default;
+        auto operator<=>(const core::url_view&) const -> std::strong_ordering = default;
     };
 
     class url {
@@ -231,6 +240,9 @@ namespace rei::core {
         [[nodiscard]] auto fragment() const noexcept -> std::optional<std::string_view> {
             return m_fields.fragment;
         }
+        [[nodiscard]] auto origin() const -> std::optional<std::string> {
+            return detail::origin_of(detail::fields_cast<std::string_view>(m_fields));
+        }
         [[nodiscard]] auto serialize() const -> std::string {
             return detail::serialize_url(detail::fields_cast<std::string_view>(m_fields));
         }
@@ -281,6 +293,7 @@ namespace rei::core {
         }
 
         auto operator==(const core::url&) const -> bool = default;
+        auto operator<=>(const core::url&) const -> std::strong_ordering = default;
     };
 } // namespace rei::core
 
@@ -292,3 +305,11 @@ template <> struct std::formatter<rei::core::url_view> : std::formatter<std::str
 };
 
 template <> struct std::formatter<rei::core::url> : std::formatter<rei::core::url_view> {};
+
+template <> struct std::hash<rei::core::url_view> {
+    auto operator()(const rei::core::url_view& url) const -> std::size_t {
+        return std::hash<std::string>{}(url.serialize());
+    }
+};
+
+template <> struct std::hash<rei::core::url> : std::hash<rei::core::url_view> {};

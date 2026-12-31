@@ -44,6 +44,7 @@ namespace rei::core::tests {
 
             const std::map<std::string_view, std::string> attributes{
                 {"href", link.serialize()},
+                {"origin", link.origin().value_or("null")},
                 {"protocol", std::format("{}:", link.scheme())},
                 {"username", std::string{link.username()}},
                 {"password", std::string{link.password()}},
