@@ -120,6 +120,7 @@ cc_library(
         "//rei/core:error",
         "//rei/core:url",
         "//rei/core:utf8",
+        "//rei/core:version",
         "//rei/crypto:compression_deflate",
         "//rei/formats:json",
         "//rei/net:common",

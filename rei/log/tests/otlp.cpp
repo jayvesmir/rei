@@ -38,6 +38,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
+#include "rei/core/version.hpp"
 #include "rei/crypto/compression.hpp"
 #include "rei/formats/json.hpp"
 #include "rei/log/error_code.hpp"
@@ -465,8 +466,10 @@ namespace rei::log::tests {
     }
 
     TEST(log_otlp, the_service_always_has_a_name) {
-        const auto* const version = std::getenv("REI_VERSION");
-        ASSERT_NE(version, nullptr);
+        const auto version = std::format("{}.{}.{}", REI_VERSION_MAJOR, REI_VERSION_MINOR, REI_VERSION_PATCH);
+        const auto* const module_version = std::getenv("REI_VERSION");
+        ASSERT_NE(module_version, nullptr);
+        EXPECT_EQ(version, module_version);
 
         auto collector = tests::collector{};
         const auto send = [&collector](log::otlp_options options) -> received_request {
