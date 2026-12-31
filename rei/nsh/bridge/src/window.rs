@@ -58,8 +58,8 @@ fn cause_of(cause: WindowCloseCause) -> close_cause {
 
 pub type window_box = Option<Window>;
 
-pub unsafe fn hand_region(out: *mut *mut el_box, made: AnyElement) {
-    unsafe { out.write(Box::into_raw(Box::new(el_box::region(made)))) };
+pub unsafe fn hand_region(out: *mut *mut el_box, made: AnyElement, levels: usize) {
+    unsafe { out.write(Box::into_raw(Box::new(el_box::region(made, levels)))) };
 }
 
 /// # Safety
@@ -613,7 +613,7 @@ pub unsafe extern "C" fn rei_nsh_window_element(
         let built = made
             .and_then(|made| *made)
             .ok_or((status::failed, "no window".to_owned()))?;
-        unsafe { hand_region(out, built.into_element()) };
+        unsafe { hand_region(out, built.into_element(), 1) };
         Ok(())
     })
 }
@@ -651,7 +651,7 @@ pub unsafe extern "C" fn rei_nsh_windows(
 
         let taken = RefCell::new(Some(made));
         let shown = when(true, move || taken.borrow_mut().take().unwrap_or_default());
-        unsafe { hand_region(out, shown.into_element()) };
+        unsafe { hand_region(out, shown.into_element(), 1) };
         Ok(())
     })
 }

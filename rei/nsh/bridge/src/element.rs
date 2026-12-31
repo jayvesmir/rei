@@ -117,9 +117,28 @@ fn region_misuse() -> failure {
     )
 }
 
+// nsh 0.8.1 mounts an element by recursion: a debug build overflows the engine's 8 MiB stack past
+// 198 levels.
+const level_limit: usize = 128;
+
+pub fn nested(levels: usize) -> Result<usize, failure> {
+    if levels > level_limit {
+        return Err((
+            status::limit_exceeded,
+            format!(
+                "an element nests at most {level_limit} levels deep, and what a `dynamic` builds \
+                 counts anew"
+            ),
+        ));
+    }
+
+    Ok(levels)
+}
+
 pub struct el_box {
     m_content: Option<content>,
     m_styles: Vec<style_part>,
+    m_levels: usize,
 }
 
 impl el_box {
@@ -127,14 +146,20 @@ impl el_box {
         Self {
             m_content: Some(content::builder(built)),
             m_styles: Vec::new(),
+            m_levels: 1,
         }
     }
 
-    pub fn region(made: AnyElement) -> Self {
+    pub fn region(made: AnyElement, levels: usize) -> Self {
         Self {
             m_content: Some(content::region(made)),
             m_styles: Vec::new(),
+            m_levels: levels,
         }
+    }
+
+    pub fn levels(&self) -> usize {
+        self.m_levels
     }
 
     pub fn change(
@@ -148,6 +173,20 @@ impl el_box {
             }
             content::region(_) => Err(region_misuse()),
         }
+    }
+
+    pub fn adopt(
+        &mut self,
+        kid: Option<Box<el_box>>,
+        added: usize,
+        place: impl FnOnce(el, AnyElement) -> Result<el, failure>,
+    ) -> Result<(), failure> {
+        let kid = kid.ok_or(empty)?;
+        let levels = nested(kid.m_levels + added)?;
+        let given = kid.give_away()?;
+        self.change(|built| place(built, given))?;
+        self.m_levels = self.m_levels.max(levels);
+        Ok(())
     }
 
     pub fn add_style(&mut self, part: style_part) -> Result<(), failure> {
@@ -440,18 +479,19 @@ pub unsafe extern "C" fn rei_nsh_child(
     let child = (!child.is_null()).then(|| unsafe { Box::from_raw(child) });
 
     guard(failure, || {
-        let child = child.ok_or(empty)?.give_away()?;
-        element.ok_or(empty)?.change(|parent| match parent {
-            el::view(made) => Ok(el::view(made.child(child))),
-            el::text(made) => Ok(el::text(made.child(child))),
-            el::scroll(made) => Ok(el::scroll(made.child(child))),
-            el::button(made) => Ok(el::button(made.child(child))),
-            el::switch(made) => Ok(el::switch(made.child(child))),
-            el::checkbox(made) => Ok(el::checkbox(made.child(child))),
-            el::slider(made) => Ok(el::slider(made.child(child))),
-            el::progress(made) => Ok(el::progress(made.child(child))),
-            el::image(_) | el::input(_) | el::virtual_list(_) => Err(refused("child")),
-        })
+        element
+            .ok_or(empty)?
+            .adopt(child, 1, |parent, child| match parent {
+                el::view(made) => Ok(el::view(made.child(child))),
+                el::text(made) => Ok(el::text(made.child(child))),
+                el::scroll(made) => Ok(el::scroll(made.child(child))),
+                el::button(made) => Ok(el::button(made.child(child))),
+                el::switch(made) => Ok(el::switch(made.child(child))),
+                el::checkbox(made) => Ok(el::checkbox(made.child(child))),
+                el::slider(made) => Ok(el::slider(made.child(child))),
+                el::progress(made) => Ok(el::progress(made.child(child))),
+                el::image(_) | el::input(_) | el::virtual_list(_) => Err(refused("child")),
+            })
     })
 }
 

@@ -312,15 +312,16 @@ fn add_extra(
     given: Option<Box<el_box>>,
     which: extra,
 ) -> Result<(), failure> {
-    let content = given.ok_or(empty)?.give_away()?;
-    element.ok_or(empty)?.change(|built| match (built, which) {
-        (el::virtual_list(made), extra::header) => Ok(el::virtual_list(made.header(content))),
-        (el::virtual_list(made), extra::footer) => Ok(el::virtual_list(made.footer(content))),
-        (el::virtual_list(made), extra::empty) => Ok(el::virtual_list(made.empty(content))),
-        (_, extra::header) => Err(refused("header")),
-        (_, extra::footer) => Err(refused("footer")),
-        (_, extra::empty) => Err(refused("empty")),
-    })
+    element
+        .ok_or(empty)?
+        .adopt(given, 2, |built, content| match (built, which) {
+            (el::virtual_list(made), extra::header) => Ok(el::virtual_list(made.header(content))),
+            (el::virtual_list(made), extra::footer) => Ok(el::virtual_list(made.footer(content))),
+            (el::virtual_list(made), extra::empty) => Ok(el::virtual_list(made.empty(content))),
+            (_, extra::header) => Err(refused("header")),
+            (_, extra::footer) => Err(refused("footer")),
+            (_, extra::empty) => Err(refused("empty")),
+        })
 }
 
 /// # Safety

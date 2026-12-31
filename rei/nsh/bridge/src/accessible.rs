@@ -252,10 +252,9 @@ pub unsafe extern "C" fn rei_nsh_tooltip(
     let tip = (!tip.is_null()).then(|| unsafe { Box::from_raw(tip) });
 
     guard(failure, || {
-        let tip = tip.ok_or(empty)?.give_away()?;
-        element
-            .ok_or(empty)?
-            .change(|built| Ok(every!(built, |made| made.tooltip(tip))))
+        element.ok_or(empty)?.adopt(tip, 2, |built, tip| {
+            Ok(every!(built, |made| made.tooltip(tip)))
+        })
     })
 }
 

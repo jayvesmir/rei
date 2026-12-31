@@ -3,12 +3,12 @@ use nsh_core::element::{NavPage, NavStack};
 use nsh_core::prelude::{IntoElement, ParentElement, SharedString, Styled};
 
 use crate::abi::{change, closure, failure, guard, prop, read_value, sink, status};
-use crate::element::{el_box, hear_nothing, read_text};
+use crate::element::{el_box, empty, hear_nothing, nested, read_text};
 use crate::window::hand_region;
 
 pub enum navigation {
-    stack(NavStack),
-    page(NavPage),
+    stack(NavStack, usize),
+    page(NavPage, usize),
 }
 
 pub type navigation_box = Option<navigation>;
@@ -19,8 +19,8 @@ fn on_page(
     apply: impl FnOnce(NavPage) -> NavPage,
 ) -> Result<(), failure> {
     change(made, "no navigation", |built| match built {
-        navigation::page(page) => Ok(navigation::page(apply(page))),
-        navigation::stack(_) => Err((
+        navigation::page(page, levels) => Ok(navigation::page(apply(page), levels)),
+        navigation::stack(..) => Err((
             status::failed,
             format!("a navigation stack takes no `{call}`"),
         )),
@@ -37,9 +37,9 @@ pub unsafe extern "C" fn rei_nsh_navigation_new(
 ) -> i32 {
     guard(failure, || {
         let made = if page {
-            navigation::page(nav_page())
+            navigation::page(nav_page(), 1)
         } else {
-            navigation::stack(nav_stack().flex_1())
+            navigation::stack(nav_stack().flex_1(), 1)
         };
         unsafe { out.write(Box::into_raw(Box::new(Some(made)))) };
         Ok(())
@@ -58,13 +58,17 @@ pub unsafe extern "C" fn rei_nsh_navigation_child(
     let kid = (!kid.is_null()).then(|| unsafe { Box::from_raw(kid) });
 
     guard(failure, || {
-        let kid = kid
-            .ok_or((status::empty_element, String::new()))?
-            .give_away()?;
+        let kid = kid.ok_or(empty)?;
+        let reached = nested(kid.levels() + 1)?;
+        let kid = kid.give_away()?;
         change(made, "no navigation", |built| {
             Ok(match built {
-                navigation::stack(stack) => navigation::stack(stack.child(kid)),
-                navigation::page(page) => navigation::page(page.child(kid)),
+                navigation::stack(stack, levels) => {
+                    navigation::stack(stack.child(kid), levels.max(reached))
+                }
+                navigation::page(page, levels) => {
+                    navigation::page(page.child(kid), levels.max(reached))
+                }
             })
         })
     })
@@ -84,11 +88,11 @@ pub unsafe extern "C" fn rei_nsh_navigation_element(
         let built = made
             .and_then(|made| *made)
             .ok_or((status::failed, "no navigation".to_owned()))?;
-        let element = match built {
-            navigation::stack(stack) => stack.into_element(),
-            navigation::page(page) => page.into_element(),
+        let (element, levels) = match built {
+            navigation::stack(stack, levels) => (stack.into_element(), levels),
+            navigation::page(page, levels) => (page.into_element(), levels),
         };
-        unsafe { hand_region(out, element) };
+        unsafe { hand_region(out, element, levels) };
         Ok(())
     })
 }
