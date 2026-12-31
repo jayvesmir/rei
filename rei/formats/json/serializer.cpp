@@ -355,10 +355,72 @@ namespace rei::formats::json {
                 return out;
             }
         };
+
+        auto indented(std::string_view text, std::size_t spaces) -> std::string {
+            std::string out;
+            out.reserve(text.size() * 2);
+
+            auto depth = 0uz;
+            const auto start_line = [&] -> void {
+                out += '\n';
+                out.append(depth * spaces, ' ');
+            };
+
+            for (auto i = 0uz; i < text.size(); i++) {
+                const auto unit = text[i];
+                switch (unit) {
+                case '"': {
+                    auto end = i + 1;
+                    while (text[end] != '"') {
+                        end += text[end] == '\\' ? 2 : 1;
+                    }
+
+                    out += text.substr(i, end + 1 - i);
+                    i = end;
+                    break;
+                }
+                case '[':
+                case '{':
+                    out += unit;
+                    if (text[i + 1] == ']' || text[i + 1] == '}') {
+                        i++;
+                        out += text[i];
+                        break;
+                    }
+
+                    depth++;
+                    start_line();
+                    break;
+                case ']':
+                case '}':
+                    depth--;
+                    start_line();
+                    out += unit;
+                    break;
+                case ',':
+                    out += unit;
+                    start_line();
+                    break;
+                case ':':
+                    out += ": ";
+                    break;
+                default:
+                    out += unit;
+                }
+            }
+
+            return out;
+        }
     } // namespace
 
     auto serialize(const json::value& value) -> std::expected<std::string, rei::error> {
         writer out;
         return out.run(detail::access::peek(value));
+    }
+
+    auto serialize_indented(const json::value& value, std::size_t spaces)
+        -> std::expected<std::string, rei::error> {
+        return serialize(value).transform(
+            [&](const std::string& text) -> std::string { return indented(text, spaces); });
     }
 } // namespace rei::formats::json
