@@ -252,6 +252,9 @@ namespace rei::ml::tests {
     }
 
     TEST(ml_tensor, formats_dtypes_shapes_and_tensors) {
+        static_assert(std::formattable<ml::dtype, char> && std::formattable<ml::shape, char> &&
+                      std::formattable<ml::tensor_view, char> && std::formattable<ml::tensor, char>);
+
         EXPECT_EQ(std::format("{}", ml::dtype::float16), "float16");
         EXPECT_EQ(std::format("{:>6}", ml::dtype::int8), "  int8");
         EXPECT_EQ(std::format("{}", ml::shape{2, 3}), "[2, 3]");

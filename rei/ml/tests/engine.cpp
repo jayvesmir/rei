@@ -339,6 +339,7 @@ namespace {
         }
         EXPECT_EQ(steps->front().location.line(), here.line());
         EXPECT_TRUE(engine().explain({total})->empty());
+        static_assert(std::formattable<ml::path, char>);
         EXPECT_EQ(std::format("{} {} {}", ml::path::hardware, ml::path::generic, ml::path::converted),
                   "hardware generic converted");
 

@@ -32,8 +32,8 @@ template <> struct std::formatter<rei::ml::shape> {
         return context.begin();
     }
 
-    static auto format(const rei::ml::shape& shape, std::format_context& context)
-        -> std::format_context::iterator {
+    template <typename Context>
+    static auto format(const rei::ml::shape& shape, Context& context) -> typename Context::iterator {
         return std::format_to(context.out(), "{}", shape.extents());
     }
 };
