@@ -117,6 +117,22 @@ namespace {
         EXPECT_LE(cpu::fast_cores(), std::thread::hardware_concurrency());
     }
 
+    TEST(ml_cpu_threads, the_caller_computes_a_part_of_every_run) {
+        auto pool = cpu::thread_pool{8};
+        const auto guard = cpu::spinning{pool};
+        const auto caller = std::this_thread::get_id();
+
+        auto runs_without_the_caller = 0;
+        for (auto turn = 0; turn < 1000; turn++) {
+            auto by_the_caller = std::atomic<std::uint32_t>{};
+            pool.run(2, [&](std::uint64_t /*part*/) -> void {
+                by_the_caller += std::this_thread::get_id() == caller ? 1 : 0;
+            });
+            runs_without_the_caller += by_the_caller == 0 ? 1 : 0;
+        }
+        EXPECT_EQ(runs_without_the_caller, 0);
+    }
+
 #if !defined(_WIN32)
     TEST(ml_cpu_threads, helpers_that_nobody_needs_sleep) {
         using std::chrono::milliseconds;

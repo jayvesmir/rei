@@ -147,13 +147,15 @@ namespace rei::ml::backend::cpu {
         m_work = work;
         m_parts = parts;
         m_done.store(0, std::memory_order_relaxed);
-        m_tickets.fetch_add(one_turn + parts, std::memory_order_release);
+        const auto shared = parts - 1;
+        m_tickets.fetch_add(one_turn + shared, std::memory_order_release);
         m_tickets.notify_all();
 
-        const auto taken = std::max(_take_parts(), std::uint64_t{1});
+        work(0);
+        const auto taken = _take_parts() + 1;
         const auto worked = clock::now() - begun;
         auto passed = worked;
-        for (auto done = m_done.load(std::memory_order_acquire); done != parts;
+        for (auto done = m_done.load(std::memory_order_acquire); done != shared;
              done = m_done.load(std::memory_order_acquire)) {
             if (passed - worked < wait_before_the_caller_yields) {
                 pause_until_changed(m_done, done);
