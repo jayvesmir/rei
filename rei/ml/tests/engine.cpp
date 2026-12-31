@@ -481,6 +481,39 @@ namespace {
                   (std::vector{0.0F, 2.0F, 4.0F, 6.0F}));
     }
 
+    TEST_F(ml_engine, an_array_changed_in_place_is_evaluated_alone_or_among_parameters) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        auto weight = floats({3}, {2, 4, 8});
+        const auto before = weight;
+        weight += 2;
+        weight *= before;
+        weight -= 4;
+        weight /= 2;
+
+        const auto alone = engine().evaluate(weight);
+        ASSERT_TRUE(alone) << alone.error();
+        EXPECT_TRUE(weight.evaluated());
+        EXPECT_EQ(values_of<float>(weight), (std::vector{2.0F, 10.0F, 38.0F}));
+        EXPECT_EQ(values_of<float>(before), (std::vector{2.0F, 4.0F, 8.0F}));
+
+        auto bias = before + weight;
+        auto scale = before * weight;
+        const auto among = engine().evaluate({{"bias", bias}, {"scale", scale}});
+        ASSERT_TRUE(among) << among.error();
+        EXPECT_TRUE(bias.evaluated() && scale.evaluated());
+
+        auto counts = ml::full({3}, 1, ml::dtype::uint8);
+        const auto line = std::source_location::current().line() + 1;
+        counts += weight;
+        ASSERT_TRUE(has_error(counts, ml::error_code::shape_mismatch));
+        EXPECT_EQ(counts.error()->location().line(), line);
+        EXPECT_STREQ(counts.error()->location().file_name(), std::source_location::current().file_name());
+    }
+
     TEST_F(ml_engine, two_threads_evaluate_on_one_engine) {
         make_engine();
         if (!ready()) {

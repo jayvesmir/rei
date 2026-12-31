@@ -65,6 +65,10 @@ namespace rei::ml {
             -> std::expected<engine::ticket, rei::error>;
         [[nodiscard]] auto evaluate(std::span<const ml::array> arrays) const
             -> std::expected<engine::ticket, rei::error>;
+        [[nodiscard]] auto evaluate(const ml::array& array) const
+            -> std::expected<engine::ticket, rei::error>;
+        [[nodiscard]] auto evaluate(const ml::parameters& parameters) const
+            -> std::expected<engine::ticket, rei::error>;
         [[nodiscard]] auto wait(const engine::ticket& ticket) const -> std::expected<void, rei::error>;
         auto wait(const engine::ticket& ticket, ml::wait_handler then) const -> void;
         [[nodiscard]] auto done(const engine::ticket& ticket) const noexcept -> bool;

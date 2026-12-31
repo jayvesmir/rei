@@ -352,6 +352,22 @@ namespace rei::ml {
         return combine("divide", nodes::binary::divide, left, right);
     }
 
+    auto operator+=(ml::array& left, const ml::operand& right) -> ml::array& {
+        return left = ml::operand{left, right.location()} + right;
+    }
+
+    auto operator-=(ml::array& left, const ml::operand& right) -> ml::array& {
+        return left = ml::operand{left, right.location()} - right;
+    }
+
+    auto operator*=(ml::array& left, const ml::operand& right) -> ml::array& {
+        return left = ml::operand{left, right.location()} * right;
+    }
+
+    auto operator/=(ml::array& left, const ml::operand& right) -> ml::array& {
+        return left = ml::operand{left, right.location()} / right;
+    }
+
     auto maximum(const ml::operand& left, const ml::operand& right) -> ml::array {
         return combine("maximum", nodes::binary::maximum, left, right);
     }

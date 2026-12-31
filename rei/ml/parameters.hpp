@@ -80,6 +80,10 @@ namespace rei::ml {
         [[nodiscard]] auto trained() const -> std::vector<parameters::entry>;
     };
 
+    namespace detail {
+        [[nodiscard]] auto arrays_of(const ml::parameters& parameters) -> std::vector<ml::array>;
+    } // namespace detail
+
     auto assign(const ml::parameters& parameters, const ml::model& model)
         -> std::expected<std::vector<std::string>, rei::error>;
 } // namespace rei::ml
