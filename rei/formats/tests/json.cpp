@@ -1,11 +1,16 @@
+#include <algorithm>
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -40,6 +45,27 @@ namespace rei::formats::tests {
             auto document = json::parse(source);
             EXPECT_TRUE(document) << source;
             return std::move(document).value_or(json::value{});
+        }
+
+        auto counted_members(std::size_t count) -> std::string {
+            std::string members;
+            for (auto i = 0uz; i < count; i++) {
+                members += std::format("{}\"member {}\": {}", i == 0 ? "" : ", ", i, i);
+            }
+
+            return std::format("{{{}}}", members);
+        }
+
+        auto finds_the_last_of_each_name(const json::object& members) -> bool {
+            std::map<std::string_view, const json::value*> last;
+            for (const auto& [key, value] : members) {
+                last[key] = &value;
+            }
+
+            return !members.contains("missing") && std::ranges::all_of(last, [&](const auto& held) -> bool {
+                const auto found = members.find(held.first);
+                return found && &found->get() == held.second;
+            });
         }
     } // namespace
 
@@ -137,6 +163,86 @@ namespace rei::formats::tests {
             expected++;
         }
         EXPECT_EQ(expected, 5000);
+    }
+
+    TEST(json_object, finds_the_same_members_however_many_it_has) {
+        json::object built;
+        for (auto i = 0; i < 1000; i++) {
+            built.set(std::format("member {}", i), i);
+            ASSERT_EQ(built.find(std::format("member {}", i / 2)).and_then(&json::value::as_integer), i / 2);
+        }
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(built));
+
+        for (auto i = 0; i < 1000; i += 3) {
+            EXPECT_TRUE(built.remove(std::format("member {}", i)));
+        }
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(built));
+        EXPECT_FALSE(built.contains("member 3"));
+
+        built.set("member 3", "again");
+        EXPECT_EQ(tests::keys(built).back(), "member 3");
+        built.clear();
+        for (auto i = 0; i < 100; i++) {
+            built.set(std::format("new {}", i), i);
+        }
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(built));
+        EXPECT_FALSE(built.contains("member 3"));
+    }
+
+    TEST(json_object, a_large_parsed_one_is_looked_up_copied_and_edited) {
+        auto document =
+            tests::parsed(std::format(R"({{"twice": 1, "inner": {}, "twice": 2, {})",
+                                      tests::counted_members(200), tests::counted_members(50).substr(1)));
+        auto& root = document.edit_object()->get();
+        auto& inner = root.find("inner")->get().edit_object()->get();
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(root));
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(inner));
+        EXPECT_EQ(root.find("twice").and_then(&json::value::as_integer), 2);
+
+        const auto copy = document;
+        EXPECT_EQ(copy, document);
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(copy.as_object()->get()));
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(copy.find("inner")->get().as_object()->get()));
+
+        EXPECT_TRUE(inner.remove("member 7"));
+        inner.set("added", "at the end");
+        EXPECT_TRUE(root.remove("twice"));
+        root.set("added", "at the end");
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(root));
+        EXPECT_TRUE(tests::finds_the_last_of_each_name(root.find("inner")->get().as_object()->get()));
+        EXPECT_FALSE(root.contains("twice") || root.find("inner", "member 7"));
+
+        auto emptied = copy;
+        auto& cleared = emptied.edit_object()->get().find("inner")->get();
+        cleared.edit_object()->get().clear();
+        auto moved = std::move(cleared);
+        emptied = nullptr;
+        moved.edit_object()->get().set("alone", 1);
+        EXPECT_EQ(tests::text(moved), R"({"alone":1})");
+    }
+
+    TEST(json_object, a_large_one_is_looked_up_from_several_threads) {
+        for (auto round = 0; round < 20; round++) {
+            auto document =
+                tests::parsed(std::format(R"({{"first": {}, "second": {}}})", tests::counted_members(100),
+                                          tests::counted_members(100)));
+            std::array<std::int64_t, 4> sums{};
+            {
+                std::vector<std::jthread> readers;
+                for (auto& sum : sums) {
+                    readers.emplace_back([&] -> void {
+                        for (auto i = 0; i < 100; i++) {
+                            for (const auto* part : {"first", "second"}) {
+                                const auto found = document.find(part, std::format("member {}", i));
+                                sum += found.and_then(&json::value::as_integer).value_or(-1000);
+                            }
+                        }
+                    });
+                }
+            }
+
+            EXPECT_EQ(sums, (std::array<std::int64_t, 4>{9900, 9900, 9900, 9900}));
+        }
     }
 
     TEST(json_array, grows_inserts_and_erases) {
