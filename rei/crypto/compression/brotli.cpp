@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -22,6 +23,37 @@ namespace rei::crypto {
     namespace {
         constexpr auto default_quality = std::int32_t{5};
         constexpr auto smallest_output = 1024uz;
+
+        auto broken_rule(BrotliDecoderErrorCode code) -> std::string_view {
+            switch (code) {
+            case BROTLI_DECODER_ERROR_FORMAT_WINDOW_BITS:
+                return "a window outside 10 to 24 bits";
+            case BROTLI_DECODER_ERROR_FORMAT_EXUBERANT_NIBBLE:
+            case BROTLI_DECODER_ERROR_FORMAT_EXUBERANT_META_NIBBLE:
+            case BROTLI_DECODER_ERROR_FORMAT_RESERVED:
+                return "an invalid block header";
+            case BROTLI_DECODER_ERROR_FORMAT_BLOCK_LENGTH_1:
+            case BROTLI_DECODER_ERROR_FORMAT_BLOCK_LENGTH_2:
+            case BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH:
+                return "an invalid block length";
+            case BROTLI_DECODER_ERROR_FORMAT_SIMPLE_HUFFMAN_ALPHABET:
+            case BROTLI_DECODER_ERROR_FORMAT_SIMPLE_HUFFMAN_SAME:
+            case BROTLI_DECODER_ERROR_FORMAT_CL_SPACE:
+            case BROTLI_DECODER_ERROR_FORMAT_HUFFMAN_SPACE:
+                return "an invalid prefix code";
+            case BROTLI_DECODER_ERROR_FORMAT_CONTEXT_MAP_REPEAT:
+                return "an invalid context map";
+            case BROTLI_DECODER_ERROR_FORMAT_DISTANCE:
+            case BROTLI_DECODER_ERROR_FORMAT_DICTIONARY:
+            case BROTLI_DECODER_ERROR_FORMAT_TRANSFORM:
+                return "a reference to data that doesn't exist";
+            case BROTLI_DECODER_ERROR_FORMAT_PADDING_1:
+            case BROTLI_DECODER_ERROR_FORMAT_PADDING_2:
+                return "padding bits that aren't zero";
+            default:
+                return "an unexpected failure";
+            }
+        }
     } // namespace
 
     template <> struct compressor<compression_format::brotli>::state {
@@ -62,7 +94,7 @@ namespace rei::crypto {
                     BROTLI_FALSE) {
                 m_encoder.reset();
                 return std::unexpected(rei::error{std::make_error_code(std::errc::not_enough_memory),
-                                                  "brotli can't allocate an encoder"});
+                                                  "brotli can't allocate a compressor"});
             }
 
             return {};
@@ -91,7 +123,7 @@ namespace rei::crypto {
                 out.resize(used + room - available_out);
                 if (compressed == BROTLI_FALSE) {
                     return std::unexpected(rei::error{std::make_error_code(std::errc::not_enough_memory),
-                                                      "brotli's m_encoder failed"});
+                                                      "brotli can't allocate its buffers"});
                 }
 
                 const auto flushed =
@@ -123,8 +155,9 @@ namespace rei::crypto {
         static auto make(std::optional<std::uint8_t> window_bits)
             -> std::expected<std::unique_ptr<state>, rei::error> {
             if (window_bits && *window_bits != BROTLI_MAX_WINDOW_BITS) {
-                return std::unexpected(rei::error{core::error_code::invalid_argument,
-                                                  "a brotli m_decoder takes no window limit, only 24 bits"});
+                return std::unexpected(
+                    rei::error{core::error_code::invalid_argument,
+                               "a brotli decompressor takes no window other than 24 bits"});
             }
 
             auto made = std::make_unique<state>();
@@ -135,7 +168,7 @@ namespace rei::crypto {
             m_decoder.reset(BrotliDecoderCreateInstance(nullptr, nullptr, nullptr));
             if (!m_decoder) {
                 return std::unexpected(rei::error{std::make_error_code(std::errc::not_enough_memory),
-                                                  "brotli can't allocate a decoder"});
+                                                  "brotli can't allocate a decompressor"});
             }
 
             return {};
@@ -181,14 +214,15 @@ namespace rei::crypto {
                     if (code <= BROTLI_DECODER_ERROR_ALLOC_CONTEXT_MODES &&
                         code >= BROTLI_DECODER_ERROR_ALLOC_BLOCK_TYPE_TREES) {
                         return std::unexpected(rei::error{std::make_error_code(std::errc::not_enough_memory),
-                                                          "brotli can't allocate"});
+                                                          "brotli can't allocate its buffers"});
                     }
 
-                    return std::unexpected(rei::error{
-                        error_code::corrupt_data, std::format("brotli: {}", BrotliDecoderErrorString(code))});
+                    return std::unexpected(
+                        rei::error{error_code::corrupt_data, std::format("brotli: {}", broken_rule(code))});
                 }
                 if (max_size && produced > *max_size) {
-                    return std::unexpected(rei::error{error_code::output_too_large, "output past max_size"});
+                    return std::unexpected(rei::error{error_code::output_too_large,
+                                                      std::format("max_size is {} bytes", *max_size)});
                 }
 
                 if (result == BROTLI_DECODER_RESULT_SUCCESS) {

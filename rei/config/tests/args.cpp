@@ -124,7 +124,7 @@ namespace rei::config::tests {
 
         EXPECT_TRUE(tests::fails_with(tests::load(app, {"--http.port", "--help"}),
                                       config::error_code::invalid_value,
-                                      "--http.port: '--help' is not a number"));
+                                      "--http.port: '--help' is not a whole number"));
         EXPECT_TRUE(tests::fails_with(tests::load(app, {"x", "--verbose=maybe"}),
                                       config::error_code::invalid_value,
                                       "--verbose: 'maybe' is not a boolean"));

@@ -205,8 +205,8 @@ namespace rei::crypto {
                         const auto rule = code == Z_NEED_DICT
                                               ? std::string_view{"a preset dictionary is needed"}
                                               : m_stream.msg;
-                        return std::unexpected(rei::error{
-                            error_code::corrupt_data, std::format("data that doesn't inflate: {}", rule)});
+                        return std::unexpected(
+                            rei::error{error_code::corrupt_data, std::format("zlib: {}", rule)});
                     }
                     if (code == Z_MEM_ERROR) {
                         return std::unexpected(rei::error{std::make_error_code(std::errc::not_enough_memory),
@@ -217,8 +217,8 @@ namespace rei::crypto {
                                                           "zlib rejected the decompressor's state"});
                     }
                     if (max_size && produced > *max_size) {
-                        return std::unexpected(
-                            rei::error{error_code::output_too_large, "output past max_size"});
+                        return std::unexpected(rei::error{error_code::output_too_large,
+                                                          std::format("max_size is {} bytes", *max_size)});
                     }
 
                     if (code == Z_STREAM_END) {

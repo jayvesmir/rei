@@ -31,8 +31,8 @@ namespace rei::config {
             return !text.empty() && text.find_first_not_of(digits) == std::string_view::npos;
         }
 
-        auto not_a_number(std::string_view text) -> std::unexpected<std::string> {
-            return std::unexpected(std::format("'{}' is not a number", text));
+        auto not_a_whole_number(std::string_view text) -> std::unexpected<std::string> {
+            return std::unexpected(std::format("'{}' is not a whole number", text));
         }
 
         template <std::integral T>
@@ -59,7 +59,7 @@ namespace rei::config {
                 return std::unexpected(std::format("{} is out of range", text));
             }
             if (error != std::errc{} || end != text.data() + text.size()) {
-                return not_a_number(text);
+                return std::unexpected(std::format("'{}' is not a number", text));
             }
 
             return value;
@@ -69,7 +69,7 @@ namespace rei::config {
     auto detail::parse_signed(std::string_view text, std::intmax_t lowest, std::intmax_t highest)
         -> std::expected<std::intmax_t, std::string> {
         if (!is_integer(text)) {
-            return not_a_number(text);
+            return not_a_whole_number(text);
         }
 
         std::intmax_t value{};
@@ -85,7 +85,7 @@ namespace rei::config {
     auto detail::parse_unsigned(std::string_view text, std::uintmax_t highest)
         -> std::expected<std::uintmax_t, std::string> {
         if (!is_integer(text)) {
-            return not_a_number(text);
+            return not_a_whole_number(text);
         }
 
         std::uintmax_t value{};

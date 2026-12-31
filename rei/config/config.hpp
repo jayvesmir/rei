@@ -86,6 +86,10 @@ namespace rei::config {
         [[nodiscard]] auto _active_entries() const
             -> std::vector<std::reference_wrapper<const detail::entry>>;
         [[nodiscard]] auto _keys() const -> std::vector<std::string>;
+        [[nodiscard]] auto _derives_name_of(std::string_view key) const -> bool;
+        auto _warn(const rei::error& warning) const -> void;
+        [[nodiscard]] auto _assign(const detail::entry& entry, std::span<const config::layer> layers) const
+            -> std::expected<bool, rei::error>;
         [[nodiscard]] auto _builtins() const -> std::vector<detail::builtin>;
         [[nodiscard]] auto _usage() const -> std::string;
 

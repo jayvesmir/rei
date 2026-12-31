@@ -94,8 +94,7 @@ namespace rei::crypto {
             })
             .and_then([&](bool ended) -> std::expected<std::vector<std::byte>, rei::error> {
                 if (!ended) {
-                    return std::unexpected(
-                        rei::error{crypto::error_code::truncated_data, "input that ends inside a stream"});
+                    return std::unexpected(rei::error{crypto::error_code::truncated_data});
                 }
 
                 return std::move(out);

@@ -77,8 +77,8 @@ namespace rei::config::tests {
         EXPECT_EQ(port, 65535);
         EXPECT_TRUE(invalid("port", "65536", "65536 is out of range (0 to 65535)"));
         EXPECT_TRUE(invalid("port", "-1", "-1 is out of range (0 to 65535)"));
-        EXPECT_TRUE(invalid("port", "80x", "'80x' is not a number"));
-        EXPECT_TRUE(invalid("port", "", "'' is not a number"));
+        EXPECT_TRUE(invalid("port", "80x", "'80x' is not a whole number"));
+        EXPECT_TRUE(invalid("port", "", "'' is not a whole number"));
 
         ASSERT_TRUE(tests::set(app, "niceness", "-128"));
         EXPECT_EQ(niceness, -128);
@@ -116,7 +116,7 @@ namespace rei::config::tests {
         EXPECT_FALSE(limit);
         ASSERT_TRUE(tests::set(app, "limit", "42"));
         EXPECT_EQ(limit, 42u);
-        EXPECT_TRUE(invalid("limit", "lots", "'lots' is not a number"));
+        EXPECT_TRUE(invalid("limit", "lots", "'lots' is not a whole number"));
 
         ASSERT_TRUE(tests::set(app, "level", "warn"));
         EXPECT_EQ(log_level, level::warn);
@@ -174,7 +174,7 @@ namespace rei::config::tests {
 
         EXPECT_TRUE(tests::fails_with(app.apply(std::span{layers}.first(1)),
                                       config::error_code::invalid_value,
-                                      "site.toml:2: http.port: 'lots' is not a number"));
+                                      "site.toml:2: http.port: 'lots' is not a whole number"));
         EXPECT_EQ(index_files, (std::vector<std::string>{"c.html"}));
 
         const std::vector<config::layer> rejected{

@@ -82,7 +82,13 @@ namespace rei::formats::toml {
             return plain;
         }
 
-        auto joined(std::span<const std::string> path) -> std::string {
+        auto shown(std::string_view token, std::size_t longest = 32) -> std::string {
+            return token.size() <= longest
+                       ? std::string{token}
+                       : std::format("{}...", core::utf8::valid_prefix(token.substr(0, longest)));
+        }
+
+        auto shown(std::span<const std::string> path) -> std::string {
             std::string name;
 
             for (const auto& part : path) {
@@ -90,7 +96,7 @@ namespace rei::formats::toml {
                 name += part;
             }
 
-            return name;
+            return shown(name, 128);
         }
 
         auto read_field(std::string_view digits, std::uint32_t highest) noexcept
@@ -621,7 +627,7 @@ namespace rei::formats::toml {
 
                     const auto child = target.get().edit_table();
                     if (!child) {
-                        return _fail(offset, std::format("'{}' is not a table", joined(path.first(i + 1))));
+                        return _fail(offset, std::format("'{}' is not a table", shown(path.first(i + 1))));
                     }
                     if (level > max_depth) {
                         return _too_deep(offset);
@@ -641,7 +647,7 @@ namespace rei::formats::toml {
                 const auto [end, error] =
                     std::from_chars(plain.data(), plain.data() + plain.size(), number, base);
                 if (error != std::errc{}) {
-                    return _fail(start, std::format("{} is out of range for an integer", token));
+                    return _fail(start, std::format("{} is out of range for an integer", shown(token)));
                 }
 
                 return toml::value{number};
@@ -649,7 +655,7 @@ namespace rei::formats::toml {
 
             [[nodiscard]] auto _invalid(std::string_view token, std::size_t start) const
                 -> std::unexpected<rei::error> {
-                return _fail(start, std::format("'{}' is not a valid value", token));
+                return _fail(start, std::format("'{}' is not a valid value", shown(token)));
             }
 
             auto _number(std::string_view token, std::size_t start) const
@@ -715,7 +721,7 @@ namespace rei::formats::toml {
                 double number{};
                 const auto [end, error] = std::from_chars(plain.data(), plain.data() + plain.size(), number);
                 if (error != std::errc{}) {
-                    return _fail(start, std::format("{} is out of range for a float", token));
+                    return _fail(start, std::format("{} is out of range for a float", shown(token)));
                 }
 
                 return toml::value{number};
@@ -725,7 +731,7 @@ namespace rei::formats::toml {
                 -> std::expected<toml::value, rei::error> {
                 const auto date = read_date(token.substr(0, 10));
                 if (!date) {
-                    return _fail(start, std::format("'{}' is not a valid date", token));
+                    return _fail(start, std::format("'{}' is not a valid date", shown(token)));
                 }
                 if (token.size() == 10) {
                     return toml::value{*date};
@@ -741,7 +747,7 @@ namespace rei::formats::toml {
                                         : read_offset(clock.substr(offset_at));
 
                 if (!separated || !time || (offset_at != std::string_view::npos && !offset)) {
-                    return _fail(start, std::format("'{}' is not a valid date-time", token));
+                    return _fail(start, std::format("'{}' is not a valid date-time", shown(token)));
                 }
 
                 return toml::value{toml::date_time{.date = *date, .time = *time, .offset = offset}};
@@ -783,7 +789,7 @@ namespace rei::formats::toml {
                 if (token.size() >= 3 && is_digit(token[0]) && is_digit(token[1]) && token[2] == ':') {
                     const auto time = read_time(token);
                     if (!time) {
-                        return _fail(start, std::format("'{}' is not a valid time", token));
+                        return _fail(start, std::format("'{}' is not a valid time", shown(token)));
                     }
 
                     return toml::value{*time};
@@ -863,7 +869,7 @@ namespace rei::formats::toml {
                     const std::span<const std::string> name{*key};
                     if (marks.has(name, mark::closed)) {
                         return _fail(start, std::format("'{}' was defined inline and can't be extended",
-                                                        joined(name.first(name.size() - 1))));
+                                                        shown(name.first(name.size() - 1))));
                     }
 
                     auto nest = _nest(table, depth, name.first(name.size() - 1), false, start, line);
@@ -871,7 +877,7 @@ namespace rei::formats::toml {
                         return failure(nest);
                     }
                     if (nest->table.get().contains(name.back())) {
-                        return _fail(start, std::format("key '{}' is defined twice", joined(name)));
+                        return _fail(start, std::format("key '{}' is defined twice", shown(name)));
                     }
 
                     auto value = _value(nest->depth + 1);
@@ -953,15 +959,15 @@ namespace rei::formats::toml {
                     if (m_marks.has(name.first(i), mark::defined)) {
                         return _fail(start, std::format("table '{}' is already defined and can't be extended "
                                                         "with a dotted key",
-                                                        joined(name.first(i))));
+                                                        shown(name.first(i))));
                     }
 
                     m_marks.define_later(name.first(i));
                 }
 
                 if (m_marks.has(parent, mark::closed)) {
-                    return _fail(
-                        start, std::format("'{}' was defined inline and can't be extended", joined(parent)));
+                    return _fail(start,
+                                 std::format("'{}' was defined inline and can't be extended", shown(parent)));
                 }
 
                 auto nest = _nest(m_root, 0, parent, true, start, line);
@@ -969,7 +975,7 @@ namespace rei::formats::toml {
                     return failure(nest);
                 }
                 if (nest->table.get().contains(name.back())) {
-                    return _fail(start, std::format("key '{}' is defined twice", joined(name)));
+                    return _fail(start, std::format("key '{}' is defined twice", shown(name)));
                 }
 
                 auto value = _value(nest->depth + 1);
@@ -1007,12 +1013,12 @@ namespace rei::formats::toml {
                 const std::span<const std::string> name{*key};
                 if (m_marks.has(name, mark::closed)) {
                     return _fail(start,
-                                 std::format("'{}' was defined inline and can't be extended", joined(name)));
+                                 std::format("'{}' was defined inline and can't be extended", shown(name)));
                 }
 
                 if (closing == "]") {
                     if (m_marks.has(name, mark::defined)) {
-                        return _fail(start, std::format("table '{}' is defined twice", joined(name)));
+                        return _fail(start, std::format("table '{}' is defined twice", shown(name)));
                     }
 
                     m_marks.set(name, mark::defined, false);
@@ -1038,7 +1044,7 @@ namespace rei::formats::toml {
                     if (const auto existing = table.find(name.back())) {
                         const auto items = existing->get().edit_array();
                         if (!items) {
-                            return _fail(start, std::format("'{}' is not an array of tables", joined(name)));
+                            return _fail(start, std::format("'{}' is not an array of tables", shown(name)));
                         }
 
                         items->get().push_back(std::move(element));

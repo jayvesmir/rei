@@ -90,9 +90,13 @@ namespace rei::config::tests {
         EXPECT_EQ(bound.token, "a,b=c");
         EXPECT_EQ(bound.root, "site");
 
-        ASSERT_EQ(warnings.size(), 1u);
+        ASSERT_EQ(warnings.size(), 3u);
         EXPECT_EQ(warnings[0].code(), config::error_code::unknown_key);
-        EXPECT_EQ(warnings[0].detail(),
+        EXPECT_EQ(warnings[0].detail(), "APP__HTTP__PORT: 'http.port' is read from PORT");
+        EXPECT_EQ(warnings[1].code(), config::error_code::unknown_key);
+        EXPECT_EQ(warnings[1].detail(), "APP__DRY_RUN: 'dry_run' is not read from the environment");
+        EXPECT_EQ(warnings[2].code(), config::error_code::unknown_key);
+        EXPECT_EQ(warnings[2].detail(),
                   "APP__HTTP__PROT: unknown key 'http.prot'; did you mean 'http.port'?");
 
         const std::array<std::string_view, 2> invalid{
@@ -102,7 +106,7 @@ namespace rei::config::tests {
         const auto rejected = app.read_env(invalid);
         ASSERT_TRUE(rejected) << rejected.error();
         EXPECT_TRUE(tests::fails_with(app.apply(std::array{*rejected}), config::error_code::invalid_value,
-                                      "APP__HTTP__MAX_BODY_SIZE: 'lots' is not a number"));
+                                      "APP__HTTP__MAX_BODY_SIZE: 'lots' is not a whole number"));
 
         settings plain;
         config::command unprefixed{"app"};
@@ -139,6 +143,6 @@ namespace rei::config::tests {
         const std::array<const char*, 1> bare{"app"};
         EXPECT_TRUE(tests::fails_with(app.load(static_cast<int>(bare.size()), bare.data()),
                                       config::error_code::invalid_value,
-                                      "REI_CONFIG_TESTS_PORT: 'lots' is not a number"));
+                                      "REI_CONFIG_TESTS_PORT: 'lots' is not a whole number"));
     }
 } // namespace rei::config::tests
