@@ -84,7 +84,7 @@ namespace rei::net::http::detail {
                 rei::error{core::make_error_code(core::error_code::invalid_argument), "the URL has no host"});
         }
 
-        const auto port = url->port().value_or(secure ? 443 : 80);
+        const auto port = *url->effective_port();
         auto origin = std::string{scheme} + "://" + std::string{host} + ':' + std::to_string(port);
         auto host_field = std::string{host};
         if (url->port()) {

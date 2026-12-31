@@ -1,5 +1,7 @@
+#include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -159,6 +161,10 @@ namespace rei::core::tests {
         EXPECT_EQ(mail->host(), std::nullopt);
         EXPECT_EQ(mail->serialize(), "mailto:me@example.com%3Fsubject");
 
+        auto rooted = core::url::make({.scheme = "sc", .path = "\t\r\n/a/../b \"c\""});
+        ASSERT_TRUE(rooted) << rooted.error();
+        EXPECT_EQ(rooted->serialize(), "sc:/b%20%22c%22");
+
         EXPECT_TRUE(tests::has_error(core::url::make({.scheme = "https"}), std::errc::invalid_argument));
         EXPECT_TRUE(tests::has_error(core::url::make({.scheme = "1x", .host = "a"}), std::errc::invalid_argument));
         EXPECT_TRUE(
@@ -231,6 +237,21 @@ namespace rei::core::tests {
             EXPECT_TRUE(tests::has_error(core::url_view::make(input), std::errc::invalid_argument)) << input;
             EXPECT_TRUE(core::url::make(input)) << input;
         }
+    }
+
+    TEST(url, prints_itself_and_knows_the_port_of_its_scheme) {
+        const auto url = core::url::make("https://example.com/a b");
+        ASSERT_TRUE(url) << url.error();
+        EXPECT_EQ(std::format("{}", *url), "https://example.com/a%20b");
+        EXPECT_EQ(std::format("{:>27}", core::url_view{*url}), "  https://example.com/a%20b");
+
+        const auto port_of = [](std::string_view text) -> std::optional<std::uint16_t> {
+            return core::url::make(text).value().effective_port();
+        };
+        EXPECT_EQ(url->effective_port(), 443);
+        EXPECT_EQ(core::url_view{*url}.effective_port(), 443);
+        EXPECT_EQ(port_of("ws://example.com:8080"), 8080);
+        EXPECT_EQ(port_of("mailto:x"), std::nullopt);
     }
 
     TEST(url, file_paths_percent_encode_what_the_parser_would_interpret) {

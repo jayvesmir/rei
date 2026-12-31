@@ -169,7 +169,9 @@ namespace rei::core::detail {
             }
         }
 
-        if (!url.host && !parts.path.starts_with('/')) {
+        const auto path_start = parts.path.find_first_not_of("\t\n\r");
+        const auto is_rooted = path_start != std::string_view::npos && parts.path[path_start] == '/';
+        if (!url.host && !is_rooted) {
             auto path = detail::encode_opaque_path(parts.path);
             if (!path) {
                 return std::unexpected(path.error());

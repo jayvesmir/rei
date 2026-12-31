@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -58,6 +59,7 @@ namespace rei::core {
             return !url.host && !url.path.starts_with('/');
         }
 
+        auto default_port(std::string_view scheme) -> std::optional<std::uint16_t>;
         auto parse_url(std::string_view input, const detail::url_record_view* base)
             -> std::expected<detail::url_record, rei::error>;
         auto record_from_parts(const core::url_parts& parts) -> std::expected<detail::url_record, rei::error>;
@@ -115,6 +117,9 @@ namespace rei::core {
         [[nodiscard]] auto password() const noexcept -> std::string_view { return m_fields.password; }
         [[nodiscard]] auto host() const noexcept -> std::optional<std::string_view> { return m_fields.host; }
         [[nodiscard]] auto port() const noexcept -> std::optional<std::uint16_t> { return m_fields.port; }
+        [[nodiscard]] auto effective_port() const -> std::optional<std::uint16_t> {
+            return m_fields.port ? m_fields.port : detail::default_port(m_fields.scheme);
+        }
         [[nodiscard]] auto path() const noexcept -> std::string_view { return m_fields.path; }
         [[nodiscard]] auto query() const noexcept -> std::optional<std::string_view> {
             return m_fields.query;
@@ -182,6 +187,9 @@ namespace rei::core {
         [[nodiscard]] auto password() const noexcept -> std::string_view { return m_fields.password; }
         [[nodiscard]] auto host() const noexcept -> std::optional<std::string_view> { return m_fields.host; }
         [[nodiscard]] auto port() const noexcept -> std::optional<std::uint16_t> { return m_fields.port; }
+        [[nodiscard]] auto effective_port() const -> std::optional<std::uint16_t> {
+            return m_fields.port ? m_fields.port : detail::default_port(m_fields.scheme);
+        }
         [[nodiscard]] auto path() const noexcept -> std::string_view { return m_fields.path; }
         [[nodiscard]] auto query() const noexcept -> std::optional<std::string_view> {
             return m_fields.query;
@@ -241,3 +249,12 @@ namespace rei::core {
         auto operator==(const core::url&) const -> bool = default;
     };
 } // namespace rei::core
+
+template <> struct std::formatter<rei::core::url_view> : std::formatter<std::string_view> {
+    template <typename Context>
+    auto format(const rei::core::url_view& url, Context& context) const -> typename Context::iterator {
+        return std::formatter<std::string_view>::format(url.serialize(), context);
+    }
+};
+
+template <> struct std::formatter<rei::core::url> : std::formatter<rei::core::url_view> {};
