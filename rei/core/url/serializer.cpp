@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -44,6 +45,22 @@ namespace rei::core::detail {
         }
 
         return output;
+    }
+
+    auto origin_of(const detail::url_record_view& url) -> std::optional<std::string> {
+        if (url.scheme == "blob") {
+            const auto inner = detail::parse_url(url.path, nullptr);
+            if (!inner || (inner->scheme != "http" && inner->scheme != "https")) {
+                return std::nullopt;
+            }
+
+            return detail::origin_of(detail::fields_cast<std::string_view>(*inner));
+        }
+        if (url.scheme == "file" || !detail::is_special(url.scheme)) {
+            return std::nullopt;
+        }
+
+        return detail::serialize_url({.scheme = url.scheme, .host = url.host, .port = url.port});
     }
 
     auto view_serialized(std::string_view text, const detail::url_record& url)
