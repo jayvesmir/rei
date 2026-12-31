@@ -133,6 +133,31 @@ namespace rei::media {
         }
     } // namespace
 
+    auto to_string(media::pixel_format format) noexcept -> std::string_view {
+        switch (format) {
+        case media::pixel_format::gray8:
+            return "gray8";
+        case media::pixel_format::gray_alpha8:
+            return "gray_alpha8";
+        case media::pixel_format::rgb8:
+            return "rgb8";
+        case media::pixel_format::rgba8:
+            return "rgba8";
+        case media::pixel_format::bgra8:
+            return "bgra8";
+        case media::pixel_format::gray16:
+            return "gray16";
+        case media::pixel_format::gray_alpha16:
+            return "gray_alpha16";
+        case media::pixel_format::rgb16:
+            return "rgb16";
+        case media::pixel_format::rgba16:
+            return "rgba16";
+        }
+
+        std::unreachable();
+    }
+
     auto image_info::row_bytes() const noexcept -> std::size_t {
         const auto layout = detail::layout_of(format);
         return std::size_t{width} * layout.channels * layout.sample_bytes;

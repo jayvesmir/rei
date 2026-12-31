@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <initializer_list>
 #include <optional>
 #include <ranges>
@@ -30,6 +31,8 @@ namespace rei::media {
         rgb16,
         rgba16,
     };
+
+    [[nodiscard]] auto to_string(media::pixel_format format) noexcept -> std::string_view;
 
     enum class primaries : std::uint8_t {
         bt709 = 1,
@@ -496,3 +499,10 @@ namespace rei::media {
         auto icc(std::vector<std::byte> profile) noexcept -> void;
     };
 } // namespace rei::media
+
+template <> struct std::formatter<rei::media::pixel_format> : std::formatter<std::string_view> {
+    template <typename Context>
+    auto format(rei::media::pixel_format format, Context& context) const -> typename Context::iterator {
+        return std::formatter<std::string_view>::format(rei::media::to_string(format), context);
+    }
+};

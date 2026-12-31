@@ -1,8 +1,10 @@
 #include "rei/media/speaker.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <expected>
 #include <format>
 #include <memory>
@@ -14,6 +16,7 @@
 #include <utility>
 
 #include "rei/core/error.hpp"
+#include "rei/media/audio/core.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/speaker/core.hpp"
@@ -22,6 +25,33 @@
 
 namespace rei::media {
     using std::chrono::steady_clock;
+
+    namespace {
+        class sound_reader {
+          private:
+            media::sound m_sound;
+            std::size_t m_next{};
+
+          public:
+            explicit sound_reader(media::sound sound) noexcept : m_sound(std::move(sound)) {}
+
+            [[nodiscard]] auto info() const noexcept -> const media::sound_info& { return m_sound.info(); }
+
+            auto read(std::span<float> into) -> std::expected<std::size_t, rei::error> {
+                const auto rest = std::as_const(m_sound).samples().data.subspan(m_next);
+                const auto count = std::min(rest.size(), into.size());
+                std::ranges::copy(rest.first(count), into.begin());
+                m_next += count;
+                return count;
+            }
+
+            auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
+                const auto sample = media::time_base{.denominator = info().rate}.to_ticks(time);
+                m_next = static_cast<std::size_t>(std::min(sample, m_sound.length())) * info().channels.count;
+                return {};
+            }
+        };
+    } // namespace
 
     struct speaker::state_type {
         detail::speaker_core core;
@@ -119,6 +149,10 @@ namespace rei::media {
     speaker::speaker(speaker&& other) noexcept = default;
     auto speaker::operator=(speaker&& other) noexcept -> speaker& = default;
     speaker::~speaker() = default;
+
+    auto speaker::make(media::sound sound) -> std::expected<media::speaker, rei::error> {
+        return make(sound_reader{std::move(sound)});
+    }
 
     auto speaker::_make(detail::speaker_source source) -> std::expected<media::speaker, rei::error> {
         if (source.info.rate == 0 || source.info.channels.count == 0) {

@@ -1,3 +1,4 @@
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <expected>
@@ -11,6 +12,7 @@
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/media/audio/core.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/speaker.hpp"
 #include "rei/media/tests/hand_output.hpp"
@@ -133,6 +135,29 @@ namespace rei::media::tests {
             const auto heard = stretches(*output);
             ASSERT_EQ(heard.size(), 1uz);
             EXPECT_EQ(heard[0].first, 1);
+            EXPECT_EQ(heard[0].last, 30'000);
+        }
+
+        TEST_F(speaker_thread, plays_a_sound_from_where_it_was_sought_to_its_end) {
+            auto samples = std::vector<float>{};
+            for (auto i = 0uz; i < 30'000uz; i++) {
+                const auto number = static_cast<float>(i + 1);
+                samples.append_range(std::array{number, -number});
+            }
+            auto sound = media::sound::make({}, std::move(samples));
+            ASSERT_TRUE(sound);
+            auto speaker = media::speaker::make(*std::move(sound));
+            ASSERT_TRUE(speaker);
+            speaker->seek(500ms);
+            speaker->play();
+            const auto output = _output(0);
+            _hear(*output, 30'000);
+
+            EXPECT_TRUE(eventually([&] -> bool { return speaker->state() == speaker_state::ended; }));
+            EXPECT_EQ(speaker->position(), 625ms);
+            const auto heard = stretches(*output);
+            ASSERT_EQ(heard.size(), 1uz);
+            EXPECT_EQ(heard[0].first, 24'001);
             EXPECT_EQ(heard[0].last, 30'000);
         }
 

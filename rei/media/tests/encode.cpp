@@ -66,6 +66,7 @@ namespace rei::media::tests {
         static_assert(!media::vk::repeating_encoder<media::vk::basic_video_encoder<media::h264>>);
         static_assert(!media::vk::repeating_writer<media::vk::basic_video_writer<
                           media::basic_muxer<media::mp4>, media::vk::basic_video_encoder<media::h265>>>);
+        static_assert(!media::vk::repeating_writer<media::vk::mp4_writer>);
 
         template <typename CodecType>
         concept holds_b_pictures = requires(CodecType& settings) { settings.b_frames; };

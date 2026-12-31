@@ -15,6 +15,8 @@
 #include "rei/media/tracks.hpp"
 
 namespace rei::media {
+    class sound;
+
     template <typename SourceType>
     concept sound_source = std::movable<SourceType> && requires(SourceType& source, std::span<float> into,
                                                                 std::chrono::nanoseconds time) {
@@ -75,6 +77,8 @@ namespace rei::media {
                 },
             });
         }
+
+        [[nodiscard]] static auto make(media::sound sound) -> std::expected<media::speaker, rei::error>;
 
         speaker(const speaker& other) = delete;
         speaker(speaker&& other) noexcept;

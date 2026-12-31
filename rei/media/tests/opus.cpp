@@ -177,7 +177,7 @@ namespace rei::media::tests {
 
     TEST(media_opus, refuses_what_it_cant_encode_or_decode_and_says_why) {
         EXPECT_TRUE(has_error(media::opus::encoder::make({.rate = 44'100}, {}),
-                              media::error_code::not_supported, "resampler"));
+                              media::error_code::not_supported, "sound::convert()"));
         EXPECT_TRUE(has_error(media::opus::encoder::make({.channels = {.count = 9, .speakers = 0}}, {}),
                               media::error_code::not_supported, "1 to 8 channels"));
         EXPECT_TRUE(has_error(media::opus::encoder::make({.channels = {.count = 4, .speakers = 0x107}}, {}),
