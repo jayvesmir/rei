@@ -649,6 +649,7 @@ struct rei_nsh_style_slot;
 struct rei_nsh_headless;
 struct rei_nsh_items;
 struct rei_nsh_queue;
+struct rei_nsh_call;
 struct rei_nsh_window;
 struct rei_nsh_menu_item;
 struct rei_nsh_navigation;
@@ -1391,9 +1392,9 @@ auto rei_nsh_spawned_detach(rei_nsh_sink failure, rei_nsh_node kept) -> std::int
 auto rei_nsh_await_delay(rei_nsh_sink failure, rei_nsh_task_step* step, std::uint64_t milliseconds)
     -> std::int32_t;
 auto rei_nsh_await_frame(rei_nsh_sink failure, rei_nsh_task_step* step) -> std::int32_t;
-auto rei_nsh_await_call(rei_nsh_sink failure, rei_nsh_task_step* step, rei_nsh_node* out) -> std::int32_t;
-auto rei_nsh_call_answer(rei_nsh_sink failure, rei_nsh_node call) -> std::int32_t;
-auto rei_nsh_call_free(rei_nsh_node call) -> void;
+auto rei_nsh_await_call(rei_nsh_sink failure, rei_nsh_call** out, rei_nsh_task_step* step) -> std::int32_t;
+auto rei_nsh_call_answer(rei_nsh_sink failure, const rei_nsh_call* call) -> std::int32_t;
+auto rei_nsh_call_free(rei_nsh_call* call) -> void;
 auto rei_nsh_await_alert(rei_nsh_sink failure, rei_nsh_task_step* step, const rei_nsh_alert* alert,
                          rei_nsh_alert_sink answer) -> std::int32_t;
 
@@ -1580,6 +1581,7 @@ namespace rei::nsh::detail {
     using element_box = std::unique_ptr<rei_nsh_element, detail::deleter<rei_nsh_element_free>>;
     using headless_box = std::unique_ptr<rei_nsh_headless, detail::deleter<rei_nsh_headless_free>>;
     using queue_box = std::unique_ptr<rei_nsh_queue, detail::deleter<rei_nsh_queue_free>>;
+    using call_box = std::unique_ptr<rei_nsh_call, detail::deleter<rei_nsh_call_free>>;
 
     template <typename T> struct unwrapped {
         using type = T;

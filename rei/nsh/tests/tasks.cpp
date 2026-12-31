@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -15,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -719,6 +721,48 @@ namespace rei::nsh::tests {
 
         app.reset();
         EXPECT_EQ(token::alive, baseline);
+    }
+
+    TEST(nsh_tasks, a_call_that_another_thread_drops_unanswered_ends_its_task) {
+        auto parked = std::optional<nsh::answering<std::string>>{};
+        auto ended = std::future<void>{};
+        auto app = nsh::testing::headless::start([&] -> std::expected<nsh::text, rei::error> {
+            auto shown = nsh::signal<std::string>{"waiting"};
+            auto ending = std::make_shared<std::promise<void>>();
+            ended = ending->get_future();
+
+            return nsh::spawn([&parked, shown, held = std::move(ending)] -> nsh::task {
+                       auto given = co_await nsh::answer<std::string>(
+                           [&parked](nsh::answering<std::string> done) -> void {
+                               parked.emplace(std::move(done));
+                           });
+                       co_await shown.set(given);
+                   })
+                .transform([shown](nsh::spawned made) -> nsh::text {
+                    made.detach();
+                    return nsh::text(shown);
+                });
+        });
+        ASSERT_TRUE(app) << app.error();
+
+        auto step = app->first_render();
+        ASSERT_TRUE(step) << step.error();
+        ASSERT_TRUE(parked);
+
+        auto refused = std::expected<void, rei::error>{};
+        std::thread{[&] -> void {
+            refused = (*parked)("from another thread");
+            parked.reset();
+        }}.join();
+        ASSERT_FALSE(refused);
+        EXPECT_EQ(refused.error().code(), nsh::error_code::off_engine_thread);
+
+        ASSERT_EQ(ended.wait_for(10s), std::future_status::ready);
+        step = app->shows("waiting");
+        ASSERT_FALSE(step);
+        EXPECT_EQ(step.error().code(), nsh::error_code::disposed);
+        step = app->shows("waiting");
+        EXPECT_TRUE(step) << step.error();
     }
 
     TEST(nsh_tasks, a_task_awaits_references_and_animations_and_an_answer_nobody_awaits_is_dropped) {
