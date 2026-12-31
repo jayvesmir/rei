@@ -163,7 +163,9 @@ namespace rei::net {
     static_assert(net::stream<net::socket>);
 
     inline auto resolve(const net::ip_endpoint& endpoint, net::communication_domain domain,
-                        net::transport_protocol protocol) -> std::expected<net::ip_endpoint, rei::error> {
-        return backend::resolve(endpoint, domain, protocol);
+                        net::transport_protocol protocol,
+                        std::optional<std::chrono::steady_clock::time_point> until = std::nullopt,
+                        const std::stop_token& stop = {}) -> std::expected<net::ip_endpoint, rei::error> {
+        return backend::resolve(endpoint, domain, protocol, until, stop);
     }
 } // namespace rei::net

@@ -24,6 +24,7 @@
 
 #include "magic_enum/magic_enum.hpp"
 
+#include "rei/net/backend/lookup.hpp"
 #include "rei/net/backend/socket.hpp"
 #include "rei/net/error_code.hpp"
 
@@ -153,9 +154,9 @@ namespace rei::net::backend::detail {
         }
 
         auto resolve_address(const net::ip_endpoint& endpoint, net::communication_domain domain,
-                             net::transport_protocol protocol, bool passive)
+                             net::transport_protocol protocol, std::int32_t flags = 0)
             -> std::expected<detail::socket_address, rei::error> {
-            if ((!passive && endpoint.address.empty()) || endpoint.address.contains('\0')) {
+            if (((flags & AI_PASSIVE) == 0 && endpoint.address.empty()) || endpoint.address.contains('\0')) {
                 return std::unexpected(
                     rei::error{std::make_error_code(std::errc::invalid_argument), "invalid socket address"});
             }
@@ -164,7 +165,7 @@ namespace rei::net::backend::detail {
             hints.ai_family = detail::native_domain(domain);
             hints.ai_socktype = detail::native_type(protocol);
             hints.ai_protocol = detail::native_protocol(protocol);
-            hints.ai_flags = AI_NUMERICSERV | (passive ? AI_PASSIVE : 0);
+            hints.ai_flags = AI_NUMERICSERV | flags;
 
             const auto service = std::to_string(endpoint.port);
             addrinfo* addresses = nullptr;
@@ -187,6 +188,28 @@ namespace rei::net::backend::detail {
             std::memcpy(&address.storage, addresses->ai_addr, address.size);
 
             return address;
+        }
+
+        auto resolve_until(const net::ip_endpoint& endpoint, net::communication_domain domain,
+                           net::transport_protocol protocol,
+                           std::optional<std::chrono::steady_clock::time_point> until,
+                           const std::stop_token& stop) -> std::expected<detail::socket_address, rei::error> {
+            if (!until && !stop.stop_possible()) {
+                return detail::resolve_address(endpoint, domain, protocol);
+            }
+
+            auto numeric = detail::resolve_address(endpoint, domain, protocol, AI_NUMERICHOST);
+            if (numeric) {
+                return numeric;
+            }
+
+            return detail::look_up_until(
+                endpoint,
+                [domain, protocol](
+                    const net::ip_endpoint& name) -> std::expected<detail::socket_address, rei::error> {
+                    return detail::resolve_address(name, domain, protocol);
+                },
+                until, stop);
         }
 
         auto to_endpoint(const detail::socket_address& address)
@@ -338,8 +361,9 @@ namespace rei::net::backend::detail {
 
 namespace rei::net::backend {
     auto resolve(const net::ip_endpoint& endpoint, net::communication_domain domain,
-                 net::transport_protocol protocol) -> std::expected<net::ip_endpoint, rei::error> {
-        auto address = detail::resolve_address(endpoint, domain, protocol, false);
+                 net::transport_protocol protocol, std::optional<std::chrono::steady_clock::time_point> until,
+                 const std::stop_token& stop) -> std::expected<net::ip_endpoint, rei::error> {
+        auto address = detail::resolve_until(endpoint, domain, protocol, until, stop);
         if (!address) {
             return std::unexpected(address.error());
         }
@@ -510,16 +534,16 @@ namespace rei::net::backend {
                                               "cannot connect a closed socket"});
         }
 
-        auto address = detail::resolve_address(endpoint, m_domain, m_protocol, false);
-        if (!address) {
-            return std::unexpected(address.error());
-        }
-
         const auto wait_end = _wait_end();
         if (!wait_end) {
             return std::unexpected(
                 rei::error{wait_end.error().code(), std::format("failed to connect socket to [{}]:{}",
                                                                 endpoint.address, endpoint.port)});
+        }
+
+        auto address = detail::resolve_until(endpoint, m_domain, m_protocol, *wait_end, m_stop);
+        if (!address) {
+            return std::unexpected(address.error());
         }
 
         if (!*wait_end) {
@@ -553,7 +577,7 @@ namespace rei::net::backend {
                                               "cannot bind a closed socket"});
         }
 
-        auto address = detail::resolve_address(local, m_domain, m_protocol, true);
+        auto address = detail::resolve_address(local, m_domain, m_protocol, AI_PASSIVE);
         if (!address) {
             return std::unexpected(address.error());
         }
@@ -673,14 +697,14 @@ namespace rei::net::backend {
                                               "cannot send on a closed socket"});
         }
 
-        auto address = detail::resolve_address(remote, m_domain, m_protocol, false);
-        if (!address) {
-            return std::unexpected(address.error());
-        }
-
         const auto wait_end = _wait_end();
         if (!wait_end) {
             return std::unexpected(wait_end.error());
+        }
+
+        auto address = detail::resolve_until(remote, m_domain, m_protocol, *wait_end, m_stop);
+        if (!address) {
+            return std::unexpected(address.error());
         }
 
         return detail::send_message(m_socket, data, &*address, *wait_end, m_stop);
