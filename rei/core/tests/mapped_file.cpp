@@ -67,6 +67,16 @@ namespace rei::core::tests {
         EXPECT_TRUE(mapped->bytes().empty());
     }
 
+    TEST(mapped_file, a_file_still_open_for_writing_is_mapped_as_far_as_it_is_written) {
+        const auto file = std::filesystem::path{::testing::TempDir()} / "mapped_file_open.log";
+        auto output = std::ofstream{file, std::ios::binary | std::ios::trunc};
+        output << "line" << std::flush;
+
+        const auto mapped = core::mapped_file::open(file);
+        ASSERT_TRUE(mapped.has_value()) << mapped.error().detail();
+        EXPECT_EQ(mapped->bytes().size(), 4u);
+    }
+
     TEST(mapped_file, a_missing_file_is_an_error_that_names_the_path) {
         const auto directory = std::filesystem::path{::testing::TempDir()};
         const auto missing = directory / u8"mapped_file_\u65E5\u672C.bin";
@@ -91,6 +101,19 @@ namespace rei::core::tests {
         const auto unread = core::mapped_file::open(pipe);
         ASSERT_FALSE(unread.has_value());
         EXPECT_EQ(unread.error().code(), std::errc::no_such_device);
+#endif
+    }
+
+    TEST(mapped_file, a_folder_and_a_file_without_a_size_are_refused) {
+        const auto folder = core::mapped_file::open(::testing::TempDir());
+        ASSERT_FALSE(folder.has_value());
+        EXPECT_EQ(folder.error().code(), std::errc::is_a_directory);
+
+#if defined(__linux__)
+        const auto unsized_file = core::mapped_file::open("/proc/self/status");
+        ASSERT_FALSE(unsized_file.has_value());
+        EXPECT_EQ(unsized_file.error().code(), std::errc::no_such_device);
+        EXPECT_TRUE(unsized_file.error().detail().contains("size of 0")) << unsized_file.error().detail();
 #endif
     }
 } // namespace rei::core::tests

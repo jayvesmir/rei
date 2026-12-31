@@ -56,13 +56,16 @@ namespace rei::core {
     auto mapped_file::open(const std::filesystem::path& file)
         -> std::expected<core::mapped_file, rei::error> {
 #if defined(_WIN32)
-        auto* const handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                         FILE_ATTRIBUTE_NORMAL, nullptr);
+        auto* const handle =
+            CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (handle == INVALID_HANDLE_VALUE) {
-            return std::unexpected(rei::error{
-                {static_cast<std::int32_t>(GetLastError()), std::system_category()},
-                "failed to map " + detail::path_text(file),
-            });
+            auto code = std::error_code{static_cast<std::int32_t>(GetLastError()), std::system_category()};
+            auto ignored = std::error_code{};
+            if (std::filesystem::is_directory(file, ignored)) {
+                code = std::make_error_code(std::errc::is_a_directory);
+            }
+            return std::unexpected(rei::error{code, "failed to map " + detail::path_text(file)});
         }
 
         auto size = LARGE_INTEGER{};
@@ -79,7 +82,8 @@ namespace rei::core {
             return core::mapped_file{std::span<const std::byte>{}};
         }
 
-        auto* const mapping = CreateFileMappingW(handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        auto* const mapping = CreateFileMappingW(handle, nullptr, PAGE_READONLY,
+                                                 static_cast<DWORD>(size.HighPart), size.LowPart, nullptr);
         if (mapping == nullptr) {
             const auto code = GetLastError();
             CloseHandle(handle);
@@ -125,13 +129,32 @@ namespace rei::core {
         if (!S_ISREG(status.st_mode)) {
             ::close(descriptor);
             return std::unexpected(rei::error{
-                {ENODEV, std::generic_category()},
+                {S_ISDIR(status.st_mode) ? EISDIR : ENODEV, std::generic_category()},
                 "failed to map " + detail::path_text(file),
             });
         }
         if (status.st_size == 0) {
+            auto first = std::byte{};
+            const auto count = ::read(descriptor, &first, 1);
+            if (count == 0) {
+                ::close(descriptor);
+                return core::mapped_file{std::span<const std::byte>{}};
+            }
+            if (count == -1 || ::fstat(descriptor, &status) == -1) {
+                const auto code = errno;
+                ::close(descriptor);
+                return std::unexpected(rei::error{
+                    {code, std::generic_category()},
+                    "failed to map " + detail::path_text(file),
+                });
+            }
+        }
+        if (status.st_size == 0) {
             ::close(descriptor);
-            return core::mapped_file{std::span<const std::byte>{}};
+            return std::unexpected(rei::error{
+                {ENODEV, std::generic_category()},
+                "failed to map " + detail::path_text(file) + ", which has content but reports a size of 0",
+            });
         }
 
         if (std::cmp_greater(status.st_size, std::numeric_limits<std::size_t>::max())) {
