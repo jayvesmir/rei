@@ -245,11 +245,17 @@ cc_library(
             "-lglib-2.0",
             "-lwayland-client",
             "-lxcb",
+            "-Wl,--version-script=$(location hide_zlib.map)",
         ],
         ":auto_macos": APPKIT_FRAMEWORKS,
         ":appkit": APPKIT_FRAMEWORKS,
         ":auto_windows": WINDOWS_SOUND,
         ":win32": WINDOWS_SOUND,
+        "//conditions:default": [],
+    }),
+
+    additional_linker_inputs = select({
+        ":gtk": ["hide_zlib.map"],
         "//conditions:default": [],
     }),
 
