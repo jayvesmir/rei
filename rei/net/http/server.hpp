@@ -172,6 +172,7 @@ namespace rei::net::http {
 
         // Serves each connection on its own thread until stop(), then waits for them to finish.
         auto run() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto run(std::stop_token stop) -> std::expected<void, rei::error>;
 
         // Only sets a flag, so a signal handler may call it. run() then closes the idle connections.
         auto stop() noexcept -> void { m_stopping = true; }

@@ -11,6 +11,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -589,6 +590,11 @@ namespace rei::net::http {
 
         m_changed.wait(lock, ended);
         return {};
+    }
+
+    auto server::run(std::stop_token stop) -> std::expected<void, rei::error> {
+        const std::stop_callback stopping{std::move(stop), [this] -> void { this->stop(); }};
+        return run();
     }
 
     auto server::_serve(server::session& session, net::socket socket) -> void {
