@@ -5,6 +5,7 @@
 #include <cstring>
 #include <format>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -15,6 +16,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/ml/array.hpp"
+#include "rei/ml/detail/arrays.hpp"
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
@@ -26,9 +28,23 @@ namespace rei::ml {
         using detail::operation;
         using detail::refused;
         namespace nodes = detail::nodes;
+
+        auto moved_to_the_front(const ml::array& value, std::size_t axis, std::size_t count,
+                                std::source_location location) -> ml::array {
+            auto order = detail::every_axis(value);
+            const auto moved = std::span{order}.first(axis + count);
+            std::ranges::rotate(moved, std::next(moved.begin(), static_cast<std::ptrdiff_t>(axis)));
+
+            return ml::transpose(value, order, location);
+        }
     } // namespace
 
     auto take(const ml::array& table, const ml::array& indices, std::source_location location) -> ml::array {
+        return ml::take(table, indices, 0, location);
+    }
+
+    auto take(const ml::array& table, const ml::array& indices, std::int32_t axis,
+              std::source_location location) -> ml::array {
         if (const auto failed = detail::first_failed(std::array{table, indices})) {
             return *failed;
         }
@@ -40,20 +56,31 @@ namespace rei::ml {
             return refuse(ml::error_code::no_kernel, "an index is int32 or uint32");
         }
 
-        const auto rows = table.shape().extents();
-        if (rows.empty()) {
+        const auto given = table.shape().extents();
+        if (given.empty()) {
             return refuse(ml::error_code::shape_mismatch, "one number has no rows");
         }
-        const auto [is_checked, outside] = detail::check_indices(indices, rows[0]);
+        const auto along = detail::axis_in("take", table, axis, location);
+        if (!along) {
+            return along.error();
+        }
+        const auto count = given[*along];
+        const auto [is_checked, outside] = detail::check_indices(indices, count);
         if (outside) {
             return refuse(ml::error_code::invalid_argument,
-                          std::format("the index {} is outside the {} rows", *outside, rows[0]));
+                          std::format("the index {} is outside the {} {}", *outside, count,
+                                      *along == 0 ? "rows" : std::format("places on axis {}", axis)));
         }
 
+        const auto rows = *along == 0 ? table : moved_to_the_front(table, *along, 1, location);
         auto extents = std::ranges::to<std::vector>(indices.shape().extents());
-        extents.append_range(rows.subspan(1));
-        return operation::make(nodes::take{.target = nodes::role::result, .is_checked = is_checked},
-                               {table, indices}, table.dtype(), ml::shape{std::move(extents)}, location);
+        extents.append_range(rows.shape().extents().subspan(1));
+        const auto taken =
+            operation::make(nodes::take{.target = nodes::role::result, .is_checked = is_checked},
+                            {rows, indices}, table.dtype(), ml::shape{std::move(extents)}, location);
+
+        return *along == 0 ? taken
+                           : moved_to_the_front(taken, indices.shape().extents().size(), *along, location);
     }
 
     auto broadcast(const ml::array& value, const ml::shape& shape, std::source_location location)
