@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "rei/core/error.hpp"
+#include "rei/core/url.hpp"
 #include "rei/nsh/animated.hpp"
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/error_code.hpp"
@@ -111,6 +113,7 @@ namespace rei::nsh {
         std::vector<std::string> uris;
         std::vector<std::string> mime_types;
         std::optional<nsh::point> page_position;
+        std::vector<std::filesystem::path> paths = {};
     };
 
     struct touch_event {
@@ -417,10 +420,19 @@ namespace rei::nsh {
                 page = given.page_position;
             }
 
+            auto uris = detail::texts_of(given.uris, given.uri_count);
+            auto paths = std::vector<std::filesystem::path>{};
+            for (const auto& uri : uris) {
+                if (auto path = core::url::make(uri).and_then(&core::url::to_path)) {
+                    paths.push_back(std::move(*path));
+                }
+            }
+
             return nsh::file_drop_event{
-                .uris = detail::texts_of(given.uris, given.uri_count),
+                .uris = std::move(uris),
                 .mime_types = detail::texts_of(given.mime_types, given.mime_type_count),
                 .page_position = page,
+                .paths = std::move(paths),
             };
         }
 

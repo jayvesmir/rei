@@ -189,7 +189,10 @@ cc_library(
         "window.hpp",
     ],
 
-    deps = ["//rei/core:error"] + select({
+    deps = [
+        "//rei/core:error",
+        "//rei/core:url",
+    ] + select({
         "@platforms//cpu:wasm32": [],
         "//conditions:default": [":bridge"],
     }),
