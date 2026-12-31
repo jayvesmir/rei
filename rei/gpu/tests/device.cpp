@@ -438,7 +438,6 @@ namespace rei::gpu::tests {
                 "readback: home → transfer_dst",
                 "taking: end: barrier texture: transfer_src → shader_read; readback: transfer_dst → home",
                 "submit taking: first use: texture undefined → shader_read; ticket 1",
-                "collect: freed staging",
             }));
 
         EXPECT_TRUE(misuse([&](vk::commands& recording) -> void { recording.take(*manual); },

@@ -587,7 +587,6 @@ namespace rei::gpu::tests {
                 "home",
                 "submit mips: first use: texture undefined → shader_read, small undefined → transfer_src; "
                 "ticket 1",
-                "collect: freed staging",
             }));
 
         auto scale = queue.record("scale");

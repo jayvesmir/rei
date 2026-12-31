@@ -196,6 +196,7 @@ namespace rei::gpu::vk {
             VkPipelineLayout pipeline_layout{};
             detail::command_pool pool{};
             VmaAllocation allocation{};
+            std::optional<std::uint64_t> staging;
             VkDeviceMemory memory{};
             VkSwapchainKHR swapchain{};
             VkQueryPool query_pool{};
@@ -333,6 +334,7 @@ namespace rei::gpu::vk {
         std::map<std::uint64_t, std::optional<vk::ticket>> unfinished;
         std::vector<detail::retired> retired;
         std::vector<detail::command_pool> free_pools;
+        std::vector<detail::retired> idle_staging;
 
         std::mutex descriptor_mutex;
         std::vector<VkDescriptorPool> descriptor_pools;
@@ -348,6 +350,7 @@ namespace rei::gpu::vk {
         auto end_commands(std::uint64_t serial, std::optional<vk::ticket> ticket,
                           std::vector<detail::retired> items) -> void;
         auto take_pool(std::uint32_t family) -> std::expected<detail::command_pool, rei::error>;
+        auto take_staging(std::uint64_t capacity) -> std::optional<detail::retired>;
         [[nodiscard]] auto home_queue(vk::access home) const -> std::uint32_t;
 
         auto retire(detail::retired item) -> void;

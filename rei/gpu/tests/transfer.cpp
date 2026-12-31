@@ -86,8 +86,41 @@ namespace rei::gpu::tests {
                                     "target: home → transfer_dst",
                                     "transfer: end: barrier target: transfer_dst → home",
                                     "submit transfer: ticket 1",
-                                    "collect: freed staging",
                                 }));
+    }
+
+    TEST_F(vulkan, a_staging_buffer_serves_later_uploads_until_the_device_is_waited_idle) {
+        const auto queue = device().queue();
+        const auto target = vk::buffer::make(device(), {
+                                                           .size = 5000,
+                                                           .usage = vk::buffer_usage::transfer_dst,
+                                                           .host = vk::host_access::read_write,
+                                                           .name = "target",
+                                                       });
+        ASSERT_TRUE(target) << target.error();
+
+        for (const auto& values : {std::vector<std::uint8_t>(5000, 1), std::vector<std::uint8_t>(4998, 2)}) {
+            auto commands = queue.record("fill");
+            commands.upload(*target, values);
+            const auto ticket = queue.submit(std::move(commands));
+            ASSERT_TRUE(ticket) << ticket.error();
+            ASSERT_TRUE(device().wait(*ticket));
+        }
+        ASSERT_TRUE(device().wait_idle());
+
+        auto expected = std::vector<std::uint8_t>(5000, 2);
+        std::ranges::fill_n(expected.begin() + 4998, 2, std::uint8_t{1});
+        EXPECT_EQ(tests::read<std::uint8_t>(*target), expected);
+
+        auto trace = take_trace();
+        std::erase_if(trace, [](const std::string& line) -> bool {
+            return !line.contains("staging buffer") && !line.contains("collect");
+        });
+        EXPECT_EQ(trace, (std::vector<std::string>{
+                             "fill: upload target: staging buffer, 5000 bytes",
+                             "fill: upload target: staging buffer, 4998 bytes",
+                             "collect: freed staging",
+                         }));
     }
 
     TEST_F(vulkan, values_and_ranges_are_written_uploaded_and_read_without_a_cast_to_bytes) {
@@ -172,7 +205,6 @@ namespace rei::gpu::tests {
                 "home → transfer_dst",
                 "image: end: barrier pixels mip 1: transfer_src → shader_read; readback: transfer_dst → home",
                 "submit image: first use: pixels undefined → shader_read; ticket 1",
-                "collect: freed staging",
             }));
     }
 
@@ -208,7 +240,7 @@ namespace rei::gpu::tests {
         blocked.open();
         ASSERT_TRUE(device().wait(*ticket));
         EXPECT_TRUE(device().done(*ticket));
-        EXPECT_EQ(take_trace(), std::vector<std::string>{"collect: freed staging, doomed"});
+        EXPECT_EQ(take_trace(), std::vector<std::string>{"collect: freed doomed"});
 
         EXPECT_TRUE(has_error(device().wait({.value = 2}), vk::error_code::invalid_argument,
                               "ticket 2, which was never issued"));
