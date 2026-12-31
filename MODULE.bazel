@@ -195,6 +195,27 @@ http_file(
     dev_dependency = True,
 )
 
+http_file(
+    name = "wpt_urltestdata",
+    url = "https://raw.githubusercontent.com/web-platform-tests/wpt/db49fbe837e09ba20962e232f6cd5c5085e5cde3/url/resources/urltestdata.json",
+    sha256 = "3a3b289969b327a7801c62cc05001a441bb4b8acd64ef33c4b8b761f04640af3",
+    dev_dependency = True,
+)
+
+http_file(
+    name = "wpt_toascii",
+    url = "https://raw.githubusercontent.com/web-platform-tests/wpt/db49fbe837e09ba20962e232f6cd5c5085e5cde3/url/resources/toascii.json",
+    sha256 = "644eba9d5b593df8095cfa307222f3014542ff9cc02d555f8e5660059d80470f",
+    dev_dependency = True,
+)
+
+http_file(
+    name = "wpt_setters_tests",
+    url = "https://raw.githubusercontent.com/web-platform-tests/wpt/db49fbe837e09ba20962e232f6cd5c5085e5cde3/url/resources/setters_tests.json",
+    sha256 = "662918385b1998218f8bf3df324662bb61d3efa1d74f65b4777579f410126972",
+    dev_dependency = True,
+)
+
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 # float serialization for formats::json.
