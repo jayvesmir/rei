@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -17,6 +18,19 @@ namespace rei::media::detail {
         std::size_t m_missing{};
 
         auto _fill() noexcept -> void {
+            auto word = std::uint64_t{};
+            if (m_bytes.size() - m_next >= sizeof(word)) {
+                std::memcpy(&word, m_bytes.data() + m_next, sizeof(word));
+                if constexpr (std::endian::native == std::endian::little) {
+                    word = std::byteswap(word);
+                }
+
+                m_cache |= word >> m_cached;
+                m_next += (63 - m_cached) / 8;
+                m_cached |= 56;
+                return;
+            }
+
             while (m_cached <= 56) {
                 if (m_next < m_bytes.size()) {
                     m_cache |= std::to_integer<std::uint64_t>(m_bytes[m_next]) << (56 - m_cached);
@@ -73,20 +87,31 @@ namespace rei::media::detail {
 
         auto zeros() noexcept -> std::uint32_t {
             auto count = std::uint32_t{};
-            while (!overran()) {
-                const auto ahead = peek(32);
-                const auto leading = static_cast<std::uint32_t>(std::countl_zero(ahead));
+            while (true) {
+                const auto leading = static_cast<std::uint32_t>(std::countl_zero(peek(32)));
                 if (leading < 32) {
-                    skip(leading);
-                    skip(1);
+                    skip(leading + 1);
                     return count + leading;
+                }
+                if (overran()) {
+                    return count;
                 }
 
                 skip(32);
                 count += 32;
             }
+        }
 
-            return count;
+        auto rice(std::uint32_t parameter) noexcept -> std::uint64_t {
+            const auto leading = static_cast<std::uint32_t>(std::countl_zero(m_cache));
+            const auto length = leading + 1 + parameter;
+            if (length > 32) {
+                const auto high = std::uint64_t{zeros()};
+                return (high << parameter) | bits(parameter);
+            }
+
+            const auto low = bits(length) & ((std::uint64_t{1} << parameter) - 1);
+            return (std::uint64_t{leading} << parameter) | low;
         }
 
         auto align() noexcept -> void { skip(static_cast<std::uint32_t>((8 - (position() % 8)) % 8)); }

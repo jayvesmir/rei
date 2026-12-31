@@ -465,6 +465,8 @@ cc_library(
         "//rei/core:error",
     ],
 
+    implementation_deps = ["@highway//:hwy"],
+
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )

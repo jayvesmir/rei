@@ -103,8 +103,7 @@ namespace rei::media {
                     }
                 } else {
                     for (; index < end; index++) {
-                        const auto high = std::uint64_t{bits.zeros()};
-                        const auto folded = (high << parameter) | bits.bits(parameter);
+                        const auto folded = bits.rice(parameter);
                         samples[index] =
                             static_cast<std::int64_t>((folded >> 1) ^ (std::uint64_t{} - (folded & 1)));
                     }
@@ -117,17 +116,17 @@ namespace rei::media {
             return {};
         }
 
-        auto predict(std::span<std::int64_t> samples, std::span<const std::int64_t> coefficients,
-                     std::uint32_t shift, std::uint32_t width) -> std::expected<void, std::string_view> {
-            const auto order = coefficients.size();
+        using coefficients = std::array<std::int64_t, 32>;
+
+        template <std::size_t order>
+        auto predict(std::span<std::int64_t> samples, const coefficients& weights, std::uint32_t shift,
+                     std::uint32_t width) -> std::expected<void, std::string_view> {
             const auto lowest = -(std::int64_t{1} << (width - 1));
             const auto highest = (std::int64_t{1} << (width - 1)) - 1;
             for (auto i = order; i < samples.size(); i++) {
-                auto sum = std::int64_t{};
-                for (auto j = 0uz; j < order; j++) {
-                    sum += coefficients[j] * samples[i - 1 - j];
-                }
-
+                const auto sum = [&]<std::size_t... taps>(std::index_sequence<taps...>) -> std::int64_t {
+                    return ((weights[taps] * samples[i - 1 - taps]) + ... + std::int64_t{});
+                }(std::make_index_sequence<order>{});
                 const auto value = static_cast<std::int64_t>(static_cast<std::uint64_t>(sum >> shift) +
                                                              static_cast<std::uint64_t>(samples[i]));
                 if (value < lowest || value > highest) {
@@ -139,6 +138,10 @@ namespace rei::media {
 
             return {};
         }
+
+        constexpr auto predictors = []<std::size_t... orders>(std::index_sequence<orders...>) -> auto {
+            return std::array{&predict<orders>...};
+        }(std::make_index_sequence<33>{});
 
         auto read_subframe(detail::fast_bit_reader& bits, std::span<std::int64_t> samples,
                            std::uint32_t width) -> std::expected<void, std::string_view> {
@@ -171,7 +174,7 @@ namespace rei::media {
                     samples[i] = read_sample(bits, used);
                 }
 
-                auto coefficients = std::array<std::int64_t, 32>{};
+                auto weights = coefficients{};
                 auto shift = 0U;
                 if (type >= 32) {
                     const auto precision = bits.bits(4) + 1;
@@ -185,17 +188,16 @@ namespace rei::media {
 
                     shift = static_cast<std::uint32_t>(signed_shift);
                     for (auto i = 0uz; i < order; i++) {
-                        coefficients[i] = bits.signed_bits(precision);
+                        weights[i] = bits.signed_bits(precision);
                     }
                 } else {
-                    std::ranges::copy(fixed_coefficients[order], coefficients.begin());
+                    std::ranges::copy(fixed_coefficients[order], weights.begin());
                 }
 
                 if (auto residual = read_residual(bits, samples, order); !residual) {
                     return residual;
                 }
-                if (auto predicted = predict(samples, std::span{coefficients}.first(order), shift, used);
-                    !predicted) {
+                if (auto predicted = predictors[order](samples, weights, shift, used); !predicted) {
                     return predicted;
                 }
             } else {
