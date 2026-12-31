@@ -206,17 +206,21 @@ namespace rei::net::http {
                 return {};
             }
 
-            if (m_end == m_input.size()) {
-                m_input.resize(std::min(m_input.size() * 2, capacity));
-            }
+            for (auto line_ended = false; !line_ended && m_end < head_size;) {
+                if (m_end == m_input.size()) {
+                    m_input.resize(std::min(m_input.size() * 2, capacity));
+                }
 
-            const auto received = m_stream.receive(std::span{m_input}.subspan(m_end));
-            if (!received) {
-                m_read_failed = true;
-                return std::unexpected(received.error());
-            }
+                const auto free = std::span{m_input}.subspan(m_end);
+                const auto received = m_stream.receive(free);
+                if (!received) {
+                    m_read_failed = true;
+                    return std::unexpected(received.error());
+                }
 
-            m_end += *received;
+                line_ended = std::ranges::contains(free.first(*received), std::byte{'\n'});
+                m_end += *received;
+            }
         }
     }
 
