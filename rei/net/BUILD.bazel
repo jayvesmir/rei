@@ -250,6 +250,26 @@ cc_library(
 )
 
 cc_library(
+    name = "http_compressed",
+    include_prefix = "net",
+
+    srcs = ["http/compressed.cpp"],
+    hdrs = ["http/compressed.hpp"],
+
+    deps = [
+        "//rei/core:ascii",
+        "//rei/core:error",
+        ":http",
+        ":http_server",
+    ],
+
+    implementation_deps = ["//rei/crypto:compression_deflate"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
     name = "http_folder",
     include_prefix = "net",
 
@@ -426,6 +446,7 @@ cc_library(
         ":any_stream",
         ":http",
         ":http_client",
+        ":http_compressed",
         ":http_connection",
         ":http_folder",
         ":http_server",

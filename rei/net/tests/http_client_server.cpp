@@ -35,6 +35,7 @@
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/http/client.hpp"
+#include "rei/net/http/compressed.hpp"
 #include "rei/net/http/error_code.hpp"
 #include "rei/net/http/folder.hpp"
 #include "rei/net/http/server.hpp"
@@ -455,6 +456,86 @@ namespace rei::net::tests {
         http::client smaller{{.max_body_size = (1024uz * 1024) - 1, .accept_compressed = true}};
         EXPECT_TRUE(tests::has_error(smaller.send({.url = server.url("/")}),
                                      http::make_error_code(http::error_code::body_too_large)));
+    }
+
+    TEST(http_client_server, a_compressed_handler_answers_text_as_gzip_to_a_client_that_accepts_it) {
+        const auto text = patterned_text(200'000);
+        std::atomic<std::int32_t> calls{};
+        const test_server server{http::compressed([&](http::request& request) -> http::response {
+            http::response response{
+                .headers = {{.name = "Content-Type", .value = "Application/JSON; charset=utf-8"},
+                            {.name = "ETag", .value = "\"1\""}},
+                .body = text,
+            };
+            if (request.path() == "/streamed") {
+                response.body = http::body{text_reader(text, calls), text.size()};
+            }
+
+            return response;
+        })};
+
+        http::client asking{{.accept_compressed = true}};
+        http::client raw{{.headers = {{.name = "Accept-Encoding", .value = "br, gzip;q=0.5"}}}};
+        for (const auto* const path : {"/whole", "/streamed"}) {
+            const auto plain = asking.send({.url = server.url(path)});
+            ASSERT_TRUE(plain) << plain.error();
+            EXPECT_EQ(plain->body.text(), text);
+
+            const auto packed = raw.send({.url = server.url(path)});
+            ASSERT_TRUE(packed) << packed.error();
+            EXPECT_EQ(packed->headers.find("Content-Encoding"), "gzip");
+            EXPECT_EQ(packed->headers.find("Vary"), "Accept-Encoding");
+            EXPECT_EQ(packed->headers.find("ETag"), "W/\"1\"");
+            EXPECT_LT(packed->body.bytes().size(), text.size() / 10);
+        }
+
+        const auto head = raw.send({.method = "HEAD", .url = server.url("/whole")});
+        ASSERT_TRUE(head) << head.error();
+        EXPECT_EQ(head->headers.find("Vary"), "Accept-Encoding");
+        EXPECT_EQ(head->headers.find("Content-Length"), std::to_string(text.size()));
+        EXPECT_FALSE(head->headers.find("Content-Encoding"));
+    }
+
+    TEST(http_client_server, a_compressed_handler_leaves_other_answers_and_clients_alone) {
+        const auto text = patterned_text(2048);
+        const test_server server{http::compressed([&](http::request& request) -> http::response {
+            http::headers headers{{.name = "Content-Type", .value = "text/plain"}};
+            if (request.path() == "/image") {
+                headers.set("Content-Type", "image/png");
+            } else if (request.path() == "/encoded") {
+                headers.add("Content-Encoding", "br");
+            } else if (request.path() == "/part") {
+                headers.add("Content-Range", "bytes 0-2047/4096");
+            } else if (request.path() == "/no-transform") {
+                headers.add("Cache-Control", "public, no-transform");
+            }
+
+            return {.headers = headers, .body = request.path() == "/small" ? "small" : text};
+        })};
+
+        http::client client;
+        const auto coding_of = [&](std::string_view path, std::string_view accepted) -> std::string {
+            const auto response = client.send({
+                .url = server.url(path),
+                .headers = {{.name = "Accept-Encoding", .value = accepted}},
+            });
+            return response ? std::string{response->headers.find("Content-Encoding").value_or("none")}
+                            : "failed";
+        };
+
+        EXPECT_EQ(coding_of("/image", "gzip"), "none");
+        EXPECT_EQ(coding_of("/encoded", "gzip"), "br");
+        EXPECT_EQ(coding_of("/part", "gzip"), "none");
+        EXPECT_EQ(coding_of("/no-transform", "gzip"), "none");
+        EXPECT_EQ(coding_of("/small", "gzip"), "none");
+
+        EXPECT_EQ(coding_of("/", "deflate, GZIP ; q=0.001"), "gzip");
+        EXPECT_EQ(coding_of("/", "*"), "gzip");
+        EXPECT_EQ(coding_of("/", "gzip;q=0.0"), "none");
+        EXPECT_EQ(coding_of("/", "gzip;q=0, *"), "none");
+        EXPECT_EQ(coding_of("/", "*;q=0"), "none");
+        EXPECT_EQ(coding_of("/", "br, deflate"), "none");
+        EXPECT_EQ(coding_of("/", ""), "none");
     }
 
     TEST(http_client_server, a_served_folder_answers_files_with_their_type_length_and_date) {
