@@ -56,6 +56,8 @@ namespace rei::gpu::vk {
         std::uint32_t layer{};
         std::uint32_t plane{};
         std::uint64_t buffer_offset{};
+        vk::offset offset{};
+        std::optional<vk::extent> extent{};
     };
 
     using resolve_target = std::reference_wrapper<const vk::image_view>;

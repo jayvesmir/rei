@@ -176,6 +176,130 @@ namespace rei::gpu::tests {
             }));
     }
 
+    TEST_F(vulkan, a_part_of_an_image_is_uploaded_and_copied_and_the_rest_stays_as_it_was) {
+        constexpr auto side = 64U;
+        const auto queue = device().queue();
+        const auto atlas = vk::image::make(
+            device(), {
+                          .format = vk::format::r8_unorm,
+                          .extent = {.width = side, .height = side},
+                          .usage = vk::image_usage::transfer_src | vk::image_usage::transfer_dst,
+                          .name = "atlas",
+                      });
+        const auto glyphs = vk::buffer::make(
+            device(), {
+                          .size = 32,
+                          .usage = vk::buffer_usage::transfer_src | vk::buffer_usage::transfer_dst,
+                          .name = "glyphs",
+                      });
+        const auto whole = vk::buffer::make(device(), {
+                                                          .size = std::uint64_t{side} * side,
+                                                          .usage = vk::buffer_usage::transfer_dst,
+                                                          .host = vk::host_access::read_write,
+                                                          .name = "whole",
+                                                      });
+        const auto corner = vk::buffer::make(device(), {
+                                                           .size = 8,
+                                                           .usage = vk::buffer_usage::transfer_dst,
+                                                           .host = vk::host_access::read_write,
+                                                           .name = "corner",
+                                                       });
+        ASSERT_TRUE(atlas) << atlas.error();
+        ASSERT_TRUE(glyphs) << glyphs.error();
+        ASSERT_TRUE(whole) << whole.error();
+        ASSERT_TRUE(corner) << corner.error();
+
+        const auto uploaded = vk::extent{.width = 8, .height = 4};
+        const auto copied = vk::extent{.width = 4, .height = 4};
+        auto filling = queue.record("filling");
+        filling.upload(*atlas, std::vector<std::uint8_t>(std::size_t{side} * side, 1));
+        filling.upload(*glyphs, std::vector<std::uint8_t>(32, 3));
+        const auto filled = queue.submit(std::move(filling));
+        ASSERT_TRUE(filled) << filled.error();
+        ASSERT_TRUE(device().wait(*filled));
+        static_cast<void>(take_trace());
+
+        auto commands = queue.record("parts");
+        commands.upload(*atlas, std::vector<std::uint8_t>(32, 2),
+                        {.offset = {.x = 16, .y = 24}, .extent = uploaded});
+        commands.copy(*glyphs, *atlas, {.buffer_offset = 16, .offset = {.x = 24, .y = 24}, .extent = copied});
+        commands.copy(*atlas, *whole);
+        commands.copy(*atlas, *corner,
+                      {.offset = {.x = 22, .y = 26}, .extent = vk::extent{.width = 4, .height = 2}});
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+
+        auto expected = std::vector<std::uint8_t>(std::size_t{side} * side, 1);
+        for (auto row = 24U; row < 28; row++) {
+            std::ranges::fill_n(expected.begin() + (row * side) + 16, 8, std::uint8_t{2});
+            std::ranges::fill_n(expected.begin() + (row * side) + 24, 4, std::uint8_t{3});
+        }
+        EXPECT_EQ(tests::read<std::uint8_t>(*whole), expected);
+        EXPECT_EQ(tests::read<std::uint8_t>(*corner), (std::vector<std::uint8_t>{2, 2, 3, 3, 2, 2, 3, 3}));
+        EXPECT_FALSE(std::ranges::any_of(
+            take_trace(), [](const std::string& line) -> bool { return line.contains("discard"); }));
+
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void {
+                commands.upload(*atlas, std::vector<std::byte>(32),
+                                {.offset = {.x = 60}, .extent = uploaded});
+            },
+            "upload into image 'atlas': the region 8x4x1 at 60,0,0 isn't inside mip 0 of r8_unorm 64x64x1"));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void { commands.copy(*atlas, *corner, {.offset = {.y = side}}); },
+            "the region 64x0x1 at 0,64,0 isn't inside mip 0"));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& commands) -> void { commands.copy(*atlas, *corner, {.extent = uploaded}); },
+            "mip 0 needs 32 bytes"));
+    }
+
+    TEST_F(vulkan, a_part_of_a_compressed_image_is_whole_blocks_or_ends_at_its_edge) {
+        const auto queue = device().queue();
+        const auto image =
+            vk::image::make(device(), {
+                                          .format = vk::format::bc1_rgba_unorm_block,
+                                          .extent = {.width = 10, .height = 10},
+                                          .usage = vk::image_usage::sampled | vk::image_usage::transfer_src |
+                                                   vk::image_usage::transfer_dst,
+                                          .name = "packed",
+                                      });
+        if (!image) {
+            GTEST_SKIP() << image.error();
+        }
+        const auto readback = vk::buffer::make(device(), {
+                                                             .size = 72,
+                                                             .usage = vk::buffer_usage::transfer_dst,
+                                                             .host = vk::host_access::read_write,
+                                                             .name = "readback",
+                                                         });
+        ASSERT_TRUE(readback) << readback.error();
+
+        auto commands = queue.record("blocks");
+        commands.upload(*image, std::vector<std::uint8_t>(72, 1));
+        commands.upload(*image, std::vector<std::uint8_t>(8, 2),
+                        {.offset = {.x = 4}, .extent = vk::extent{.width = 4, .height = 4}});
+        commands.upload(*image, std::vector<std::uint8_t>(8, 3), {.offset = {.x = 8, .y = 8}});
+        commands.copy(*image, *readback);
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+
+        auto expected = std::vector<std::uint8_t>(72, 1);
+        std::ranges::fill_n(expected.begin() + 8, 8, std::uint8_t{2});
+        std::ranges::fill_n(expected.begin() + 64, 8, std::uint8_t{3});
+        EXPECT_EQ(tests::read<std::uint8_t>(*readback), expected);
+
+        for (const auto& region : {
+                 vk::image_region{.offset = {.x = 2}, .extent = vk::extent{.width = 4, .height = 4}},
+                 vk::image_region{.offset = {.x = 4}, .extent = vk::extent{.width = 3, .height = 4}},
+             }) {
+            EXPECT_TRUE(
+                misuse([&](vk::commands& commands) -> void { commands.copy(*image, *readback, region); },
+                       "cuts through the 4x4x1 blocks of bc1_rgba_unorm_block"));
+        }
+    }
+
     TEST_F(vulkan, a_buffer_destroyed_right_after_submit_is_freed_only_once_its_work_is_done) {
         const auto queue = device().queue();
         auto blocked = gate{device(), device().queue()};

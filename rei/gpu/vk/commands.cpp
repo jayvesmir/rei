@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <functional>
 #include <initializer_list>
@@ -36,7 +38,7 @@ namespace rei::gpu::vk {
             return (home.stages & ~compute_stages) == 0 && (home.stages == 0) == (home.access == 0);
         }));
 
-        auto level_size(const detail::format_info& format, vk::extent extent) noexcept -> std::uint64_t {
+        auto size_of(const detail::format_info& format, const VkExtent3D& extent) noexcept -> std::uint64_t {
             const auto columns = (std::uint64_t{extent.width} + format.block.width - 1) / format.block.width;
             const auto rows = (std::uint64_t{extent.height} + format.block.height - 1) / format.block.height;
             const auto slices = (std::uint64_t{extent.depth} + format.block.depth - 1) / format.block.depth;
@@ -68,6 +70,82 @@ namespace rei::gpu::vk {
                     },
                 .aspect = static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_PLANE_0_BIT << plane),
                 .part = std::format(" plane {}", plane),
+            };
+        }
+
+        struct box {
+            VkBufferImageCopy copy{};
+            bool whole{};
+        };
+
+        auto box_of(const texels& level, const vk::image_region& region) -> std::expected<box, std::string> {
+            struct axis {
+                std::uint32_t size{};
+                std::uint32_t block{};
+                std::uint32_t first{};
+                std::uint32_t count{};
+            };
+
+            const auto& offset = region.offset;
+            const auto& block = level.format.block;
+            const auto& [width, height, depth] = level.extent;
+            const auto extent = region.extent.value_or(vk::extent{
+                .width = width - std::min(offset.x, width),
+                .height = height - std::min(offset.y, height),
+                .depth = depth - std::min(offset.z, depth),
+            });
+            const auto axes = std::to_array<axis>({
+                {.size = width, .block = block.width, .first = offset.x, .count = extent.width},
+                {.size = height, .block = block.height, .first = offset.y, .count = extent.height},
+                {.size = depth, .block = block.depth, .first = offset.z, .count = extent.depth},
+            });
+
+            const auto inside = std::ranges::all_of(axes, [](const axis& along) -> bool {
+                return along.count != 0 && detail::fits(along.size, along.first, along.count);
+            });
+            if (!inside) {
+                return std::unexpected(std::format("the region {}x{}x{} at {},{},{} isn't inside mip {}{} of "
+                                                   "{} {}x{}x{}",
+                                                   extent.width, extent.height, extent.depth, offset.x,
+                                                   offset.y, offset.z, region.mip, level.part,
+                                                   level.format.name, width, height, depth));
+            }
+
+            const auto on_blocks = std::ranges::all_of(axes, [](const axis& along) -> bool {
+                return along.first % along.block == 0 &&
+                       (along.count % along.block == 0 || along.first + along.count == along.size);
+            });
+            if (!on_blocks) {
+                return std::unexpected(std::format("the region {}x{}x{} at {},{},{} cuts through the "
+                                                   "{}x{}x{} blocks of {}",
+                                                   extent.width, extent.height, extent.depth, offset.x,
+                                                   offset.y, offset.z, block.width, block.height, block.depth,
+                                                   level.format.name));
+            }
+
+            return box{
+                .copy =
+                    {
+                        .bufferOffset = region.buffer_offset,
+                        .imageSubresource =
+                            {
+                                .aspectMask = level.aspect,
+                                .mipLevel = region.mip,
+                                .baseArrayLayer = region.layer,
+                                .layerCount = 1,
+                            },
+                        .imageOffset =
+                            {
+                                .x = static_cast<std::int32_t>(offset.x),
+                                .y = static_cast<std::int32_t>(offset.y),
+                                .z = static_cast<std::int32_t>(offset.z),
+                            },
+                        .imageExtent = {.width = extent.width,
+                                        .height = extent.height,
+                                        .depth = extent.depth},
+                    },
+                .whole = std::ranges::all_of(
+                    axes, [](const axis& along) -> bool { return along.count == along.size; }),
             };
         }
 
@@ -589,8 +667,14 @@ namespace rei::gpu::vk {
         }
 
         const auto copied = texels_of(target.format, target.extent_of(region.mip), region.plane);
-        const auto& extent = copied.extent;
-        if (const auto expected = level_size(copied.format, extent); pixels.size() != expected) {
+        const auto box = box_of(copied, region);
+        if (!box) {
+            self.fail(vk::error_code::invalid_argument, std::format("{}: {}", call, box.error()));
+            return;
+        }
+
+        const auto& extent = box->copy.imageExtent;
+        if (const auto expected = size_of(copied.format, extent); pixels.size() != expected) {
             self.fail(vk::error_code::invalid_argument,
                       std::format("{}: {} bytes given, and mip {}{} of {} {}x{}x{} holds {}", call,
                                   pixels.size(), region.mip, copied.part, copied.format.name, extent.width,
@@ -614,24 +698,14 @@ namespace rei::gpu::vk {
             return;
         }
 
-        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
+        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty() && box->whole);
         if (!self.flush(workflow)) {
             self.end();
             return;
         }
 
-        const auto copy = VkBufferImageCopy{
-            .imageSubresource =
-                {
-                    .aspectMask = copied.aspect,
-                    .mipLevel = region.mip,
-                    .baseArrayLayer = region.layer,
-                    .layerCount = 1,
-                },
-            .imageExtent = {.width = extent.width, .height = extent.height, .depth = extent.depth},
-        };
         self.device->table.vkCmdCopyBufferToImage(self.pool.buffer, *staged, target.handle,
-                                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &box->copy);
         self.trace(workflow, "copy staging → {}{}", target.label(range), copied.part);
 
         self.leave(workflow, target, range, vk::access::transfer_dst, true);
@@ -749,8 +823,13 @@ namespace rei::gpu::vk {
         }
 
         const auto copied = texels_of(target.format, target.extent_of(region.mip), region.plane);
-        const auto& extent = copied.extent;
-        const auto size = level_size(copied.format, extent);
+        const auto box = box_of(copied, region);
+        if (!box) {
+            self.fail(vk::error_code::invalid_argument, std::format("{}: {}", call, box.error()));
+            return;
+        }
+
+        const auto size = size_of(copied.format, box->copy.imageExtent);
         const auto alignment =
             copied.format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? copied.format.block_size : 4U;
         if (region.buffer_offset % alignment != 0 || !detail::fits(origin.size, region.buffer_offset, size)) {
@@ -772,25 +851,14 @@ namespace rei::gpu::vk {
         const auto workflow = std::format("copy {} → {}", detail::label(origin.name, "buffer"),
                                           detail::label(target.name, "image"));
         self.begin(workflow);
-        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty());
+        self.enter(workflow, target, range, vk::access::transfer_dst, format.planes.empty() && box->whole);
         if (!self.flush(workflow)) {
             self.end();
             return;
         }
 
-        const auto copy = VkBufferImageCopy{
-            .bufferOffset = region.buffer_offset,
-            .imageSubresource =
-                {
-                    .aspectMask = copied.aspect,
-                    .mipLevel = region.mip,
-                    .baseArrayLayer = region.layer,
-                    .layerCount = 1,
-                },
-            .imageExtent = {.width = extent.width, .height = extent.height, .depth = extent.depth},
-        };
         self.device->table.vkCmdCopyBufferToImage(self.pool.buffer, origin.handle, target.handle,
-                                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &box->copy);
 
         self.leave(workflow, target, range, vk::access::transfer_dst, true);
         self.end();
@@ -843,8 +911,13 @@ namespace rei::gpu::vk {
         }
 
         const auto copied = texels_of(origin.format, origin.extent_of(region.mip), region.plane);
-        const auto& extent = copied.extent;
-        const auto size = level_size(copied.format, extent);
+        const auto box = box_of(copied, region);
+        if (!box) {
+            self.fail(vk::error_code::invalid_argument, std::format("{}: {}", call, box.error()));
+            return;
+        }
+
+        const auto size = size_of(copied.format, box->copy.imageExtent);
         const auto alignment =
             copied.format.aspects == VK_IMAGE_ASPECT_COLOR_BIT ? copied.format.block_size : 4U;
         if (region.buffer_offset % alignment != 0 || !detail::fits(target.size, region.buffer_offset, size)) {
@@ -873,19 +946,9 @@ namespace rei::gpu::vk {
             return;
         }
 
-        const auto copy = VkBufferImageCopy{
-            .bufferOffset = region.buffer_offset,
-            .imageSubresource =
-                {
-                    .aspectMask = copied.aspect,
-                    .mipLevel = region.mip,
-                    .baseArrayLayer = region.layer,
-                    .layerCount = 1,
-                },
-            .imageExtent = {.width = extent.width, .height = extent.height, .depth = extent.depth},
-        };
-        self.device->table.vkCmdCopyImageToBuffer(
-            self.pool.buffer, origin.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.handle, 1, &copy);
+        self.device->table.vkCmdCopyImageToBuffer(self.pool.buffer, origin.handle,
+                                                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.handle, 1,
+                                                  &box->copy);
 
         self.leave(workflow, origin, range, vk::access::transfer_src, false);
         self.leave(workflow, target);
