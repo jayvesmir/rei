@@ -24,6 +24,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
+#include "rei/net/any_stream.hpp"
 #include "rei/net/endpoint.hpp"
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
@@ -1105,6 +1106,68 @@ namespace rei::net::tests {
 
         running.join();
         EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
+    }
+
+    TEST(http_client_server, stop_timeout_ends_a_slow_request_an_unread_answer_and_a_handshake) {
+        for (const auto secure : {false, true}) {
+            std::latch handled{2};
+            std::atomic<std::int32_t> reports{};
+
+            http::router router;
+            ASSERT_TRUE(router.route(
+                "POST /slow", [&](http::request& request) -> std::expected<http::response, rei::error> {
+                    handled.count_down();
+                    return request.text().transform(
+                        [](std::string_view text) -> http::response { return {.body = text}; });
+                }));
+            ASSERT_TRUE(router.route("GET /endless", [&](http::request&) -> http::response {
+                handled.count_down();
+                return {.body = http::body{
+                            [](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+                                std::ranges::fill(out, std::byte{'a'});
+                                return out.size();
+                            }}};
+            }));
+
+            std::optional<test_server> server{
+                std::in_place, router,
+                http::server_options{
+                    .head_timeout = 20s,
+                    .io_timeout = 20s,
+                    .stop_timeout = 200ms,
+                    .on_error = [&](const rei::error&) -> void { reports++; },
+                    .tls = secure ? std::optional{test_acceptor()} : std::nullopt,
+                }};
+
+            const auto silent = connect_to(server->port());
+            ASSERT_TRUE(silent) << silent.error();
+
+            std::vector<net::any_stream> clients;
+            for (const std::string_view request : {
+                     "POST /slow HTTP/1.1\r\nHost: a\r\nContent-Length: 8\r\n\r\nhalf",
+                     "GET /endless HTTP/1.1\r\nHost: a\r\n\r\n",
+                 }) {
+                auto socket = connect_to(server->port());
+                ASSERT_TRUE(socket) << socket.error();
+
+                if (secure) {
+                    auto stream = test_connector().connect(std::move(*socket), "localhost");
+                    ASSERT_TRUE(stream) << stream.error();
+                    clients.emplace_back(std::move(*stream));
+                } else {
+                    clients.emplace_back(std::move(*socket));
+                }
+                ASSERT_TRUE(send_text(clients.back(), request));
+            }
+            handled.wait();
+
+            const auto start = std::chrono::steady_clock::now();
+            server.reset();
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            EXPECT_GE(elapsed, 200ms);
+            EXPECT_LT(elapsed, 10s);
+            EXPECT_EQ(reports, 0);
+        }
     }
 
     TEST(http_client_server, a_101_with_an_upgrade_handler_hands_over_the_connection) {

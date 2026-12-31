@@ -133,6 +133,7 @@ namespace rei::net::http {
         // std::nullopt waits for as long as it takes.
         std::optional<std::chrono::milliseconds> head_timeout{std::chrono::seconds{30}};
         std::optional<std::chrono::milliseconds> io_timeout{std::chrono::seconds{60}};
+        std::optional<std::chrono::milliseconds> stop_timeout{};
         std::optional<std::size_t> max_connections{};
 
         // Called from connection threads, possibly at the same time.
@@ -150,6 +151,7 @@ namespace rei::net::http {
         net::socket m_listener;
         std::atomic<bool> m_stopping{false};
         std::stop_source m_stop;
+        std::stop_source m_cut;
         std::mutex m_mutex;
         std::condition_variable m_changed;
         std::list<server::session> m_sessions;

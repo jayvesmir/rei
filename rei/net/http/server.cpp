@@ -470,7 +470,8 @@ namespace rei::net::http {
     }
 
     auto server::_report(const rei::error& error) const -> void {
-        if (m_options.on_error) {
+        const auto cut = m_cut.stop_requested() && error.code() == std::errc::operation_canceled;
+        if (m_options.on_error && !cut) {
             (void)detail::guarded([&] -> std::expected<void, rei::error> {
                 m_options.on_error(error);
                 return {};
@@ -580,11 +581,21 @@ namespace rei::net::http {
             }
         }
 
-        m_changed.wait(lock, [this] -> bool { return m_sessions.empty(); });
+        const auto ended = [this] -> bool { return m_sessions.empty(); };
+        if (m_options.stop_timeout &&
+            !m_changed.wait_until(lock, http::deadline_after(*m_options.stop_timeout), ended)) {
+            m_cut.request_stop();
+        }
+
+        m_changed.wait(lock, ended);
         return {};
     }
 
     auto server::_serve(server::session& session, net::socket socket) -> void {
+        if (m_options.stop_timeout) {
+            socket.set_stop(m_cut.get_token());
+        }
+
         auto stream = open_stream(m_options, std::move(socket));
         if (!stream) {
             if (!is_peer_failure(stream.error().code())) {
