@@ -124,16 +124,75 @@ level = "warn"
                                       "site.toml:2:6: expected '=' after a key"));
         EXPECT_TRUE(tests::fails_with(config::parse_toml("port 80\n"), formats::error_code::invalid_syntax,
                                       "1:6: expected '=' after a key"));
+    }
 
-        EXPECT_TRUE(tests::fails_with(config::parse_toml("[[mirrors]]\nport = 1\n", "site.toml"),
+    TEST(config_toml, only_an_option_refuses_an_array_it_cannot_hold) {
+        settings bound;
+        std::vector<std::string> warnings;
+        config::command app{"app", {.on_warning = [&](const rei::error& warning) -> void {
+                                warnings.push_back(warning.detail());
+                            }}};
+        declare(app, bound);
+
+        const auto use = [&](std::string_view text) -> std::expected<void, rei::error> {
+            return config::parse_toml(text, "site.toml")
+                .and_then([&](const config::layer& parsed) -> std::expected<void, rei::error> {
+                    return app.apply(std::array{parsed});
+                });
+        };
+
+        const auto used = use(R"([http]
+port = 9000
+grid = [[1, 2], [3]]
+
+[[mirrors]]
+url = "a"
+
+[[mirrors]]
+url = "b"
+
+[[log.levels]]
+name = "net"
+)");
+        ASSERT_TRUE(used) << used.error();
+        EXPECT_EQ(bound.port, 9000);
+        EXPECT_EQ(warnings, (std::vector<std::string>{
+                                "site.toml:3: unknown key 'http.grid'",
+                                "site.toml:5: unknown key 'mirrors'",
+                                "site.toml:11: unknown key 'log.levels'; did you mean 'log.level'?",
+                            }));
+
+        EXPECT_TRUE(tests::fails_with(use("[[http.index_files]]\nname = \"a\"\n"),
                                       config::error_code::unsupported_value,
-                                      "site.toml:1: mirrors: an array of tables is not supported"));
-        EXPECT_TRUE(tests::fails_with(config::parse_toml("[http]\ngrid = [[1, 2], [3]]\n", "site.toml"),
+                                      "site.toml:1: http.index_files: an array of tables is not supported"));
+        EXPECT_TRUE(tests::fails_with(use("[[http]]\nport = 1\n"), config::error_code::unsupported_value,
+                                      "site.toml:1: http: an array of tables is not supported"));
+        EXPECT_TRUE(tests::fails_with(use("[http]\nindex_files = [[\"a\"]]\n"),
                                       config::error_code::unsupported_value,
-                                      "site.toml:2: http.grid: an array of arrays is not supported"));
-        EXPECT_TRUE(tests::fails_with(config::parse_toml("[http]\nindex_files = []\n", "site.toml"),
-                                      config::error_code::unsupported_value,
-                                      "site.toml:2: http.index_files: an empty array is not supported"));
+                                      "site.toml:2: http.index_files: an array of arrays is not supported"));
+    }
+
+    TEST(config_toml, an_empty_array_empties_a_list) {
+        settings bound;
+        config::command app{"app"};
+        declare(app, bound);
+
+        const auto lower = config::parse_toml("[http]\nindex_files = [\"a.html\"]\n", "site.toml");
+        const auto upper = config::parse_toml("[http]\nindex_files = []\n", "override.toml");
+        ASSERT_TRUE(lower) << lower.error();
+        ASSERT_TRUE(upper) << upper.error();
+
+        ASSERT_TRUE(app.apply(std::array{*lower, *upper}));
+        EXPECT_TRUE(bound.index_files.empty());
+
+        ASSERT_TRUE(app.apply(std::array{*upper, *lower}));
+        EXPECT_EQ(bound.index_files, (std::vector<std::string>{"a.html"}));
+
+        const auto scalar = config::parse_toml("[http]\nport = []\n", "site.toml");
+        ASSERT_TRUE(scalar) << scalar.error();
+        EXPECT_TRUE(tests::fails_with(app.apply(std::array{*scalar}), config::error_code::unsupported_value,
+                                      "site.toml:2: http.port: an empty array is not supported"));
+        EXPECT_EQ(bound.port, 8080);
     }
 
     TEST(config_toml, load_reads_configuration_files) {

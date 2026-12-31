@@ -303,6 +303,20 @@ namespace rei::config {
             return false;
         }
 
+        const auto takes_one = entry.target->kind() != detail::binding_kind::list;
+        const auto emptied = std::ranges::find(winning, value_kind::empty_list, &config::value::kind);
+        if (takes_one && emptied != winning.end()) {
+            return std::unexpected(rei::error{
+                error_code::unsupported_value,
+                std::format("{}{}: an empty array is not supported",
+                            detail::origin_prefix(emptied->get().origin), entry.key),
+            });
+        }
+
+        std::erase_if(winning, [](const config::value& candidate) -> bool {
+            return candidate.kind == value_kind::empty_list;
+        });
+
         const auto texts = std::ranges::to<std::vector<std::string_view>>(
             winning | std::views::transform(&config::value::text));
 
@@ -316,12 +330,11 @@ namespace rei::config {
                                                           assigned.error().reason)});
         }
 
-        const auto& used = winning.back().get().origin;
-        if (winning.size() > 1 && used.line != 0 && entry.target->kind() != detail::binding_kind::list) {
+        if (takes_one && winning.size() > 1 && winning.back().get().origin.line != 0) {
             _warn(rei::error{
                 error_code::unsupported_value,
                 std::format("{}{}: takes one value, so only the last of {} is used",
-                            detail::origin_prefix(used), entry.key, winning.size()),
+                            detail::origin_prefix(winning.back().get().origin), entry.key, winning.size()),
             });
         }
 
@@ -385,6 +398,20 @@ namespace rei::config {
             std::vector<std::string_view> unknown;
 
             for (const auto& value : layer) {
+                const auto lists = value.kind == value_kind::list_of_lists;
+                const auto declared = [&](std::string_view key) -> bool {
+                    return key == value.key || key.starts_with(std::format("{}.", value.key));
+                };
+
+                if ((lists || value.kind == value_kind::list_of_tables) &&
+                    std::ranges::any_of(keys, declared)) {
+                    return std::unexpected(rei::error{
+                        error_code::unsupported_value,
+                        std::format("{}{}: an array of {} is not supported",
+                                    detail::origin_prefix(value.origin), value.key,
+                                    lists ? "arrays" : "tables"),
+                    });
+                }
                 if (std::ranges::contains(keys, value.key) || std::ranges::contains(unknown, value.key)) {
                     continue;
                 }

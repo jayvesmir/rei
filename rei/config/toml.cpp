@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -18,7 +19,6 @@
 
 #include "rei/config/config.hpp"
 #include "rei/config/detail.hpp"
-#include "rei/config/error_code.hpp"
 #include "rei/core/error.hpp"
 #include "rei/formats/toml.hpp"
 
@@ -47,14 +47,6 @@ namespace rei::config {
                 return {.source = std::string{m_source}, .line = value.line().value_or(0)};
             }
 
-            [[nodiscard]] auto _unsupported(std::string_view key, const toml::value& value,
-                                            std::string_view what) const -> std::unexpected<rei::error> {
-                return std::unexpected(
-                    rei::error{error_code::unsupported_value,
-                               std::format("{}{}: {} is not supported", detail::origin_prefix(_origin(value)),
-                                           key, what)});
-            }
-
             auto _add(std::string_view key, const toml::value& value) -> std::expected<void, rei::error> {
                 std::string text;
 
@@ -71,19 +63,27 @@ namespace rei::config {
                 return {};
             }
 
+            auto _add(std::string_view key, const toml::value& value, config::value_kind kind) -> void {
+                m_layer.push_back(
+                    {.key = std::string{key}, .text = {}, .origin = _origin(value), .kind = kind});
+            }
+
             auto _array(std::string_view key, const toml::value& array, std::span<const toml::value> items)
                 -> std::expected<void, rei::error> {
                 if (items.empty()) {
-                    return _unsupported(key, array, "an empty array");
+                    _add(key, array, value_kind::empty_list);
+                    return {};
+                }
+                if (std::ranges::contains(items, toml::kind::table, &toml::value::kind)) {
+                    _add(key, array, value_kind::list_of_tables);
+                    return {};
+                }
+                if (std::ranges::contains(items, toml::kind::array, &toml::value::kind)) {
+                    _add(key, array, value_kind::list_of_lists);
+                    return {};
                 }
 
                 for (const auto& item : items) {
-                    if (item.kind() == toml::kind::table) {
-                        return _unsupported(key, array, "an array of tables");
-                    }
-                    if (item.kind() == toml::kind::array) {
-                        return _unsupported(key, array, "an array of arrays");
-                    }
                     if (auto added = _add(key, item); !added) {
                         return added;
                     }

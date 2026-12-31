@@ -28,10 +28,18 @@ namespace rei::config {
         std::uint32_t line{};
     };
 
+    enum class value_kind : std::uint8_t {
+        text,
+        empty_list,
+        list_of_lists,
+        list_of_tables,
+    };
+
     struct value {
         std::string key;
         std::string text;
         config::origin origin{};
+        config::value_kind kind{};
     };
 
     using layer = std::vector<config::value>;
