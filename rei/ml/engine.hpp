@@ -1,6 +1,7 @@
 #pragma once
 
 #include <expected>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -16,7 +17,9 @@
 #include "rei/ml/backend/awaiter.hpp"
 #include "rei/ml/backend/engines.hpp"
 #include "rei/ml/backend/open.hpp"
+#include "rei/ml/dtype.hpp"
 #include "rei/ml/engine_types.hpp"
+#include "rei/ml/error_code.hpp"
 #include "rei/ml/model.hpp"
 #include "rei/ml/parameters.hpp"
 #include "rei/ml/tensor.hpp"
@@ -69,6 +72,20 @@ namespace rei::ml {
         [[nodiscard]] auto read(const ml::parameters& parameters) const
             -> std::expected<ml::model, rei::error>;
         auto read(const ml::array& array, ml::read_handler then) const -> void;
+        template <ml::element ValueType>
+        [[nodiscard]] auto read(const ml::array& array) const -> std::expected<ValueType, rei::error> {
+            const auto is_one = ml::holds<ValueType>(array.dtype()) && array.shape().elements() == 1U;
+            if (!array.error() && !is_one) {
+                return std::unexpected(rei::error{
+                    ml::error_code::shape_mismatch,
+                    std::format("read of {} {}: it is not one {}", array.dtype(), array.shape(),
+                                ml::detail::dtype_of<ValueType>),
+                });
+            }
+
+            return read(array).transform(
+                [](const ml::tensor& tensor) -> ValueType { return tensor.values<ValueType>()->front(); });
+        }
 
         [[nodiscard]] auto path(const ml::array& array) const -> std::optional<ml::path>;
         [[nodiscard]] auto explain(std::initializer_list<ml::array> arrays) const
