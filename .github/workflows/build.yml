@@ -238,6 +238,10 @@ jobs:
         if: ${{ matrix.os == 'linux' }}
         run: bazel ${{ matrix.arch == 'x64' && 'test --test_output=all --nocache_test_results' || 'build' }} ${{ env.SOUND_TEST_FLAGS }} --//rei/nsh:backend=gtk //rei/nsh/...
 
+      - name: Build the example as a project that depends on rei
+        working-directory: examples/hello
+        run: bazel build //:hello //:counter && bazel run //:hello && bazel mod graph
+
       - name: Show the free disk space
         if: ${{ !cancelled() && matrix.os == 'windows' }}
         run: Get-Volume C, D | Format-Table DriveLetter, FileSystem, Size, SizeRemaining

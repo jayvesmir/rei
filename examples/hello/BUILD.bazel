@@ -1,0 +1,30 @@
+load("@rei//rei:copts.bzl", "CXXOPTS")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "hello",
+
+    srcs = ["hello.cpp"],
+
+    deps = [
+        "@rei//rei/config",
+        "@rei//rei/formats:json",
+        "@rei//rei/log",
+        "@rei//rei/net:http_client",
+    ],
+
+    cxxopts = CXXOPTS,
+)
+
+cc_binary(
+    name = "counter",
+
+    srcs = ["counter.cpp"],
+
+    deps = [
+        "@rei//rei/nsh",
+        "@rei//rei/nsh:main",
+    ],
+
+    cxxopts = CXXOPTS,
+)
