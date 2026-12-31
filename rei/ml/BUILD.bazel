@@ -439,6 +439,9 @@ cc_library(
         ":backend_core",
         ":error",
         "//rei/core:error",
+    ],
+
+    implementation_deps = [
         "//rei/ml/backend/cpu",
         "//rei/ml/backend/cpu:device",
     ],

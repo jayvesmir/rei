@@ -30,8 +30,9 @@ cc_library(
     deps = [
         "//rei/core",
         ":common",
-        "@magic_enum//:magic_enum"
     ],
+
+    implementation_deps = ["@magic_enum//:magic_enum"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:private"],
@@ -50,8 +51,9 @@ cc_library(
     deps = [
         "//rei/core",
         ":common",
-        "@magic_enum//:magic_enum"
     ],
+
+    implementation_deps = ["@magic_enum//:magic_enum"],
 
     linkopts = ["ws2_32.lib"],
 
