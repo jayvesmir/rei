@@ -17,6 +17,21 @@
 
 namespace rei::core::detail {
     namespace {
+        constexpr auto units_in(std::string_view units) -> std::array<bool, 256> {
+            std::array<bool, 256> table{};
+            for (char unit : units) {
+                table[static_cast<std::uint8_t>(unit)] = true;
+            }
+
+            return table;
+        }
+
+        constexpr auto authority_marks = units_in("@/\\?#");
+        constexpr auto host_marks = units_in(":[]/\\?#");
+        constexpr auto path_marks = units_in("/\\?#");
+        constexpr auto opaque_path_marks = units_in(" ?#");
+        constexpr auto query_marks = units_in("#");
+
         auto is_windows_drive_letter(std::string_view text) -> bool {
             return text.size() == 2 && is_ascii_alpha(text[0]) && (text[1] == ':' || text[1] == '|');
         }
@@ -97,7 +112,7 @@ namespace rei::core::detail {
         // Tabs and newlines are rare, so the input is only copied when there are some to remove.
         std::string filtered;
         std::string_view input = raw_input;
-        if (raw_input.find_first_of("\t\n\r") != std::string_view::npos) {
+        if (raw_input.contains('\t') || raw_input.contains('\n') || raw_input.contains('\r')) {
             filtered = std::ranges::to<std::string>(raw_input | std::views::filter([](char unit) -> bool {
                                                         return unit != '\t' && unit != '\n' && unit != '\r';
                                                     }));
@@ -121,6 +136,14 @@ namespace rei::core::detail {
 
         auto remaining = [&] -> std::string_view {
             return input.substr(static_cast<std::size_t>(std::min(pointer + 1, size)));
+        };
+        auto take_run_until = [&](const std::array<bool, 256>& marks) -> std::string_view {
+            const auto rest = input.substr(static_cast<std::size_t>(pointer));
+            const auto end = std::ranges::find_if(rest.begin() + 1, rest.end(), [&](char next) -> bool {
+                return marks[static_cast<std::uint8_t>(next)];
+            });
+            pointer += end - rest.begin() - 1;
+            return {rest.begin(), end};
         };
         auto copy_authority = [&] -> void {
             url.username = base->username;
@@ -320,7 +343,7 @@ namespace rei::core::detail {
                     buffer.clear();
                     state = parse_state::host;
                 } else {
-                    buffer += static_cast<char>(unit);
+                    buffer += take_run_until(authority_marks);
                 }
                 break;
 
@@ -379,7 +402,7 @@ namespace rei::core::detail {
                         inside_brackets = false;
                     }
 
-                    buffer += static_cast<char>(unit);
+                    buffer += take_run_until(host_marks);
                 }
                 break;
 
@@ -549,7 +572,7 @@ namespace rei::core::detail {
                         state = parse_state::fragment;
                     }
                 } else {
-                    detail::percent_encode(buffer, static_cast<char>(unit), encode_set::path);
+                    detail::percent_encode(buffer, take_run_until(path_marks), encode_set::path);
                 }
                 break;
 
@@ -563,7 +586,8 @@ namespace rei::core::detail {
                 } else if (unit == ' ') {
                     url.path += remaining().starts_with('?') || remaining().starts_with('#') ? "%20" : " ";
                 } else if (unit != eof) {
-                    detail::percent_encode(url.path, static_cast<char>(unit), encode_set::c0_control);
+                    detail::percent_encode(url.path, take_run_until(opaque_path_marks),
+                                           encode_set::c0_control);
                 }
                 break;
 
@@ -572,14 +596,16 @@ namespace rei::core::detail {
                     url.fragment.emplace();
                     state = parse_state::fragment;
                 } else if (unit != eof) {
-                    detail::percent_encode(*url.query, static_cast<char>(unit),
+                    detail::percent_encode(*url.query, take_run_until(query_marks),
                                            special ? encode_set::special_query : encode_set::query);
                 }
                 break;
 
             case parse_state::fragment:
                 if (unit != eof) {
-                    detail::percent_encode(*url.fragment, static_cast<char>(unit), encode_set::fragment);
+                    detail::percent_encode(*url.fragment, input.substr(static_cast<std::size_t>(pointer)),
+                                           encode_set::fragment);
+                    pointer = size - 1;
                 }
                 break;
             }
@@ -592,9 +618,11 @@ namespace rei::core::detail {
 
     auto parse_url(std::string_view input, const detail::url_record_view* base)
         -> std::expected<detail::url_record, rei::error> {
-        detail::url_record url;
-        return detail::basic_parse(input, base, url).transform([&] -> detail::url_record {
-            return std::move(url);
-        });
+        std::expected<detail::url_record, rei::error> url;
+        if (auto result = detail::basic_parse(input, base, *url); !result) {
+            return std::unexpected(std::move(result.error()));
+        }
+
+        return url;
     }
 } // namespace rei::core::detail

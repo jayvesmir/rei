@@ -62,6 +62,10 @@ namespace rei::core::detail {
 
             return table;
         }();
+
+        auto needs_encoding(char unit, detail::encode_set set) -> bool {
+            return ((encode_set_table[static_cast<std::uint8_t>(unit)] >> std::to_underlying(set)) & 1u) != 0;
+        }
     } // namespace
 
     auto append_percent_encoded(std::string& output, char unit) -> void {
@@ -74,19 +78,31 @@ namespace rei::core::detail {
     }
 
     auto percent_encode(std::string& output, char unit, detail::encode_set set) -> void {
-        if (((encode_set_table[static_cast<std::uint8_t>(unit)] >> std::to_underlying(set)) & 1u) != 0) {
+        if (needs_encoding(unit, set)) {
             detail::append_percent_encoded(output, unit);
         } else {
             output += unit;
         }
     }
 
+    auto percent_encode(std::string& output, std::string_view input, detail::encode_set set) -> void {
+        while (true) {
+            const auto encoded =
+                std::ranges::find_if(input, [set](char unit) -> bool { return needs_encoding(unit, set); });
+            const auto plain = input.substr(0, static_cast<std::size_t>(encoded - input.begin()));
+            output += plain;
+            if (plain.size() == input.size()) {
+                return;
+            }
+
+            detail::append_percent_encoded(output, input[plain.size()]);
+            input.remove_prefix(plain.size() + 1);
+        }
+    }
+
     auto percent_encode(std::string_view input, detail::encode_set set) -> std::string {
         std::string output;
-        for (char unit : input) {
-            detail::percent_encode(output, unit, set);
-        }
-
+        detail::percent_encode(output, input, set);
         return output;
     }
 } // namespace rei::core::detail

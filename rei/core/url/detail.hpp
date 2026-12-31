@@ -37,6 +37,7 @@ namespace rei::core::detail {
     // url/encoding.cpp
     auto append_percent_encoded(std::string& output, char unit) -> void;
     auto percent_encode(std::string& output, char unit, detail::encode_set set) -> void;
+    auto percent_encode(std::string& output, std::string_view input, detail::encode_set set) -> void;
     auto percent_encode(std::string_view input, detail::encode_set set) -> std::string;
 
     // url/host.cpp
