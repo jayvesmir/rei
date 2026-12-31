@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
@@ -55,9 +56,7 @@ namespace rei::ml {
     };
 } // namespace rei::ml
 
-template <> struct std::formatter<rei::ml::path> : std::formatter<std::string_view> {
-    template <typename Context>
-    auto format(rei::ml::path path, Context& context) const -> typename Context::iterator {
-        return std::formatter<std::string_view>::format(rei::ml::to_string(path), context);
-    }
-};
+template <> struct std::formatter<rei::ml::path> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::ml::engine_kind> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::ml::preference> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::ml::matrix_units> : rei::core::detail::enum_formatter {};

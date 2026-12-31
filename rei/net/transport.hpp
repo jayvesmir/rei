@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <format>
+
+#include "rei/core/detail/formatters.hpp"
 
 namespace rei::net {
     enum class transport_protocol : std::int32_t {
@@ -20,3 +23,7 @@ namespace rei::net {
         both,
     };
 } // namespace rei::net
+
+template <> struct std::formatter<rei::net::transport_protocol> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::net::communication_domain> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::net::shutdown_mode> : rei::core::detail::enum_formatter {};

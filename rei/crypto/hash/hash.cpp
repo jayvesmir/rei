@@ -1,6 +1,8 @@
 #include "rei/crypto/hash.hpp"
+#include "rei/core/detail/enum_text.hpp"
 
 #include <cstdint>
+#include <string>
 #include <system_error>
 
 #include <openssl/blake2.h>
@@ -85,3 +87,5 @@ namespace rei::crypto {
         std::unreachable();
     }
 } // namespace rei::crypto
+
+template auto rei::core::detail::enum_text(rei::crypto::hash_function value) -> std::string;

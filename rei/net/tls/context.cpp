@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/enum_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/tls.hpp"
@@ -287,3 +288,5 @@ namespace rei::net::tls {
         return tls::stream::state::handshake(std::move(socket), std::move(*ssl));
     }
 } // namespace rei::net::tls
+
+template auto rei::core::detail::enum_text(rei::net::tls::version value) -> std::string;

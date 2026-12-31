@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <optional>
 #include <span>
@@ -12,6 +13,7 @@
 #include <string_view>
 
 #include "rei/core/bytes.hpp"
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/net/websocket/error_code.hpp"
 
@@ -81,3 +83,7 @@ namespace rei::net::websocket {
         std::stop_token stop{};
     };
 } // namespace rei::net::websocket
+
+template <> struct std::formatter<rei::net::websocket::role> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::net::websocket::kind> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::net::websocket::close_code> : rei::core::detail::enum_formatter {};

@@ -6,6 +6,7 @@
 #include <string_view>
 #include <variant>
 
+#include "rei/core/detail/enum_text.hpp"
 #include "rei/formats/toml.hpp"
 
 namespace rei::formats::toml {
@@ -87,3 +88,5 @@ namespace rei::formats::toml {
         return m_data == other.m_data;
     }
 } // namespace rei::formats::toml
+
+template auto rei::core::detail::enum_text(rei::formats::toml::kind value) -> std::string;

@@ -3,10 +3,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/media/audio/core.hpp"
 #include "rei/media/tracks.hpp"
@@ -69,3 +71,5 @@ namespace rei::media {
         [[nodiscard]] static auto matches(const media::audio_stream& stream) noexcept -> bool;
     };
 } // namespace rei::media
+
+template <> struct std::formatter<rei::media::pcm_format> : rei::core::detail::enum_formatter {};

@@ -4,12 +4,19 @@ load("//rei:copts.bzl", "CXXOPTS")
 cc_library(
     name = "common",
 
+    srcs = ["transport.cpp"],
+
     hdrs = [
         "endpoint.hpp",
         "error_code.hpp",
         "transport.hpp",
     ],
 
+    deps = ["//rei/core:formatters"],
+
+    implementation_deps = ["//rei/core:enum_text"],
+
+    cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]
 )
 
@@ -107,12 +114,16 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:path_text",
         ":common",
         ":socket",
     ],
 
-    implementation_deps = ["@aws-lc//:ssl"],
+    implementation_deps = [
+        "//rei/core:enum_text",
+        "@aws-lc//:ssl",
+    ],
 
     linkopts = select({
         "@platforms//os:windows": ["crypt32.lib"],
@@ -164,6 +175,7 @@ cc_library(
         "//rei/core:ascii",
         "//rei/core:bytes",
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
 
     cxxopts = CXXOPTS,
@@ -279,13 +291,17 @@ cc_library(
         "//rei/core:ascii",
         "//rei/core:bytes",
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:utf8",
         "//rei/crypto:compression_deflate",
         "//rei/crypto:hash",
         ":http",
     ],
 
-    implementation_deps = ["@aws-lc//:crypto"],
+    implementation_deps = [
+        "//rei/core:enum_text",
+        "@aws-lc//:crypto",
+    ],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]

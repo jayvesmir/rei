@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/formats/dictionary.hpp"
 #include "rei/formats/error_code.hpp"
@@ -143,3 +144,5 @@ template <> struct std::formatter<rei::formats::toml::value> : private std::form
         return std::formatter<std::string_view>::format(text ? *text : text.error(), context);
     }
 };
+
+template <> struct std::formatter<rei::formats::toml::kind> : rei::core::detail::enum_formatter {};

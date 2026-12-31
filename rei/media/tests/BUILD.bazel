@@ -381,7 +381,9 @@ cc_test(
     ],
 
     deps = [
+        "//rei/core:enum_text",
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/media:audio_core",
         "//rei/media:audio_detail",
         "//rei/media:error",

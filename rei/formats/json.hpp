@@ -16,6 +16,7 @@
 #include <string_view>
 #include <utility>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/formats/error_code.hpp"
 
@@ -473,3 +474,5 @@ template <> struct std::formatter<rei::formats::json::value> : private std::form
         return std::formatter<std::string_view>::format(text ? *text : text.error(), context);
     }
 };
+
+template <> struct std::formatter<rei::formats::json::kind> : rei::core::detail::enum_formatter {};

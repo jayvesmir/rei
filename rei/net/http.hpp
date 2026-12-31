@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "rei/core/bytes.hpp"
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/net/http/error_code.hpp"
 
@@ -22,6 +24,17 @@ namespace rei::net::http {
         http_1_0,
         http_1_1,
     };
+
+    constexpr auto to_string(http::version version) noexcept -> std::string_view {
+        switch (version) {
+        case version::http_1_0:
+            return "HTTP/1.0";
+        case version::http_1_1:
+            return "HTTP/1.1";
+        }
+
+        return {};
+    }
 
     enum class method : std::uint8_t {
         get,
@@ -353,3 +366,16 @@ namespace rei::net::http {
         http::body body{};
     };
 } // namespace rei::net::http
+
+template <> struct std::formatter<rei::net::http::version> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::net::http::method> : rei::core::detail::enum_formatter {};
+
+template <> struct std::formatter<rei::net::http::status> : std::formatter<std::string_view> {
+    template <typename Context>
+    auto format(rei::net::http::status status, Context& context) const -> typename Context::iterator {
+        const auto phrase = rei::net::http::reason_phrase(status);
+        const auto text =
+            std::format("{}{}{}", std::to_underlying(status), phrase.empty() ? "" : " ", phrase);
+        return std::formatter<std::string_view>::format(text, context);
+    }
+};

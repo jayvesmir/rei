@@ -1,4 +1,5 @@
 #include "rei/media/speaker.hpp"
+#include "rei/core/detail/enum_text.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -11,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -232,3 +234,5 @@ namespace rei::media {
         return m_state->core.error();
     }
 } // namespace rei::media
+
+template auto rei::core::detail::enum_text(rei::media::speaker_state value) -> std::string;

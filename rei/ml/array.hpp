@@ -4,6 +4,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
@@ -259,3 +261,5 @@ namespace rei::ml {
         return detail::full(std::move(shape), detail::plain(value), dtype, location);
     }
 } // namespace rei::ml
+
+template <> struct std::formatter<rei::ml::precision> : rei::core::detail::enum_formatter {};

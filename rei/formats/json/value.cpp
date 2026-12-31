@@ -7,10 +7,12 @@
 #include <initializer_list>
 #include <new>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/enum_text.hpp"
 #include "rei/formats/json.hpp"
 #include "rei/formats/json/detail.hpp"
 
@@ -571,3 +573,5 @@ namespace rei::formats::json {
         return *this;
     }
 } // namespace rei::formats::json
+
+template auto rei::core::detail::enum_text(rei::formats::json::kind value) -> std::string;

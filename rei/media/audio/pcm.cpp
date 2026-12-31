@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/enum_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/audio/pcm.hpp"
@@ -218,3 +219,5 @@ namespace rei::media {
         return format_of(stream.codec).has_value();
     }
 } // namespace rei::media
+
+template auto rei::core::detail::enum_text(rei::media::pcm_format value) -> std::string;

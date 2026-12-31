@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <source_location>
 #include <span>
@@ -11,6 +12,7 @@
 #include <variant>
 
 #include "rei/core/ascii.hpp"
+#include "rei/core/detail/formatters.hpp"
 #include "rei/log/detail/thread_id.hpp"
 
 namespace rei::log {
@@ -87,3 +89,5 @@ namespace rei::log {
         log::when_full when_full{log::when_full::wait};
     };
 } // namespace rei::log
+
+template <> struct std::formatter<rei::log::level> : rei::core::detail::enum_formatter {};

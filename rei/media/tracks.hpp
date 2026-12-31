@@ -9,6 +9,7 @@
 #include <deque>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <limits>
 #include <optional>
 #include <span>
@@ -19,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/media/image/core.hpp"
 
@@ -628,3 +630,8 @@ namespace rei::media {
         }
     };
 } // namespace rei::media
+
+template <> struct std::formatter<rei::media::matrix> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::range> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::chroma_siting> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::frame_format> : rei::core::detail::enum_formatter {};

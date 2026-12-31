@@ -38,8 +38,11 @@ cc_library(
         ":dictionary",
         ":error",
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:utf8",
     ],
+
+    implementation_deps = ["//rei/core:enum_text"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -64,9 +67,11 @@ cc_library(
     deps = [
         ":error",
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
 
     implementation_deps = [
+        "//rei/core:enum_text",
         "@highway//:hwy",
         "@zmij",
     ],
