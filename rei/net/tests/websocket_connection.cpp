@@ -72,14 +72,15 @@ namespace rei::net::tests {
             return connection_pair{.client = std::move(*client), .server = std::move(*server)};
         }
 
-        auto make_tls_connections() -> std::expected<connection_pair, rei::error> {
+        auto make_tls_connections(const websocket::connection_options& client_options = quiet)
+            -> std::expected<connection_pair, rei::error> {
             auto streams = tests::make_tls_pair(tests::test_connector(), tests::test_acceptor());
             if (!streams) {
                 return std::unexpected(streams.error());
             }
 
             auto client = websocket::connection::make(net::any_stream{std::move(streams->client)}, {},
-                                                      websocket::role::client, quiet);
+                                                      websocket::role::client, client_options);
             auto server = websocket::connection::make(net::any_stream{std::move(streams->server)}, {},
                                                       websocket::role::server, quiet);
             if (!client || !server) {
@@ -594,6 +595,70 @@ namespace rei::net::tests {
         pair->server.deadline(std::nullopt);
         ASSERT_TRUE(pair->client.send("late"));
         EXPECT_EQ(text_of(pair->server.receive()), "late");
+    }
+
+    TEST(websocket_connection, a_send_with_a_timeout_skips_a_peer_that_is_behind_and_works_again_later) {
+        auto pair = make_pair();
+        ASSERT_TRUE(pair) << pair.error();
+
+        const std::string text(1000, 'x');
+        auto sent = 0uz;
+        auto last = pair->client.send(text, 0ms);
+        while (last && sent < 1'000'000) {
+            sent++;
+            last = pair->client.send(text, 0ms);
+        }
+        ASSERT_TRUE(tests::has_error(last, std::errc::resource_unavailable_try_again));
+
+        std::jthread reader{[&] -> void {
+            for (auto i = 0uz; i < sent; i++) {
+                ASSERT_EQ(text_of(pair->server.receive()), text);
+            }
+            EXPECT_EQ(text_of(pair->server.receive()), "after");
+        }};
+        EXPECT_TRUE(pair->client.send("after", 1min));
+    }
+
+    TEST(websocket_connection, a_message_cut_by_its_timeout_ends_the_connection) {
+        auto options = quiet;
+        options.io_timeout = std::nullopt;
+        auto plain = make_pair(options);
+        ASSERT_TRUE(plain) << plain.error();
+        auto secure = make_tls_connections(options);
+        ASSERT_TRUE(secure) << secure.error();
+
+        const auto large = uniform_payload(64uz * 1024 * 1024, 7);
+        for (auto* const pair : {&*plain, &*secure}) {
+            EXPECT_TRUE(tests::has_error(pair->client.send(large, 50ms), net::error_code::timed_out));
+            EXPECT_TRUE(tests::has_error(pair->client.send("next"), websocket::error_code::closed));
+        }
+    }
+
+    TEST(websocket_connection, a_send_with_a_timeout_does_not_wait_for_another_threads_message) {
+        auto unlimited = quiet;
+        unlimited.max_message_size = std::nullopt;
+        auto pair = make_pair(quiet, unlimited);
+        ASSERT_TRUE(pair) << pair.error();
+
+        const auto large = uniform_payload(64uz * 1024 * 1024, 7);
+        std::jthread sender{[&] -> void { EXPECT_TRUE(pair->client.send(large)); }};
+
+        std::vector<std::byte> buffer(64uz * 1024);
+        auto chunk = pair->server.receive_chunk(buffer);
+        ASSERT_TRUE(chunk) << chunk.error();
+        EXPECT_TRUE(
+            tests::has_error(pair->client.send("skipped", 20ms), std::errc::resource_unavailable_try_again));
+
+        auto received = chunk->size;
+        while (chunk && !chunk->last) {
+            chunk = pair->server.receive_chunk(buffer);
+            received += chunk ? chunk->size : 0;
+        }
+        EXPECT_EQ(received, large.size());
+
+        sender.join();
+        ASSERT_TRUE(pair->client.send("next", 1min));
+        EXPECT_EQ(text_of(pair->server.receive()), "next");
     }
 
     TEST(websocket_connection, a_stop_token_stops_a_waiting_reader_within_a_slice) {

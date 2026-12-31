@@ -94,13 +94,8 @@ namespace rei::net::backend::detail {
 
             const auto remaining =
                 std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-            if (remaining <= std::chrono::milliseconds::zero()) {
-                return std::unexpected(rei::error{net::make_error_code(net::error_code::timed_out),
-                                                  "socket operation timed out"});
-            }
-
             const auto wait = std::chrono::duration_cast<std::chrono::microseconds>(
-                std::min(remaining, detail::shutdown_check_interval));
+                std::clamp(remaining, std::chrono::milliseconds::zero(), detail::shutdown_check_interval));
             const timeval timeout{.tv_sec = 0, .tv_usec = static_cast<long>(wait.count())};
 
             fd_set sockets{.fd_count = 1, .fd_array = {handle}};
@@ -110,6 +105,10 @@ namespace rei::net::backend::detail {
                                          awaited == readiness::connected ? &failed : nullptr, &timeout);
             if (result == SOCKET_ERROR) {
                 return std::unexpected(rei::error{detail::last_error_code(), "failed to wait for socket"});
+            }
+            if (result == 0 && remaining <= std::chrono::milliseconds::zero()) {
+                return std::unexpected(rei::error{net::make_error_code(net::error_code::timed_out),
+                                                  "socket operation timed out"});
             }
 
             return result > 0;
@@ -644,6 +643,16 @@ namespace rei::net::backend {
         }
 
         return detail::send_message(m_socket, data, nullptr, *wait_end, m_stop);
+    }
+
+    auto socket_backend::send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+        -> std::expected<std::size_t, rei::error> {
+        if (!is_open()) {
+            return std::unexpected(rei::error{std::make_error_code(std::errc::bad_file_descriptor),
+                                              "cannot send on a closed socket"});
+        }
+
+        return detail::send_message(m_socket, data, nullptr, until, m_stop);
     }
 
     auto socket_backend::receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {

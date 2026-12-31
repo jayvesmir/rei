@@ -108,6 +108,11 @@ namespace rei::net {
             return m_backend.send(data);
         }
 
+        auto send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+            -> std::expected<std::size_t, rei::error> {
+            return m_backend.send(data, until);
+        }
+
         auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
             return m_backend.receive(buffer);
         }

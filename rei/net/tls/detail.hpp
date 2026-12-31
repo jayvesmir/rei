@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -145,6 +146,11 @@ namespace rei::net::tls {
         template <typename Call>
         auto run(const std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>& until,
                  Call call) -> std::expected<int, rei::error>;
+
+        auto
+        write(std::span<const std::byte> data,
+              const std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>& until)
+            -> std::expected<std::size_t, rei::error>;
 
         auto failure(int kind, std::source_location location = std::source_location::current()) -> rei::error;
     };

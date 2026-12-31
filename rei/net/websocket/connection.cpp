@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -99,29 +100,62 @@ namespace rei::net::websocket {
               protocol(role, options.max_message_size, compression) {}
 
         template <typename Generate>
-        auto write_frame(bool control, Generate generate) -> std::expected<void, rei::error>;
-        auto start_closing(const websocket::close_status& status) -> std::expected<void, rei::error>;
-        auto stop_sending() -> std::expected<void, rei::error>;
-        auto take_slot(std::unique_lock<std::mutex>& lock) -> std::expected<void, rei::error>;
+        auto write_frame(bool control, Generate generate, std::optional<time_point> until = std::nullopt)
+            -> std::expected<void, rei::error>;
+        template <typename Ready>
+        auto wait_changed(std::unique_lock<std::mutex>& lock, std::optional<time_point> until, Ready ready)
+            -> bool;
+        auto start_closing(const websocket::close_status& status,
+                           std::optional<time_point> until = std::nullopt) -> std::expected<void, rei::error>;
+        auto stop_sending(std::optional<time_point> until = std::nullopt) -> std::expected<void, rei::error>;
+        auto take_slot(std::unique_lock<std::mutex>& lock, std::optional<time_point> until = std::nullopt)
+            -> std::expected<void, rei::error>;
         auto release_slot() -> void;
-        auto send_message(websocket::kind kind, std::span<const std::byte> bytes)
+        auto send_message(websocket::kind kind, std::span<const std::byte> bytes,
+                          std::optional<std::chrono::milliseconds> timeout)
             -> std::expected<void, rei::error>;
         auto pull(std::optional<time_point> until) -> std::expected<websocket::data, rei::error>;
         auto finish() -> void;
         auto end() -> void;
     };
 
+    template <typename Ready>
+    auto connection::state::wait_changed(std::unique_lock<std::mutex>& lock, std::optional<time_point> until,
+                                         Ready ready) -> bool {
+        if (until) {
+            return changed.wait_until(lock, *until, ready);
+        }
+
+        changed.wait(lock, ready);
+        return true;
+    }
+
     template <typename Generate>
-    auto connection::state::write_frame(bool control, Generate generate) -> std::expected<void, rei::error> {
+    auto connection::state::write_frame(bool control, Generate generate, std::optional<time_point> until)
+        -> std::expected<void, rei::error> {
         std::unique_lock lock{mutex};
         control_waiting += control ? 1 : 0;
-        changed.wait(lock,
-                     [&] -> bool { return ended || (!frame_busy && (control || control_waiting == 0)); });
+        auto writable = wait_changed(
+            lock, until, [&] -> bool { return ended || (!frame_busy && (control || control_waiting == 0)); });
         control_waiting -= control ? 1 : 0;
+
+        if (writable && !ended && until) {
+            frame_busy = true;
+            lock.unlock();
+            const auto ready = stream.socket().wait_writable(until);
+            writable = ready || ready.error().code() != net::error_code::timed_out;
+            lock.lock();
+            frame_busy = false;
+        }
 
         if (ended) {
             changed.notify_all();
             return std::unexpected(rei::error{error_code::closed, "the connection is closed"});
+        }
+        if (!writable) {
+            changed.notify_all();
+            return std::unexpected(rei::error{std::make_error_code(std::errc::resource_unavailable_try_again),
+                                              "the peer is behind, nothing was sent"});
         }
 
         frame.clear();
@@ -139,7 +173,7 @@ namespace rei::net::websocket {
 
         std::expected<void, rei::error> sent;
         for (auto rest = std::span<const std::byte>{frame}; sent && !rest.empty();) {
-            const auto written = stream.send(rest);
+            const auto written = until ? stream.send(rest, *until) : stream.send(rest);
             if (!written) {
                 sent = std::unexpected(written.error());
             } else {
@@ -159,18 +193,22 @@ namespace rei::net::websocket {
         return sent;
     }
 
-    auto connection::state::start_closing(const websocket::close_status& status)
+    auto connection::state::start_closing(const websocket::close_status& status,
+                                          std::optional<time_point> until)
         -> std::expected<void, rei::error> {
-        return write_frame(true, [&](std::vector<std::byte>& out) -> std::expected<void, rei::error> {
-            if (protocol.close_sent()) {
-                return {};
-            }
+        return write_frame(
+            true,
+            [&](std::vector<std::byte>& out) -> std::expected<void, rei::error> {
+                if (protocol.close_sent()) {
+                    return {};
+                }
 
-            return protocol.write_close(status, out);
-        });
+                return protocol.write_close(status, out);
+            },
+            until);
     }
 
-    auto connection::state::stop_sending() -> std::expected<void, rei::error> {
+    auto connection::state::stop_sending(std::optional<time_point> until) -> std::expected<void, rei::error> {
         if (!options.stop.stop_requested()) {
             return {};
         }
@@ -180,20 +218,30 @@ namespace rei::net::websocket {
             stopping = true;
         }
 
-        (void)start_closing({.code = close_code::going_away});
+        if (!start_closing({.code = close_code::going_away}, until)) {
+            const std::scoped_lock lock{mutex};
+            stopping = false;
+        }
+
         return std::unexpected(rei::error{error_code::closed, "a stop was requested"});
     }
 
-    auto connection::state::take_slot(std::unique_lock<std::mutex>& lock) -> std::expected<void, rei::error> {
+    auto connection::state::take_slot(std::unique_lock<std::mutex>& lock, std::optional<time_point> until)
+        -> std::expected<void, rei::error> {
         const auto self = std::this_thread::get_id();
         if (sender == self) {
             return std::unexpected(rei::error{core::error_code::invalid_argument,
                                               "the calling thread has a chunked message open"});
         }
 
-        changed.wait(lock, [&] -> bool { return ended || protocol.close_sent() || !sender; });
+        const auto free =
+            wait_changed(lock, until, [&] -> bool { return ended || protocol.close_sent() || !sender; });
         if (ended || protocol.close_sent()) {
             return std::unexpected(rei::error{error_code::closed, "the connection is closed"});
+        }
+        if (!free) {
+            return std::unexpected(rei::error{std::make_error_code(std::errc::resource_unavailable_try_again),
+                                              "another message is still being sent, nothing was sent"});
         }
 
         sender = self;
@@ -207,15 +255,17 @@ namespace rei::net::websocket {
         changed.notify_all();
     }
 
-    auto connection::state::send_message(websocket::kind kind, std::span<const std::byte> bytes)
+    auto connection::state::send_message(websocket::kind kind, std::span<const std::byte> bytes,
+                                         std::optional<std::chrono::milliseconds> timeout)
         -> std::expected<void, rei::error> {
-        if (auto stopped = stop_sending(); !stopped) {
+        const auto until = later(std::chrono::steady_clock::now(), timeout);
+        if (auto stopped = stop_sending(until); !stopped) {
             return stopped;
         }
 
         {
             std::unique_lock lock{mutex};
-            if (auto taken = take_slot(lock); !taken) {
+            if (auto taken = take_slot(lock, until); !taken) {
                 return taken;
             }
         }
@@ -228,16 +278,22 @@ namespace rei::net::websocket {
             const auto piece = rest.first(std::min(rest.size(), frame_size));
             rest = rest.subspan(piece.size());
 
-            auto written =
-                write_frame(false, [&](std::vector<std::byte>& out) -> std::expected<void, rei::error> {
+            auto written = write_frame(
+                false,
+                [&](std::vector<std::byte>& out) -> std::expected<void, rei::error> {
                     if (protocol.close_sent()) {
                         return std::unexpected(rei::error{error_code::closed, "the connection is closing"});
                     }
 
                     return protocol.write(kind, piece, rest.empty(), out, compress);
-                });
+                },
+                until);
             if (!written) {
-                if (!first && written.error().code() != error_code::closed) {
+                if (!first && written.error().code() == std::errc::resource_unavailable_try_again) {
+                    end();
+                    written = std::unexpected(rei::error{net::error_code::timed_out,
+                                                         "the peer took only a part of the message in time"});
+                } else if (!first && written.error().code() != error_code::closed) {
                     (void)start_closing({.code = close_code::internal_error});
                     end();
                 }
@@ -384,7 +440,7 @@ namespace rei::net::websocket {
 
             const auto silent = (pong_deadline && now >= *pong_deadline) || (ping_due && now >= *ping_due);
             auto wake = earliest(earliest(until, close_deadline), earliest(pong_deadline, ping_due));
-            if (options.stop.stop_possible() && !dropping) {
+            if (options.stop.stop_possible() && !close_sent) {
                 wake = earliest(wake, now + stop_slice);
             }
 
@@ -524,16 +580,18 @@ namespace rei::net::websocket {
         return received;
     }
 
-    auto connection::send(std::string_view text) -> std::expected<void, rei::error> {
+    auto connection::send(std::string_view text, std::optional<std::chrono::milliseconds> timeout)
+        -> std::expected<void, rei::error> {
         if (!core::utf8::is_valid(text)) {
             return std::unexpected(rei::error{core::error_code::invalid_argument, "text that isn't UTF-8"});
         }
 
-        return m_state->send_message(websocket::kind::text, std::as_bytes(std::span{text}));
+        return m_state->send_message(websocket::kind::text, std::as_bytes(std::span{text}), timeout);
     }
 
-    auto connection::send(std::span<const std::byte> bytes) -> std::expected<void, rei::error> {
-        return m_state->send_message(websocket::kind::binary, bytes);
+    auto connection::send(std::span<const std::byte> bytes, std::optional<std::chrono::milliseconds> timeout)
+        -> std::expected<void, rei::error> {
+        return m_state->send_message(websocket::kind::binary, bytes, timeout);
     }
 
     auto connection::send(websocket::kind kind, const websocket::reader& reader)
@@ -728,14 +786,7 @@ namespace rei::net::websocket {
             return state.ended || state.peer_close.has_value() || (reading = state.read_mutex.try_lock());
         };
 
-        auto woken = true;
-        if (deadline) {
-            woken = state.changed.wait_until(lock, *deadline, ready);
-        } else {
-            state.changed.wait(lock, ready);
-        }
-
-        if (!woken) {
+        if (!state.wait_changed(lock, deadline, ready)) {
             lock.unlock();
             state.end();
             return std::unexpected(

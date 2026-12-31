@@ -155,6 +155,19 @@ namespace rei::net::tls {
         }
     }
 
+    auto stream::state::write(
+        std::span<const std::byte> data,
+        const std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>& until)
+        -> std::expected<std::size_t, rei::error> {
+        if (data.empty()) {
+            return 0uz;
+        }
+
+        const auto size = static_cast<int>(std::min(data.size(), largest_call));
+        return run(until, [&](SSL* ssl) -> int { return SSL_write(ssl, data.data(), size); })
+            .transform([](int sent) -> std::size_t { return static_cast<std::size_t>(sent); });
+    }
+
     auto stream::state::failure(int kind, std::source_location location) -> rei::error {
         auto last = ERR_peek_last_error();
         auto queued = detail::drain_errors();
@@ -197,15 +210,12 @@ namespace rei::net::tls {
     stream::~stream() = default;
 
     auto stream::send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error> {
-        if (data.empty()) {
-            return 0uz;
-        }
+        return m_state->write(data, m_state->transport.socket.wait_end());
+    }
 
-        const auto size = static_cast<int>(std::min(data.size(), largest_call));
-        return m_state
-            ->run(m_state->transport.socket.wait_end(),
-                  [&](SSL* ssl) -> int { return SSL_write(ssl, data.data(), size); })
-            .transform([](int sent) -> std::size_t { return static_cast<std::size_t>(sent); });
+    auto stream::send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+        -> std::expected<std::size_t, rei::error> {
+        return m_state->write(data, std::optional{until});
     }
 
     auto stream::receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
