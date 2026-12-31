@@ -9,6 +9,7 @@
 #include <system_error>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -300,5 +301,58 @@ namespace rei::core::tests {
         EXPECT_EQ(path_of("file:///tmp/%5C%FF.png"), std::filesystem::path{"/tmp/\\\xFF.png"});
         EXPECT_TRUE(tests::has_error(path_of("file://server/share/photo.png"), std::errc::invalid_argument));
 #endif
+    }
+
+    TEST(url, percent_encoding_covers_delimiters_and_decodes_back) {
+        const std::string text = "a b/?&=+%#:@'\xC3\xA9";
+        EXPECT_EQ(core::percent_encode(text), "a%20b%2F%3F%26%3D%2B%25%23%3A%40'%C3%A9");
+        EXPECT_EQ(core::percent_decode(core::percent_encode(text)), text);
+        EXPECT_EQ(core::percent_decode("%4a+%%41%2x%4"), "J+%A%2x%4");
+
+        const auto database = core::url::make("postgres://app:p%40ss%2Fword@db/orders");
+        ASSERT_TRUE(database) << database.error();
+        EXPECT_EQ(core::percent_decode(database->password()), "p@ss/word");
+    }
+
+    TEST(url, params_are_read_as_browsers_read_forms) {
+        using params = std::vector<core::url_params::param>;
+        for (const auto& [text, expected] : {
+                 std::pair<std::string_view, params>{"", {}},
+                 {"&a&&b=&=c&", {{"a", ""}, {"b", ""}, {"", "c"}}},
+                 {"a==a&a=b+c%2B%20d", {{"a", "=a"}, {"a", "b c+ d"}}},
+                 {"%=a&b=%2%2af%2a&c=%2sf%2A", {{"%", "a"}, {"b", "%2*f*"}, {"c", "%2sf*"}}},
+                 {"\xEF\xBB\xBFt=%EF%BB%BF&\xE2\x80\xA0", {{"\uFEFFt", "\uFEFF"}, {"\u2020", ""}}},
+                 {"%FE%FF=%C2x&\xE2\x82=%ED%A0%80",
+                  {{"\uFFFD\uFFFD", "\uFFFDx"}, {"\uFFFD", "\uFFFD\uFFFD\uFFFD"}}},
+             }) {
+            const auto parsed = core::url_params::parse(text);
+            EXPECT_EQ(params(parsed.begin(), parsed.end()), expected) << text;
+        }
+    }
+
+    TEST(url, params_are_written_into_a_query_and_read_back) {
+        core::url_params params{{"page", "1"}, {"q", "\xC3\xA9 & 'b'=~*"}, {"page", "2"}, {"utm", "x"}};
+        EXPECT_EQ(params.find("page"), "1");
+        EXPECT_EQ(params.find("Page"), std::nullopt);
+
+        params.set("page", "3");
+        params.set("size", "10");
+        params.add("q", "+");
+        params.remove("utm");
+        EXPECT_EQ(params, (core::url_params{
+                              {"page", "3"},
+                              {"q", "\xC3\xA9 & 'b'=~*"},
+                              {"size", "10"},
+                              {"q", "+"},
+                          }));
+
+        const auto text = params.serialize();
+        EXPECT_EQ(text, "page=3&q=%C3%A9+%26+%27b%27%3D%7E*&size=10&q=%2B");
+
+        auto link = core::url::make("https://example.com/search?old#top");
+        ASSERT_TRUE(link) << link.error();
+        ASSERT_TRUE(link->query(text));
+        EXPECT_EQ(link->query(), text);
+        EXPECT_EQ(core::url_params::parse(*link->query()), params);
     }
 } // namespace rei::core::tests

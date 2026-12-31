@@ -330,7 +330,7 @@ namespace rei::core::detail {
             return detail::parse_opaque_host(input);
         }
 
-        auto domain = detail::percent_decode(input);
+        auto domain = core::percent_decode(input);
         if (std::ranges::all_of(domain,
                                 [](char unit) -> bool { return static_cast<std::uint8_t>(unit) <= 0x7F; })) {
             std::ranges::transform(domain, domain.begin(), to_ascii_lower);
