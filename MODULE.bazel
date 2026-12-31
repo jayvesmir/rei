@@ -342,7 +342,6 @@ http_archive(
     build_file = "//third_party:wasi_sysroot.bzl",
     # clang finds libc++'s headers only if include/c++/v1 exists, and a sandbox leaves out an empty directory.
     patch_cmds = ["touch include/c++/v1/rei-keep"],
-    dev_dependency = True,
 )
 
 http_archive(
@@ -351,7 +350,6 @@ http_archive(
     sha256 = "eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1",
     strip_prefix = "libclang_rt-34.0",
     build_file = "//third_party:wasi_libclang_rt.bzl",
-    dev_dependency = True,
 )
 
 llvm = use_extension("@toolchains_llvm//toolchain/extensions:llvm.bzl", "llvm", dev_dependency = True)

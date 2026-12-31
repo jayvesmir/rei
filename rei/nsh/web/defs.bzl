@@ -38,13 +38,13 @@ def rei_nsh_web_app(name, deps, **kwargs):
             Label("//rei/nsh:main"),
             Label("//rei/nsh/web:runtime"),
         ],
-        target_compatible_with = ["@platforms//cpu:wasm32"],
+        target_compatible_with = [Label("@platforms//cpu:wasm32")],
         **kwargs
     )
 
     _page(
         name = name,
         module = ":" + name + "_module",
-        target_compatible_with = ["@platforms//cpu:wasm32"],
+        target_compatible_with = [Label("@platforms//cpu:wasm32")],
         **kwargs
     )
