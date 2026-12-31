@@ -112,6 +112,9 @@ namespace rei::gpu::vk {
         vk::address_mode address{vk::address_mode::repeat};
         std::optional<float> anisotropy{};
         std::optional<vk::compare_op> compare{};
+        float lod_bias{};
+        float min_lod{};
+        std::optional<float> max_lod{};
         std::string name{};
     };
 

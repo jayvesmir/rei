@@ -40,11 +40,27 @@ namespace rei::gpu::vk {
                 },
                 enable);
         }
+
+        auto entries_of(std::span<const vk::specialization> constants)
+            -> std::vector<VkSpecializationMapEntry> {
+            return std::views::iota(0U, static_cast<std::uint32_t>(constants.size())) |
+                   std::views::transform([&](std::uint32_t index) -> VkSpecializationMapEntry {
+                       return {
+                           .constantID = constants[index].id,
+                           .offset = static_cast<std::uint32_t>((index * sizeof(vk::specialization)) +
+                                                                offsetof(vk::specialization, bits)),
+                           .size = sizeof(std::uint32_t),
+                       };
+                   }) |
+                   std::ranges::to<std::vector>();
+        }
     } // namespace
 
     auto set_layout::state::lay_out(detail::pipeline_state& pipeline, const vk::device::state& context,
-                                    std::span<const vk::shader> shaders, std::span<const vk::set_layout> sets,
-                                    std::uint32_t push_constant_size) -> std::expected<void, rei::error> {
+                                    std::span<const vk::shader> shaders,
+                                    std::span<const vk::specialization> constants,
+                                    std::span<const vk::set_layout> sets, std::uint32_t push_constant_size)
+        -> std::expected<void, rei::error> {
         const auto what = detail::quoted(pipeline.name, pipeline.kind);
 
         if (push_constant_size % 4 != 0 || push_constant_size > context.limits.maxPushConstantsSize) {
@@ -185,12 +201,30 @@ namespace rei::gpu::vk {
             pipeline.writes = pipeline.writes || source.writes;
         }
 
+        for (const auto& constant : constants) {
+            if (std::ranges::none_of(shaders, [&](const vk::shader& shader) -> bool {
+                    return std::ranges::contains(shader.m_state->constants, constant.id);
+                })) {
+                return std::unexpected(rei::error{
+                    vk::error_code::layout_mismatch,
+                    std::format("{}: {} no specialization constant {}", what,
+                                shaders.size() == 1 ? "the shader has" : "its shaders have", constant.id),
+                });
+            }
+            if (std::ranges::count(constants, constant.id, &vk::specialization::id) > 1) {
+                return std::unexpected(rei::error{
+                    vk::error_code::invalid_argument,
+                    std::format("{}: specialization constant {} is given twice", what, constant.id),
+                });
+            }
+        }
+
         const auto layouts = sets |
                              std::views::transform([](const vk::set_layout& layout) -> VkDescriptorSetLayout {
                                  return layout.handle();
                              }) |
                              std::ranges::to<std::vector>();
-        const auto constants = VkPushConstantRange{
+        const auto pushed = VkPushConstantRange{
             .stageFlags = VK_SHADER_STAGE_ALL,
             .offset = 0,
             .size = push_constant_size,
@@ -200,7 +234,7 @@ namespace rei::gpu::vk {
             .setLayoutCount = static_cast<std::uint32_t>(layouts.size()),
             .pSetLayouts = layouts.data(),
             .pushConstantRangeCount = push_constant_size > 0 ? 1U : 0U,
-            .pPushConstantRanges = &constants,
+            .pPushConstantRanges = &pushed,
         };
         if (const auto result =
                 context.table.vkCreatePipelineLayout(context.handle, &info, nullptr, &pipeline.layout);
@@ -267,6 +301,17 @@ namespace rei::gpu::vk {
                 vk::error_code::invalid_argument,
                 std::format("{}: the depth format {} has no depth", what,
                             detail::info_of(options.depth->format).name),
+            });
+        }
+        if (!device.has(vk::feature::independent_blend) &&
+            std::ranges::any_of(options.color, [&](const vk::color_output& output) -> bool {
+                return output.write != options.color.front().write;
+            })) {
+            return std::unexpected(rei::error{
+                vk::error_code::missing_feature,
+                std::format("{}: color outputs that write different components need the feature "
+                            "independent_blend",
+                            what),
             });
         }
 
@@ -372,8 +417,8 @@ namespace rei::gpu::vk {
         if (options.fragment) {
             shaders.push_back(*options.fragment);
         }
-        if (const auto laid_out = set_layout::state::lay_out(*state, context, shaders, options.sets,
-                                                             options.push_constant_size);
+        if (const auto laid_out = set_layout::state::lay_out(*state, context, shaders, options.specialize,
+                                                             options.sets, options.push_constant_size);
             !laid_out) {
             return std::unexpected(laid_out.error());
         }
@@ -387,6 +432,13 @@ namespace rei::gpu::vk {
                                  };
                              }) |
                              std::ranges::to<std::vector>();
+        const auto entries = entries_of(options.specialize);
+        const auto specialization = VkSpecializationInfo{
+            .mapEntryCount = static_cast<std::uint32_t>(entries.size()),
+            .pMapEntries = entries.data(),
+            .dataSize = options.specialize.size() * sizeof(vk::specialization),
+            .pData = options.specialize.data(),
+        };
         auto stages = std::vector<VkPipelineShaderStageCreateInfo>{};
         for (const auto [shader, module] : std::views::zip(shaders, modules)) {
             stages.push_back({
@@ -394,6 +446,7 @@ namespace rei::gpu::vk {
                 .pNext = &module,
                 .stage = static_cast<VkShaderStageFlagBits>(shader.m_state->stage),
                 .pName = shader.m_state->entry_point.c_str(),
+                .pSpecializationInfo = entries.empty() ? nullptr : &specialization,
             });
         }
 
@@ -449,8 +502,7 @@ namespace rei::gpu::vk {
                     .srcAlphaBlendFactor = static_cast<VkBlendFactor>(blend.src_alpha),
                     .dstAlphaBlendFactor = static_cast<VkBlendFactor>(blend.dst_alpha),
                     .alphaBlendOp = static_cast<VkBlendOp>(blend.alpha_op),
-                    .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                      VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+                    .colorWriteMask = static_cast<VkColorComponentFlags>(output.write),
                 };
             }) |
             std::ranges::to<std::vector>();
@@ -563,25 +615,11 @@ namespace rei::gpu::vk {
         state->name = options.name;
         state->device = device.m_state;
 
-        if (const auto laid_out = set_layout::state::lay_out(*state, context, std::array{options.shader},
-                                                             options.sets, options.push_constant_size);
+        if (const auto laid_out =
+                set_layout::state::lay_out(*state, context, std::array{options.shader}, options.specialize,
+                                           options.sets, options.push_constant_size);
             !laid_out) {
             return std::unexpected(laid_out.error());
-        }
-
-        for (const auto& constant : options.specialize) {
-            if (!std::ranges::contains(shader.constants, constant.id)) {
-                return std::unexpected(rei::error{
-                    vk::error_code::layout_mismatch,
-                    std::format("{}: the shader has no specialization constant {}", what, constant.id),
-                });
-            }
-            if (std::ranges::count(options.specialize, constant.id, &vk::specialization::id) > 1) {
-                return std::unexpected(rei::error{
-                    vk::error_code::invalid_argument,
-                    std::format("{}: specialization constant {} is given twice", what, constant.id),
-                });
-            }
         }
 
         const auto sizes = device.subgroups();
@@ -599,17 +637,7 @@ namespace rei::gpu::vk {
             }
         }
 
-        const auto entries =
-            std::views::iota(0U, static_cast<std::uint32_t>(options.specialize.size())) |
-            std::views::transform([&](std::uint32_t index) -> VkSpecializationMapEntry {
-                return {
-                    .constantID = options.specialize[index].id,
-                    .offset = static_cast<std::uint32_t>((index * sizeof(vk::specialization)) +
-                                                         offsetof(vk::specialization, bits)),
-                    .size = sizeof(std::uint32_t),
-                };
-            }) |
-            std::ranges::to<std::vector>();
+        const auto entries = entries_of(options.specialize);
         const auto specialization = VkSpecializationInfo{
             .mapEntryCount = static_cast<std::uint32_t>(entries.size()),
             .pMapEntries = entries.data(),

@@ -45,6 +45,15 @@ namespace rei::gpu::vk {
         all = VK_SHADER_STAGE_ALL,
     };
 
+    enum class color_component : std::uint32_t {
+        none = 0,
+        red = VK_COLOR_COMPONENT_R_BIT,
+        green = VK_COLOR_COMPONENT_G_BIT,
+        blue = VK_COLOR_COMPONENT_B_BIT,
+        alpha = VK_COLOR_COMPONENT_A_BIT,
+        all = red | green | blue | alpha,
+    };
+
     template <typename EnumType> inline constexpr bool is_flags = false;
 
     template <> inline constexpr bool is_flags<vk::buffer_usage> = true;
@@ -52,6 +61,8 @@ namespace rei::gpu::vk {
     template <> inline constexpr bool is_flags<vk::image_usage> = true;
 
     template <> inline constexpr bool is_flags<vk::shader_stage> = true;
+
+    template <> inline constexpr bool is_flags<vk::color_component> = true;
 
     template <typename EnumType>
         requires vk::is_flags<EnumType>

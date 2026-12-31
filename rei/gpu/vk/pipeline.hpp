@@ -98,6 +98,7 @@ namespace rei::gpu::vk {
     struct color_output {
         vk::format format;
         std::optional<vk::blend> blend{};
+        vk::color_component write{vk::color_component::all};
     };
 
     struct depth_output {
@@ -113,9 +114,26 @@ namespace rei::gpu::vk {
         float clamp{};
     };
 
+    struct specialization {
+        std::uint32_t id;
+        std::uint32_t bits{};
+
+        template <typename ValueType>
+            requires(std::is_arithmetic_v<ValueType> &&
+                     (sizeof(ValueType) == 4 || std::is_same_v<ValueType, bool>))
+        constexpr specialization(std::uint32_t constant_id, ValueType value) noexcept : id(constant_id) {
+            if constexpr (std::is_same_v<ValueType, bool>) {
+                bits = value ? 1U : 0U;
+            } else {
+                bits = std::bit_cast<std::uint32_t>(value);
+            }
+        }
+    };
+
     struct graphics_pipeline_options {
         vk::shader vertex;
         std::optional<vk::shader> fragment{};
+        std::vector<vk::specialization> specialize{};
         std::vector<vk::vertex_binding> vertex_input{};
         std::vector<vk::color_output> color{};
         std::optional<vk::depth_output> depth{};
@@ -147,22 +165,6 @@ namespace rei::gpu::vk {
             -> vk::graphics_pipeline;
 
         [[nodiscard]] auto handle() const noexcept -> VkPipeline;
-    };
-
-    struct specialization {
-        std::uint32_t id;
-        std::uint32_t bits{};
-
-        template <typename ValueType>
-            requires(std::is_arithmetic_v<ValueType> &&
-                     (sizeof(ValueType) == 4 || std::is_same_v<ValueType, bool>))
-        constexpr specialization(std::uint32_t constant_id, ValueType value) noexcept : id(constant_id) {
-            if constexpr (std::is_same_v<ValueType, bool>) {
-                bits = value ? 1U : 0U;
-            } else {
-                bits = std::bit_cast<std::uint32_t>(value);
-            }
-        }
     };
 
     struct compute_pipeline_options {
