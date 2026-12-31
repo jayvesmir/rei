@@ -80,6 +80,13 @@ namespace rei::ml::detail {
             if (weight.error() || slope.error()) {
                 return std::unexpected(weight.error() ? weight : slope);
             }
+            if (const auto& first = entries.front(); weight.dtype() != first.array.get().dtype()) {
+                return refuse(ml::error_code::shape_mismatch,
+                              std::format("{}: {} is {} and {} {}; train the arrays of each element type "
+                                          "with a call and a state of their own",
+                                          name, first.name, first.array.get().dtype(), entry.name,
+                                          weight.dtype()));
+            }
             if (slope.shape() != weight.shape()) {
                 return refuse(ml::error_code::shape_mismatch,
                               std::format("{}: {} is {} and its slope {}", name, entry.name, weight.shape(),
