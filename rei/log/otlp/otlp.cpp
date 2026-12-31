@@ -430,8 +430,7 @@ namespace rei::log {
     auto otlp::make(log::otlp_options options) -> std::expected<log::otlp, rei::error> {
         const auto endpoint = detail::check_endpoint(options.endpoint);
         if (!endpoint) {
-            return std::unexpected(
-                rei::error{endpoint.error().code(), "endpoint: " + endpoint.error().detail()});
+            return std::unexpected(endpoint.error().context("endpoint"));
         }
         if (options.queue == 0 || options.batch == 0 || options.timeout.count() <= 0) {
             return std::unexpected(rei::error{core::error_code::invalid_argument,

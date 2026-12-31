@@ -23,6 +23,10 @@ namespace rei {
                        std::source_location location = std::source_location::current()) noexcept
             : m_code(code), m_detail(std::move(detail)), m_location(location) {}
 
+        explicit error(std::errc code, std::string detail = {},
+                       std::source_location location = std::source_location::current()) noexcept
+            : error(std::make_error_code(code), std::move(detail), location) {}
+
         [[nodiscard]] auto code() const noexcept -> std::error_code { return m_code; }
         [[nodiscard]] auto detail() const noexcept -> const std::string& { return m_detail; }
         [[nodiscard]] auto location() const noexcept -> std::source_location { return m_location; }
@@ -37,7 +41,20 @@ namespace rei {
             return text;
         }
 
+        [[nodiscard]] auto context(this error self, std::string_view text) -> error {
+            if (!self.m_detail.empty()) {
+                self.m_detail.insert(0, ": ");
+            }
+
+            self.m_detail.insert(0, text);
+            return self;
+        }
+
         auto operator==(const error& other) const noexcept -> bool { return m_code == other.m_code; }
+        auto operator==(const std::error_code& code) const noexcept -> bool { return m_code == code; }
+        auto operator==(const std::error_condition& condition) const noexcept -> bool {
+            return m_code == condition;
+        }
     };
 } // namespace rei
 

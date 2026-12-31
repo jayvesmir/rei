@@ -124,8 +124,7 @@ namespace rei::log {
                 own_endpoint ? own_endpoint : read_variable("OTEL_EXPORTER_OTLP_ENDPOINT")) {
             auto url = detail::check_endpoint(endpoint->text);
             if (!url) {
-                return std::unexpected(
-                    rei::error{url.error().code(), endpoint->name + ": " + url.error().detail()});
+                return std::unexpected(url.error().context(endpoint->name));
             }
             if (!own_endpoint) {
                 const auto path = std::string{url->path()};
