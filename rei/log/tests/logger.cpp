@@ -195,6 +195,36 @@ namespace rei::log::tests {
         EXPECT_EQ(kept.records().back().logger, std::nullopt);
     }
 
+    TEST(log_logger, sinks_may_follow_the_name_without_options) {
+        const auto kept = log::memory{};
+        const auto other = log::memory{};
+        const auto out = log::logger{"net", kept, other};
+
+        out.debug("one");
+        out.info("two");
+        ASSERT_EQ(kept.records().size(), 1);
+        EXPECT_EQ(kept.records()[0].logger, "net");
+        EXPECT_EQ(other.records().size(), 1);
+    }
+
+    TEST(log_logger, a_moved_from_logger_still_writes) {
+        const auto kept = log::memory{};
+        auto first = log::logger{"net", {}, kept}.with(log::field("user", "ann"));
+        auto second = std::move(first);
+        first.info("one");
+        first = std::move(second);
+        second.level(log::level::debug);
+        second.debug("two");
+        EXPECT_EQ(first.level(), log::level::debug);
+
+        const auto records = kept.records();
+        ASSERT_EQ(records.size(), 2);
+        for (const auto& record : records) {
+            EXPECT_EQ(record.logger, "net");
+            EXPECT_EQ(fields_of(record), "user=ann");
+        }
+    }
+
     TEST(log_logger, the_later_of_two_equal_names_stays) {
         const auto kept = log::memory{};
         const auto out = log::logger{"net", {}, kept}.with(log::field("user", "ann"), log::field("step", 1),

@@ -13,6 +13,7 @@
 #include <system_error>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 
 namespace rei::log::detail {
@@ -25,8 +26,22 @@ namespace rei::log::detail {
                 const auto written = ::write(descriptor, rest.data(), std::min(rest.size(), longest_write));
                 if (written > 0) {
                     rest = rest.subspan(static_cast<std::size_t>(written));
-                } else if (written == 0 || errno != EINTR) {
-                    return {written == 0 ? EIO : errno, std::generic_category()};
+                    continue;
+                }
+                if (written == 0) {
+                    return {EIO, std::generic_category()};
+                }
+
+#if !defined(__wasm__)
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    auto room = pollfd{.fd = descriptor, .events = POLLOUT, .revents = 0};
+                    if (::poll(&room, 1, -1) == 1) {
+                        continue;
+                    }
+                }
+#endif
+                if (errno != EINTR) {
+                    return {errno, std::generic_category()};
                 }
             }
 

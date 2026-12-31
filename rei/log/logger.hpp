@@ -94,6 +94,13 @@ namespace rei::log {
             : logger(std::move(name), std::move(options),
                      std::vector<log::any_sink>{log::any_sink{std::move(sinks)}...}) {}
 
+        template <log::sink First, log::sink... Rest>
+        explicit logger(std::string name, First first, Rest... rest)
+            : logger(std::move(name), log::logger_options{}, std::move(first), std::move(rest)...) {}
+
+        logger(const logger&) noexcept = default;
+        auto operator=(const logger&) noexcept -> logger& = default;
+
         [[nodiscard]] auto level() const noexcept -> log::level;
         auto level(log::level level) const noexcept -> void;
 
