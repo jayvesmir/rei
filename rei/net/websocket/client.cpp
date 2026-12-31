@@ -68,7 +68,7 @@ namespace rei::net::websocket {
 
         const auto deadline = options.open_timeout.transform(http::deadline_after);
         auto stream =
-            http::detail::open_stream(*where, deadline, [&] -> std::expected<tls::connector, rei::error> {
+            http::detail::open_stream(*where, deadline, {}, [&] -> std::expected<tls::connector, rei::error> {
                 if (options.tls) {
                     return *options.tls;
                 }

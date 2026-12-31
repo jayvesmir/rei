@@ -3,8 +3,10 @@
 #include <expected>
 #include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 #include "rei/core/error.hpp"
@@ -20,8 +22,8 @@
 namespace rei::net::http::detail {
     namespace {
         auto connect(const detail::destination& where,
-                     std::optional<std::chrono::steady_clock::time_point> deadline)
-            -> std::expected<net::socket, rei::error> {
+                     std::optional<std::chrono::steady_clock::time_point> deadline,
+                     const std::stop_token& stop) -> std::expected<net::socket, rei::error> {
             // Names try IPv4 first, then IPv6. A failed connect is reported over a failed lookup.
             std::optional<rei::error> error;
 
@@ -43,13 +45,15 @@ namespace rei::net::http::detail {
                 }
 
                 socket->set_deadline(deadline);
+                socket->set_stop(stop);
                 auto connected = socket->connect(*endpoint);
                 if (connected) {
                     return std::move(*socket);
                 }
 
                 // A timeout used up the time there was to connect.
-                if (connected.error().code() == net::error_code::timed_out) {
+                if (connected.error().code() == net::error_code::timed_out ||
+                    connected.error().code() == std::errc::operation_canceled) {
                     return std::unexpected(connected.error());
                 }
 
@@ -121,10 +125,11 @@ namespace rei::net::http::detail {
 
     auto open_stream(const detail::destination& where,
                      std::optional<std::chrono::steady_clock::time_point> deadline,
+                     const std::stop_token& stop,
                      const std::function<auto()->std::expected<tls::connector, rei::error>>& connector)
         -> std::expected<net::any_stream, rei::error> {
         if (!where.secure) {
-            return connect(where, deadline).transform([](net::socket socket) -> net::any_stream {
+            return connect(where, deadline, stop).transform([](net::socket socket) -> net::any_stream {
                 return net::any_stream{std::move(socket)};
             });
         }
@@ -134,7 +139,7 @@ namespace rei::net::http::detail {
             return std::unexpected(made.error());
         }
 
-        auto socket = connect(where, deadline);
+        auto socket = connect(where, deadline, stop);
         if (!socket) {
             return std::unexpected(socket.error());
         }

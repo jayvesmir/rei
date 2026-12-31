@@ -6,6 +6,8 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <stop_token>
+#include <utility>
 
 #include "rei/core/error.hpp"
 #include "rei/net/endpoint.hpp"
@@ -24,6 +26,7 @@ namespace rei::net::backend {
         net::transport_protocol m_protocol{net::transport_protocol::tcp};
         std::optional<std::chrono::milliseconds> m_timeout;
         std::optional<std::chrono::steady_clock::time_point> m_deadline;
+        std::stop_token m_stop;
         bool m_non_blocking{false};
 
         socket_backend(net::communication_domain domain, net::transport_protocol protocol) noexcept;
@@ -86,5 +89,6 @@ namespace rei::net::backend {
         auto set_deadline(std::optional<std::chrono::steady_clock::time_point> deadline) noexcept -> void {
             m_deadline = deadline;
         }
+        auto set_stop(std::stop_token stop) noexcept -> void { m_stop = std::move(stop); }
     };
 } // namespace rei::net::backend

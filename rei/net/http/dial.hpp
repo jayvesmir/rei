@@ -5,6 +5,7 @@
 #include <expected>
 #include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 
@@ -32,6 +33,7 @@ namespace rei::net::http::detail {
 
     auto open_stream(const detail::destination& where,
                      std::optional<std::chrono::steady_clock::time_point> deadline,
+                     const std::stop_token& stop,
                      const std::function<auto()->std::expected<tls::connector, rei::error>>& connector)
         -> std::expected<net::any_stream, rei::error>;
 } // namespace rei::net::http::detail
