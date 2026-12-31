@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -19,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/error_code.hpp"
@@ -763,3 +765,5 @@ namespace rei::nsh {
         }
     };
 } // namespace rei::nsh
+
+template <> struct std::formatter<rei::nsh::player_state> : rei::core::detail::enum_formatter {};

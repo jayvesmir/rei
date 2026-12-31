@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/nsh/detail/abi.hpp"
 #include "rei/nsh/signal.hpp"
@@ -811,3 +812,6 @@ namespace rei::nsh {
         };
     } // namespace detail
 } // namespace rei::nsh
+
+template <> struct std::formatter<rei::nsh::blend_mode> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::nsh::glass_effect> : rei::core::detail::enum_formatter {};

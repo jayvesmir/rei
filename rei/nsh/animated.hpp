@@ -13,6 +13,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/nsh/detail/abi.hpp"
+#include "rei/nsh/detail/formatters.hpp"
 #include "rei/nsh/error_code.hpp"
 #include "rei/nsh/signal.hpp"
 #include "rei/nsh/styled.hpp"

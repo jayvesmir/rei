@@ -164,6 +164,8 @@ cc_library(
     name = "nsh",
     include_prefix = "nsh",
 
+    srcs = ["names.cpp"],
+
     hdrs = [
         "animated.hpp",
         "app.hpp",
@@ -171,6 +173,7 @@ cc_library(
         "base.hpp",
         "detail/abi.hpp",
         "detail/built.hpp",
+        "detail/formatters.hpp",
         "dialog.hpp",
         "element.hpp",
         "environment.hpp",
@@ -191,11 +194,16 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:url",
     ] + select({
         "@platforms//cpu:wasm32": [],
         "//conditions:default": [":bridge"],
     }),
+
+    implementation_deps = ["//rei/core:enum_text"],
+
+    linkstatic = True,
 
     linkopts = select({
         "@platforms//os:macos": [
