@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -76,31 +77,40 @@ namespace rei::net::backend::detail {
         }
 
         constexpr std::chrono::milliseconds longest_poll{std::numeric_limits<int>::max()};
+        constexpr std::chrono::milliseconds stop_slice{250};
 
         auto should_retry(bool waiting) -> bool {
             return errno == EINTR || (waiting && (errno == EAGAIN || errno == EWOULDBLOCK));
         }
 
         auto wait_until(backend::native_handle descriptor, short events,
-                        std::optional<std::chrono::steady_clock::time_point> until)
-            -> std::expected<void, rei::error> {
+                        std::optional<std::chrono::steady_clock::time_point> until,
+                        const std::stop_token& stop) -> std::expected<void, rei::error> {
             pollfd target{.fd = descriptor, .events = events, .revents = 0};
             while (true) {
+                if (stop.stop_requested()) {
+                    return std::unexpected(rei::error{std::make_error_code(std::errc::operation_canceled),
+                                                      "a stop was requested"});
+                }
+
+                const auto longest = stop.stop_possible() ? detail::stop_slice : detail::longest_poll;
                 auto remaining = std::chrono::milliseconds::max();
-                auto wait = -1;
                 if (until) {
                     remaining = std::chrono::ceil<std::chrono::milliseconds>(
                         *until - std::chrono::steady_clock::now());
+                }
+
+                auto wait = -1;
+                if (until || stop.stop_possible()) {
                     wait = static_cast<int>(
-                        std::clamp(remaining, std::chrono::milliseconds::zero(), detail::longest_poll)
-                            .count());
+                        std::clamp(remaining, std::chrono::milliseconds::zero(), longest).count());
                 }
 
                 const auto result = ::poll(&target, 1, wait);
                 if (result > 0) {
                     return {};
                 }
-                if (result == 0 && remaining <= detail::longest_poll) {
+                if (result == 0 && remaining <= longest) {
                     return std::unexpected(rei::error{net::make_error_code(net::error_code::timed_out),
                                                       "socket operation timed out"});
                 }
@@ -111,13 +121,13 @@ namespace rei::net::backend::detail {
         }
 
         auto wait_ready(backend::native_handle descriptor, short events,
-                        std::optional<std::chrono::steady_clock::time_point> deadline)
-            -> std::expected<void, rei::error> {
+                        std::optional<std::chrono::steady_clock::time_point> deadline,
+                        const std::stop_token& stop) -> std::expected<void, rei::error> {
             if (!deadline) {
                 return {};
             }
 
-            return detail::wait_until(descriptor, events, deadline);
+            return detail::wait_until(descriptor, events, deadline, stop);
         }
 
         // getaddrinfo and getnameinfo report EAI_SYSTEM failures through errno.
@@ -217,7 +227,7 @@ namespace rei::net::backend::detail {
 
         auto receive_message(backend::native_handle descriptor, std::span<std::byte> buffer,
                              std::optional<std::chrono::steady_clock::time_point> deadline,
-                             detail::socket_address* sender = nullptr)
+                             const std::stop_token& stop, detail::socket_address* sender = nullptr)
             -> std::expected<std::size_t, rei::error> {
             iovec data{
                 .iov_base = buffer.data(),
@@ -234,7 +244,7 @@ namespace rei::net::backend::detail {
 
             ssize_t result{};
             do {
-                auto ready = detail::wait_ready(descriptor, POLLIN, deadline);
+                auto ready = detail::wait_ready(descriptor, POLLIN, deadline, stop);
                 if (!ready) {
                     return std::unexpected(ready.error());
                 }
@@ -260,8 +270,8 @@ namespace rei::net::backend::detail {
         // A null receiver sends on the connected peer.
         auto send_message(backend::native_handle descriptor, std::span<const std::byte> data,
                           const detail::socket_address* receiver,
-                          std::optional<std::chrono::steady_clock::time_point> deadline)
-            -> std::expected<std::size_t, rei::error> {
+                          std::optional<std::chrono::steady_clock::time_point> deadline,
+                          const std::stop_token& stop) -> std::expected<std::size_t, rei::error> {
             const auto* name =
                 receiver != nullptr ? reinterpret_cast<const sockaddr*>(&receiver->storage) : nullptr;
             const socklen_t size = receiver != nullptr ? receiver->size : 0;
@@ -275,7 +285,7 @@ namespace rei::net::backend::detail {
                     break;
                 }
 
-                auto ready = detail::wait_ready(descriptor, POLLOUT, deadline);
+                auto ready = detail::wait_ready(descriptor, POLLOUT, deadline, stop);
                 if (!ready) {
                     return std::unexpected(ready.error());
                 }
@@ -291,7 +301,7 @@ namespace rei::net::backend::detail {
         // Expects a non-blocking descriptor.
         auto connect_until(backend::native_handle descriptor, const net::ip_endpoint& endpoint,
                            const detail::socket_address& address,
-                           std::chrono::steady_clock::time_point deadline)
+                           std::chrono::steady_clock::time_point deadline, const std::stop_token& stop)
             -> std::expected<void, rei::error> {
             if (::connect(descriptor, reinterpret_cast<const sockaddr*>(&address.storage), address.size) ==
                 0) {
@@ -303,7 +313,7 @@ namespace rei::net::backend::detail {
                                                                  endpoint.address, endpoint.port)});
             }
 
-            auto ready = detail::wait_ready(descriptor, POLLOUT, deadline);
+            auto ready = detail::wait_ready(descriptor, POLLOUT, deadline, stop);
             if (!ready) {
                 return std::unexpected(
                     rei::error{ready.error().code(), std::format("failed to connect socket to [{}]:{}",
@@ -343,7 +353,8 @@ namespace rei::net::backend {
 
     socket_backend::socket_backend(socket_backend&& other) noexcept
         : m_socket(std::exchange(other.m_socket, -1)), m_domain(other.m_domain), m_protocol(other.m_protocol),
-          m_timeout(other.m_timeout), m_deadline(other.m_deadline), m_non_blocking(other.m_non_blocking) {}
+          m_timeout(other.m_timeout), m_deadline(other.m_deadline), m_stop(std::move(other.m_stop)),
+          m_non_blocking(other.m_non_blocking) {}
 
     auto socket_backend::operator=(socket_backend&& other) noexcept -> socket_backend& {
         if (this != &other) {
@@ -356,6 +367,7 @@ namespace rei::net::backend {
             m_protocol = other.m_protocol;
             m_timeout = other.m_timeout;
             m_deadline = other.m_deadline;
+            m_stop = std::move(other.m_stop);
             m_non_blocking = other.m_non_blocking;
         }
 
@@ -391,11 +403,21 @@ namespace rei::net::backend {
             return std::nullopt;
         }
 
-        return wait_end();
+        const auto end = wait_end();
+        if (!end || !m_stop.stop_possible()) {
+            return end;
+        }
+
+        return end->value_or(std::chrono::steady_clock::time_point::max());
     }
 
     auto socket_backend::wait_end() const
         -> std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error> {
+        if (m_stop.stop_requested()) {
+            return std::unexpected(
+                rei::error{std::make_error_code(std::errc::operation_canceled), "a stop was requested"});
+        }
+
         const auto now = std::chrono::steady_clock::now();
         if (m_deadline && *m_deadline <= now) {
             return std::unexpected(
@@ -459,7 +481,7 @@ namespace rei::net::backend {
                                               "cannot wait on a closed socket"});
         }
 
-        return detail::wait_until(m_socket, POLLIN, until);
+        return detail::wait_until(m_socket, POLLIN, until, m_stop);
     }
 
     auto socket_backend::wait_writable(std::optional<std::chrono::steady_clock::time_point> until) const
@@ -469,7 +491,7 @@ namespace rei::net::backend {
                                               "cannot wait on a closed socket"});
         }
 
-        return detail::wait_until(m_socket, POLLOUT, until);
+        return detail::wait_until(m_socket, POLLOUT, until, m_stop);
     }
 
     auto socket_backend::close() -> std::expected<void, rei::error> {
@@ -516,7 +538,7 @@ namespace rei::net::backend {
             return non_blocking;
         }
 
-        auto connected = detail::connect_until(m_socket, endpoint, *address, **wait_end);
+        auto connected = detail::connect_until(m_socket, endpoint, *address, **wait_end, m_stop);
         auto restored = set_non_blocking(false);
         if (!connected) {
             return connected;
@@ -581,7 +603,7 @@ namespace rei::net::backend {
 
         backend::socket_backend out{m_domain, m_protocol};
         do {
-            auto ready = detail::wait_ready(m_socket, POLLIN, *wait_end);
+            auto ready = detail::wait_ready(m_socket, POLLIN, *wait_end, m_stop);
             if (!ready) {
                 return std::unexpected(ready.error());
             }
@@ -612,7 +634,7 @@ namespace rei::net::backend {
             return std::unexpected(wait_end.error());
         }
 
-        return detail::send_message(m_socket, data, nullptr, *wait_end);
+        return detail::send_message(m_socket, data, nullptr, *wait_end, m_stop);
     }
 
     auto socket_backend::receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
@@ -630,7 +652,7 @@ namespace rei::net::backend {
             return std::unexpected(wait_end.error());
         }
 
-        auto received = detail::receive_message(m_socket, buffer, *wait_end);
+        auto received = detail::receive_message(m_socket, buffer, *wait_end, m_stop);
         if (received && *received == 0 && m_protocol == net::transport_protocol::tcp) {
             return std::unexpected(rei::error{net::make_error_code(net::error_code::connection_closed),
                                               "peer closed the connection"});
@@ -661,7 +683,7 @@ namespace rei::net::backend {
             return std::unexpected(wait_end.error());
         }
 
-        return detail::send_message(m_socket, data, &*address, *wait_end);
+        return detail::send_message(m_socket, data, &*address, *wait_end, m_stop);
     }
 
     auto socket_backend::receive_from(std::span<std::byte> buffer)
@@ -682,7 +704,7 @@ namespace rei::net::backend {
         }
 
         detail::socket_address address{};
-        auto received = detail::receive_message(m_socket, buffer, *wait_end, &address);
+        auto received = detail::receive_message(m_socket, buffer, *wait_end, m_stop, &address);
         if (!received) {
             return std::unexpected(received.error());
         }

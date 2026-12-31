@@ -255,7 +255,7 @@ namespace rei::net::http {
                         connect_deadline = deadline;
                     }
 
-                    auto stream = detail::open_stream(where, connect_deadline,
+                    auto stream = detail::open_stream(where, connect_deadline, request.stop,
                                                       [&] -> std::expected<tls::connector, rei::error> {
                                                           return connector_for(options, *pool);
                                                       });
@@ -268,6 +268,7 @@ namespace rei::net::http {
 
                 auto& connection = *held->connection;
                 connection.deadline(deadline);
+                connection.stream().socket().set_stop(request.stop);
                 if (auto limited = connection.timeout(options.io_timeout); !limited) {
                     return std::unexpected(limited.error());
                 }
@@ -370,8 +371,11 @@ namespace rei::net::http {
     client::client(http::client_options options)
         : m_options(std::move(options)), m_pool(std::make_shared<detail::pool>()) {}
 
-    auto client::_open(http::client_request request, deadline_type deadline, bool deadline_covers_body)
+    auto client::_open(http::client_request request, bool deadline_covers_body)
         -> std::expected<http::response, rei::error> {
+        const auto timeout = request.timeout ? request.timeout : m_options.timeout;
+        const auto deadline = timeout.transform(http::deadline_after);
+
         // Merged up front, so a redirect drops a default field the same way as one of the request's own.
         const auto own = request.headers;
         for (const auto& [name, value] : m_options.headers) {
@@ -425,7 +429,7 @@ namespace rei::net::http {
     }
 
     auto client::send(http::client_request request) -> std::expected<http::response, rei::error> {
-        auto response = _open(std::move(request), m_options.timeout.transform(http::deadline_after), true);
+        auto response = _open(std::move(request), true);
         if (!response || !response->body.streamed()) {
             return response;
         }
@@ -474,6 +478,6 @@ namespace rei::net::http {
     }
 
     auto client::stream(http::client_request request) -> std::expected<http::response, rei::error> {
-        return _open(std::move(request), m_options.timeout.transform(http::deadline_after), false);
+        return _open(std::move(request), false);
     }
 } // namespace rei::net::http

@@ -6,6 +6,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 #include "rei/core/error.hpp"
@@ -43,6 +44,8 @@ namespace rei::net::http {
         std::string url;
         http::headers headers{};
         http::body body{};
+        std::optional<std::chrono::milliseconds> timeout{};
+        std::stop_token stop{};
     };
 
     // Copies share their connection pool. Safe to use from several threads at once.
@@ -51,8 +54,7 @@ namespace rei::net::http {
         http::client_options m_options;
         std::shared_ptr<detail::pool> m_pool;
 
-        auto _open(http::client_request request,
-                   std::optional<std::chrono::steady_clock::time_point> deadline, bool deadline_covers_body)
+        auto _open(http::client_request request, bool deadline_covers_body)
             -> std::expected<http::response, rei::error>;
 
       public:

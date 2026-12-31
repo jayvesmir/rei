@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -84,7 +85,13 @@ namespace rei::net::backend::detail {
         }
 
         auto wait_ready(backend::native_handle handle, detail::readiness awaited,
-                        std::chrono::steady_clock::time_point deadline) -> std::expected<bool, rei::error> {
+                        std::chrono::steady_clock::time_point deadline, const std::stop_token& stop)
+            -> std::expected<bool, rei::error> {
+            if (stop.stop_requested()) {
+                return std::unexpected(
+                    rei::error{std::make_error_code(std::errc::operation_canceled), "a stop was requested"});
+            }
+
             const auto remaining =
                 std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
             if (remaining <= std::chrono::milliseconds::zero()) {
@@ -194,7 +201,7 @@ namespace rei::net::backend::detail {
 
         auto receive_message(backend::native_handle handle, std::span<std::byte> buffer,
                              std::optional<std::chrono::steady_clock::time_point> deadline,
-                             detail::socket_address* sender = nullptr)
+                             const std::stop_token& stop, detail::socket_address* sender = nullptr)
             -> std::expected<std::size_t, rei::error> {
             sockaddr* name = nullptr;
             std::int32_t* name_size = nullptr;
@@ -221,7 +228,7 @@ namespace rei::net::backend::detail {
                         rei::error{detail::transfer_error_code(code), "failed to receive socket data"});
                 }
 
-                auto ready = detail::wait_ready(handle, readiness::readable, *deadline);
+                auto ready = detail::wait_ready(handle, readiness::readable, *deadline, stop);
                 if (!ready) {
                     return std::unexpected(ready.error());
                 }
@@ -230,8 +237,8 @@ namespace rei::net::backend::detail {
 
         auto send_message(backend::native_handle handle, std::span<const std::byte> data,
                           const detail::socket_address* receiver,
-                          std::optional<std::chrono::steady_clock::time_point> deadline)
-            -> std::expected<std::size_t, rei::error> {
+                          std::optional<std::chrono::steady_clock::time_point> deadline,
+                          const std::stop_token& stop) -> std::expected<std::size_t, rei::error> {
             const auto* name =
                 receiver != nullptr ? reinterpret_cast<const sockaddr*>(&receiver->storage) : nullptr;
             const auto name_size = receiver != nullptr ? receiver->size : 0;
@@ -249,7 +256,7 @@ namespace rei::net::backend::detail {
                         rei::error{detail::transfer_error_code(code), "failed to send socket data"});
                 }
 
-                auto ready = detail::wait_ready(handle, readiness::writable, *deadline);
+                auto ready = detail::wait_ready(handle, readiness::writable, *deadline, stop);
                 if (!ready) {
                     return std::unexpected(ready.error());
                 }
@@ -276,10 +283,10 @@ namespace rei::net::backend::detail {
         }
 
         auto finish_connect(backend::native_handle handle, const net::ip_endpoint& endpoint,
-                            std::chrono::steady_clock::time_point deadline)
+                            std::chrono::steady_clock::time_point deadline, const std::stop_token& stop)
             -> std::expected<void, rei::error> {
             while (true) {
-                auto ready = detail::wait_ready(handle, readiness::connected, deadline);
+                auto ready = detail::wait_ready(handle, readiness::connected, deadline, stop);
                 if (!ready) {
                     return std::unexpected(
                         rei::error{ready.error().code(), std::format("failed to connect socket to [{}]:{}",
@@ -326,7 +333,7 @@ namespace rei::net::backend {
     socket_backend::socket_backend(socket_backend&& other) noexcept
         : m_socket(std::exchange(other.m_socket, backend::invalid_handle)), m_domain(other.m_domain),
           m_protocol(other.m_protocol), m_timeout(other.m_timeout), m_deadline(other.m_deadline),
-          m_non_blocking(other.m_non_blocking) {}
+          m_stop(std::move(other.m_stop)), m_non_blocking(other.m_non_blocking) {}
 
     auto socket_backend::operator=(socket_backend&& other) noexcept -> socket_backend& {
         if (this != &other) {
@@ -339,6 +346,7 @@ namespace rei::net::backend {
             m_protocol = other.m_protocol;
             m_timeout = other.m_timeout;
             m_deadline = other.m_deadline;
+            m_stop = std::move(other.m_stop);
             m_non_blocking = other.m_non_blocking;
         }
 
@@ -386,6 +394,11 @@ namespace rei::net::backend {
 
     auto socket_backend::wait_end() const
         -> std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error> {
+        if (m_stop.stop_requested()) {
+            return std::unexpected(
+                rei::error{std::make_error_code(std::errc::operation_canceled), "a stop was requested"});
+        }
+
         const auto now = std::chrono::steady_clock::now();
         if (m_deadline && *m_deadline <= now) {
             return std::unexpected(
@@ -457,7 +470,7 @@ namespace rei::net::backend {
                 return {};
             }
 
-            auto ready = detail::wait_ready(m_socket, detail::readiness::readable, end);
+            auto ready = detail::wait_ready(m_socket, detail::readiness::readable, end, m_stop);
             if (!ready) {
                 return std::unexpected(ready.error());
             }
@@ -476,7 +489,7 @@ namespace rei::net::backend {
 
         const auto end = until.value_or(std::chrono::steady_clock::time_point::max());
         while (true) {
-            auto ready = detail::wait_ready(m_socket, detail::readiness::writable, end);
+            auto ready = detail::wait_ready(m_socket, detail::readiness::writable, end, m_stop);
             if (!ready) {
                 return std::unexpected(ready.error());
             }
@@ -534,7 +547,7 @@ namespace rei::net::backend {
                 std::format("failed to connect socket to [{}]:{}", endpoint.address, endpoint.port)});
         }
 
-        return detail::finish_connect(m_socket, endpoint, **wait_end);
+        return detail::finish_connect(m_socket, endpoint, **wait_end, m_stop);
     }
 
     auto socket_backend::bind(const net::ip_endpoint& local) -> std::expected<void, rei::error> {
@@ -605,7 +618,7 @@ namespace rei::net::backend {
                     rei::error{detail::socket_error_code(code), "failed to accept socket"});
             }
 
-            auto ready = detail::wait_ready(m_socket, detail::readiness::readable, **wait_end);
+            auto ready = detail::wait_ready(m_socket, detail::readiness::readable, **wait_end, m_stop);
             if (!ready) {
                 return std::unexpected(ready.error());
             }
@@ -630,7 +643,7 @@ namespace rei::net::backend {
             return std::unexpected(wait_end.error());
         }
 
-        return detail::send_message(m_socket, data, nullptr, *wait_end);
+        return detail::send_message(m_socket, data, nullptr, *wait_end, m_stop);
     }
 
     auto socket_backend::receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
@@ -648,7 +661,7 @@ namespace rei::net::backend {
             return std::unexpected(wait_end.error());
         }
 
-        auto received = detail::receive_message(m_socket, buffer, *wait_end);
+        auto received = detail::receive_message(m_socket, buffer, *wait_end, m_stop);
         if (received && *received == 0 && m_protocol == net::transport_protocol::tcp) {
             return std::unexpected(rei::error{net::make_error_code(net::error_code::connection_closed),
                                               "peer closed the connection"});
@@ -679,7 +692,7 @@ namespace rei::net::backend {
             return std::unexpected(wait_end.error());
         }
 
-        return detail::send_message(m_socket, data, &*address, *wait_end);
+        return detail::send_message(m_socket, data, &*address, *wait_end, m_stop);
     }
 
     auto socket_backend::receive_from(std::span<std::byte> buffer)
@@ -700,7 +713,7 @@ namespace rei::net::backend {
         }
 
         detail::socket_address address{};
-        auto received = detail::receive_message(m_socket, buffer, *wait_end, &address);
+        auto received = detail::receive_message(m_socket, buffer, *wait_end, m_stop, &address);
         if (!received) {
             return std::unexpected(received.error());
         }

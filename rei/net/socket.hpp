@@ -5,6 +5,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <utility>
 
 #include "rei/net/backend/socket.hpp"
@@ -155,6 +156,8 @@ namespace rei::net {
         auto set_deadline(std::optional<std::chrono::steady_clock::time_point> deadline) noexcept -> void {
             m_backend.set_deadline(deadline);
         }
+
+        auto set_stop(std::stop_token stop) noexcept -> void { m_backend.set_stop(std::move(stop)); }
     };
 
     static_assert(net::stream<net::socket>);

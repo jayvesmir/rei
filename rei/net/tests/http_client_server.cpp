@@ -6,10 +6,13 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <future>
+#include <latch>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -703,6 +706,106 @@ namespace rei::net::tests {
         EXPECT_TRUE(tests::has_error(client.send({.url = "ftp://example.com/"}), std::errc::not_supported));
         EXPECT_TRUE(tests::has_error(client.send({.url = "http://user:secret@127.0.0.1/"}),
                                      std::errc::invalid_argument));
+    }
+
+    TEST(http_client_server, a_request_can_have_a_timeout_of_its_own) {
+        const test_server server{[](http::request&) -> http::response { return {.body = "ok"}; }};
+
+        http::client without;
+        EXPECT_TRUE(tests::has_error(without.send({.url = server.url("/"), .timeout = 0ms}),
+                                     net::error_code::timed_out));
+        EXPECT_TRUE(without.send({.url = server.url("/")}));
+
+        http::client expired{{.timeout = 0ms}};
+        EXPECT_TRUE(tests::has_error(expired.send({.url = server.url("/")}), net::error_code::timed_out));
+        EXPECT_TRUE(expired.send({.url = server.url("/"), .timeout = 1min}));
+        EXPECT_TRUE(expired.stream({.url = server.url("/"), .timeout = 1min}));
+    }
+
+    TEST(http_client_server, a_stopped_request_fails_and_its_connection_is_not_used_again) {
+        for (const auto secure : {false, true}) {
+            SCOPED_TRACE(secure);
+
+            std::latch ended{1};
+            std::stop_source source;
+            http::router router;
+            ASSERT_TRUE(router.route("GET /port", [](http::request& request) -> http::response {
+                return {.body = std::to_string(request.peer().port)};
+            }));
+            ASSERT_TRUE(router.route("GET /silent", [&](http::request&) -> http::response {
+                source.request_stop();
+                ended.wait();
+                return {};
+            }));
+
+            const test_server server{
+                router,
+                {.tls = secure ? std::optional{test_acceptor()} : std::nullopt},
+            };
+            http::client client{{.io_timeout = 5s, .tls = test_connector()}};
+
+            const auto before = client.send({.url = server.url("/port"), .stop = source.get_token()});
+            const auto stopped = client.send({.url = server.url("/silent"), .stop = source.get_token()});
+            ended.count_down();
+            const auto after = client.send({.url = server.url("/port")});
+
+            ASSERT_TRUE(before) << before.error();
+            EXPECT_TRUE(tests::has_error(stopped, std::errc::operation_canceled));
+            ASSERT_TRUE(after) << after.error();
+            EXPECT_NE(after->body.text(), before->body.text());
+
+            EXPECT_TRUE(
+                tests::has_error(client.send({.url = server.url("/port"), .stop = source.get_token()}),
+                                 std::errc::operation_canceled));
+        }
+    }
+
+    TEST(http_client_server, a_stop_ends_a_handshake_and_a_streamed_body) {
+        auto listener = listen_locally();
+        ASSERT_TRUE(listener) << listener.error();
+        const auto port = listener->local_endpoint().value().port;
+        http::client client{{.io_timeout = 5s, .tls = test_connector()}};
+
+        std::stop_source during_handshake;
+        auto silent = std::async(std::launch::async, [&] -> std::expected<net::socket, rei::error> {
+            auto accepted = listener->accept();
+            during_handshake.request_stop();
+            return accepted;
+        });
+        EXPECT_TRUE(tests::has_error(client.send({
+                                         .url = std::format("https://127.0.0.1:{}/", port),
+                                         .stop = during_handshake.get_token(),
+                                     }),
+                                     std::errc::operation_canceled));
+        EXPECT_TRUE(silent.get());
+
+        std::latch ended{1};
+        const test_server server{[&](http::request&) -> http::response {
+            return {.body = http::body{
+                        [&, first = true](
+                            std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
+                            if (!std::exchange(first, false)) {
+                                ended.wait();
+                                return 0;
+                            }
+
+                            std::ranges::fill(out, std::byte{'a'});
+                            return out.size();
+                        },
+                    }};
+        }};
+
+        std::stop_source during_body;
+        auto response = client.stream({.url = server.url("/"), .stop = during_body.get_token()});
+        ASSERT_TRUE(response) << response.error();
+
+        std::array<std::byte, 8> buffer{};
+        EXPECT_EQ(response->body.read(buffer), buffer.size());
+        during_body.request_stop();
+
+        std::vector<std::byte> rest(1024uz * 1024);
+        EXPECT_TRUE(tests::has_error(response->body.read(rest), std::errc::operation_canceled));
+        ended.count_down();
     }
 
     TEST(http_client_server, https_verifies_the_server_offers_http_1_1_and_pools_apart_from_http) {
