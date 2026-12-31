@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <limits>
@@ -219,11 +220,17 @@ namespace rei::nsh::tests {
             EXPECT_EQ(menus.size(), 1U);
         }
 
-        auto files = std::vector<std::string>{"file:///tmp/notes.txt", "file:///tmp/photo.png"};
+        auto files = std::vector<std::string>{
+            "file:///tmp/notes.txt",
+            "https://example.com/tmp/photo.png",
+            "file:///tmp/my%20gr%C3%BCn.png",
+        };
         step = app->drop_files("pad", files);
         ASSERT_TRUE(step) << step.error();
         ASSERT_EQ(drops.size(), 1U);
         EXPECT_EQ(drops.back().uris, files);
+        EXPECT_EQ(drops.back().paths,
+                  (std::vector<std::filesystem::path>{u8"/tmp/notes.txt", u8"/tmp/my gr\u00FCn.png"}));
         ASSERT_TRUE(drops.back().page_position);
         EXPECT_EQ(drops.back().page_position->x, middle.x);
         EXPECT_EQ(drops.back().page_position->y, middle.y);
