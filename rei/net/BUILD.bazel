@@ -218,6 +218,26 @@ cc_library(
 )
 
 cc_library(
+    name = "http_folder",
+    include_prefix = "net",
+
+    srcs = ["http/folder.cpp"],
+    hdrs = ["http/folder.hpp"],
+
+    deps = [
+        "//rei/core:ascii",
+        "//rei/core:error",
+        "//rei/core:path_text",
+        "//rei/core:utf8",
+        ":http",
+        ":http_server",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"]
+)
+
+cc_library(
     name = "http_dial",
     include_prefix = "net",
 
@@ -369,6 +389,7 @@ cc_library(
         ":http",
         ":http_client",
         ":http_connection",
+        ":http_folder",
         ":http_server",
         ":socket",
         ":tls",

@@ -5,8 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <future>
+#include <initializer_list>
+#include <ios>
 #include <latch>
 #include <mutex>
 #include <optional>
@@ -29,6 +33,7 @@
 #include "rei/net/http.hpp"
 #include "rei/net/http/client.hpp"
 #include "rei/net/http/error_code.hpp"
+#include "rei/net/http/folder.hpp"
 #include "rei/net/http/server.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/stream.hpp"
@@ -128,6 +133,28 @@ namespace rei::net::tests {
             }
 
             return text;
+        }
+
+        auto make_folder(std::string_view name,
+                         std::initializer_list<std::pair<std::string_view, std::string_view>> files)
+            -> std::filesystem::path {
+            const auto folder = std::filesystem::path{::testing::TempDir()} / name;
+            std::filesystem::remove_all(folder);
+
+            for (const auto& [file, text] : files) {
+                const auto path = folder / file;
+                std::filesystem::create_directories(path.parent_path());
+                std::ofstream{path, std::ios::binary} << text;
+            }
+
+            return folder;
+        }
+
+        auto folder_router(std::string_view pattern, const std::filesystem::path& folder) -> http::router {
+            http::router router;
+            EXPECT_TRUE(router.route(pattern, http::serve_folder(folder, "path").value()));
+
+            return router;
         }
     } // namespace
 
@@ -328,6 +355,161 @@ namespace rei::net::tests {
         ASSERT_TRUE(uploaded) << uploaded.error();
         EXPECT_EQ(uploaded->body.text(), std::to_string(2 * copy_size));
         EXPECT_EQ(request_calls, 3);
+    }
+
+    TEST(http_client_server, a_served_folder_answers_files_with_their_type_length_and_date) {
+        const auto text = patterned_text(32uz * 1024);
+        const auto folder = make_folder("net_folder_files", {
+                                                                {"style sheets/Main.CSS", "body {}"},
+                                                                {"empty.unknown", ""},
+                                                                {"large.txt", text},
+                                                            });
+
+        const test_server server{folder_router("/static/{path...}", folder)};
+        http::client client;
+
+        const auto style = client.send({.url = server.url("/static/style%20sheets/Main.CSS")});
+        ASSERT_TRUE(style) << style.error();
+        EXPECT_EQ(style->status, http::status::ok);
+        EXPECT_EQ(style->headers.find("Content-Type"), "text/css; charset=utf-8");
+        EXPECT_EQ(style->body.text(), "body {}");
+
+        const auto empty = client.send({.url = server.url("/static/empty.unknown")});
+        ASSERT_TRUE(empty) << empty.error();
+        EXPECT_EQ(empty->status, http::status::ok);
+        EXPECT_EQ(empty->headers.find("Content-Type"), "application/octet-stream");
+        EXPECT_EQ(empty->headers.find("Content-Length"), "0");
+
+        const auto large = client.send({.url = server.url("/static/large.txt")});
+        ASSERT_TRUE(large) << large.error();
+        EXPECT_EQ(large->body.text(), text);
+
+        const auto head = client.send({.method = "HEAD", .url = server.url("/static/large.txt")});
+        ASSERT_TRUE(head) << head.error();
+        EXPECT_EQ(head->headers.find("Content-Length"), "32768");
+        EXPECT_TRUE(head->body.text().empty());
+
+        const auto date = large->headers.find("Last-Modified");
+        ASSERT_TRUE(date);
+        const auto unchanged = client.send({
+            .url = server.url("/static/large.txt"),
+            .headers = {{.name = "If-Modified-Since", .value = *date}},
+        });
+        ASSERT_TRUE(unchanged) << unchanged.error();
+        EXPECT_EQ(unchanged->status, http::status::not_modified);
+
+        const auto changed = std::filesystem::last_write_time(folder / "large.txt");
+        std::filesystem::last_write_time(folder / "large.txt", changed - 24h);
+        const auto older = client.send({
+            .url = server.url("/static/large.txt"),
+            .headers = {{.name = "If-Modified-Since", .value = *date}},
+        });
+        ASSERT_TRUE(older) << older.error();
+        EXPECT_EQ(older->status, http::status::ok);
+
+        const auto deleted = client.send({.method = "DELETE", .url = server.url("/static/large.txt")});
+        ASSERT_TRUE(deleted) << deleted.error();
+        EXPECT_EQ(deleted->status, http::status::method_not_allowed);
+        EXPECT_EQ(deleted->headers.find("Allow"), "GET, HEAD");
+    }
+
+    TEST(http_client_server, a_served_folder_answers_an_index_under_a_final_slash) {
+        const auto folder = make_folder("net_folder_index", {
+                                                                {"index.html", "home"},
+                                                                {"docs/index.html", "docs"},
+                                                                {"images/a.png", "png"},
+                                                            });
+
+        const test_server server{folder_router("GET /{path...}", folder)};
+        http::client client;
+        const auto answer_to = [&](std::string_view path) -> std::string {
+            const auto response = client.send({.url = server.url(path)});
+            return response
+                       ? std::format("{} {}{}", std::to_underlying(response->status),
+                                     response->headers.find("Location").value_or(""), response->body.text())
+                       : "failed";
+        };
+
+        EXPECT_EQ(answer_to("/"), "200 home");
+        EXPECT_EQ(answer_to("/docs/"), "200 docs");
+        EXPECT_EQ(answer_to("/docs?page=2"), "301 ./docs/?page=2");
+        EXPECT_EQ(answer_to("/images/"), "404 ");
+        EXPECT_EQ(answer_to("/images"), "404 ");
+        EXPECT_EQ(answer_to("/index.html/"), "404 ");
+
+        http::client following{{.max_redirects = 1}};
+        const auto followed = following.send({.url = server.url("/docs")});
+        ASSERT_TRUE(followed) << followed.error();
+        EXPECT_EQ(followed->body.text(), "docs");
+
+        EXPECT_TRUE(tests::has_error(http::serve_folder(folder / "missing", "path"),
+                                     std::errc::no_such_file_or_directory));
+        EXPECT_TRUE(
+            tests::has_error(http::serve_folder(folder / "index.html", "path"), std::errc::not_a_directory));
+    }
+
+    TEST(http_client_server, a_served_folder_answers_nothing_outside_it) {
+        const auto outside = make_folder("net_folder_outside", {
+                                                                   {"secret.txt", "secret"},
+                                                                   {"public/open.txt", "open"},
+                                                                   {"public-too/secret.txt", "secret"},
+                                                               });
+        const auto folder = outside / "public";
+        const auto secret = std::filesystem::absolute(outside / "secret.txt").generic_string();
+
+        std::error_code unlinked;
+        std::filesystem::create_symlink("open.txt", folder / "inner.txt", unlinked);
+        std::filesystem::create_symlink("../secret.txt", folder / "outer.txt", unlinked);
+        std::filesystem::create_directory_symlink("../public-too", folder / "outer", unlinked);
+
+        const test_server server{folder_router("GET /static/{path...}", folder)};
+        const auto status_of = [&](std::string_view path) -> std::string {
+            const auto answer = exchange_raw(
+                server.port(),
+                std::format("GET /static/{} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", path));
+            return answer ? answer->substr(9, 3) : "failed";
+        };
+
+        EXPECT_EQ(status_of("open.txt"), "200");
+        if (!unlinked) {
+            EXPECT_EQ(status_of("inner.txt"), "200");
+        }
+
+        EXPECT_EQ(status_of("../secret.txt"), "400");
+        for (const auto& path : std::to_array<std::string>({
+                 "..%2fsecret.txt",
+                 "%2e%2E%2Fsecret.txt",
+                 "..%5csecret.txt",
+                 "..%5Copen.txt%2f..%5c..%2fsecret.txt",
+                 "open.txt%2f..%2f..%2fsecret.txt",
+                 "..%2fpublic-too%2fsecret.txt",
+                 "..%20%2fsecret.txt",
+                 "%2fetc%2fhostname",
+                 "/etc/hostname",
+                 secret,
+                 std::format("/{}", secret),
+                 "C:/Windows/win.ini",
+                 "C%3a%5cWindows%5cwin.ini",
+                 "%5c%5c%3f%5cC:%5cWindows%5cwin.ini",
+                 "open.txt%00",
+                 "open.txt%00.html",
+                 "open.txt::$DATA",
+                 "open.txt%20",
+                 "open.txt.",
+                 "open.txt/",
+                 "open.txt%2f",
+                 ".%2fopen.txt",
+                 "nul",
+                 "NUL.txt",
+                 "con%20.txt",
+                 "com1",
+                 "%ff%fe",
+                 "%252e%252e%252fsecret.txt",
+                 "outer.txt",
+                 "outer/secret.txt",
+             })) {
+            EXPECT_EQ(status_of(path), "404") << path;
+        }
     }
 
     TEST(http_client_server, a_streamed_response_reads_in_full_buffers_and_forwards_as_a_body) {
