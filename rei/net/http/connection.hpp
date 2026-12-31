@@ -102,6 +102,8 @@ namespace rei::net::http {
         auto read_head(http::response_head& head, std::string_view request_method)
             -> std::expected<void, rei::error>;
 
+        [[nodiscard]] auto body_pending() const noexcept -> bool { return m_body_pending; }
+
         // Returns 0 once the body is complete.
         auto read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
 
