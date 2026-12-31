@@ -9,7 +9,7 @@ cc_binary(
 
     deps = [
         "//rei/nsh",
-        "//rei/nsh:main",
+        "//rei/nsh:entry",
     ],
 
     target_compatible_with = select({
@@ -163,6 +163,9 @@ cc_binary(
 
     target_compatible_with = select({
         "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//rei/nsh:auto": ["@platforms//:incompatible"],
+        "//rei/nsh:auto_macos": [],
+        "//rei/nsh:auto_windows": [],
         "//conditions:default": [],
     }),
     cxxopts = CXXOPTS,
