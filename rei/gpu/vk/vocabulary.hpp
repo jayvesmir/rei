@@ -235,6 +235,12 @@ namespace rei::gpu::vk {
         std::uint32_t depth{1};
     };
 
+    struct offset {
+        std::uint32_t x{};
+        std::uint32_t y{};
+        std::uint32_t z{};
+    };
+
     struct area {
         std::int32_t x{};
         std::int32_t y{};
