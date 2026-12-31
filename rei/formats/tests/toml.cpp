@@ -19,6 +19,7 @@
 #include "rei/core/tests.hpp"
 #include "rei/formats/convert.hpp"
 #include "rei/formats/error_code.hpp"
+#include "rei/formats/excerpt.hpp"
 #include "rei/formats/json.hpp"
 #include "rei/formats/toml.hpp"
 
@@ -290,6 +291,35 @@ namespace rei::formats::tests {
                   "http.limits[1]: an infinite number can't be written as JSON");
         EXPECT_EQ(refused(toml::table{{"day", toml::date{2024y / 2 / 30}}}), "day: 2024-2-30 is not a date");
         EXPECT_EQ(refused(std::numeric_limits<double>::quiet_NaN()), "nan can't be written as JSON");
+    }
+
+    TEST(formats_excerpt, shows_the_line_of_a_syntax_error_with_a_caret) {
+        const auto shown = [](std::string_view text) -> std::string {
+            const auto document = json::parse(text);
+            return document ? "parsed" : formats::excerpt(text, document.error()).value_or("no place");
+        };
+        EXPECT_EQ(shown("{\n\t\"name\": \"caf\xC3\xA9\" 1\r\n}"), " \"name\": \"caf\xC3\xA9\" 1\n"
+                                                                  "                ^");
+        EXPECT_EQ(shown("[1, 2"), "[1, 2\n     ^");
+        EXPECT_EQ(shown("[\"\x1B[2J\"]"), "[\" [2J\"]\n  ^");
+        EXPECT_EQ(shown("[\"\xFF\"]"), "[\"?\"]\n  ^");
+        EXPECT_EQ(shown("[" + std::string(200, ' ') + "x" + std::string(200, ' ') + "]"),
+                  "..." + std::string(40, ' ') + "x" + std::string(39, ' ') + "...\n" + std::string(43, ' ') +
+                      "^");
+
+        constexpr std::string_view settings = "host = \"::1\"\nport = = 8080\n";
+        const auto error = toml::parse(settings).error();
+        EXPECT_EQ(formats::excerpt(settings, error), "port = = 8080\n       ^");
+        EXPECT_EQ(formats::excerpt(settings, error.context("server.toml")), "port = = 8080\n       ^");
+    }
+
+    TEST(formats_excerpt, is_empty_without_a_place_in_the_text) {
+        const auto excerpt_of = [](std::string detail) -> std::optional<std::string> {
+            return formats::excerpt("one line", rei::error{std::errc::invalid_argument, std::move(detail)});
+        };
+        EXPECT_EQ(excerpt_of("server.toml:1:9: the end"), "one line\n        ^");
+        EXPECT_FALSE(excerpt_of("1:10: behind the end") || excerpt_of("2:1: another line") ||
+                     excerpt_of("0:0: nowhere") || excerpt_of("http.port: not a number") || excerpt_of(""));
     }
 
     TEST(formats_error, codes_share_one_category) {
