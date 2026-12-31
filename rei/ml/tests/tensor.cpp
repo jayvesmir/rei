@@ -158,6 +158,14 @@ namespace rei::ml::tests {
         EXPECT_TRUE(std::ranges::all_of(zeroed->bytes(),
                                         [](std::byte value) -> bool { return value == std::byte{}; }));
         EXPECT_FALSE(ml::tensor::make(ml::dtype::float4, ml::shape{3}).has_value());
+
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+        const auto endless = ml::tensor::make(ml::dtype::float32, ml::shape{std::uint64_t{1} << 58});
+        ASSERT_FALSE(endless.has_value());
+        EXPECT_EQ(endless.error().code(), ml::error_code::too_large);
+        EXPECT_EQ(endless.error().detail(),
+                  "float32 [288230376151711744] takes 1152921504606846976 bytes, more than the system gives");
+#endif
     }
 
     TEST(ml_tensor, typed_access_needs_a_type_that_holds_and_aligned_bytes) {

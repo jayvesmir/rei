@@ -219,13 +219,14 @@ namespace rei::ml::backend::cpu {
 
         const auto size = backend::elements(turned.extents) * ml::bits(turned.dtype) / 8;
         auto bytes = hwy::AllocateAligned<std::byte>(size);
+        auto strides = backend::dense_strides(turned.extents);
         auto straight = backend::tensor{
             .dtype = turned.dtype,
             .extents = turned.extents,
             .storage =
                 {
                     .memory = {.size = size, .bytes = {bytes.get(), size}},
-                    .strides = backend::dense_strides(turned.extents),
+                    .strides = std::move(strides),
                 },
         };
         cpu::copy(view_of(turned), writable_view_of(straight), m_pool);
