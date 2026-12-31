@@ -50,6 +50,7 @@ namespace rei::net::http {
         using deadline_type = std::optional<std::chrono::steady_clock::time_point>;
 
         constexpr auto copy_size = 16uz * 1024;
+        constexpr auto send_size = 256uz * 1024;
         constexpr auto interim_limit = 100uz;
 
         auto failure(std::error_code code, std::string detail,
@@ -145,8 +146,9 @@ namespace rei::net::http {
                    core::ascii_iequals(name, "transfer-encoding");
         }
 
-        auto send_request(http::connection<net::any_stream>& connection, const detail::destination& where,
-                          http::client_request& request) -> std::expected<void, rei::error> {
+        auto write_request_head(http::connection<net::any_stream>& connection,
+                                const detail::destination& where, const http::client_request& request)
+            -> std::expected<void, rei::error> {
             http::request_head head{.method = request.method, .target = where.target};
             auto has_host = false;
 
@@ -174,39 +176,18 @@ namespace rei::net::http {
                 head.headers.push_back({.name = "Transfer-Encoding", .value = "chunked"});
             }
 
-            if (auto written = connection.write_head(head); !written) {
-                return written;
-            }
-
-            if (!request.body.streamed()) {
-                if (auto written = connection.write_body(request.body.bytes()); !written) {
-                    return written;
-                }
-
-                return connection.finish();
-            }
-
-            std::vector<std::byte> buffer(copy_size);
-            while (true) {
-                const auto read = request.body.read(buffer);
-                if (!read) {
-                    return std::unexpected(read.error());
-                }
-
-                if (auto written = connection.write_body(std::span{buffer}.first(*read)); !written) {
-                    return written;
-                }
-
-                if (*read < buffer.size()) {
-                    return connection.finish();
-                }
-            }
+            return connection.write_head(head);
         }
 
-        auto receive_head(http::connection<net::any_stream>& connection, http::response_head& head,
-                          std::string_view method) -> std::expected<void, rei::error> {
-            for (auto interim = 0uz; interim <= interim_limit; interim++) {
-                if (auto received = connection.read_head(head, method); !received) {
+        auto send_and_receive_head(http::connection<net::any_stream>& connection,
+                                   const detail::destination& where, http::client_request& request,
+                                   bool may_retry) -> std::expected<http::response_head, rei::error> {
+            std::optional<http::response_head> answer;
+            auto interim = 0uz;
+
+            const auto read_answer = [&] -> std::expected<void, rei::error> {
+                http::response_head head;
+                if (auto received = connection.read_head(head, request.method); !received) {
                     return received;
                 }
 
@@ -215,12 +196,69 @@ namespace rei::net::http {
                                    "protocol upgrades aren't supported");
                 }
                 if (std::to_underlying(head.status) >= 200) {
-                    return {};
+                    answer = std::move(head);
+                } else if (interim++ == interim_limit) {
+                    return failure(http::make_error_code(http::error_code::head_too_large),
+                                   "too many interim responses");
+                }
+
+                return {};
+            };
+
+            const auto streamed = request.body.streamed();
+            std::vector<std::byte> buffer(streamed ? copy_size : 0uz);
+            auto unsent = request.body.bytes();
+
+            auto sent = write_request_head(connection, where, request);
+            for (auto first = true, last = false; sent && !last; first = false) {
+                auto block = unsent.first(std::min(unsent.size(), send_size));
+                unsent = unsent.subspan(block.size());
+                last = unsent.empty();
+
+                if (streamed) {
+                    const auto read = request.body.read(buffer);
+                    if (!read) {
+                        return std::unexpected(read.error());
+                    }
+
+                    block = std::span{buffer}.first(*read);
+                    last = *read < buffer.size();
+                }
+
+                while (!first && !answer && connection.stale()) {
+                    const auto& stream = connection.stream();
+                    if (stream.readable() && !stream.wait_readable(std::chrono::steady_clock::now())) {
+                        break;
+                    }
+
+                    if (auto received = read_answer(); !received) {
+                        return std::unexpected(received.error());
+                    }
+                }
+                if (answer && std::to_underlying(answer->status) >= 400) {
+                    break;
+                }
+
+                sent = connection.write_body(block);
+                if (sent && last) {
+                    sent = connection.finish();
                 }
             }
 
-            return failure(http::make_error_code(http::error_code::head_too_large),
-                           "too many interim responses");
+            if (!sent) {
+                const auto closed = sent.error().code() == net::error_code::connection_closed;
+                if (!closed || (!answer && (may_retry || !connection.stale()))) {
+                    return std::unexpected(sent.error());
+                }
+            }
+
+            while (!answer) {
+                if (const auto received = read_answer(); !received) {
+                    return std::unexpected(sent ? received.error() : sent.error());
+                }
+            }
+
+            return std::move(*answer);
         }
 
         struct exchange {
@@ -272,31 +310,24 @@ namespace rei::net::http {
                     return std::unexpected(limited.error());
                 }
 
-                http::response_head head;
                 const auto may_retry = reused && retryable;
-                auto received = send_request(connection, where, request);
-                if (received) {
-                    received = receive_head(connection, head, request.method);
-                } else if (!may_retry && received.error().code() == net::error_code::connection_closed &&
-                           connection.stale() && receive_head(connection, head, request.method)) {
-                    received = {};
-                }
-                if (!received) {
-                    const auto code = received.error().code();
+                const auto head = send_and_receive_head(connection, where, request, may_retry);
+                if (!head) {
+                    const auto code = head.error().code();
                     if (may_retry &&
                         (code == net::error_code::connection_closed || code == tls::error_code::truncated)) {
                         continue;
                     }
 
-                    return std::unexpected(received.error());
+                    return std::unexpected(head.error());
                 }
 
                 exchange result{
                     .held = std::move(held),
-                    .response = {.status = head.status},
-                    .framing = h1::response_framing(head, request.method).value_or(h1::body_framing{}),
+                    .response = {.status = head->status},
+                    .framing = h1::response_framing(*head, request.method).value_or(h1::body_framing{}),
                 };
-                for (const auto& field : head.headers) {
+                for (const auto& field : head->headers) {
                     result.response.headers.add(field.name, field.value);
                 }
 
