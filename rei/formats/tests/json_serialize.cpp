@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -91,5 +92,16 @@ namespace rei::formats::tests {
                   "http: a key is not valid UTF-8");
         EXPECT_EQ(tests::refusal(std::string(40, 'a') + "\xC3"), "the string is not valid UTF-8");
         EXPECT_EQ(tests::refusal("\xC3\xA9 \xF0\x9F\x98\x80"), "written");
+    }
+
+    TEST(json_serialize, a_formatter_writes_the_same_text_or_the_reason) {
+        const json::value document{json::object{{"name", "rei"}, {"topics", json::array{"c++", 1}}}};
+        EXPECT_EQ(std::format("{}", document), json::serialize(document));
+        EXPECT_EQ(std::format("{:>6}|", json::value{true}), "  true|");
+        EXPECT_EQ(std::format("{}", json::array{"a", 1}), R"(["a", 1])");
+
+        const json::value unwritable{json::object{{"ratio", std::numeric_limits<double>::infinity()}}};
+        EXPECT_EQ(std::format("{}", unwritable),
+                  "invalid value: ratio: an infinite number can't be written as JSON");
     }
 } // namespace rei::formats::tests

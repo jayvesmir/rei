@@ -1,5 +1,6 @@
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -142,6 +143,7 @@ started = 1979-05-27T07:32:00.5-07:00
                  {nested, R"({ a = 1, "b c" = { d = [{ e = true }] } })"},
              }) {
             EXPECT_EQ(tests::written(value), text);
+            EXPECT_EQ(std::format("{}", value), text);
         }
     }
 

@@ -5,10 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <new>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -126,6 +128,19 @@ namespace rei::formats::json {
       public:
         array() noexcept : m_node{.meta = detail::tag(kind::array), .natural = 0} {}
         array(std::initializer_list<json::value> items);
+
+        template <std::ranges::input_range Range>
+            requires std::convertible_to<const std::ranges::range_value_t<const Range>&, json::value>
+        explicit array(const Range& items) : array() {
+            if constexpr (std::ranges::sized_range<const Range>) {
+                reserve(std::ranges::size(items));
+            }
+
+            for (const std::ranges::range_value_t<const Range>& item : items) {
+                push_back(item);
+            }
+        }
+
         array(const array& other) : m_node(detail::clone(other.m_node)) {}
         array(array&& other) noexcept : m_node(detail::take(other.m_node)) {}
         ~array() { detail::release(m_node); }
@@ -447,3 +462,14 @@ namespace rei::formats::json {
 
     auto serialize(const json::value& value) -> std::expected<std::string, rei::error>;
 } // namespace rei::formats::json
+
+template <> struct std::formatter<rei::formats::json::value> : private std::formatter<std::string_view> {
+    using std::formatter<std::string_view>::parse;
+
+    template <typename Context>
+    auto format(const rei::formats::json::value& value, Context& context) const ->
+        typename Context::iterator {
+        const auto text = rei::formats::json::serialize(value).transform_error(&rei::error::message);
+        return std::formatter<std::string_view>::format(text ? *text : text.error(), context);
+    }
+};

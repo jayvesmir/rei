@@ -4,6 +4,7 @@
 #include <concepts>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -131,3 +132,14 @@ namespace rei::formats::toml {
     auto serialize(const toml::table& document) -> std::expected<std::string, rei::error>;
     auto serialize(const toml::value& value) -> std::expected<std::string, rei::error>;
 } // namespace rei::formats::toml
+
+template <> struct std::formatter<rei::formats::toml::value> : private std::formatter<std::string_view> {
+    using std::formatter<std::string_view>::parse;
+
+    template <typename Context>
+    auto format(const rei::formats::toml::value& value, Context& context) const ->
+        typename Context::iterator {
+        const auto text = rei::formats::toml::serialize(value).transform_error(&rei::error::message);
+        return std::formatter<std::string_view>::format(text ? *text : text.error(), context);
+    }
+};

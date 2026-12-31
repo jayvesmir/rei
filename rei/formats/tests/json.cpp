@@ -21,6 +21,8 @@ namespace rei::formats::tests {
         static_assert(std::constructible_from<json::value, std::uint64_t>);
         static_assert(std::constructible_from<json::value, std::nullptr_t>);
         static_assert(!std::constructible_from<json::value, char>);
+        static_assert(!std::convertible_to<std::vector<int>, json::array>);
+        static_assert(!std::constructible_from<json::array, std::string>);
         static_assert(std::forward_iterator<json::object::iterator>);
 
         auto keys(const json::object& members) -> std::vector<std::string> {
@@ -162,6 +164,17 @@ namespace rei::formats::tests {
         items.reserve(64);
         items.clear();
         EXPECT_TRUE(items.empty());
+    }
+
+    TEST(json_array, copies_a_range_and_still_wraps_a_single_value) {
+        const std::vector<std::string> names{"a", std::string(20, 'b')};
+        const json::value numbers{json::array{1, 2}};
+
+        EXPECT_EQ(tests::text(json::array{names}), R"(["a","bbbbbbbbbbbbbbbbbbbb"])");
+        EXPECT_EQ(tests::text(json::array{std::vector<bool>{true, false}}), "[true,false]");
+        EXPECT_EQ(tests::text(json::array{*numbers.as_array()}), "[1,2]");
+        EXPECT_EQ(tests::text(json::array{numbers}), "[[1,2]]");
+        EXPECT_EQ(tests::text(json::array{std::string_view{"text"}}), R"(["text"])");
     }
 
     TEST(json_value, equality_ignores_member_order_and_sees_what_lookups_see) {
