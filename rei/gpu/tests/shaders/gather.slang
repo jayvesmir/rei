@@ -12,8 +12,15 @@ struct scene_data {
     float4x4 turns[2];
 };
 
+struct particle {
+    float3 place;
+    float mass;
+    float3 speed;
+};
+
 ConstantBuffer<scene_data> scene;
 RWStructuredBuffer<float> results;
+StructuredBuffer<particle> particles;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -25,4 +32,6 @@ void gather() {
     results[4] = scene.tint.y;
     results[5] = float(scene.count);
     results[6] = scene.turns[1][2][3];
+    results[7] = particles[1].mass;
+    results[8] = particles[2].speed.z;
 }
