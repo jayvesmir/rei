@@ -49,6 +49,9 @@ namespace rei::ml::detail {
             "absolute",
             "sin",
             "cos",
+            "floor",
+            "round",
+            "erf",
         });
         constexpr auto binary_names = std::to_array<std::string_view>({
             "add",
@@ -71,7 +74,7 @@ namespace rei::ml::detail {
             "arrange", "broadcast", "reshape",  "transpose", "slice",  "concatenate", "detach", "kernel",
         });
 
-        static_assert(function_names.size() == std::to_underlying(nodes::function::cos) + 1uz);
+        static_assert(function_names.size() == std::to_underlying(nodes::function::erf) + 1uz);
         static_assert(binary_names.size() == std::to_underlying(nodes::binary::power) + 1uz);
         static_assert(comparison_names.size() == std::to_underlying(nodes::comparison::less_equal) + 1uz);
         static_assert(node_names.size() == std::variant_size_v<detail::node>);

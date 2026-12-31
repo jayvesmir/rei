@@ -119,6 +119,15 @@ namespace rei::ml::backend::cpu {
             case nodes::function::cos:
                 with([](ValueType value) -> ValueType { return std::cos(value); });
                 break;
+            case nodes::function::floor:
+                with([](ValueType value) -> ValueType { return std::floor(value); });
+                break;
+            case nodes::function::round:
+                with([](ValueType value) -> ValueType { return std::nearbyint(value); });
+                break;
+            case nodes::function::erf:
+                with([](ValueType value) -> ValueType { return std::erf(value); });
+                break;
             }
         }
 

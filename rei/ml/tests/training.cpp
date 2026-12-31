@@ -136,6 +136,18 @@ namespace {
                     .output = [](operand input) -> ml::array { return ml::silu(input); },
                 },
                 {
+                    .name = "erf",
+                    .output = [](operand input) -> ml::array { return ml::erf(input); },
+                },
+                {
+                    .name = "floor",
+                    .output = [=](operand input) -> ml::array { return ml::floor(input) * squared(input); },
+                },
+                {
+                    .name = "round",
+                    .output = [=](operand input) -> ml::array { return ml::round(input) * squared(input); },
+                },
+                {
                     .name = "relu",
                     .output = [=](operand input) -> ml::array { return squared(ml::relu(input)); },
                 },

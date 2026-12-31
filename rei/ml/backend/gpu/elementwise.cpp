@@ -133,6 +133,9 @@ namespace rei::ml::backend {
         switch (node.function) {
         case nodes::function::sin:
         case nodes::function::cos:
+        case nodes::function::floor:
+        case nodes::function::round:
+        case nodes::function::erf:
             return choose_rare<variant>(facts, dtype);
         case nodes::function::exp:
         case nodes::function::log:

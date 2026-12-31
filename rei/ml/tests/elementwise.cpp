@@ -12,6 +12,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <source_location>
 #include <string>
 #include <string_view>
@@ -272,6 +273,33 @@ namespace {
                     return (17.0 + (8.0 * std::abs(value))) * unit;
                 },
                 .highest = 14.0,
+                .always_in_float32 = true,
+            },
+            {
+                .name = "floor",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::floor(value); },
+                .on_values = [](double value) -> double { return std::floor(value); },
+                .allowed = [](double, double, double unit) -> double { return 0.5 * unit; },
+                .highest = 1000.0,
+                .has_precision = false,
+                .always_in_float32 = true,
+            },
+            {
+                .name = "round",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::round(value); },
+                .on_values = [](double value) -> double { return std::nearbyint(value); },
+                .allowed = [](double, double, double unit) -> double { return 0.5 * unit; },
+                .highest = 1000.0,
+                .has_precision = false,
+                .always_in_float32 = true,
+            },
+            {
+                .name = "erf",
+                .on_arrays = [](operand value, ml::precision) -> ml::array { return ml::erf(value); },
+                .on_values = [](double value) -> double { return std::erf(value); },
+                .allowed = [](double, double, double unit) -> double { return 4.0 * unit; },
+                .highest = 6.0,
+                .has_precision = false,
                 .always_in_float32 = true,
             },
         };
@@ -545,6 +573,45 @@ namespace {
             EXPECT_TRUE(std::isnan(waves[2]) && std::isnan(waves[3]));
         }
         EXPECT_TRUE(std::signbit(values_of<float>(ml::sin(far)).front()));
+    }
+
+    TEST_F(ml_elementwise, halves_and_numbers_at_the_ends_are_rounded_as_c_does) {
+        constexpr auto infinity = std::numeric_limits<float>::infinity();
+        const auto ends = std::vector{
+            0.0F,  -0.0F,  0.5F,        -0.5F,        1.5F,       -1.5F,       2.5F,     -2.5F,
+            1e30F, -1e30F, 0.49999997F, -0.49999997F, 8388607.5F, -8388607.5F, infinity, -infinity,
+        };
+
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        struct rounding {
+            ml::array made;
+            std::function<auto(float)->float> on_values;
+        };
+        const auto input = floats({ends.size()}, ends);
+        for (const auto& [made, on_values] : std::vector<rounding>{
+                 {.made = ml::floor(input), .on_values = [](float end) -> float { return std::floor(end); }},
+                 {.made = ml::ceil(input), .on_values = [](float end) -> float { return std::ceil(end); }},
+                 {.made = ml::trunc(input), .on_values = [](float end) -> float { return std::trunc(end); }},
+                 {
+                     .made = ml::round(input),
+                     .on_values = [](float end) -> float { return std::nearbyint(end); },
+                 },
+             }) {
+            const auto expected =
+                ends | std::views::transform(on_values) | std::ranges::to<std::vector<float>>();
+            EXPECT_EQ(values_of<float>(made), expected);
+        }
+
+        const auto shares = values_of<float>(
+            ml::erf(floats({4}, {infinity, -infinity, -9.0F, std::numeric_limits<float>::quiet_NaN()})));
+        EXPECT_EQ(shares[0], 1.0F);
+        EXPECT_EQ(shares[1], -1.0F);
+        EXPECT_EQ(shares[2], -1.0F);
+        EXPECT_TRUE(std::isnan(shares[3]));
     }
 
     TEST_F(ml_elementwise, more_elements_than_one_axis_of_groups_takes_are_all_computed) {

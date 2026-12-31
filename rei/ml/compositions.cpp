@@ -69,6 +69,24 @@ namespace rei::ml {
         }
     } // namespace
 
+    auto ceil(const ml::array& value, std::source_location location) -> ml::array {
+        if (const auto refused = detail::refused_unless_floating("ceil", {value}, location)) {
+            return *refused;
+        }
+
+        return -located{ml::floor(-located{value, location}, location), location};
+    }
+
+    auto trunc(const ml::array& value, std::source_location location) -> ml::array {
+        if (const auto refused = detail::refused_unless_floating("trunc", {value}, location)) {
+            return *refused;
+        }
+
+        const auto is_below_zero = located{value, location} < 0;
+        return ml::select(is_below_zero, located{ml::ceil(value, location), location},
+                          ml::floor(value, location));
+    }
+
     auto gelu(const ml::array& value, std::source_location location) -> ml::array {
         if (const auto refused = detail::refused_unless_floating("gelu", {value}, location)) {
             return *refused;

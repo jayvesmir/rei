@@ -237,6 +237,17 @@ namespace rei::ml::backend::cpu::HWY_NAMESPACE {
                     },
                     from);
                 break;
+            case nodes::function::floor:
+                each(into, [](vector value) HWY_ATTR -> vector { return portable::Floor(value); }, from);
+                break;
+            case nodes::function::round:
+                each(into, [](vector value) HWY_ATTR -> vector { return portable::Round(value); }, from);
+                break;
+            case nodes::function::erf:
+                for (auto i = 0uz; i < into.size(); i++) {
+                    into[i] = std::erf(from[i]);
+                }
+                break;
             }
         }
 
