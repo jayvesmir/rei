@@ -365,6 +365,16 @@ namespace {
                     .output = [=](operand input) -> ml::array { return squared(ml::take(input, places)); },
                 },
                 {
+                    .name = "take along the last axis",
+                    .shape = {2, 4},
+                    .scatters = true,
+                    .output = [=](operand input) -> ml::array { return squared(ml::take(input, places, 1)); },
+                },
+                {
+                    .name = "cumsum",
+                    .output = [=](operand input) -> ml::array { return squared(ml::cumsum(input, 1)); },
+                },
+                {
                     .name = "max_pool with windows that overlap",
                     .shape = {1, 2, 4, 3},
                     .output = [=](operand input) -> ml::array {

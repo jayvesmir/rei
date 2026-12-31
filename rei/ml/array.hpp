@@ -190,6 +190,8 @@ namespace rei::ml {
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto min(const ml::array& value, const ml::axes& axes,
                            std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto cumsum(const ml::array& value, std::int32_t axis,
+                              std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto argmax(const ml::array& value, std::int32_t axis,
                               std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto argmin(const ml::array& value, std::int32_t axis,
@@ -237,6 +239,8 @@ namespace rei::ml {
                                      std::source_location location = std::source_location::current())
         -> ml::array;
     [[nodiscard]] auto take(const ml::array& table, const ml::array& indices,
+                            std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto take(const ml::array& table, const ml::array& indices, std::int32_t axis,
                             std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto sort(const ml::array& value, std::int32_t axis,
                             std::source_location location = std::source_location::current()) -> ml::array;

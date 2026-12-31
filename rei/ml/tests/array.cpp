@@ -544,6 +544,8 @@ namespace rei::ml::tests {
             ml::argmax(broken, 5),
             ml::argmin(broken, 5),
             ml::sort(broken, 5),
+            ml::cumsum(broken, 5),
+            ml::take(broken, half, 5),
             ml::argsort(broken, 5),
             ml::matmul(broken, other),
             ml::matmul(half, broken),

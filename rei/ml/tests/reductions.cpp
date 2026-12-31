@@ -162,6 +162,39 @@ namespace {
             [&]<typename HostType>(ml::dtype dtype) -> void { check_every_choice_of_axes<HostType>(dtype); });
     }
 
+    TEST_F(ml_reductions, a_running_sum_is_exact_along_any_axis_in_every_dtype) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        in_every_dtype([&]<typename HostType>(ml::dtype dtype) -> void {
+            if (!arithmetic_path(dtype)) {
+                return;
+            }
+
+            auto random = std::mt19937{7};
+            auto values = std::vector<HostType>(4 * 130 * 5);
+            for (auto& value : values) {
+                value = static_cast<HostType>(random() % 9);
+            }
+            const auto whole = numbers<HostType>(dtype, {4, 130, 5}, values);
+            for (const auto& [axis, stride, count] :
+                 {std::array{0, 650, 4}, std::array{1, 5, 130}, std::array{-1, 1, 5}}) {
+                SCOPED_TRACE(std::format("{} along {}", dtype, axis));
+                auto totals = values;
+                for (auto i = 0uz; i < totals.size(); i++) {
+                    if (i / stride % count != 0) {
+                        totals[i] = static_cast<HostType>(totals[i] + totals[i - stride]);
+                    }
+                }
+                const auto added = ml::cumsum(whole, axis);
+                EXPECT_EQ(added.dtype(), dtype);
+                EXPECT_EQ(read<HostType>(added), rounded(dtype, totals));
+            }
+        });
+    }
+
     TEST_F(ml_reductions, the_place_of_an_extreme_is_the_first_of_equals_in_every_dtype) {
         make_engine();
         if (!ready()) {

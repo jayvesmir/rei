@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <expected>
@@ -91,6 +92,23 @@ namespace rei::ml {
 
         const auto wide = located{detail::widened(value, location), location};
         return ml::convert(wide * ml::sigmoid(wide, ml::precision::full, location), value.dtype(), location);
+    }
+
+    auto cumsum(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
+        const auto along = detail::ordered_axis_in("cumsum", value, axis, location);
+        if (!along) {
+            return along.error();
+        }
+
+        const auto count = value.shape().extents()[*along];
+        const auto is_floating = std::ranges::contains(detail::floating_dtypes, value.dtype());
+        auto total = located{is_floating ? detail::widened(value, location) : value, location};
+        for (auto reach = std::uint64_t{1}; reach < count; reach *= 2) {
+            const auto earlier = ml::slice(total, axis, {.begin = 0, .end = count - reach}, location);
+            total = total + ml::pad(earlier, axis, {.before = reach}, 0, location);
+        }
+
+        return ml::convert(total, value.dtype(), location);
     }
 
     auto argmax(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {

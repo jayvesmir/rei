@@ -7,6 +7,7 @@
 #include <format>
 #include <future>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -133,6 +134,44 @@ namespace {
             has_error(engine().evaluate({ml::take(ml::array{bytes}, places)}), ml::error_code::no_kernel));
         EXPECT_EQ(read<double>(ml::take(numbers<double>(ml::dtype::float32, {2}, {3, 4}), places)),
                   std::vector{4.0});
+    }
+
+    TEST_F(ml_lookups, places_are_taken_along_any_axis) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        auto numbers = std::vector<std::int32_t>(24);
+        std::ranges::iota(numbers, 0);
+        const auto table = ml::array::make({2, 3, 4}, numbers);
+        const auto places = ml::array::make({2, 2}, {1, 0, 1, 1}, ml::dtype::int32);
+
+        auto in_the_middle = std::vector<std::int32_t>{};
+        auto at_the_end = std::vector<std::int32_t>{};
+        for (const auto outer : {0, 12}) {
+            for (const auto place : {1, 0, 1, 1}) {
+                in_the_middle.append_range(std::views::iota(outer + (4 * place), outer + (4 * place) + 4));
+            }
+        }
+        for (const auto row : std::views::iota(0, 6)) {
+            for (const auto place : {1, 0, 1, 1}) {
+                at_the_end.push_back((4 * row) + place);
+            }
+        }
+
+        const auto middle = ml::take(table, places, 1);
+        const auto last = ml::take(table, places, -1);
+        EXPECT_EQ(middle.shape(), (ml::shape{2, 2, 2, 4}));
+        EXPECT_EQ(last.shape(), (ml::shape{2, 3, 2, 2}));
+        EXPECT_EQ(values_of<std::int32_t>(middle), in_the_middle);
+        EXPECT_EQ(values_of<std::int32_t>(last), at_the_end);
+
+        const auto outside = ml::take(table, ml::array::make({1}, {3}, ml::dtype::int32), 1);
+        ASSERT_TRUE(outside.error());
+        EXPECT_TRUE(outside.error()->detail().contains("the index 3 is outside the 3 places on axis 1"))
+            << *outside.error();
+        EXPECT_TRUE(ml::take(table, places, 3).error());
     }
 
     TEST_F(ml_lookups, an_index_is_checked_while_another_thread_evaluates_its_array) {
