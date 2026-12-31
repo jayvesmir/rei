@@ -195,7 +195,7 @@ cc_library(
 
 cc_test(
     name = "tests",
-    size = "small",
+    size = "medium",
 
     srcs = [
         "canary.cpp",

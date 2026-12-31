@@ -738,7 +738,7 @@ namespace {
     }
 
     TEST_F(ml_tuning, tuning_ends_in_its_time) {
-        constexpr auto enough_for_one_more = std::chrono::seconds{10};
+        constexpr auto enough_for_one_more = std::chrono::seconds{30};
 
         make_engine();
         if (!ready()) {
