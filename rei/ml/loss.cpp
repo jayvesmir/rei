@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cstdint>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <source_location>
 #include <string_view>
@@ -14,42 +16,68 @@
 #include "rei/ml/shape.hpp"
 
 namespace rei::ml {
-    using detail::located;
+    namespace {
+        using detail::located;
+
+        auto cross_entropy_without(std::optional<std::int64_t> ignored, const ml::array& scores,
+                                   const ml::array& targets, std::source_location location) -> ml::array {
+            if (const auto refused = detail::refused_unless_floating("cross_entropy", {scores}, location)) {
+                return *refused;
+            }
+            if (targets.error()) {
+                return targets;
+            }
+
+            const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
+                return detail::refused("cross_entropy", {scores, targets}, code, reason, location);
+            };
+            if (!std::ranges::contains(detail::index_dtypes, targets.dtype())) {
+                return refuse(ml::error_code::no_kernel,
+                              "a target is the number of its class, int32 or uint32");
+            }
+
+            auto extents = std::ranges::to<std::vector>(scores.shape().extents());
+            if (extents.empty() || !std::ranges::equal(extents | std::views::take(extents.size() - 1),
+                                                       targets.shape().extents())) {
+                return refuse(ml::error_code::shape_mismatch, "it takes a target for each row of scores");
+            }
+            const auto classes = extents.back();
+            if (const auto outside = detail::check_indices(targets, classes, ignored).outside) {
+                return refuse(ml::error_code::invalid_argument,
+                              std::format("the target {} is outside the {} classes", *outside, classes));
+            }
+
+            extents.back() = 1;
+            const auto rows =
+                located{ml::reshape(targets, ml::shape{std::move(extents)}, location), location};
+            const auto wanted = ml::equal(rows, detail::counted(targets.dtype(), classes, location));
+            const auto shares = ml::log_softmax(detail::widened(scores, location), -1, location);
+            const auto chosen = ml::sum(ml::select(wanted, {shares, location}, 0), {-1}, location);
+            if (!ignored) {
+                return ml::convert(-located{ml::mean(chosen, location), location}, scores.dtype(), location);
+            }
+
+            const auto is_kept = ml::not_equal(rows, {*ignored, location});
+            if (is_kept.error()) {
+                return refuse(ml::error_code::invalid_argument, detail::missing_number(targets.dtype()));
+            }
+
+            const auto total =
+                located{ml::sum(ml::select(is_kept, {chosen, location}, 0), location), location};
+            const auto count =
+                located{ml::sum(ml::convert(is_kept, shares.dtype(), location), location), location};
+            return ml::convert(-total / ml::maximum(count, 1), scores.dtype(), location);
+        }
+    } // namespace
 
     auto cross_entropy(const ml::array& scores, const ml::array& targets, std::source_location location)
         -> ml::array {
-        if (const auto refused = detail::refused_unless_floating("cross_entropy", {scores}, location)) {
-            return *refused;
-        }
-        if (targets.error()) {
-            return targets;
-        }
+        return cross_entropy_without(std::nullopt, scores, targets, location);
+    }
 
-        const auto refuse = [&](ml::error_code code, std::string_view reason) -> ml::array {
-            return detail::refused("cross_entropy", {scores, targets}, code, reason, location);
-        };
-        if (!std::ranges::contains(detail::index_dtypes, targets.dtype())) {
-            return refuse(ml::error_code::no_kernel, "a target is the number of its class, int32 or uint32");
-        }
-
-        auto extents = std::ranges::to<std::vector>(scores.shape().extents());
-        if (extents.empty() ||
-            !std::ranges::equal(extents | std::views::take(extents.size() - 1), targets.shape().extents())) {
-            return refuse(ml::error_code::shape_mismatch, "it takes a target for each row of scores");
-        }
-        const auto classes = extents.back();
-        if (const auto outside = detail::check_indices(targets, classes).outside) {
-            return refuse(ml::error_code::invalid_argument,
-                          std::format("the target {} is outside the {} classes", *outside, classes));
-        }
-
-        extents.back() = 1;
-        const auto rows = located{ml::reshape(targets, ml::shape{std::move(extents)}, location), location};
-        const auto wanted = ml::equal(rows, detail::counted(targets.dtype(), classes, location));
-        const auto shares = ml::log_softmax(detail::widened(scores, location), -1, location);
-        const auto chosen = ml::sum(ml::select(wanted, {shares, location}, 0), {-1}, location);
-
-        return ml::convert(-located{ml::mean(chosen, location), location}, scores.dtype(), location);
+    auto cross_entropy(const ml::array& scores, const ml::array& targets, std::int64_t ignored,
+                       std::source_location location) -> ml::array {
+        return cross_entropy_without(ignored, scores, targets, location);
     }
 
     auto binary_cross_entropy(const ml::array& scores, const ml::array& targets,
@@ -71,5 +99,21 @@ namespace rei::ml {
         const auto losses = above - (wide * detail::widened(targets, location));
 
         return ml::convert(ml::mean(losses, location), scores.dtype(), location);
+    }
+
+    auto mean_squared_error(const ml::array& values, const ml::array& targets, std::source_location location)
+        -> ml::array {
+        if (const auto refused =
+                detail::refused_unless_floating("mean_squared_error", {values, targets}, location)) {
+            return *refused;
+        }
+        if (values.shape() != targets.shape()) {
+            return detail::refused("mean_squared_error", {values, targets}, ml::error_code::shape_mismatch,
+                                   "it takes a target for each value", location);
+        }
+
+        const auto distance =
+            located{detail::widened(values, location), location} - detail::widened(targets, location);
+        return ml::convert(ml::mean(distance * distance, location), values.dtype(), location);
     }
 } // namespace rei::ml

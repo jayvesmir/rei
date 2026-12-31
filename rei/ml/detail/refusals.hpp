@@ -49,7 +49,8 @@ namespace rei::ml::detail {
         std::optional<std::int64_t> outside{};
     };
 
-    [[nodiscard]] auto check_indices(const ml::array& indices, std::uint64_t count) -> detail::index_check;
+    [[nodiscard]] auto check_indices(const ml::array& indices, std::uint64_t count,
+                                     std::optional<std::int64_t> ignored = {}) -> detail::index_check;
     [[nodiscard]] auto axis_of(std::int32_t axis, std::size_t rank) noexcept -> std::optional<std::size_t>;
     [[nodiscard]] auto axis_in(std::string_view name, const ml::array& value, std::int32_t axis,
                                std::source_location location) -> std::expected<std::size_t, ml::array>;

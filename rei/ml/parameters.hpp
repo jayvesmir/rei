@@ -75,6 +75,7 @@ namespace rei::ml {
 
         parameters() = default;
         parameters(std::initializer_list<parameters::item> items);
+        explicit parameters(std::vector<parameters::entry> entries) noexcept;
 
         [[nodiscard]] auto entries() const noexcept -> std::span<const parameters::entry>;
         [[nodiscard]] auto trained() const -> std::vector<parameters::entry>;
