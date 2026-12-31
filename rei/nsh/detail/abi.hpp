@@ -214,9 +214,20 @@ struct rei_nsh_handler_option {
     rei_nsh_fn handler;
 };
 
+enum class rei_nsh_message_level : std::int32_t {
+    error = 1,
+    warning = 2,
+};
+
+struct rei_nsh_message {
+    rei_nsh_message_level level;
+    rei_nsh_str text;
+};
+
 struct rei_nsh_app_options {
     rei_nsh_log_kind log_kind;
     rei_nsh_str log_file;
+    rei_nsh_handler_option on_message;
     rei_nsh_text_option title;
     rei_nsh_text_option app_id;
     rei_nsh_size_option size;

@@ -26,6 +26,13 @@
 namespace rei::nsh {
     class root;
 
+    using message_level = rei_nsh_message_level;
+
+    struct message {
+        nsh::message_level level;
+        std::string_view text;
+    };
+
     class failure_handler {
       private:
         std::function<std::expected<void, rei::error>(const rei::error&)> m_handle;
@@ -51,6 +58,7 @@ namespace rei::nsh {
 
     struct app_options {
         std::optional<std::filesystem::path> log_file = std::nullopt;
+        std::function<void(const nsh::message&)> on_message = {};
         std::optional<std::string> title = std::nullopt;
         std::optional<std::string> app_id = std::nullopt;
         std::optional<nsh::size> size = std::nullopt;
@@ -59,6 +67,11 @@ namespace rei::nsh {
     };
 
     namespace detail {
+        template <> inline auto arrived<nsh::message>(void* event) -> nsh::message {
+            const auto& given = *static_cast<rei_nsh_message*>(event);
+            return nsh::message{.level = given.level, .text = {given.text.data, given.text.size}};
+        }
+
         struct taken_root {
             rei_nsh_fn closure;
             bool windows;
@@ -82,6 +95,7 @@ namespace rei::nsh {
             auto crossing = rei_nsh_app_options{
                 .log_kind = rei_nsh_log_kind::temporary,
                 .log_file = {},
+                .on_message = {.kind = rei_nsh_option_kind::absent, .handler = {}},
                 .title = detail::text_option(given.title),
                 .app_id = detail::text_option(given.app_id),
                 .size = {.kind = rei_nsh_option_kind::absent, .size = {}},
@@ -217,6 +231,12 @@ namespace rei::nsh {
                     return detail::take(made).and_then(
                         [&](detail::taken_root taken) -> std::expected<void, rei::error> {
                             crossing.on_error = detail::on_error(options, closing);
+                            if (options.on_message) {
+                                crossing.on_message = {
+                                    .kind = rei_nsh_option_kind::given,
+                                    .handler = detail::hearing<nsh::message>(options.on_message),
+                                };
+                            }
                             crossing.windows = taken.windows;
                             return detail::call(run, taken.closure, crossing, args...);
                         });

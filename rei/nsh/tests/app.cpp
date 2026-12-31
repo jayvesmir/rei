@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -181,6 +182,65 @@ namespace rei::nsh::tests {
         EXPECT_TRUE(default_file.filename().string().starts_with("rei-nsh-")) << default_file;
         EXPECT_NE(contents(default_file).find("again"), std::string::npos) << default_file;
         std::filesystem::remove(default_file);
+    }
+
+    TEST(nsh_app, a_message_handler_replaces_the_log_file_and_leaves_it_what_it_cannot_take) {
+        if constexpr (!in_terminal) {
+            GTEST_SKIP() << "this build has no terminal backend";
+        }
+
+        auto baseline = counted::alive.load();
+        auto root = [] -> nsh::view {
+            return nsh::view()
+                .tw("no-class-for-the-handler")
+                .child(nsh::text([] -> std::expected<std::string, rei::error> {
+                    return std::unexpected(rei::error{nsh::error_code::failed, "a binding gave up"});
+                }))
+                .on_layout([] -> std::expected<void, rei::error> { return nsh::quit(); });
+        };
+
+        auto heard = std::vector<std::pair<nsh::message_level, std::string>>{};
+        auto has_heard = [&](nsh::message_level level, std::string_view text) -> bool {
+            return std::ranges::any_of(heard, [&](const auto& said) -> bool {
+                return said.first == level && said.second.contains(text);
+            });
+        };
+
+        ::testing::internal::CaptureStderr();
+        auto shown = nsh::testing::run_in_memory(
+            root, 20, 4, {.on_message = [&heard, held = counted{}](const nsh::message& said) -> void {
+                heard.emplace_back(said.level, said.text);
+            }});
+        auto named = ::testing::internal::GetCapturedStderr();
+
+        ASSERT_TRUE(shown) << shown.error();
+        EXPECT_TRUE(has_heard(nsh::message_level::warning, "unknown classes: no-class-for-the-handler"));
+        EXPECT_TRUE(has_heard(nsh::message_level::error, "a binding gave up"));
+        EXPECT_EQ(named.find(" lines logged to "), std::string::npos) << named;
+        EXPECT_EQ(counted::alive, baseline);
+
+        auto log_file = std::filesystem::path{::testing::TempDir()} / "nsh_app_messages.log";
+        std::filesystem::remove(log_file);
+        heard.clear();
+        shown = nsh::testing::run_in_memory(
+            root, 20, 4,
+            {
+                .log_file = log_file,
+                .on_message = [&heard](const nsh::message& said) -> void {
+                    heard.emplace_back(said.level, said.text);
+                    constexpr auto nested = std::string_view{"said while the handler runs"};
+                    rei_nsh_log_failure({.data = nested.data(), .size = nested.size()});
+                    throw std::runtime_error("the handler gave up");
+                },
+            });
+        ASSERT_TRUE(shown) << shown.error();
+        EXPECT_FALSE(has_heard(nsh::message_level::error, "said while the handler runs"));
+
+        auto logged = contents(log_file);
+        for (const auto* line : {"a binding gave up", "said while the handler runs", "the handler gave up"}) {
+            EXPECT_NE(logged.find(line), std::string::npos) << line << " is not in " << logged;
+        }
+        std::filesystem::remove(log_file);
     }
 
     TEST(nsh_app, a_run_that_cannot_start_frees_its_root_and_says_why) {
