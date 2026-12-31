@@ -6,8 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
+#include <ios>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -138,6 +142,72 @@ namespace rei::gpu::tests {
                                     });
         }
     } // namespace
+
+    TEST_F(vulkan, a_pipeline_cache_file_is_read_again_and_ignored_when_damaged_or_from_another_driver) {
+        const auto file = std::filesystem::path{testing::TempDir()} / "rei_gpu_pipelines.cache";
+        std::filesystem::remove(file);
+
+        const auto contents = [&] -> std::string {
+            auto source = std::ifstream{file, std::ios::binary};
+            return {std::istreambuf_iterator<char>{source}, {}};
+        };
+        const auto replace = [&](const std::string& bytes) -> void {
+            std::ofstream{file, std::ios::binary | std::ios::trunc} << bytes;
+        };
+        const auto run = [&] -> std::vector<std::string> {
+            auto told = std::vector<std::string>{};
+            {
+                const auto own = vk::instance::make({
+                    .validation = vk::validation::full,
+                    .trace = true,
+                    .on_message = [&](const vk::message& message) -> void {
+                        if (message.text.contains("pipeline cache") ||
+                            message.severity >= vk::severity::warning) {
+                            told.emplace_back(message.text);
+                        }
+                    },
+                });
+                EXPECT_TRUE(own) << own.error();
+                const auto device = vk::device::make(*own, {.pipeline_cache = file});
+                EXPECT_TRUE(device) << device.error();
+                const auto shader = shaders::doubling::compute();
+                EXPECT_TRUE(shader) << shader.error();
+                const auto layout = vk::set_layout::make(
+                    *device, {.bindings = shaders::doubling::set_0::bindings(), .pushed = true});
+                EXPECT_TRUE(layout) << layout.error();
+                EXPECT_TRUE(vk::compute_pipeline::make(*device, {.shader = *shader, .sets = {*layout}}));
+            }
+            return told;
+        };
+
+        EXPECT_EQ(run(), std::vector<std::string>{});
+        const auto saved = contents();
+        ASSERT_GE(saved.size(), 16U + sizeof(VkPipelineCacheHeaderVersionOne));
+        EXPECT_EQ(run(),
+                  std::vector<std::string>{std::format("pipeline cache: {} bytes read", saved.size() - 16)});
+
+        auto damaged = saved;
+        damaged.back() = static_cast<char>(damaged.back() + 1);
+        auto foreign = saved;
+        foreign[16 + offsetof(VkPipelineCacheHeaderVersionOne, pipelineCacheUUID)]++;
+        auto checksum = std::uint64_t{0xcbf29ce484222325};
+        for (const auto symbol : std::string_view{foreign}.substr(16)) {
+            checksum = (checksum ^ static_cast<std::uint8_t>(symbol)) * 0x100000001b3;
+        }
+        std::ranges::copy(std::bit_cast<std::array<char, 8>>(checksum), foreign.begin() + 8);
+
+        for (const auto& [bytes, reason] : {
+                 std::pair{saved.substr(0, 20), "is ignored: it is too short"},
+                 std::pair{damaged, "is ignored: it is damaged"},
+                 std::pair{foreign, "is ignored: another device or driver made it"},
+             }) {
+            replace(bytes);
+            const auto told = run();
+            ASSERT_EQ(told.size(), 1U) << testing::PrintToString(told);
+            EXPECT_TRUE(told.front().contains(reason)) << told.front();
+            EXPECT_NE(contents(), bytes);
+        }
+    }
 
     TEST_F(vulkan, a_device_has_what_was_required_and_what_it_supports_of_what_was_preferred) {
         const auto options = vk::device_options{

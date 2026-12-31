@@ -547,8 +547,8 @@ namespace rei::gpu::vk {
             .pDynamicState = &dynamic,
             .layout = state->layout,
         };
-        if (const auto result = context.table.vkCreateGraphicsPipelines(context.handle, VK_NULL_HANDLE, 1,
-                                                                        &info, nullptr, &state->handle);
+        if (const auto result = context.table.vkCreateGraphicsPipelines(
+                context.handle, context.pipeline_cache, 1, &info, nullptr, &state->handle);
             result != VK_SUCCESS) {
             return std::unexpected(detail::vulkan_error(result, "vkCreateGraphicsPipelines", what));
         }
@@ -669,8 +669,8 @@ namespace rei::gpu::vk {
                 },
             .layout = state->layout,
         };
-        if (const auto result = context.table.vkCreateComputePipelines(context.handle, VK_NULL_HANDLE, 1,
-                                                                       &info, nullptr, &state->handle);
+        if (const auto result = context.table.vkCreateComputePipelines(context.handle, context.pipeline_cache,
+                                                                       1, &info, nullptr, &state->handle);
             result != VK_SUCCESS) {
             return std::unexpected(detail::vulkan_error(result, "vkCreateComputePipelines", what));
         }
