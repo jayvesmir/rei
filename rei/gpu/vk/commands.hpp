@@ -70,12 +70,19 @@ namespace rei::gpu::vk {
         std::optional<vk::resolve_target> resolve{};
     };
 
+    struct stencil_target {
+        vk::load_op load{vk::load_op::clear};
+        vk::store_op store{vk::store_op::store};
+        std::uint8_t clear{};
+    };
+
     struct depth_target {
         std::reference_wrapper<const vk::image_view> target;
         vk::load_op load{vk::load_op::clear};
         vk::store_op store{vk::store_op::store};
         float clear{1.0f};
         bool read_only{false};
+        std::optional<vk::stencil_target> stencil{};
     };
 
     struct render_options {
@@ -148,6 +155,7 @@ namespace rei::gpu::vk {
         auto viewport(const vk::area& area, float min_depth = 0.0f, float max_depth = 1.0f) -> void;
         auto scissor(const vk::area& area) -> void;
         auto blend_constants(const std::array<float, 4>& constants) -> void;
+        auto stencil_reference(std::uint8_t reference) -> void;
 
         auto draw(const vk::draw_options& options) -> void;
         auto draw_indexed(const vk::draw_indexed_options& options) -> void;

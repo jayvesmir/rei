@@ -143,6 +143,17 @@ namespace rei::gpu::vk {
         always = VK_COMPARE_OP_ALWAYS,
     };
 
+    enum class stencil_op : std::int32_t {
+        keep = VK_STENCIL_OP_KEEP,
+        zero = VK_STENCIL_OP_ZERO,
+        replace = VK_STENCIL_OP_REPLACE,
+        increment_and_clamp = VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+        decrement_and_clamp = VK_STENCIL_OP_DECREMENT_AND_CLAMP,
+        invert = VK_STENCIL_OP_INVERT,
+        increment_and_wrap = VK_STENCIL_OP_INCREMENT_AND_WRAP,
+        decrement_and_wrap = VK_STENCIL_OP_DECREMENT_AND_WRAP,
+    };
+
     enum class blend_factor : std::int32_t {
         zero = VK_BLEND_FACTOR_ZERO,
         one = VK_BLEND_FACTOR_ONE,

@@ -244,6 +244,7 @@ namespace rei::gpu::vk {
         struct target_formats {
             std::vector<vk::format> color;
             std::optional<vk::format> depth;
+            bool stencil{};
             std::uint32_t samples{1};
 
             auto operator==(const target_formats& other) const noexcept -> bool = default;
@@ -647,6 +648,7 @@ namespace rei::gpu::vk {
             std::uint32_t vertex_inputs{};
             std::vector<bool> vertex_buffers;
             std::array<float, 4> blend_constants{};
+            std::uint8_t stencil_reference{};
             bool index_buffer{};
             bool waited{};
         };

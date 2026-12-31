@@ -101,11 +101,26 @@ namespace rei::gpu::vk {
         vk::color_component write{vk::color_component::all};
     };
 
+    struct stencil_face {
+        vk::compare_op compare{vk::compare_op::always};
+        vk::stencil_op fail{vk::stencil_op::keep};
+        vk::stencil_op depth_fail{vk::stencil_op::keep};
+        vk::stencil_op pass{vk::stencil_op::keep};
+    };
+
+    struct stencil {
+        vk::stencil_face front{};
+        std::optional<vk::stencil_face> back{};
+        std::uint8_t read_mask{0xff};
+        std::uint8_t write_mask{0xff};
+    };
+
     struct depth_output {
         vk::format format;
         bool test{true};
         bool write{true};
         vk::compare_op compare{vk::compare_op::less};
+        std::optional<vk::stencil> stencil{};
     };
 
     struct depth_bias {
