@@ -43,9 +43,9 @@ namespace rei::nsh {
                 case nsh::error_code::disposed:
                     return "its owner is gone";
                 case nsh::error_code::off_engine_thread:
-                    return "not on the engine thread";
+                    return "not on nsh's engine thread";
                 case nsh::error_code::on_engine_thread:
-                    return "on the engine thread";
+                    return "on nsh's engine thread";
                 case nsh::error_code::closed:
                     return "closed";
                 case nsh::error_code::empty_element:

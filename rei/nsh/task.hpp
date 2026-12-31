@@ -188,8 +188,9 @@ namespace rei::nsh {
 
         auto _resume(rei_nsh_task_step& step) -> std::expected<void, rei::error> {
             if (step.abandoned) {
-                return std::unexpected(rei::error{nsh::error_code::disposed,
-                                                  "the call it awaited was dropped before it answered"});
+                return std::unexpected(rei::error{
+                    nsh::error_code::disposed, "the call it awaited was dropped before it answered; another "
+                                               "thread answers through nsh::dispatcher::post"});
             }
 
             auto& promise = m_handle.promise();
@@ -312,38 +313,19 @@ namespace rei::nsh {
         return detail::wait<detail::wait_kind::frame>{std::chrono::milliseconds::zero()};
     }
 
-    namespace detail {
-        class pending_call {
-          private:
-            rei_nsh_node m_call;
-
-          public:
-            explicit pending_call(rei_nsh_node call) : m_call(call) {}
-
-            pending_call(const pending_call&) = delete;
-            auto operator=(const pending_call&) -> pending_call& = delete;
-            pending_call(pending_call&&) = delete;
-            auto operator=(pending_call&&) -> pending_call& = delete;
-
-            ~pending_call() { rei_nsh_call_free(m_call); }
-
-            [[nodiscard]] auto node() const -> rei_nsh_node { return m_call; }
-        };
-    } // namespace detail
-
     template <typename Result> class answering {
       public:
         using stored = std::conditional_t<std::is_void_v<Result>, std::monostate, Result>;
 
       private:
         std::shared_ptr<std::optional<stored>> m_answer;
-        std::shared_ptr<detail::pending_call> m_call;
+        std::shared_ptr<rei_nsh_call> m_call;
 
-        answering(std::shared_ptr<std::optional<stored>> answer, std::shared_ptr<detail::pending_call> call)
+        answering(std::shared_ptr<std::optional<stored>> answer, std::shared_ptr<rei_nsh_call> call)
             : m_answer(std::move(answer)), m_call(std::move(call)) {}
 
         auto _answer(stored given) const -> std::expected<void, rei::error> {
-            auto delivered = detail::call(rei_nsh_call_answer, m_call->node());
+            auto delivered = detail::call(rei_nsh_call_answer, m_call.get());
             if (!delivered && delivered.error().code() != nsh::error_code::disposed) {
                 return delivered;
             }
@@ -388,14 +370,13 @@ namespace rei::nsh {
 
             auto await_suspend(std::coroutine_handle<nsh::task::promise_type> handle) -> void {
                 auto& promise = handle.promise();
-                auto made = rei_nsh_node{};
-                auto registered = detail::call(rei_nsh_await_call, promise.step(), &made);
-                if (!registered) {
-                    promise.fail(std::move(registered.error()));
+                auto call = detail::make<detail::call_box>(rei_nsh_await_call, promise.step());
+                if (!call) {
+                    promise.fail(std::move(call.error()));
                     return;
                 }
 
-                auto done = nsh::answering<Result>{m_answer, std::make_shared<detail::pending_call>(made)};
+                auto done = nsh::answering<Result>{m_answer, std::move(*call)};
                 auto started = detail::attempt(m_start, std::move(done));
                 if (!started) {
                     promise.fail(std::move(started.error()));

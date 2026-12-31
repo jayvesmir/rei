@@ -1,17 +1,19 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ffi::c_void,
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     ptr::null_mut,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
+    thread::{self, ThreadId},
     time::Duration,
 };
 
 use nsh_core::prelude::{Spawned, cleanup, next_frame, set_interval, set_timeout, spawn, timer};
 
 use nsh_base::{AlertDialogInput, AlertDialogOptions, alert_dialog};
+use tokio::sync::oneshot;
 
 use crate::abi::{closure, depth, failure, guard, sink, status, string_view};
 use crate::app::{option_kind, text_option, uncaught};
@@ -212,97 +214,59 @@ pub unsafe extern "C" fn rei_nsh_await_frame(failure: sink, step: *mut task_step
     })
 }
 
-#[derive(Default)]
-struct pending_call {
-    m_ended: Option<bool>,
-    m_waker: Option<Waker>,
-}
-
-thread_local! {
-    static pending_calls: RefCell<slab<pending_call>> = const { RefCell::new(slab::new()) };
-}
-
-fn end_call(kept: handle, answered: bool) -> Option<()> {
-    let woken = pending_calls
-        .try_with(|calls| {
-            let mut calls = calls.borrow_mut();
-            let call = calls.get_mut(kept).filter(|call| call.m_ended.is_none())?;
-            call.m_ended = Some(answered);
-            Some(call.m_waker.take())
-        })
-        .ok()
-        .flatten()?;
-
-    if let Some(woken) = woken {
-        woken.wake();
-    }
-    Some(())
-}
-
-struct call_answer(handle);
-
-impl Future for call_answer {
-    type Output = bool;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<bool> {
-        pending_calls.with(|calls| {
-            let mut calls = calls.borrow_mut();
-            let Some(call) = calls.get_mut(self.0) else {
-                return Poll::Ready(false);
-            };
-            if let Some(answered) = call.m_ended {
-                calls.take(self.0);
-                return Poll::Ready(answered);
-            }
-
-            call.m_waker = Some(context.waker().clone());
-            Poll::Pending
-        })
-    }
-}
-
-impl Drop for call_answer {
-    fn drop(&mut self) {
-        let gone = pending_calls
-            .try_with(|calls| calls.borrow_mut().take(self.0))
-            .ok()
-            .flatten();
-        drop(gone);
-    }
+pub struct pending_call {
+    m_home: ThreadId,
+    m_answer: Cell<Option<oneshot::Sender<()>>>,
 }
 
 /// # Safety
-/// `step` is null or the step a task's `resume` closure is running with, and `out` is writable.
+/// `out` is writable, and `step` is null or the step a task's `resume` closure is running with.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rei_nsh_await_call(
     failure: sink,
+    out: *mut *mut pending_call,
     step: *mut task_step,
-    out: *mut handle,
 ) -> i32 {
     guard(failure, || {
-        engine_thread()?;
-        let kept = pending_calls.with(|calls| calls.borrow_mut().insert(pending_call::default()));
-        unsafe { wait_for(step, call_answer(kept)) }?;
-        unsafe { out.write(kept) };
+        let (sender, receiver) = oneshot::channel();
+        unsafe { wait_for(step, async move { receiver.await.is_ok() }) }?;
+        let made = pending_call {
+            m_home: thread::current().id(),
+            m_answer: Cell::new(Some(sender)),
+        };
+        unsafe { out.write(Box::into_raw(Box::new(made))) };
         Ok(())
     })
 }
 
 /// # Safety
-/// Any handle may be given: it is looked up in this thread's calls before use.
+/// `call` is null or a live call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rei_nsh_call_answer(failure: sink, call: handle) -> i32 {
+pub unsafe extern "C" fn rei_nsh_call_answer(failure: sink, call: *const pending_call) -> i32 {
     guard(failure, || {
-        engine_thread()?;
-        end_call(call, true).ok_or((status::disposed, String::new()))
+        let call = unsafe { call.as_ref() }.ok_or((status::failed, "no call".to_owned()))?;
+        if call.m_home != thread::current().id() {
+            return Err((
+                status::off_engine_thread,
+                "another thread answers through nsh::dispatcher::post".to_owned(),
+            ));
+        }
+
+        call.m_answer
+            .take()
+            .and_then(|answer| answer.send(()).ok())
+            .ok_or((status::disposed, String::new()))
     })
 }
 
 /// # Safety
-/// Any handle may be given: it is looked up in this thread's calls before use.
+/// `call` is null or a call whose ownership passes here, on any thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rei_nsh_call_free(call: handle) {
-    let _ = catch_unwind(AssertUnwindSafe(|| end_call(call, false)));
+pub unsafe extern "C" fn rei_nsh_call_free(call: *mut pending_call) {
+    if !call.is_null() {
+        let call = unsafe { Box::from_raw(call) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(call)));
+    }
 }
 
 #[repr(i32)]
