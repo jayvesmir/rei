@@ -98,7 +98,7 @@ pub fn failed_later(text: String) {
 }
 
 fn region_into(out: *mut *mut el_box, made: AnyElement) {
-    unsafe { out.write(Box::into_raw(Box::new(el_box::region(made)))) };
+    unsafe { out.write(Box::into_raw(Box::new(el_box::region(made, 1)))) };
 }
 
 /// # Safety

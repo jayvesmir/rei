@@ -401,11 +401,12 @@ pub unsafe extern "C" fn rei_nsh_checkbox_indicator(
     let mark = (!mark.is_null()).then(|| unsafe { Box::from_raw(mark) });
 
     guard(failure, || {
-        let mark = mark.ok_or(empty)?.give_away()?;
-        element.ok_or(empty)?.change(|built| match built {
-            el::checkbox(made) => Ok(el::checkbox(made.indicator(mark))),
-            _ => Err(refused("indicator")),
-        })
+        element
+            .ok_or(empty)?
+            .adopt(mark, 2, |built, mark| match built {
+                el::checkbox(made) => Ok(el::checkbox(made.indicator(mark))),
+                _ => Err(refused("indicator")),
+            })
     })
 }
 

@@ -1,5 +1,6 @@
 #include <atomic>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -223,6 +224,45 @@ namespace rei::nsh::tests {
         ASSERT_TRUE(unreadable.error());
         EXPECT_EQ(unreadable.error()->code(), nsh::error_code::failed);
         EXPECT_NE(unreadable.error()->detail().find("no source"), std::string::npos) << *unreadable.error();
+    }
+
+    TEST(nsh_element, an_element_nests_to_its_limit_and_what_a_region_builds_counts_anew) {
+        auto nested = [](nsh::element inner, std::size_t views) -> nsh::element {
+            for (auto i = 0uz; i < views; i++) {
+                inner = nsh::view().child(std::move(inner));
+            }
+
+            return inner;
+        };
+        auto pages = [](std::size_t stacks) -> nsh::element {
+            auto inner = nsh::element{nsh::text("inner")};
+            for (auto i = 0uz; i < stacks; i++) {
+                inner = nsh::nav_stack().child(nsh::nav_page().child(std::move(inner)));
+            }
+
+            return inner;
+        };
+        auto too_deep = std::vector<std::optional<rei::error>>{};
+
+        auto app = nsh::testing::headless::start([&] -> nsh::element {
+            too_deep.push_back(nested(nsh::text("inner"), 128).error());
+            too_deep.push_back(pages(64).error());
+
+            return nested(nsh::dynamic([nested] -> nsh::element { return nested(nsh::text("inner"), 127); }),
+                          127);
+        });
+        ASSERT_TRUE(app) << app.error();
+
+        auto step = app->first_render();
+        ASSERT_TRUE(step) << step.error();
+        step = app->shows("inner");
+        EXPECT_TRUE(step) << step.error();
+
+        ASSERT_FALSE(too_deep.empty());
+        for (const auto& refused : too_deep) {
+            ASSERT_TRUE(refused);
+            EXPECT_EQ(refused->code(), nsh::error_code::limit_exceeded);
+        }
     }
 
     TEST(nsh_element, listeners_hear_their_events) {
