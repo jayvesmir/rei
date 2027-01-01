@@ -28,6 +28,8 @@ namespace rei::media::detail::layer3 {
     inline constexpr auto long_band_count = 22uz;
     inline constexpr auto short_band_count = 13uz;
     inline constexpr auto decoder_delay = 529;
+    inline constexpr auto kept_slots = 15uz;
+    inline constexpr auto padded_slots = 24uz;
 
     [[nodiscard]] auto frequency_index(const detail::mp3_header& header) noexcept -> std::size_t;
     [[nodiscard]] auto granules(const detail::mp3_header& header) noexcept -> std::uint32_t;
@@ -119,4 +121,18 @@ namespace rei::media::detail::layer3 {
     };
 
     [[nodiscard]] auto transforms() noexcept -> const layer3::transform_tables&;
+
+    struct synthesis_tap {
+        std::size_t even_row;
+        std::size_t odd_row;
+        std::array<float, 8> even_weights;
+        std::array<float, 8> odd_weights;
+    };
+
+    struct synthesis_tables {
+        std::array<float, subbands> secants;
+        std::array<layer3::synthesis_tap, subbands> taps;
+    };
+
+    using synthesis_history = std::array<std::array<float, kept_slots + padded_slots>, subbands>;
 } // namespace rei::media::detail::layer3
