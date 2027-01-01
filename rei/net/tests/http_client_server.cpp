@@ -581,7 +581,6 @@ namespace rei::net::tests {
         EXPECT_TRUE(tests::has_error(client.send({.url = url}), http::error_code::head_too_large));
     }
 
-#if defined(__linux__)
     TEST(http_client_server, client_reports_an_answer_that_came_before_the_whole_body_was_sent) {
         const auto handler = [](http::request&) -> http::response {
             return {.status = http::status::content_too_large, .body = "too large"};
@@ -601,7 +600,37 @@ namespace rei::net::tests {
             EXPECT_EQ(response->body.text(), "too large");
         }
     }
-#endif
+
+    TEST(http_client_server, a_client_that_reads_only_after_its_whole_body_still_gets_an_early_answer) {
+        const auto handler = [](http::request& request) -> std::expected<http::response, rei::error> {
+            return request.text().transform(
+                [](std::string_view text) -> http::response { return {.body = text}; });
+        };
+        const test_server plain{handler, {.max_body_size = 8}};
+        const test_server secure{handler, {.max_body_size = 8, .tls = test_acceptor()}};
+
+        const std::string body(16uz * 1024 * 1024, 'a');
+        const auto request =
+            std::format("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {}\r\n\r\n", body.size()) + body;
+        const auto upload = [&](auto& stream) -> void {
+            const auto sent = send_text(stream, request);
+            ASSERT_TRUE(sent) << sent.error();
+
+            const auto answer = receive_text(stream);
+            ASSERT_TRUE(answer) << answer.error();
+            EXPECT_TRUE(answer->starts_with("HTTP/1.1 413 Content Too Large\r\n"));
+        };
+
+        auto socket = connect_to(plain.port());
+        ASSERT_TRUE(socket) << socket.error();
+        upload(*socket);
+
+        auto secured = connect_to(secure.port());
+        ASSERT_TRUE(secured) << secured.error();
+        auto stream = test_connector().connect(std::move(*secured), "localhost");
+        ASSERT_TRUE(stream) << stream.error();
+        upload(*stream);
+    }
 
     TEST(http_client_server, client_stops_a_body_on_an_early_error_and_sends_the_rest_after_an_early_ok) {
         constexpr auto body_size = 64uz * 1024 * 1024;

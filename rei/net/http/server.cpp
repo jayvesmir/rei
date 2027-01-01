@@ -51,7 +51,8 @@ namespace rei::net::http {
         constexpr auto drain_limit = 256uz * 1024;
         constexpr auto copy_size = 16uz * 1024;
         constexpr auto linger_wait = 100ms;
-        constexpr auto linger_limit = 64uz * 1024;
+        constexpr auto unread_linger_wait = 2s;
+        constexpr auto linger_limit = 10s;
 
         auto is_http_error(const std::error_code& code) -> bool {
             return code.category() == http::make_error_code(http::error_code::bad_header).category();
@@ -264,20 +265,15 @@ namespace rei::net::http {
         }
 
         // Gives the peer a moment to read the response before unread input makes the close a reset.
-        auto linger(net::any_stream& stream) -> void {
+        auto linger(net::any_stream& stream, std::chrono::milliseconds wait) -> void {
             stream.set_deadline(std::nullopt);
-            if (!stream.shutdown(net::shutdown_mode::send) || !stream.set_timeout(linger_wait)) {
+            if (!stream.shutdown(net::shutdown_mode::send) || !stream.set_timeout(wait)) {
                 return;
             }
 
+            stream.set_deadline(http::deadline_after(linger_limit));
             std::array<std::byte, 4096> sink{};
-            for (auto discarded = 0uz; discarded < linger_limit;) {
-                const auto received = stream.receive(sink);
-                if (!received) {
-                    return;
-                }
-
-                discarded += *received;
+            while (stream.receive(sink)) {
             }
         }
 
@@ -613,6 +609,7 @@ namespace rei::net::http {
 
         http::response_head head;
         std::vector<std::byte> buffer(copy_size);
+        auto head_refused = false;
 
         const auto reject = [&](http::status status, const http::request_head& request_head) -> void {
             http::response response{.status = status};
@@ -640,6 +637,7 @@ namespace rei::net::http {
 
             if (!received) {
                 if (is_http_error(received.error().code())) {
+                    head_refused = true;
                     reject(*error_status(received.error()), http::request_head{});
                 } else if (!is_peer_failure(received.error().code())) {
                     _report(received.error());
@@ -734,6 +732,7 @@ namespace rei::net::http {
             }
         }
 
-        linger(connection.stream());
+        const auto unread = head_refused || connection.body_pending();
+        linger(connection.stream(), unread ? unread_linger_wait : linger_wait);
     }
 } // namespace rei::net::http
