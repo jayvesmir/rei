@@ -480,8 +480,10 @@ namespace rei::gpu::vk {
                      detail::descriptor_writes& resolved) const -> std::expected<void, std::string>;
 
         static auto lay_out(detail::pipeline_state& pipeline, const vk::device::state& context,
-                            std::span<const vk::shader> shaders, std::span<const vk::set_layout> sets,
-                            std::uint32_t push_constant_size) -> std::expected<void, rei::error>;
+                            std::span<const vk::shader> shaders,
+                            std::span<const vk::specialization> constants,
+                            std::span<const vk::set_layout> sets, std::uint32_t push_constant_size)
+            -> std::expected<void, rei::error>;
     };
 
     struct descriptor_set::state {

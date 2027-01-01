@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -903,6 +904,21 @@ namespace rei::gpu::vk {
             });
         }
 
+        if (const auto limit = device.limits().maxSamplerLodBias; !(std::abs(options.lod_bias) <= limit)) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: lod_bias {} is outside -{} to {}", what, options.lod_bias, limit, limit),
+            });
+        }
+
+        const auto max_lod = options.max_lod.value_or(VK_LOD_CLAMP_NONE);
+        if (!(options.min_lod <= max_lod)) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: min_lod {} is above max_lod {}", what, options.min_lod, max_lod),
+            });
+        }
+
         const auto address = static_cast<VkSamplerAddressMode>(options.address);
         const auto info = VkSamplerCreateInfo{
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -913,11 +929,13 @@ namespace rei::gpu::vk {
             .addressModeU = address,
             .addressModeV = address,
             .addressModeW = address,
+            .mipLodBias = options.lod_bias,
             .anisotropyEnable = options.anisotropy ? VK_TRUE : VK_FALSE,
             .maxAnisotropy = options.anisotropy.value_or(1.0f),
             .compareEnable = options.compare ? VK_TRUE : VK_FALSE,
             .compareOp = static_cast<VkCompareOp>(options.compare.value_or(vk::compare_op::never)),
-            .maxLod = VK_LOD_CLAMP_NONE,
+            .minLod = options.min_lod,
+            .maxLod = max_lod,
             .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
         };
 

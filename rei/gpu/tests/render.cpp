@@ -250,6 +250,160 @@ namespace rei::gpu::tests {
         EXPECT_TRUE(std::ranges::equal(std::span{drawn}.subspan(16, 4), expected));
     }
 
+    TEST_F(vulkan, a_graphics_pipeline_takes_constants_for_either_stage_and_the_components_it_writes) {
+        const auto queue = device().queue();
+        const auto target = vk::image::make(
+            device(), {
+                          .format = vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = 16, .height = 16},
+                          .usage = vk::image_usage::color_attachment | vk::image_usage::transfer_src,
+                          .name = "target",
+                      });
+        const auto readback = vk::buffer::make(device(), {
+                                                             .size = 16 * 16 * sizeof(pixel),
+                                                             .usage = vk::buffer_usage::transfer_dst,
+                                                             .host = vk::host_access::read_write,
+                                                             .name = "readback",
+                                                         });
+        const auto vertices = green_triangle(device());
+        const auto vertex_shader = shaders::triangle::vertex();
+        const auto fragment_shader = shaders::triangle::fragment();
+        ASSERT_TRUE(target) << target.error();
+        ASSERT_TRUE(readback) << readback.error();
+        ASSERT_TRUE(vertices) << vertices.error();
+        ASSERT_TRUE(vertex_shader) << vertex_shader.error();
+        ASSERT_TRUE(fragment_shader) << fragment_shader.error();
+
+        const auto drawing = [&](std::vector<vk::specialization> constants,
+                                 std::vector<vk::color_component> written)
+            -> std::expected<vk::graphics_pipeline, rei::error> {
+            auto outputs = std::vector<vk::color_output>{};
+            for (const auto components : written) {
+                outputs.push_back({.format = target->format(), .write = components});
+            }
+            return vk::graphics_pipeline::make(
+                device(), {
+                              .vertex = *vertex_shader,
+                              .fragment = *fragment_shader,
+                              .specialize = std::move(constants),
+                              .vertex_input = {vk::vertex_layout(&vertex::position, &vertex::color)},
+                              .color = std::move(outputs),
+                              .name = "drawing",
+                          });
+        };
+        const auto pipeline =
+            drawing(shaders::triangle::specializations{.reach = 0.5f, .strength = 0.2f}.values(),
+                    {vk::color_component::green | vk::color_component::blue});
+        ASSERT_TRUE(pipeline) << pipeline.error();
+
+        auto commands = queue.record();
+        {
+            auto pass = commands.render({.color = {{.target = *target, .clear = {1.0f, 0.0f, 1.0f, 0.0f}}}});
+            pass.bind(*pipeline);
+            pass.bind_vertex_buffer(0, *vertices);
+            pass.draw({.vertices = 3});
+        }
+        commands.copy(*target, *readback);
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+
+        const auto drawn = read<pixel>(*readback);
+        EXPECT_EQ(drawn[(2 * 16) + 2], (pixel{255, 0, 255, 0}));
+        EXPECT_EQ(drawn[(5 * 16) + 5], (pixel{255, 51, 0, 0}));
+
+        EXPECT_TRUE(has_error(drawing({vk::specialization{3U, 1.0f}}, {vk::color_component::all}),
+                              vk::error_code::layout_mismatch,
+                              "graphics pipeline 'drawing': its shaders have no specialization constant 3"));
+        EXPECT_TRUE(has_error(drawing({}, {vk::color_component::all, vk::color_component::none}),
+                              vk::error_code::missing_feature,
+                              "write different components need the feature independent_blend"));
+    }
+
+    TEST_F(vulkan, a_sampler_moves_and_limits_the_mip_level_that_is_read) {
+        const auto queue = device().queue();
+        const auto target = vk::image::make(
+            device(), {
+                          .format = vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = 16, .height = 16},
+                          .usage = vk::image_usage::color_attachment | vk::image_usage::transfer_src,
+                          .name = "target",
+                      });
+        const auto readback = vk::buffer::make(device(), {
+                                                             .size = 16 * 16 * sizeof(pixel),
+                                                             .usage = vk::buffer_usage::transfer_dst,
+                                                             .host = vk::host_access::read_write,
+                                                             .name = "readback",
+                                                         });
+        const auto texture =
+            vk::image::make(device(), {
+                                          .format = vk::format::r8g8b8a8_unorm,
+                                          .extent = {.width = 64, .height = 64},
+                                          .usage = vk::image_usage::sampled | vk::image_usage::transfer_dst,
+                                          .mip_levels = 5,
+                                          .name = "texture",
+                                      });
+        const auto layout = vk::set_layout::make(
+            device(), {
+                          .bindings = {{.binding = 0, .type = vk::descriptor_type::combined_image_sampler}},
+                          .pushed = true,
+                      });
+        const auto vertex_shader = shaders::post::vertex();
+        const auto fragment_shader = shaders::post::fragment();
+        ASSERT_TRUE(target) << target.error();
+        ASSERT_TRUE(readback) << readback.error();
+        ASSERT_TRUE(texture) << texture.error();
+        ASSERT_TRUE(layout) << layout.error();
+        ASSERT_TRUE(vertex_shader) << vertex_shader.error();
+        ASSERT_TRUE(fragment_shader) << fragment_shader.error();
+        const auto pipeline =
+            vk::graphics_pipeline::make(device(), {
+                                                      .vertex = *vertex_shader,
+                                                      .fragment = *fragment_shader,
+                                                      .color = {{.format = target->format()}},
+                                                      .sets = {*layout},
+                                                      .push_constant_size = 4 * sizeof(float),
+                                                  });
+        ASSERT_TRUE(pipeline) << pipeline.error();
+
+        const auto level_read = [&](vk::sampler_options options) -> std::optional<std::uint8_t> {
+            options.mip = vk::filter::nearest;
+            const auto sampler = vk::sampler::make(device(), options);
+            EXPECT_TRUE(sampler) << sampler.error();
+
+            auto commands = queue.record();
+            for (auto mip = 0U; mip < texture->mip_levels(); mip++) {
+                const auto side = std::size_t{64} >> mip;
+                commands.upload(*texture,
+                                std::vector<pixel>(side * side, pixel{static_cast<std::uint8_t>(mip)}),
+                                {.mip = mip});
+            }
+            {
+                auto pass = commands.render({.color = {{.target = *target}}});
+                pass.bind(*pipeline);
+                pass.push_descriptors(0, {{0, *texture, *sampler}});
+                pass.push_constants(std::array{1.0f, 1.0f, 1.0f, 1.0f});
+                pass.draw({.vertices = 3});
+            }
+            commands.copy(*target, *readback);
+            const auto ticket = queue.submit(std::move(commands));
+            if (!ticket || !device().wait(*ticket)) {
+                return std::nullopt;
+            }
+            return read<pixel>(*readback)[(8 * 16) + 8][0];
+        };
+        EXPECT_EQ(level_read({}), 2);
+        EXPECT_EQ(level_read({.lod_bias = 1.0f}), 3);
+        EXPECT_EQ(level_read({.min_lod = 4.0f}), 4);
+        EXPECT_EQ(level_read({.max_lod = 1.0f}), 1);
+
+        EXPECT_TRUE(
+            has_error(vk::sampler::make(device(), {.min_lod = 2.0f, .max_lod = 1.0f, .name = "empty"}),
+                      vk::error_code::invalid_argument, "sampler 'empty': min_lod 2 is above max_lod 1"));
+        EXPECT_TRUE(has_error(vk::sampler::make(device(), {.lod_bias = 1e6f}),
+                              vk::error_code::invalid_argument, "lod_bias 1e+06 is outside"));
+    }
+
     TEST_F(vulkan, a_depth_target_with_stencil_is_sampled_by_a_later_pass_through_its_depth) {
         const auto queue = device().queue();
         const auto depth = vk::image::make(
