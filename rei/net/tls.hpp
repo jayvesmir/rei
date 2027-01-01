@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <optional>
 #include <span>
@@ -12,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/net/socket.hpp"
 #include "rei/net/stream.hpp"
@@ -139,3 +141,5 @@ namespace rei::net::tls {
         auto accept(net::socket socket) const -> std::expected<tls::stream, rei::error>;
     };
 } // namespace rei::net::tls
+
+template <> struct std::formatter<rei::net::tls::version> : rei::core::detail::enum_formatter {};

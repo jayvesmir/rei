@@ -126,8 +126,11 @@ cc_library(
     deps = [
         ":error",
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:mapped_file",
     ],
+
+    implementation_deps = ["//rei/core:enum_text"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

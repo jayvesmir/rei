@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <initializer_list>
 #include <limits>
 #include <optional>
@@ -24,6 +25,8 @@
 
 namespace rei::media::tests {
     namespace {
+        enum class elsewhere : std::uint8_t { something };
+
         auto bytes_of(std::initializer_list<std::uint8_t> values) -> std::vector<std::byte> {
             return values |
                    std::views::transform([](std::uint8_t value) -> std::byte { return std::byte{value}; }) |
@@ -428,5 +431,16 @@ namespace rei::media::tests {
         }
         EXPECT_FALSE(media::file_source::open(scratch() / "nowhere.bin"));
         EXPECT_FALSE(media::file_source::open(scratch()));
+    }
+
+    TEST(media_tracks, enums_are_printed_by_name) {
+        static_assert(std::formattable<media::pixel_format, char> &&
+                      std::formattable<std::vector<media::chroma_siting>, char>);
+        static_assert(!std::formattable<tests::elsewhere, char>);
+
+        EXPECT_EQ(std::format("{} {} {}", media::matrix::bt2020, media::range::limited, media::transfer::pq),
+                  "bt2020 limited pq");
+        EXPECT_EQ(std::format("[{:>6}]", media::frame_format::nv12), "[  nv12]");
+        EXPECT_EQ(std::format("{}", static_cast<media::primaries>(22)), "22");
     }
 } // namespace rei::media::tests

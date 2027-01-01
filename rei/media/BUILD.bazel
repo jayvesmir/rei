@@ -46,8 +46,11 @@ cc_library(
         ":error",
         "//rei/core:ascii",
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:path_text",
     ],
+
+    implementation_deps = ["//rei/core:enum_text"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -171,8 +174,11 @@ cc_library(
         ":error",
         ":image_core",
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:path_text",
     ],
+
+    implementation_deps = ["//rei/core:enum_text"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -343,7 +349,10 @@ cc_library(
         ":speaker_output",
         ":tracks",
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
+
+    implementation_deps = ["//rei/core:enum_text"],
 
     cxxopts = CXXOPTS,
     target_compatible_with = NOT_ON_THE_WEB,
@@ -384,7 +393,10 @@ cc_library(
         ":error",
         ":tracks",
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
+
+    implementation_deps = ["//rei/core:enum_text"],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],

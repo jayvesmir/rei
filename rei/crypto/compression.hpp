@@ -3,12 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/crypto/error_code.hpp"
 
@@ -22,6 +25,23 @@ namespace rei::crypto {
 
         brotli,
     };
+
+    [[nodiscard]] constexpr auto to_string(crypto::compression_format format) noexcept -> std::string_view {
+        switch (format) {
+        case compression_format::deflate:
+            return "deflate";
+        case compression_format::zlib:
+            return "zlib";
+        case compression_format::gzip:
+            return "gzip";
+        case compression_format::zstd:
+            return "zstd";
+        case compression_format::brotli:
+            return "brotli";
+        }
+
+        std::unreachable();
+    }
 
     struct compress_options {
         std::optional<std::int32_t> level{};
@@ -101,3 +121,5 @@ namespace rei::crypto {
             });
     }
 } // namespace rei::crypto
+
+template <> struct std::formatter<rei::crypto::compression_format> : rei::core::detail::enum_formatter {};

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <optional>
 #include <source_location>
@@ -11,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/ml/array.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
@@ -45,3 +47,5 @@ namespace rei::ml {
                            std::source_location location = std::source_location::current())
         -> std::vector<ml::array>;
 } // namespace rei::ml
+
+template <> struct std::formatter<rei::ml::shader_language> : rei::core::detail::enum_formatter {};

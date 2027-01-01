@@ -3,10 +3,12 @@
 #include <array>
 #include <cstddef>
 #include <expected>
+#include <format>
 #include <optional>
 #include <span>
 #include <utility>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 
 namespace rei::crypto {
@@ -93,3 +95,5 @@ namespace rei::crypto {
         return crypto::hash<Hash, crypto::digest_size(Hash).value()>(data);
     }
 } // namespace rei::crypto
+
+template <> struct std::formatter<rei::crypto::hash_function> : rei::core::detail::enum_formatter {};

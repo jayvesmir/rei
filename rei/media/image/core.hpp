@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 
 namespace rei::media {
@@ -500,9 +501,9 @@ namespace rei::media {
     };
 } // namespace rei::media
 
-template <> struct std::formatter<rei::media::pixel_format> : std::formatter<std::string_view> {
-    template <typename Context>
-    auto format(rei::media::pixel_format format, Context& context) const -> typename Context::iterator {
-        return std::formatter<std::string_view>::format(rei::media::to_string(format), context);
-    }
-};
+template <> struct std::formatter<rei::media::pixel_format> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::primaries> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::transfer> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::alpha_mode> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::chroma> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::media::orientation> : rei::core::detail::enum_formatter {};

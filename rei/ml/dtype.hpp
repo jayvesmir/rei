@@ -5,6 +5,8 @@
 #include <optional>
 #include <string_view>
 
+#include "rei/core/detail/formatters.hpp"
+
 namespace rei::ml {
     enum class dtype : std::uint8_t {
         boolean,
@@ -36,9 +38,4 @@ namespace rei::ml {
     [[nodiscard]] auto to_dtype(std::string_view name) noexcept -> std::optional<ml::dtype>;
 } // namespace rei::ml
 
-template <> struct std::formatter<rei::ml::dtype> : std::formatter<std::string_view> {
-    template <typename Context>
-    auto format(rei::ml::dtype dtype, Context& context) const -> typename Context::iterator {
-        return std::formatter<std::string_view>::format(rei::ml::to_string(dtype), context);
-    }
-};
+template <> struct std::formatter<rei::ml::dtype> : rei::core::detail::enum_formatter {};

@@ -36,6 +36,31 @@ cc_library(
 )
 
 cc_library(
+    name = "formatters",
+    include_prefix = "core",
+
+    hdrs = ["detail/formatters.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei:__subpackages__"],
+)
+
+cc_library(
+    name = "enum_text",
+    include_prefix = "core",
+
+    hdrs = ["detail/enum_text.hpp"],
+
+    deps = [
+        ":formatters",
+        "@magic_enum//:magic_enum",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei:__subpackages__"],
+)
+
+cc_library(
     name = "path_text",
     include_prefix = "core",
 

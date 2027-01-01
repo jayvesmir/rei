@@ -15,6 +15,7 @@
 #include <openssl/rand.h>
 
 #include "rei/core/bytes.hpp"
+#include "rei/core/detail/enum_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
 #include "rei/core/utf8.hpp"
@@ -625,3 +626,12 @@ namespace rei::net::websocket {
         return {};
     }
 } // namespace rei::net::websocket
+
+template <> struct magic_enum::customize::enum_range<rei::net::websocket::close_code> {
+    static constexpr auto min = 1000;
+    static constexpr auto max = 1015;
+};
+
+template auto rei::core::detail::enum_text(rei::net::websocket::role value) -> std::string;
+template auto rei::core::detail::enum_text(rei::net::websocket::kind value) -> std::string;
+template auto rei::core::detail::enum_text(rei::net::websocket::close_code value) -> std::string;

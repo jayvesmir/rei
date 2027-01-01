@@ -2,14 +2,18 @@
 #include <array>
 #include <cstddef>
 #include <expected>
+#include <format>
 #include <span>
 #include <vector>
 
 #include "gtest/gtest.h"
 
 #include "rei/core/error.hpp"
+#include "rei/net/endpoint.hpp"
 #include "rei/net/http.hpp"
 #include "rei/net/tests/support.hpp"
+#include "rei/net/tls.hpp"
+#include "rei/net/websocket.hpp"
 
 namespace rei::net::tests {
     TEST(http_message, headers_keep_order_and_duplicates) {
@@ -68,5 +72,19 @@ namespace rei::net::tests {
         EXPECT_EQ(calls, 2);
 
         EXPECT_EQ(http::body{}.size(), 0u);
+    }
+
+    TEST(http_message, what_an_exchange_holds_can_be_printed) {
+        static_assert(std::formattable<std::vector<net::ip_endpoint>, char>);
+
+        EXPECT_EQ(std::format("{} {}", http::method::delete_, http::version::http_1_1), "DELETE HTTP/1.1");
+        EXPECT_EQ(std::format("{}, {}", http::status::not_found, static_cast<http::status>(599)),
+                  "404 Not Found, 599");
+        EXPECT_EQ(std::format("{} {}", net::ip_endpoint{.address = "127.0.0.1", .port = 80},
+                              net::ip_endpoint{.address = "::1", .port = 443}),
+                  "127.0.0.1:80 [::1]:443");
+        EXPECT_EQ(std::format("{} {} {}", tls::version::tls_1_3, websocket::close_code::going_away,
+                              static_cast<websocket::close_code>(4000)),
+                  "tls_1_3 going_away 4000");
     }
 } // namespace rei::net::tests

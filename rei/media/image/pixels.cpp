@@ -8,9 +8,11 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 
+#include "rei/core/detail/enum_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/image/core.hpp"
@@ -355,3 +357,9 @@ namespace rei::media {
         return {};
     }
 } // namespace rei::media
+
+template auto rei::core::detail::enum_text(rei::media::primaries value) -> std::string;
+template auto rei::core::detail::enum_text(rei::media::transfer value) -> std::string;
+template auto rei::core::detail::enum_text(rei::media::alpha_mode value) -> std::string;
+template auto rei::core::detail::enum_text(rei::media::chroma value) -> std::string;
+template auto rei::core::detail::enum_text(rei::media::orientation value) -> std::string;

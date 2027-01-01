@@ -25,6 +25,7 @@
 #include <unistd.h>
 #endif
 
+#include "rei/core/detail/enum_text.hpp"
 #include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/media/audio/detail.hpp"
@@ -552,3 +553,8 @@ namespace rei::media {
         };
     }
 } // namespace rei::media
+
+template auto rei::core::detail::enum_text(rei::media::matrix value) -> std::string;
+template auto rei::core::detail::enum_text(rei::media::range value) -> std::string;
+template auto rei::core::detail::enum_text(rei::media::chroma_siting value) -> std::string;
+template auto rei::core::detail::enum_text(rei::media::frame_format value) -> std::string;

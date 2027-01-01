@@ -15,9 +15,13 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
 
-    implementation_deps = ["@aws-lc//:crypto"],
+    implementation_deps = [
+        "//rei/core:enum_text",
+        "@aws-lc//:crypto",
+    ],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
@@ -39,6 +43,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
 
     implementation_deps = ["@zlib//:zlib"],
@@ -65,6 +70,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
 
     implementation_deps = ["@zstd//:zstd"],
@@ -89,6 +95,7 @@ cc_library(
 
     deps = [
         "//rei/core:error",
+        "//rei/core:formatters",
     ],
 
     implementation_deps = [

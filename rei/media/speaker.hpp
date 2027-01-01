@@ -5,12 +5,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <utility>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/core/error.hpp"
 #include "rei/media/tracks.hpp"
 
@@ -101,3 +103,5 @@ namespace rei::media {
         [[nodiscard]] auto error() const -> std::optional<rei::error>;
     };
 } // namespace rei::media
+
+template <> struct std::formatter<rei::media::speaker_state> : rei::core::detail::enum_formatter {};
