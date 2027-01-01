@@ -80,6 +80,7 @@ namespace {
         std::vector<entry> entries;
         std::map<std::uint32_t, std::map<std::uint32_t, binding>> sets;
         std::vector<structure> structures;
+        std::map<std::string, std::uint32_t> strides;
         std::optional<std::vector<constant>> constants;
         std::vector<std::string> vertex_formats;
         std::map<std::uint32_t, constant_default> specializations;
@@ -146,7 +147,7 @@ namespace {
         return name;
     }
 
-    auto lay_out(std::vector<constant> members) -> structure {
+    auto lay_out(std::vector<constant> members, std::uint32_t unit) -> structure {
         std::ranges::sort(members, {}, &constant::offset);
 
         auto laid_out = structure{.members = std::move(members)};
@@ -155,8 +156,9 @@ namespace {
             end = member.offset + member.size;
             laid_out.alignment = std::max(laid_out.alignment, member.alignment);
         }
-        laid_out.size =
-            ((end + 3) / 4 * 4 + laid_out.alignment - 1) / laid_out.alignment * laid_out.alignment;
+
+        const auto multiple = std::max(laid_out.alignment, unit);
+        laid_out.size = (end + multiple - 1) / multiple * multiple;
 
         return laid_out;
     }
@@ -176,8 +178,38 @@ namespace {
         return {};
     }
 
-    auto mirror(const SpvReflectBlockVariable& member, std::string_view what,
-                std::vector<structure>& structures) -> std::expected<constant, std::string> {
+    auto mirror(const SpvReflectBlockVariable& member, std::string_view what, pipeline_shaders& program)
+        -> std::expected<constant, std::string>;
+
+    auto mirror_struct(const SpvReflectBlockVariable& mirrored, std::string_view what,
+                       std::string_view member_what, std::uint32_t unit, pipeline_shaders& program)
+        -> std::expected<structure, std::string> {
+        auto members = std::vector<constant>{};
+        for (const auto& member : std::span{mirrored.members, mirrored.member_count}) {
+            auto mirrored_member = mirror(member, member_what, program);
+            if (!mirrored_member) {
+                return std::unexpected(std::move(mirrored_member).error());
+            }
+
+            members.push_back(std::move(*mirrored_member));
+        }
+
+        auto name = struct_name(*mirrored.type_description, what);
+        if (!name) {
+            return std::unexpected(std::move(name).error());
+        }
+
+        auto laid_out = lay_out(std::move(members), unit);
+        laid_out.name = std::move(*name);
+        if (const auto stride = program.strides.find(laid_out.name); stride != program.strides.end()) {
+            laid_out.size = std::max(laid_out.size, stride->second);
+        }
+
+        return laid_out;
+    }
+
+    auto mirror(const SpvReflectBlockVariable& member, std::string_view what, pipeline_shaders& program)
+        -> std::expected<constant, std::string> {
         const auto& type = *member.type_description;
         const auto& numeric = member.numeric;
         const auto reflected = std::string_view{member.name != nullptr ? member.name : ""};
@@ -190,7 +222,7 @@ namespace {
             return std::unexpected(std::move(name).error());
         }
         if (is_struct && !is_array && member.member_count == 1 && member.members[0].offset == 0) {
-            return mirror(member.members[0], what, structures).transform([&](constant wrapped) -> constant {
+            return mirror(member.members[0], what, program).transform([&](constant wrapped) -> constant {
                 wrapped.name = std::move(*name);
                 wrapped.offset = member.offset;
 
@@ -204,27 +236,15 @@ namespace {
             mirrored.size = 8;
             mirrored.alignment = 8;
         } else if (is_struct) {
-            auto members = std::vector<constant>{};
-            for (const auto& inner : std::span{member.members, member.member_count}) {
-                auto mirrored_inner = mirror(inner, what, structures);
-                if (!mirrored_inner) {
-                    return mirrored_inner;
-                }
-
-                members.push_back(std::move(*mirrored_inner));
-            }
-
-            auto nested = struct_name(type, std::format("{} '{}'", what, reflected));
+            auto nested = mirror_struct(member, std::format("{} '{}'", what, reflected), what, 1, program);
             if (!nested) {
                 return std::unexpected(std::move(nested).error());
             }
 
-            auto laid_out = lay_out(std::move(members));
-            laid_out.name = std::move(*nested);
-            mirrored.type = laid_out.name;
-            mirrored.size = laid_out.size;
-            mirrored.alignment = laid_out.alignment;
-            if (const auto added = add(structures, std::move(laid_out), what); !added) {
+            mirrored.type = nested->name;
+            mirrored.size = nested->size;
+            mirrored.alignment = nested->alignment;
+            if (const auto added = add(program.structures, std::move(*nested), what); !added) {
                 return std::unexpected(added.error());
             }
         } else {
@@ -289,6 +309,24 @@ namespace {
         return mirrored;
     }
 
+    auto elements_of(const SpvReflectDescriptorBinding& bound, bool has_variants)
+        -> std::vector<SpvReflectBlockVariable> {
+        const auto is_mirrored =
+            !has_variants && bound.descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+
+        return std::span{bound.block.members, is_mirrored ? bound.block.member_count : 0} |
+               std::views::filter([](const SpvReflectBlockVariable& member) -> bool {
+                   const auto& type = *member.type_description;
+                   const auto flags = type.type_flags;
+
+                   return type.op == SpvOpTypeRuntimeArray && type.traits.array.dims_count == 1 &&
+                          (flags & SPV_REFLECT_TYPE_FLAG_STRUCT) != 0 &&
+                          (flags & SPV_REFLECT_TYPE_FLAG_REF) == 0 && type.type_name != nullptr &&
+                          !std::string_view{type.type_name}.starts_with("_Array_");
+               }) |
+               std::ranges::to<std::vector>();
+    }
+
     auto words_in(const std::string& file) -> std::expected<std::vector<std::uint32_t>, std::string> {
         auto source = std::ifstream{file, std::ios::binary};
         const auto bytes = std::vector<char>{std::istreambuf_iterator<char>{source}, {}};
@@ -302,8 +340,8 @@ namespace {
         return words;
     }
 
-    auto read(pipeline_shaders& program, const std::string& file, std::span<const std::string_view> wanted)
-        -> std::expected<void, std::string> {
+    auto read(pipeline_shaders& program, const std::string& file, std::span<const std::string_view> wanted,
+              bool has_variants) -> std::expected<void, std::string> {
         auto found = words_in(file);
         if (!found) {
             return std::unexpected(std::move(found).error());
@@ -363,6 +401,15 @@ namespace {
                 return std::unexpected(std::format("{} is {} '{}', and {} '{}' in an earlier module", what,
                                                    made.type, made.name, known->second.type,
                                                    known->second.name));
+            }
+        }
+
+        for (const auto& bound :
+             std::span{reflected.descriptor_bindings, reflected.descriptor_binding_count}) {
+            for (const auto& elements : elements_of(bound, has_variants)) {
+                if (const auto name = struct_name(*elements.type_description, "an element")) {
+                    program.strides[*name] = elements.type_description->traits.array.stride;
+                }
             }
         }
 
@@ -483,27 +530,34 @@ namespace {
                 }
 
                 if (reflected_binding.descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
-                    const auto& block = reflected_binding.block;
                     const auto what = std::format("{}: uniform block '{}'", where, *name);
-                    const auto member_what = std::format("{}: in uniform block '{}', member", where, *name);
-                    auto members = std::vector<constant>{};
-                    for (const auto& member : std::span{block.members, block.member_count}) {
-                        auto mirrored = mirror(member, member_what, program.structures);
-                        if (!mirrored) {
-                            return std::unexpected(std::move(mirrored).error());
-                        }
-
-                        members.push_back(std::move(*mirrored));
+                    auto mirrored = mirror_struct(
+                        reflected_binding.block, what,
+                        std::format("{}: in uniform block '{}', member", where, *name), 4, program);
+                    if (!mirrored) {
+                        return std::unexpected(std::move(mirrored).error());
                     }
-
-                    auto laid_out = lay_out(std::move(members));
-                    auto named = struct_name(*reflected_binding.type_description, what);
-                    if (!named) {
-                        return std::unexpected(std::move(named).error());
+                    if (const auto added = add(program.structures, std::move(*mirrored), what); !added) {
+                        return std::unexpected(added.error());
                     }
-
-                    laid_out.name = std::move(*named);
-                    if (const auto added = add(program.structures, std::move(laid_out), what); !added) {
+                }
+                for (const auto& elements : elements_of(reflected_binding, has_variants)) {
+                    const auto what = std::format("{}: the element of storage buffer '{}'", where, *name);
+                    auto mirrored = mirror_struct(
+                        elements, what,
+                        std::format("{}: in an element of storage buffer '{}', member", where, *name), 1,
+                        program);
+                    if (!mirrored) {
+                        return std::unexpected(std::move(mirrored).error());
+                    }
+                    if (const auto stride = elements.type_description->traits.array.stride;
+                        stride != mirrored->size || stride % mirrored->alignment != 0) {
+                        return std::unexpected(std::format(
+                            "{} is mirrored by a struct of {} bytes with an alignment of {}, and the "
+                            "elements are {} bytes apart; pad or rename the struct in the shader",
+                            what, mirrored->size, mirrored->alignment, stride));
+                    }
+                    if (const auto added = add(program.structures, std::move(*mirrored), what); !added) {
                         return std::unexpected(added.error());
                     }
                 }
@@ -530,7 +584,7 @@ namespace {
 
                 auto constants = std::vector<constant>{};
                 for (const auto& member : std::span{block.members, block.member_count}) {
-                    auto mirrored = mirror(member, "push constant", program.structures);
+                    auto mirrored = mirror(member, "push constant", program);
                     if (!mirrored) {
                         return std::unexpected(std::format("{}: {}", file, mirrored.error()));
                     }
@@ -701,7 +755,7 @@ namespace {
         add_line(text, "    }};");
     }
 
-    auto add_struct(std::string& text, std::string_view name, const std::vector<constant>& members) -> void {
+    auto add_struct(std::string& text, const structure& added) -> void {
         auto end = std::uint32_t{};
         auto paddings = std::uint32_t{};
         const auto pad = [&](std::uint32_t until) -> void {
@@ -711,27 +765,32 @@ namespace {
             }
         };
 
-        add_line(text, "\n    struct {} {{", name);
-        for (const auto& member : members) {
+        add_line(text, "\n    struct {} {{", added.name);
+        for (const auto& member : added.members) {
             pad(member.offset);
             add_line(text, "        {} {};", member.type, member.name);
             end = member.offset + member.size;
         }
-        pad((end + 3) / 4 * 4);
+        if (added.size - end >= added.alignment) {
+            pad(added.size);
+        }
         add_line(text, "    }};\n");
 
-        add_line(text, "    static_assert(sizeof({}) == {});", name, lay_out(members).size);
-        for (const auto& member : members) {
-            add_line(text, "    static_assert(offsetof({}, {}) == {});", name, member.name, member.offset);
+        add_line(text, "    static_assert(sizeof({}) == {});", added.name, added.size);
+        for (const auto& member : added.members) {
+            add_line(text, "    static_assert(offsetof({}, {}) == {});", added.name, member.name,
+                     member.offset);
         }
     }
 
     auto add_structs(std::string& text, const pipeline_shaders& program) -> void {
         for (const auto& mirrored : program.structures) {
-            add_struct(text, mirrored.name, mirrored.members);
+            add_struct(text, mirrored);
         }
         if (program.constants) {
-            add_struct(text, "constants", *program.constants);
+            auto constants = lay_out(*program.constants, 4);
+            constants.name = "constants";
+            add_struct(text, constants);
         }
     }
 
@@ -1012,7 +1071,7 @@ namespace {
         auto program = pipeline_shaders{};
         for (auto i = 0uz; i < files.size(); i++) {
             auto variant = pipeline_shaders{};
-            auto done = read(variants.empty() ? program : variant, files[i], wanted);
+            auto done = read(variants.empty() ? program : variant, files[i], wanted, !variants.empty());
             if (done && !variants.empty()) {
                 done = add_variant(program, variants[i], std::move(variant));
             }

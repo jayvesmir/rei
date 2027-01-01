@@ -308,7 +308,7 @@ namespace rei::gpu::tests {
                                 }));
     }
 
-    TEST_F(vulkan, a_uniform_block_with_nested_structs_and_padded_arrays_reads_what_its_mirror_wrote) {
+    TEST_F(vulkan, a_uniform_block_and_a_storage_buffer_are_read_as_their_mirrors_wrote_them) {
         const auto queue = device().queue();
         auto scene = vk::buffer::make(device(), {
                                                     .size = sizeof(shaders::gather::scene_data),
@@ -317,13 +317,20 @@ namespace rei::gpu::tests {
                                                     .name = "scene",
                                                 });
         const auto results = vk::buffer::make(device(), {
-                                                            .size = 7 * sizeof(float),
+                                                            .size = 9 * sizeof(float),
                                                             .usage = vk::buffer_usage::storage_buffer,
                                                             .host = vk::host_access::read_write,
                                                             .name = "results",
                                                         });
+        auto particles = vk::buffer::make(device(), {
+                                                        .size = 3 * sizeof(shaders::gather::particle),
+                                                        .usage = vk::buffer_usage::storage_buffer,
+                                                        .host = vk::host_access::write,
+                                                        .name = "particles",
+                                                    });
         ASSERT_TRUE(scene) << scene.error();
         ASSERT_TRUE(results) << results.error();
+        ASSERT_TRUE(particles) << particles.error();
 
         auto turn = std::array<float, 16>{};
         turn[(3 * 4) + 2] = 5.5f;
@@ -338,6 +345,11 @@ namespace rei::gpu::tests {
             .turns = {{{}, turn}},
         };
         ASSERT_TRUE(scene->write(std::as_bytes(std::span{&written, 1})));
+        ASSERT_TRUE(particles->write(std::array{
+            shaders::gather::particle{.place = {}, .mass = 1.0f, .speed = {1.0f, 1.0f, 1.0f}},
+            shaders::gather::particle{.place = {}, .mass = 6.5f, .speed = {2.0f, 2.0f, 2.0f}},
+            shaders::gather::particle{.place = {}, .mass = 3.0f, .speed = {3.0f, 3.0f, 8.5f}},
+        }));
 
         const auto shader = shaders::gather::compute();
         ASSERT_TRUE(shader) << shader.error();
@@ -351,7 +363,11 @@ namespace rei::gpu::tests {
         {
             auto pass = commands.compute();
             pass.bind(*pipeline);
-            pass.push_descriptors(shaders::gather::set_0{.scene = *scene, .results = *results});
+            pass.push_descriptors(shaders::gather::set_0{
+                .scene = *scene,
+                .results = *results,
+                .particles = *particles,
+            });
             pass.dispatch(1);
         }
 
@@ -359,7 +375,8 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(ticket) << ticket.error();
         ASSERT_TRUE(device().wait(*ticket));
 
-        EXPECT_EQ(read<float>(*results), (std::vector<float>{0.25f, 2.5f, 0.75f, 3.5f, 4.5f, 7.0f, 5.5f}));
+        EXPECT_EQ(read<float>(*results),
+                  (std::vector<float>{0.25f, 2.5f, 0.75f, 3.5f, 4.5f, 7.0f, 5.5f, 6.5f, 8.5f}));
     }
 
     TEST_F(vulkan, variants_of_one_source_share_an_interface_and_compute_differently) {
