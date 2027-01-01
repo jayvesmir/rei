@@ -17,7 +17,8 @@ namespace rei::net::backend {
     using native_handle = int;
 
     auto resolve(const net::ip_endpoint& endpoint, net::communication_domain domain,
-                 net::transport_protocol protocol) -> std::expected<net::ip_endpoint, rei::error>;
+                 net::transport_protocol protocol, std::optional<std::chrono::steady_clock::time_point> until,
+                 const std::stop_token& stop) -> std::expected<net::ip_endpoint, rei::error>;
 
     class socket_backend {
       private:

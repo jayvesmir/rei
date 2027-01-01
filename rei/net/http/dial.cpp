@@ -26,6 +26,10 @@ namespace rei::net::http::detail {
                      const std::stop_token& stop) -> std::expected<net::socket, rei::error> {
             // Names try IPv4 first, then IPv6. A failed connect is reported over a failed lookup.
             std::optional<rei::error> error;
+            const auto ends_the_attempt = [](const rei::error& failed) -> bool {
+                return failed.code() == net::error_code::timed_out ||
+                       failed.code() == std::errc::operation_canceled;
+            };
 
             for (const auto domain : {net::communication_domain::ipv4, net::communication_domain::ipv6}) {
                 if (where.ipv6 && domain == net::communication_domain::ipv4) {
@@ -33,8 +37,12 @@ namespace rei::net::http::detail {
                 }
 
                 auto endpoint = net::resolve({.address = where.address, .port = where.port}, domain,
-                                             net::transport_protocol::tcp);
+                                             net::transport_protocol::tcp, deadline, stop);
                 if (!endpoint) {
+                    if (ends_the_attempt(endpoint.error())) {
+                        return std::unexpected(endpoint.error());
+                    }
+
                     error = error.value_or(endpoint.error());
                     continue;
                 }
@@ -52,8 +60,7 @@ namespace rei::net::http::detail {
                 }
 
                 // A timeout used up the time there was to connect.
-                if (connected.error().code() == net::error_code::timed_out ||
-                    connected.error().code() == std::errc::operation_canceled) {
+                if (ends_the_attempt(connected.error())) {
                     return std::unexpected(connected.error());
                 }
 

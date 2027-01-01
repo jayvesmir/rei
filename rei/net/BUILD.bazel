@@ -21,6 +21,20 @@ cc_library(
 )
 
 cc_library(
+    name = "lookup",
+
+    hdrs = ["backend/lookup.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        ":common",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/net:__subpackages__"],
+)
+
+cc_library(
     name = "socket_posix",
     include_prefix = "rei/net/backend",
     strip_include_prefix = "backend/posix",
@@ -39,7 +53,10 @@ cc_library(
         ":common",
     ],
 
-    implementation_deps = ["@magic_enum//:magic_enum"],
+    implementation_deps = [
+        ":lookup",
+        "@magic_enum//:magic_enum",
+    ],
 
     cxxopts = CXXOPTS,
     visibility = ["//visibility:private"],
@@ -60,7 +77,10 @@ cc_library(
         ":common",
     ],
 
-    implementation_deps = ["@magic_enum//:magic_enum"],
+    implementation_deps = [
+        ":lookup",
+        "@magic_enum//:magic_enum",
+    ],
 
     linkopts = ["ws2_32.lib"],
 
