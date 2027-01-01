@@ -5,14 +5,19 @@
 #include <utility>
 #include <vector>
 
-#include "hwy/highway.h"
-
+#include "rei/media/detail/targets.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/image/yuv.hpp"
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "rei/media/image/yuv.cpp"
+#include "hwy/foreach_target.h"
+
+#include "hwy/highway.h"
+
 HWY_BEFORE_NAMESPACE();
 
-namespace rei::media::yuv {
+namespace rei::media::yuv::HWY_NAMESPACE {
     namespace {
         namespace portable = hwy::HWY_NAMESPACE;
 
@@ -103,6 +108,18 @@ namespace rei::media::yuv {
             return portable::ConvertTo(floats{}, portable::PromoteTo(integers{}, loaded));
         }
 
+        HWY_INLINE HWY_ATTR auto rounded(vector value, const kernel& settings) noexcept -> whole_vector {
+            const floats lanes;
+            if (settings.reweighs) {
+                value =
+                    portable::Min(portable::Max(value, portable::Zero(lanes)), portable::Set(lanes, 1.0f));
+            }
+
+            return portable::ConvertInRangeTo(
+                integers{},
+                portable::MulAdd(value, portable::Set(lanes, settings.top), portable::Set(lanes, 0.5f)));
+        }
+
         template <typename SampleType>
         HWY_INLINE HWY_ATTR auto quarter(const kernel& settings, const row_inputs<SampleType>& row,
                                          std::size_t column, whole_vector& red, whole_vector& green,
@@ -111,14 +128,6 @@ namespace rei::media::yuv {
             const integers whole;
             const auto top = portable::Set(lanes, settings.top);
             const auto half = portable::Set(lanes, 0.5f);
-            const auto rounded = [&](vector value) -> whole_vector {
-                if (settings.reweighs) {
-                    value = portable::Min(portable::Max(value, portable::Zero(lanes)),
-                                          portable::Set(lanes, 1.0f));
-                }
-
-                return portable::ConvertInRangeTo(whole, portable::MulAdd(value, top, half));
-            };
             const auto chroma = [&](std::span<const SampleType> samples,
                                     std::span<const float> sums) -> vector {
                 return sums.empty() ? load(samples, column)
@@ -143,12 +152,13 @@ namespace rei::media::yuv {
                     luma, portable::Set(lanes, settings.weights.blue_luma),
                     portable::MulAdd(blue_chroma, portable::Set(lanes, settings.weights.blue_chroma),
                                      portable::Set(lanes, settings.weights.blue_offset)));
-                red = rounded(red_value);
-                green = rounded(green_value);
-                blue = rounded(blue_value);
+                red = rounded(red_value, settings);
+                green = rounded(green_value, settings);
+                blue = rounded(blue_value, settings);
             } else {
                 red = rounded(portable::MulAdd(luma, portable::Set(lanes, settings.weights.luma_scale),
-                                               portable::Set(lanes, settings.weights.luma_offset)));
+                                               portable::Set(lanes, settings.weights.luma_offset)),
+                              settings);
                 green = red;
                 blue = red;
             }
@@ -402,6 +412,28 @@ namespace rei::media::yuv {
                 std::ranges::copy(remainder, destination.data.subspan(start).begin());
             }
         }
+
+        auto convert(const yuv::planes& source, const media::pixels& destination) -> void {
+            const auto wide = detail::layout_of(destination.info.format).sample_bytes == 2;
+            if (source.depth > 8 && wide) {
+                convert_rows<std::uint16_t, std::uint16_t>(source, destination);
+            } else if (source.depth > 8) {
+                convert_rows<std::uint16_t, std::uint8_t>(source, destination);
+            } else if (wide) {
+                convert_rows<std::uint8_t, std::uint16_t>(source, destination);
+            } else {
+                convert_rows<std::uint8_t, std::uint8_t>(source, destination);
+            }
+        }
+    } // namespace
+} // namespace rei::media::yuv::HWY_NAMESPACE
+
+HWY_AFTER_NAMESPACE();
+
+#if HWY_ONCE
+namespace rei::media::yuv {
+    namespace {
+        HWY_EXPORT(convert);
     } // namespace
 
     auto coefficients_of(const yuv::planes& source) noexcept -> yuv::coefficients {
@@ -452,17 +484,7 @@ namespace rei::media::yuv {
     }
 
     auto convert(const yuv::planes& source, const media::pixels& destination) -> void {
-        const auto wide = detail::layout_of(destination.info.format).sample_bytes == 2;
-        if (source.depth > 8 && wide) {
-            convert_rows<std::uint16_t, std::uint16_t>(source, destination);
-        } else if (source.depth > 8) {
-            convert_rows<std::uint16_t, std::uint8_t>(source, destination);
-        } else if (wide) {
-            convert_rows<std::uint8_t, std::uint16_t>(source, destination);
-        } else {
-            convert_rows<std::uint8_t, std::uint8_t>(source, destination);
-        }
+        HWY_DYNAMIC_DISPATCH(convert)(source, destination);
     }
 } // namespace rei::media::yuv
-
-HWY_AFTER_NAMESPACE();
+#endif

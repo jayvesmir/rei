@@ -2,6 +2,9 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//rei:copts.bzl", "CXXOPTS", "SHADER_COMPILER")
 
+# Highway's Bazel target declares its functions dllimport under MSVC, although it is linked statically.
+STATIC_HIGHWAY = ["HWY_DLLEXPORT="]
+
 cc_test(
     name = "tests",
     size = "small",
@@ -24,14 +27,17 @@ cc_test(
         "//rei/media:image_core",
         "//rei/media:jpeg",
         "//rei/media:png",
+        "//rei/media:vector_targets",
         "//rei/media:yuv",
         "@googletest//:gtest_main",
+        "@highway//:hwy",
         "@libavif//:avif",
         "@libjpeg_turbo//:jpeg",
     ],
 
     linkstatic = True,
 
+    local_defines = STATIC_HIGHWAY,
     cxxopts = CXXOPTS,
 )
 
