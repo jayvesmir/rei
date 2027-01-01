@@ -234,8 +234,12 @@ cc_library(
         "//rei/core:error",
     ],
 
-    implementation_deps = ["@highway//:hwy"],
+    implementation_deps = [
+        ":vector_targets",
+        "@highway//:hwy",
+    ],
 
+    local_defines = STATIC_HIGHWAY,
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )

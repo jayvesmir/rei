@@ -130,12 +130,15 @@ cc_test(
         "//rei/media:pcm",
         "//rei/media:resample",
         "//rei/media:tracks",
+        "//rei/media:vector_targets",
         "//rei/media:wav",
         "@googletest//:gtest_main",
+        "@highway//:hwy",
     ],
 
     linkstatic = True,
 
+    local_defines = STATIC_HIGHWAY,
     cxxopts = CXXOPTS,
 )
 
