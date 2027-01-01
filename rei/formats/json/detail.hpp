@@ -19,17 +19,19 @@
 #endif
 
 namespace rei::formats::json::detail {
+    inline constexpr std::uint64_t indexed_bit = 0x20;
     inline constexpr std::uint64_t doomed_bit = 0x40;
     inline constexpr std::uint64_t loose_bit = 0x80;
     inline constexpr std::uint64_t tethered_bit = 0x10;
     inline constexpr auto text_padding = 16uz;
+    inline constexpr auto indexed_from = 32uz;
 
     struct chunk {
         chunk* next;
     };
 
     struct arena {
-        chunk* chunks;
+        std::atomic<chunk*> chunks;
         std::size_t slots;
         std::size_t text;
         std::atomic<bool> dirty;
@@ -41,6 +43,15 @@ namespace rei::formats::json::detail {
     };
 
     static_assert(sizeof(header) == sizeof(node));
+
+    struct lookup {
+        std::atomic<std::uint64_t> state;
+        arena* owner;
+        chunk* table;
+        std::size_t mask;
+    };
+
+    static_assert(sizeof(lookup) == sizeof(node) * 2);
 
     struct region {
         arena* owner;
@@ -70,8 +81,20 @@ namespace rei::formats::json::detail {
         return (held.meta & loose_bit) != 0;
     }
 
+    inline auto is_indexed(const node& held) noexcept -> bool {
+        return (held.meta & indexed_bit) != 0;
+    }
+
     inline auto header_of(const node& held) noexcept -> header& {
         return *reinterpret_cast<header*>(slots_of(held) - 1);
+    }
+
+    inline auto lookup_of(const node& held) noexcept -> lookup& {
+        return *(reinterpret_cast<lookup*>(slots_of(held) - (is_owner(held) ? 1 : 0)) - 1);
+    }
+
+    constexpr auto lookup_nodes(json::kind kind, std::size_t slots) noexcept -> std::size_t {
+        return kind == kind::object && slots >= indexed_from * 2 ? sizeof(lookup) / sizeof(node) : 0;
     }
 
     constexpr auto is_continuation(char unit) noexcept -> bool {

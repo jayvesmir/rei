@@ -331,6 +331,15 @@ namespace rei::formats::json {
                 return m_floor;
             }
 
+            [[nodiscard]] REI_JSON_OUTLINE auto _indexed_block(const char* cursor, std::size_t leading,
+                                                               std::size_t count) -> detail::node* {
+                auto* block = _block(cursor, leading + count);
+                ::new (static_cast<void*>(block))
+                    detail::lookup{.state = 0, .owner = m_arena, .table = nullptr, .mask = 0};
+                m_slots += leading;
+                return block + leading;
+            }
+
             [[nodiscard]] auto _unicode(const char* from, char*& into) -> const char* {
                 const auto unit = hex_quad(from + 2);
                 if (unit >= not_hex) {
@@ -709,7 +718,9 @@ namespace rei::formats::json {
                 *frame = {.meta = detail::tag(kind), .natural = 0};
                 if (count != 0) {
                     const auto rooted = m_depth == 1;
-                    auto* block = _block(cursor, count + (rooted ? 1 : 0));
+                    const auto leading = detail::lookup_nodes(kind, count);
+                    auto* block = leading != 0 ? _indexed_block(cursor, leading, count + (rooted ? 1 : 0))
+                                               : _block(cursor, count + (rooted ? 1 : 0));
                     if (rooted) {
                         ::new (static_cast<void*>(block)) detail::header{.owned = m_arena, .capacity = count};
                         block++;
@@ -731,8 +742,9 @@ namespace rei::formats::json {
                     }
 
                     *frame = {
-                        .meta = detail::tag(kind, rooted ? detail::owner_bit : 0,
-                                            kind == kind::object ? count / 2 : count),
+                        .meta = detail::tag(
+                            kind, (rooted ? detail::owner_bit : 0) | (leading != 0 ? detail::indexed_bit : 0),
+                            kind == kind::object ? count / 2 : count),
                         .slots = reinterpret_cast<json::value*>(block),
                     };
                     m_slots += count;
