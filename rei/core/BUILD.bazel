@@ -157,6 +157,21 @@ cc_library(
 )
 
 cc_library(
+    name = "stop_signals",
+    include_prefix = "core",
+
+    srcs = ["stop_signals/stop_signals.cpp"],
+    hdrs = ["stop_signals.hpp"],
+
+    deps = [
+        ":error",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "core",
     include_prefix = "core",
 
@@ -165,6 +180,7 @@ cc_library(
         ":bytes",
         ":error",
         ":mapped_file",
+        ":stop_signals",
         ":url",
         ":utf8",
         ":version",

@@ -1319,6 +1319,21 @@ namespace rei::net::tests {
         EXPECT_LT(std::chrono::steady_clock::now() - start, 2s);
     }
 
+    TEST(http_client_server, a_run_with_a_stop_token_ends_when_a_stop_is_requested) {
+        std::stop_source stop;
+        http::server server{[&](http::request&) -> http::response {
+            stop.request_stop();
+            return {.body = "ok"};
+        }};
+        const auto local = server.listen({.address = "127.0.0.1", .port = 0});
+        ASSERT_TRUE(local) << local.error();
+        std::jthread running{[&] -> void { EXPECT_TRUE(server.run(stop.get_token())); }};
+
+        const auto response = exchange_raw(local->port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        ASSERT_TRUE(response) << response.error();
+        EXPECT_TRUE(response->contains("Connection: close\r\n"));
+    }
+
     TEST(http_client_server, stop_timeout_ends_a_slow_request_an_unread_answer_and_a_handshake) {
         for (const auto secure : {false, true}) {
             std::latch handled{2};
