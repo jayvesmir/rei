@@ -65,6 +65,14 @@ namespace rei::net::backend::detail {
         constexpr int send_flags = 0;
 #endif
 
+#if defined(__APPLE__)
+        // macOS ignores MSG_DONTWAIT when it sends, so a send that may only wait for a time needs a socket
+        // that doesn't block in the kernel.
+        constexpr auto always_non_blocking = true;
+#else
+        constexpr auto always_non_blocking = false;
+#endif
+
         auto errno_code() -> std::error_code {
             return {errno, std::generic_category()};
         }
@@ -428,7 +436,7 @@ namespace rei::net::backend {
         }
 
         const auto end = wait_end();
-        if (!end || !m_stop.stop_possible()) {
+        if (!end || (!detail::always_non_blocking && !m_stop.stop_possible())) {
             return end;
         }
 
@@ -633,7 +641,7 @@ namespace rei::net::backend {
             }
 
             out.m_socket = ::accept(m_socket, nullptr, nullptr);
-        } while (!out.is_open() && errno == EINTR);
+        } while (!out.is_open() && detail::should_retry(wait_end->has_value()));
 
         if (!out.is_open()) {
             return std::unexpected(rei::error{detail::errno_code(), "failed to accept socket"});
@@ -793,8 +801,9 @@ namespace rei::net::backend {
 
     auto socket_backend::set_non_blocking(bool enabled) -> std::expected<void, rei::error> {
         const auto flags = ::fcntl(m_socket, F_GETFL);
+        const auto non_blocking = enabled || detail::always_non_blocking;
         if (flags == -1 ||
-            ::fcntl(m_socket, F_SETFL, enabled ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == -1) {
+            ::fcntl(m_socket, F_SETFL, non_blocking ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == -1) {
             return std::unexpected(rei::error{detail::errno_code(), "failed to set socket blocking mode"});
         }
 

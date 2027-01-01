@@ -191,6 +191,25 @@ namespace rei::net::tests {
         EXPECT_TRUE(pair->client.wait_writable(std::nullopt));
     }
 
+    TEST(socket_timeout, a_send_times_out_while_the_peer_reads_nothing) {
+        auto pair = make_tcp_pair();
+        ASSERT_TRUE(pair) << pair.error();
+        ASSERT_TRUE(pair->client.set_timeout(50ms));
+
+        const std::vector<std::byte> chunk(1024uz * 1024);
+        auto queued = 0uz;
+        auto sent = pair->client.send(chunk);
+        while (sent) {
+            queued += *sent;
+            sent = pair->client.send(chunk);
+        }
+        EXPECT_TRUE(has_error(sent, net::error_code::timed_out));
+
+        ASSERT_TRUE(pair->client.set_timeout(std::nullopt));
+        std::jthread reader{[&] -> void { (void)receive_exactly(pair->accepted, queued + 1); }};
+        EXPECT_TRUE(pair->client.send(as_bytes("x")));
+    }
+
     TEST(socket_timeout, non_blocking_sockets_ignore_the_timeout) {
         auto pair = make_tcp_pair();
         ASSERT_TRUE(pair) << pair.error();
