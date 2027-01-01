@@ -1,0 +1,70 @@
+name: Sanitizers
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizers:
+    name: linux / x64 / clang / sanitizers
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    environment:
+      name: rei
+      deployment: false
+
+    env:
+      CC: clang
+      CARGO_BAZEL_LOCKFILE_MODE: error
+      # Undefined behaviour is checked in rei's own files only: libaom's encoder reads through a null pointer.
+      SANITIZERS: >-
+        -c opt --copt=-gline-tables-only --features=asan --linkopt=-fsanitize=undefined
+        --per_file_copt=//rei/.*@-fsanitize=undefined,-fno-sanitize-recover=undefined
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Clang 23
+        if: ${{ !env.ACT }}
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          sudo add-apt-repository -y "deb http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main"
+          sudo apt-get install -y clang-23 libclang-rt-23-dev
+          sudo ln -sf /usr/bin/clang-23 /usr/local/bin/clang
+
+      - name: Start the Bazel cache
+        id: bazel-cache
+        if: ${{ !env.ACT }}
+        continue-on-error: true
+        env:
+          BAZEL_REMOTE_S3_ACCESS_KEY_ID: ${{ secrets.BAZEL_CACHE_ACCESS_KEY_ID }}
+          BAZEL_REMOTE_S3_SECRET_ACCESS_KEY: ${{ secrets.BAZEL_CACHE_SECRET_ACCESS_KEY }}
+          BAZEL_REMOTE_S3_BUCKET: ${{ secrets.BAZEL_CACHE_BUCKET }}
+          BAZEL_REMOTE_S3_ENDPOINT: ${{ secrets.BAZEL_CACHE_ENDPOINT }}
+          BAZEL_REMOTE_S3_PREFIX: ${{ secrets.BAZEL_CACHE_PREFIX }}
+          KEY_PREFIX: linux-x64-clang
+        run: bash .github/bazel_cache.sh start
+
+      # The runner has no Vulkan driver and no sound server, so the tests that need one skip themselves.
+      - name: Test
+        run: |
+          bazel test $SANITIZERS --test_env=ASAN_OPTIONS=allocator_may_return_null=1 --keep_going --build_tests_only \
+            --test_output=errors --nocache_test_results //rei/...
+
+      - name: Wait for the Bazel cache's uploads
+        if: ${{ !cancelled() && steps.bazel-cache.outputs.started == 'true' && !env.ACT }}
+        continue-on-error: true
+        run: bash .github/bazel_cache.sh wait
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-results-sanitizers
+          path: |
+            bazel-testlogs/**/test.xml
+            bazel-testlogs/**/test.log
