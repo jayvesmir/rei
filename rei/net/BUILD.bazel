@@ -308,6 +308,8 @@ cc_library(
         ":tls",
     ],
 
+    implementation_deps = ["//rei/crypto:compression_deflate"],
+
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"]
 )

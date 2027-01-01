@@ -21,6 +21,8 @@
 #include "rei/core/error.hpp"
 #include "rei/core/error_code.hpp"
 #include "rei/core/url.hpp"
+#include "rei/crypto/compression.hpp"
+#include "rei/crypto/error_code.hpp"
 #include "rei/net/any_stream.hpp"
 #include "rei/net/error_code.hpp"
 #include "rei/net/http.hpp"
@@ -51,6 +53,7 @@ namespace rei::net::http {
 
         constexpr auto copy_size = 16uz * 1024;
         constexpr auto send_size = 256uz * 1024;
+        constexpr auto compressed_piece_size = 1uz * 1024;
         constexpr auto interim_limit = 100uz;
 
         auto failure(std::error_code code, std::string detail,
@@ -397,6 +400,95 @@ namespace rei::net::http {
 
             return http::body{std::move(reader), size};
         }
+
+        auto is_gzip(const http::headers& headers) -> bool {
+            auto codings = 0uz;
+            auto gzip = false;
+            for (const auto& [name, value] : headers) {
+                if (core::ascii_iequals(name, "content-encoding")) {
+                    codings++;
+                    gzip = core::ascii_iequals(value, "gzip") || core::ascii_iequals(value, "x-gzip");
+                }
+            }
+
+            return codings == 1 && gzip;
+        }
+
+        struct gzip_source {
+            std::shared_ptr<lease> held;
+            crypto::decompressor<crypto::compression_format::gzip> decompressor;
+            std::vector<std::byte> decompressed{};
+            std::size_t taken{};
+            bool complete{true};
+        };
+
+        auto decompress_next(gzip_source& source) -> std::expected<void, rei::error> {
+            source.decompressed.clear();
+            source.taken = 0;
+
+            std::array<std::byte, compressed_piece_size> piece{};
+            const auto read = source.held->connection->read_body(piece);
+            if (!read) {
+                source.held->connection.reset();
+                return std::unexpected(read.error());
+            }
+            if (*read == 0) {
+                source.held->release();
+                if (!source.complete) {
+                    return failure(crypto::make_error_code(crypto::error_code::truncated_data),
+                                   "the response body ends inside its gzip stream");
+                }
+
+                return {};
+            }
+
+            const auto complete = source.decompressor.decompress_chunk(std::span{piece}.first(*read),
+                                                                       source.decompressed, std::nullopt);
+            if (!complete) {
+                source.held->connection.reset();
+                return std::unexpected(complete.error());
+            }
+
+            source.complete = *complete;
+            return {};
+        }
+
+        auto decompressed_body(std::shared_ptr<lease> held) -> std::expected<http::body, rei::error> {
+            auto decompressor = crypto::decompressor<crypto::compression_format::gzip>::make();
+            if (!decompressor) {
+                return std::unexpected(decompressor.error());
+            }
+
+            auto source = std::make_shared<gzip_source>(
+                gzip_source{.held = std::move(held), .decompressor = std::move(*decompressor)});
+
+            return http::body{
+                [source =
+                     std::move(source)](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+                    auto filled = 0uz;
+                    while (filled < out.size()) {
+                        const auto ready = std::span{source->decompressed}.subspan(source->taken);
+                        if (ready.empty()) {
+                            if (!source->held->connection) {
+                                break;
+                            }
+                            if (auto next = decompress_next(*source); !next) {
+                                return std::unexpected(next.error());
+                            }
+
+                            continue;
+                        }
+
+                        const auto part = ready.first(std::min(ready.size(), out.size() - filled));
+                        std::ranges::copy(part, out.subspan(filled).begin());
+                        source->taken += part.size();
+                        filled += part.size();
+                    }
+
+                    return filled;
+                },
+            };
+        }
     } // namespace
 
     client::client(http::client_options options)
@@ -413,6 +505,13 @@ namespace rei::net::http {
             if (!own.find(name)) {
                 request.headers.add(name, value);
             }
+        }
+
+        const auto may_decompress = m_options.accept_compressed && request.method != "HEAD" &&
+                                    !request.headers.find("Accept-Encoding") &&
+                                    !request.headers.find("Range");
+        if (may_decompress) {
+            request.headers.add("Accept-Encoding", "gzip");
         }
 
         for (auto redirects = 0u;; redirects++) {
@@ -451,6 +550,15 @@ namespace rei::net::http {
             if (framing.kind == h1::body_kind::none ||
                 (framing.kind == h1::body_kind::sized && framing.size == 0)) {
                 held->release();
+            } else if (may_decompress && is_gzip(response.headers)) {
+                auto body = decompressed_body(std::move(held));
+                if (!body) {
+                    return std::unexpected(body.error());
+                }
+
+                response.body = std::move(*body);
+                response.headers.remove("Content-Encoding");
+                response.headers.remove("Content-Length");
             } else {
                 response.body = streamed_body(std::move(held), framing);
             }
