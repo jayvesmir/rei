@@ -306,6 +306,40 @@ namespace rei::formats::tests {
         EXPECT_EQ(members.find("a").and_then(&json::value::as_integer), 1);
     }
 
+    TEST(json_value, compares_and_releases_documents_of_any_depth) {
+        constexpr auto depth = 300'000uz;
+        const auto brackets = std::string(depth, '[') + std::string(depth, ']');
+        auto document = json::parse(brackets, {.max_depth = depth}).value_or(nullptr);
+        const auto copy = document;
+        EXPECT_TRUE(document == copy);
+
+        document.edit_array()->get().push_back(1);
+        EXPECT_FALSE(document == copy);
+        document = nullptr;
+
+        json::value built{json::object{{"last", 1}, {"first", 0}}};
+        json::value reordered{json::object{{"first", 0}, {"last", 1}}};
+        json::value different{json::object{{"last", 2}, {"first", 0}}};
+        for (auto i = 0; i < 100'000; i++) {
+            for (auto* held : {&built, &reordered, &different}) {
+                json::object outer;
+                outer.set("held", std::move(*held));
+                *held = std::move(outer);
+            }
+        }
+        EXPECT_TRUE(built == reordered);
+        EXPECT_FALSE(built == different);
+    }
+
+    TEST(json_value, equality_ignores_a_repeated_member_that_lookups_pass_over) {
+        const auto repeated = tests::parsed(R"({"id": {"old": [1]}, "id": {"new": [2, 3]}})");
+        EXPECT_EQ(repeated, tests::parsed(R"({"id": {"old": [9]}, "id": {"new": [2, 3]}})"));
+        EXPECT_EQ(repeated, tests::parsed(R"({"id": {"new": [2, 3]}})"));
+        EXPECT_NE(repeated, tests::parsed(R"({"id": {"old": [1]}, "id": {"new": [2, 4]}})"));
+        EXPECT_NE(repeated, tests::parsed(R"({"id": {"new": [2, 3]}, "other": 1})"));
+        EXPECT_NE(tests::parsed(R"({"id": 1, "other": 1})"), tests::parsed(R"({"id": 1, "id": 1})"));
+    }
+
     TEST(json_value, copies_are_deep_and_a_parsed_document_is_edited_in_place) {
         auto document = tests::parsed(R"({
             "name": "a string that is long enough to live in the document's buffer",

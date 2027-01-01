@@ -148,7 +148,7 @@ namespace rei::formats::json {
                 }
             }
 
-            auto free_block(node& held) noexcept -> void {
+            auto free_block(const node& held) noexcept -> void {
                 if (!is_indexed(held)) {
                     deallocate(&header_of(held));
                     return;
@@ -303,59 +303,173 @@ namespace rei::formats::json {
                 };
             }
 
-            auto release_tree(node& held) noexcept -> void {
-                auto* slots = slots_of(held);
-                const auto count = slot_count(held);
-
-                if (!is_pristine(held)) {
-                    for (auto i = 0uz; i < count; i++) {
-                        release(slots[i]);
-                    }
-                }
-
-                if (!is_owner(held)) {
-                    return;
-                }
-
-                auto* owned = header_of(held).owned;
-                if (is_loose(held)) {
-                    free_block(held);
-                }
-                if (owned != nullptr) {
-                    close_arena(*owned);
-                }
+            auto unreleased(const node& held) noexcept -> node {
+                return {
+                    .meta = tag(kind_of(held), held.meta & (owner_bit | loose_bit | indexed_bit),
+                                is_pristine(held) ? 0 : slot_count(held)),
+                    .slots = held.slots,
+                };
             }
 
-            auto covers(const node& whole, const node& other) noexcept -> bool {
-                const auto* slots = slots_of(whole);
-                const auto* others = slots_of(other);
+            auto release_tree(const node& root) noexcept -> void {
+                node outer{};
+                auto current = unreleased(root);
 
-                for (auto i = 0uz; i < size_of(whole); i++) {
-                    const auto key = text_of(slots[i * 2]);
-                    if (locate(whole, key) != i) {
+                while (is_container(current)) {
+                    auto* slots = slots_of(current);
+                    auto left = size_of(current);
+                    while (left != 0 && !is_container(slots[left - 1])) {
+                        left--;
+                        release(slots[left]);
+                    }
+
+                    if (left != 0) {
+                        resize(current, left - 1);
+                        const auto inner = unreleased(slots[left - 1]);
+                        slots[left - 1] = outer;
+                        outer = current;
+                        current = inner;
                         continue;
                     }
 
-                    const auto match = locate(other, key);
-                    if (!match || !equal(slots[(i * 2) + 1], others[(*match * 2) + 1])) {
+                    const auto emptied = current;
+                    current = outer;
+                    if (is_container(current)) {
+                        outer = slots_of(current)[size_of(current)];
+                    }
+
+                    if (!is_owner(emptied)) {
+                        continue;
+                    }
+
+                    auto* owned = header_of(emptied).owned;
+                    if (is_loose(emptied)) {
+                        free_block(emptied);
+                    }
+                    if (owned != nullptr) {
+                        close_arena(*owned);
+                    }
+                }
+            }
+
+            auto equal_scalars(const node& lhs, const node& rhs) noexcept -> bool {
+                if (kind_of(lhs) != kind_of(rhs)) {
+                    return false;
+                }
+
+                switch (kind_of(lhs)) {
+                case kind::null:
+                    return true;
+                case kind::boolean:
+                    return lhs.natural == rhs.natural;
+                case kind::integer:
+                    return lhs.natural == rhs.natural && ((lhs.meta ^ rhs.meta) & unsigned_bit) == 0;
+                case kind::floating:
+                    return lhs.floating == rhs.floating;
+                case kind::string:
+                    return text_of(lhs) == text_of(rhs);
+                default:
+                    return false;
+                }
+            }
+
+            auto same_layout(const node& lhs, const node& rhs) noexcept -> bool {
+                struct stretch {
+                    const node* next;
+                    const node* last;
+                    const node* other;
+                };
+
+                std::vector<stretch> trail;
+                stretch level{.next = &lhs, .last = &lhs + 1, .other = &rhs};
+
+                while (true) {
+                    while (level.next != level.last && equal_scalars(*level.next, *level.other)) {
+                        level.next++;
+                        level.other++;
+                    }
+
+                    if (level.next == level.last) {
+                        if (trail.empty()) {
+                            return true;
+                        }
+
+                        level = trail.back();
+                        trail.pop_back();
+                        continue;
+                    }
+
+                    const auto& own = *level.next;
+                    const auto& other = *level.other;
+                    if (!is_container(own) || kind_of(own) != kind_of(other) ||
+                        size_of(own) != size_of(other)) {
                         return false;
+                    }
+
+                    level.next++;
+                    level.other++;
+                    if (level.next != level.last) {
+                        trail.push_back(level);
+                    }
+
+                    level = {
+                        .next = slots_of(own),
+                        .last = slots_of(own) + slot_count(own),
+                        .other = slots_of(other),
+                    };
+                }
+            }
+
+            auto same_members(const node& lhs, const node& rhs) noexcept -> bool {
+                std::vector<std::pair<node, node>> pending;
+                const auto compare_later = [&](const node& own, const node& other) -> void {
+                    if (!equal_scalars(own, other)) {
+                        pending.emplace_back(own, other);
+                    }
+                };
+
+                compare_later(lhs, rhs);
+                while (!pending.empty()) {
+                    const auto [own, other] = pending.back();
+                    pending.pop_back();
+                    if (!is_container(own) || kind_of(own) != kind_of(other)) {
+                        return false;
+                    }
+
+                    const auto* slots = slots_of(own);
+                    const auto* others = slots_of(other);
+                    if (kind_of(own) == kind::array) {
+                        if (size_of(own) != size_of(other)) {
+                            return false;
+                        }
+                        for (auto i = 0uz; i < size_of(own); i++) {
+                            compare_later(slots[i], others[i]);
+                        }
+
+                        continue;
+                    }
+
+                    for (auto i = 0uz; i < size_of(own); i++) {
+                        const auto key = text_of(slots[i * 2]);
+                        if (locate(own, key) != i) {
+                            continue;
+                        }
+
+                        const auto match = locate(other, key);
+                        if (!match) {
+                            return false;
+                        }
+
+                        compare_later(slots[(i * 2) + 1], others[(*match * 2) + 1]);
+                    }
+                    for (auto i = 0uz; i < size_of(other); i++) {
+                        if (!locate(own, text_of(others[i * 2]))) {
+                            return false;
+                        }
                     }
                 }
 
                 return true;
-            }
-
-            auto equal_members(const node& lhs, const node& rhs) noexcept -> bool {
-                const auto* slots = slots_of(lhs);
-                const auto* others = slots_of(rhs);
-
-                auto aligned = size_of(lhs) == size_of(rhs);
-                for (auto i = 0uz; aligned && i < size_of(lhs); i++) {
-                    aligned = text_of(slots[i * 2]) == text_of(others[i * 2]) &&
-                              equal(slots[(i * 2) + 1], others[(i * 2) + 1]);
-                }
-
-                return aligned || (covers(lhs, rhs) && covers(rhs, lhs));
             }
         } // namespace
 
@@ -464,37 +578,7 @@ namespace rei::formats::json {
         }
 
         auto equal(const node& lhs, const node& rhs) noexcept -> bool {
-            if (kind_of(lhs) != kind_of(rhs)) {
-                return false;
-            }
-
-            switch (kind_of(lhs)) {
-            case kind::null:
-                return true;
-            case kind::boolean:
-                return lhs.natural == rhs.natural;
-            case kind::integer:
-                return lhs.natural == rhs.natural && ((lhs.meta ^ rhs.meta) & unsigned_bit) == 0;
-            case kind::floating:
-                return lhs.floating == rhs.floating;
-            case kind::string:
-                return text_of(lhs) == text_of(rhs);
-            case kind::array: {
-                const auto* slots = slots_of(lhs);
-                const auto* others = slots_of(rhs);
-
-                auto same = size_of(lhs) == size_of(rhs);
-                for (auto i = 0uz; same && i < size_of(lhs); i++) {
-                    same = equal(slots[i], others[i]);
-                }
-
-                return same;
-            }
-            case kind::object:
-                return equal_members(lhs, rhs);
-            }
-
-            return false;
+            return same_layout(lhs, rhs) || (is_container(lhs) && same_members(lhs, rhs));
         }
     } // namespace detail
 
