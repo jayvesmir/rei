@@ -139,6 +139,9 @@ public enum unary_operation : uint {
     absolute,
     sin,
     cos,
+    floor,
+    round,
+    erf,
 }
 
 public enum binary_operation : uint {
@@ -197,6 +200,12 @@ public T apply<T : __BuiltinFloatingPointType>(unary_operation operation, T x, T
         return __realCast<T>(wave_of(__realCast<float>(x), false));
     case unary_operation.cos:
         return __realCast<T>(wave_of(__realCast<float>(x), true));
+    case unary_operation.floor:
+        return floor(x);
+    case unary_operation.round:
+        return rint(x);
+    case unary_operation.erf:
+        return __realCast<T>(error_function_of(__realCast<float>(x)));
 #endif
     case unary_operation.sqrt:
         return sqrt(x);

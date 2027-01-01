@@ -40,6 +40,9 @@ namespace rei::ml::detail {
             absolute,
             sin,
             cos,
+            floor,
+            round,
+            erf,
         };
         enum class binary : std::uint8_t { add, subtract, multiply, divide, maximum, minimum, power };
         enum class comparison : std::uint8_t { equal, not_equal, less, less_equal };

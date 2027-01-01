@@ -35,6 +35,7 @@ namespace rei::ml::backend::cpu {
                 case nodes::function::log:
                 case nodes::function::tanh:
                 case nodes::function::sigmoid:
+                case nodes::function::erf:
                     return series;
                 case nodes::function::sqrt:
                 case nodes::function::reciprocal:

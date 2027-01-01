@@ -170,6 +170,16 @@ namespace rei::ml {
         -> ml::array;
     [[nodiscard]] auto absolute(const ml::array& value,
                                 std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto floor(const ml::array& value,
+                             std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto ceil(const ml::array& value,
+                            std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto trunc(const ml::array& value,
+                             std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto round(const ml::array& value,
+                             std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto erf(const ml::array& value,
+                           std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto gelu(const ml::array& value,
                             std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto silu(const ml::array& value,

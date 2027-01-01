@@ -35,6 +35,36 @@ public float wave_of(float x, bool is_cosine) {
     return is_turned ? -wave : wave;
 }
 
+public float error_function_of(float x) {
+    if (is_no_number(x)) {
+        return no_number;
+    }
+
+    const float size = abs(x);
+    if (size < 1.0) {
+        precise const float square = x * x;
+        precise float series = -8.01019254e-4 + square * 7.85385782e-5;
+        series = 5.18832775e-3 + square * series;
+        series = -2.6853811e-2 + square * series;
+        series = 1.12835854e-1 + square * series;
+        series = -3.7612626e-1 + square * series;
+        series = 1.28379166e-1 + square * series;
+        precise const float found = x + x * series;
+        return found;
+    }
+
+    const float held = min(size, 4.0);
+    precise float power = -4.41336364e-4 + held * 2.16868502e-5;
+    power = 4.20456193e-3 + held * power;
+    power = -2.52082571e-2 + held * power;
+    power = 1.08418576e-1 + held * power;
+    power = 6.33219898e-1 + held * power;
+    power = 1.12957847 + held * power;
+    power = -1.88040227e-4 + held * power;
+    const float found = 1.0 - exp(-power);
+    return is_below_zero(x) ? -found : found;
+}
+
 // logarithm and power_of_two are adapted from e_powf.c of fdlibm, converted to float by Ian Lance Taylor,
 // Cygnus Support, ian@cygnus.com.
 //

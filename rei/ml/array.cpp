@@ -472,6 +472,18 @@ namespace rei::ml {
         return apply({.function = nodes::function::absolute}, value, location);
     }
 
+    auto floor(const ml::array& value, std::source_location location) -> ml::array {
+        return apply({.function = nodes::function::floor}, value, location);
+    }
+
+    auto round(const ml::array& value, std::source_location location) -> ml::array {
+        return apply({.function = nodes::function::round}, value, location);
+    }
+
+    auto erf(const ml::array& value, std::source_location location) -> ml::array {
+        return apply({.function = nodes::function::erf}, value, location);
+    }
+
     auto sum(const ml::array& value, std::source_location location) -> ml::array {
         return fold("sum", nodes::reduction::sum, value, detail::every_axis(value), location);
     }

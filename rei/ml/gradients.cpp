@@ -8,6 +8,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -108,6 +109,14 @@ namespace rei::ml {
                 return slope * ml::cos(step.inputs[0], node.precision, step.location);
             case nodes::function::cos:
                 return slope * -step.here(ml::sin(step.inputs[0], node.precision, step.location));
+            case nodes::function::floor:
+            case nodes::function::round:
+                return ml::full(step.inputs[0].shape(), 0, step.inputs[0].dtype(), step.location);
+            case nodes::function::erf: {
+                const auto bell =
+                    step.here(ml::exp(-step.here(input * input), ml::precision::full, step.location));
+                return slope * (bell * ml::operand{2 * std::numbers::inv_sqrtpi, step.location});
+            }
             }
 
             std::unreachable();

@@ -35,6 +35,9 @@ namespace rei::ml::backend {
             constexpr auto rare = std::array{
                 backend::word_of(backend::step_kind::unary, nodes::function::sin),
                 backend::word_of(backend::step_kind::unary, nodes::function::cos),
+                backend::word_of(backend::step_kind::unary, nodes::function::floor),
+                backend::word_of(backend::step_kind::unary, nodes::function::round),
+                backend::word_of(backend::step_kind::unary, nodes::function::erf),
                 backend::word_of(backend::step_kind::binary, nodes::binary::power),
             };
             return std::ranges::contains(rare, link.word & 0xFFU);
