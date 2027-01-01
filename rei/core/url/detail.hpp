@@ -41,7 +41,8 @@ namespace rei::core::detail {
     auto percent_encode(std::string_view input, detail::encode_set set) -> std::string;
 
     // url/host.cpp
-    auto parse_host(std::string_view input, bool is_opaque) -> std::expected<std::string, rei::error>;
+    [[nodiscard]] auto parse_host(std::string_view input, bool is_opaque)
+        -> std::expected<std::string, rei::error>;
 
     // url/parser.cpp
     enum class parse_state {
@@ -68,8 +69,9 @@ namespace rei::core::detail {
     };
 
     auto is_special(std::string_view scheme) -> bool;
-    auto basic_parse(std::string_view raw_input, const detail::url_record_view* base, detail::url_record& url,
-                     std::optional<detail::parse_state> state_override = std::nullopt)
+    [[nodiscard]] auto basic_parse(std::string_view raw_input, const detail::url_record_view* base,
+                                   detail::url_record& url,
+                                   std::optional<detail::parse_state> state_override = std::nullopt)
         -> std::expected<void, rei::error>;
 
     template <typename String> auto includes_credentials(const detail::url_fields<String>& url) -> bool {

@@ -149,7 +149,7 @@ namespace rei::nsh::testing {
         headless(std::shared_ptr<detail::kept_errors> kept, detail::headless_box app) noexcept
             : m_kept(std::move(kept)), m_app(std::move(app)) {}
 
-        auto _step(std::expected<void, rei::error> ran) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _step(std::expected<void, rei::error> ran) -> std::expected<void, rei::error> {
             if (!m_kept || (!ran && ran.error().code() == nsh::error_code::on_engine_thread)) {
                 return ran;
             }

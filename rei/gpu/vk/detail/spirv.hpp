@@ -17,10 +17,11 @@ namespace rei::gpu::vk::detail {
         neither,
     };
 
-    auto read_file(const std::filesystem::path& file) -> std::expected<std::vector<std::byte>, rei::error>;
+    [[nodiscard]] auto read_file(const std::filesystem::path& file)
+        -> std::expected<std::vector<std::byte>, rei::error>;
     auto content_of(std::span<const std::byte> data) noexcept -> detail::shader_content;
-    auto spirv_words(std::span<const std::byte> data)
+    [[nodiscard]] auto spirv_words(std::span<const std::byte> data)
         -> std::expected<std::vector<std::uint32_t>, rei::error>;
-    auto entry_points(std::span<const std::uint32_t> spirv)
+    [[nodiscard]] auto entry_points(std::span<const std::uint32_t> spirv)
         -> std::expected<std::vector<std::string>, rei::error>;
 } // namespace rei::gpu::vk::detail

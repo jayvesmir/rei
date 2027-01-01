@@ -100,7 +100,7 @@ namespace rei::gpu::vk {
         }
 
         template <typename ItemType, typename CallType>
-        auto enumerate(std::string_view call_name, const CallType& call)
+        [[nodiscard]] auto enumerate(std::string_view call_name, const CallType& call)
             -> std::expected<std::vector<ItemType>, rei::error> {
             auto items = std::vector<ItemType>{};
             auto result = VK_INCOMPLETE;
@@ -353,9 +353,10 @@ namespace rei::gpu::vk {
 
         auto end_commands(std::uint64_t serial, std::optional<vk::ticket> ticket,
                           std::vector<detail::retired> items) -> void;
-        auto take_pool(std::uint32_t family) -> std::expected<detail::command_pool, rei::error>;
+        [[nodiscard]] auto take_pool(std::uint32_t family) -> std::expected<detail::command_pool, rei::error>;
         auto take_staging(std::uint64_t capacity) -> std::optional<detail::retired>;
-        auto open_pipeline_cache(const std::filesystem::path& file) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto open_pipeline_cache(const std::filesystem::path& file)
+            -> std::expected<void, rei::error>;
         [[nodiscard]] auto save_pipeline_cache() const -> std::expected<void, rei::error>;
         [[nodiscard]] auto home_queue(vk::access home) const -> std::uint32_t;
 
@@ -485,13 +486,14 @@ namespace rei::gpu::vk {
 
         ~state();
 
-        auto resolve(std::span<const vk::descriptor> descriptors, VkDescriptorSet set,
-                     detail::descriptor_writes& resolved) const -> std::expected<void, std::string>;
+        [[nodiscard]] auto resolve(std::span<const vk::descriptor> descriptors, VkDescriptorSet set,
+                                   detail::descriptor_writes& resolved) const
+            -> std::expected<void, std::string>;
 
-        static auto lay_out(detail::pipeline_state& pipeline, const vk::device::state& context,
-                            std::span<const vk::shader> shaders,
-                            std::span<const vk::specialization> constants,
-                            std::span<const vk::set_layout> sets, std::uint32_t push_constant_size)
+        [[nodiscard]] static auto
+        lay_out(detail::pipeline_state& pipeline, const vk::device::state& context,
+                std::span<const vk::shader> shaders, std::span<const vk::specialization> constants,
+                std::span<const vk::set_layout> sets, std::uint32_t push_constant_size)
             -> std::expected<void, rei::error>;
     };
 
@@ -574,7 +576,7 @@ namespace rei::gpu::vk {
         std::string name;
         std::shared_ptr<swapchain::generation> current;
 
-        auto build(vk::extent wanted) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto build(vk::extent wanted) -> std::expected<void, rei::error>;
     };
 
     struct frame::state {

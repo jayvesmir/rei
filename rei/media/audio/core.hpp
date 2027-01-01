@@ -117,7 +117,7 @@ namespace rei::media {
         sound(const media::sound_info& info, std::vector<float> data, media::ticks time) noexcept;
 
         template <typename AudioType>
-        static auto _read(AudioType& audio) -> std::expected<media::sound, rei::error> {
+        [[nodiscard]] static auto _read(AudioType& audio) -> std::expected<media::sound, rei::error> {
             const auto& from = audio.stream().sound;
             const auto longest = static_cast<media::ticks>(from.rate) * detail::longest_gap.count();
             auto data = std::vector<float>{};
@@ -138,16 +138,19 @@ namespace rei::media {
         }
 
       public:
-        static auto make(const media::sound_info& info, media::ticks length, media::ticks time = {})
-            -> std::expected<media::sound, rei::error>;
-        static auto make(const media::sound_info& info, std::vector<float> data, media::ticks time = {})
-            -> std::expected<media::sound, rei::error>;
+        [[nodiscard]] static auto make(const media::sound_info& info, media::ticks length,
+                                       media::ticks time = {}) -> std::expected<media::sound, rei::error>;
+        [[nodiscard]] static auto make(const media::sound_info& info, std::vector<float> data,
+                                       media::ticks time = {}) -> std::expected<media::sound, rei::error>;
 
-        static auto load(const std::filesystem::path& file) -> std::expected<media::sound, rei::error>;
-        static auto decode(std::span<const std::byte> data) -> std::expected<media::sound, rei::error>;
+        [[nodiscard]] static auto load(const std::filesystem::path& file)
+            -> std::expected<media::sound, rei::error>;
+        [[nodiscard]] static auto decode(std::span<const std::byte> data)
+            -> std::expected<media::sound, rei::error>;
 
         template <media::file_demuxer DemuxerType, media::sound_decoder DecoderType>
-        static auto load(const std::filesystem::path& file) -> std::expected<media::sound, rei::error> {
+        [[nodiscard]] static auto load(const std::filesystem::path& file)
+            -> std::expected<media::sound, rei::error> {
             using audio_type = media::basic_audio<DemuxerType, DecoderType>;
 
             return audio_type::open(file).and_then(
@@ -158,7 +161,8 @@ namespace rei::media {
         }
 
         template <media::file_demuxer DemuxerType, media::sound_decoder DecoderType>
-        static auto decode(std::span<const std::byte> data) -> std::expected<media::sound, rei::error> {
+        [[nodiscard]] static auto decode(std::span<const std::byte> data)
+            -> std::expected<media::sound, rei::error> {
             using audio_type = media::basic_audio<DemuxerType, DecoderType>;
 
             return DemuxerType::open(media::file_source{data | std::ranges::to<std::vector>()})
@@ -185,10 +189,10 @@ namespace rei::media {
         [[nodiscard]] auto convert(const media::sound_info& info) const
             -> std::expected<media::sound, rei::error>;
 
-        auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error>;
 
         template <media::encoding_audio_codec CodecType>
-        auto save(const std::filesystem::path& file, const CodecType& encoding) const
+        [[nodiscard]] auto save(const std::filesystem::path& file, const CodecType& encoding) const
             -> std::expected<void, rei::error>;
     };
 
@@ -207,7 +211,7 @@ namespace rei::media {
             : m_decoder(std::move(decoder)), m_stream(std::move(stream)) {}
 
         template <std::size_t index>
-        static auto _make(const media::audio_stream& stream)
+        [[nodiscard]] static auto _make(const media::audio_stream& stream)
             -> std::expected<basic_audio_decoder, rei::error> {
             using codec_type = std::tuple_element_t<index, std::tuple<CodecTypes...>>;
             using decoder_type = codec_type::decoder;
@@ -227,19 +231,20 @@ namespace rei::media {
         }
 
       public:
-        static auto make(const media::audio_stream& stream)
+        [[nodiscard]] static auto make(const media::audio_stream& stream)
             -> std::expected<basic_audio_decoder, rei::error> {
             return detail::check_info(stream.sound)
                 .and_then([&] -> std::expected<basic_audio_decoder, rei::error> { return _make<0>(stream); });
         }
 
-        static auto supports(const media::audio_stream& stream) -> std::expected<void, rei::error> {
+        [[nodiscard]] static auto supports(const media::audio_stream& stream)
+            -> std::expected<void, rei::error> {
             return make(stream).transform([]([[maybe_unused]] const basic_audio_decoder& made) -> void {});
         }
 
         [[nodiscard]] auto stream() const noexcept -> const media::audio_stream& { return m_stream; }
 
-        auto decode(const media::packet& packet) -> std::expected<media::sound, rei::error> {
+        [[nodiscard]] auto decode(const media::packet& packet) -> std::expected<media::sound, rei::error> {
             if (m_end && packet.time < *m_end) {
                 reset();
             }
@@ -282,7 +287,7 @@ namespace rei::media {
             : m_encoder(std::move(made)), m_info(info), m_stream(m_encoder.stream()),
               m_block(m_encoder.block()), m_next(-m_stream.priming) {}
 
-        auto _usable() const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _usable() const -> std::expected<void, rei::error> {
             if (m_failure) {
                 return std::unexpected(rei::error{
                     m_failure->code(),
@@ -297,7 +302,7 @@ namespace rei::media {
             return {};
         }
 
-        auto _encode(std::span<const float> block, std::vector<media::packet>& into)
+        [[nodiscard]] auto _encode(std::span<const float> block, std::vector<media::packet>& into)
             -> std::expected<void, rei::error> {
             if (auto encoded = m_encoder.encode(block, m_bytes); !encoded) {
                 m_failure = encoded.error();
@@ -310,7 +315,7 @@ namespace rei::media {
             return {};
         }
 
-        auto _finish() -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _finish() -> std::expected<void, rei::error> {
             if constexpr (requires(encoder& finished) {
                               { finished.finish() } -> std::same_as<std::expected<void, rei::error>>;
                           }) {
@@ -330,7 +335,7 @@ namespace rei::media {
       public:
         using codec = CodecType;
 
-        static auto make(const media::sound_info& info, const CodecType& settings = {})
+        [[nodiscard]] static auto make(const media::sound_info& info, const CodecType& settings = {})
             -> std::expected<basic_audio_encoder, rei::error> {
             if (auto checked = detail::check_info(info); !checked) {
                 return std::unexpected(std::move(checked).error());
@@ -355,7 +360,8 @@ namespace rei::media {
         [[nodiscard]] auto info() const noexcept -> const media::sound_info& { return m_info; }
         [[nodiscard]] auto stream() const noexcept -> const media::audio_stream& { return m_stream; }
 
-        auto encode(media::const_samples sound) -> std::expected<std::vector<media::packet>, rei::error> {
+        [[nodiscard]] auto encode(media::const_samples sound)
+            -> std::expected<std::vector<media::packet>, rei::error> {
             if (auto usable = _usable().and_then(
                     [&] -> std::expected<void, rei::error> { return detail::check_samples(sound, m_info); });
                 !usable) {
@@ -378,7 +384,7 @@ namespace rei::media {
             return packets;
         }
 
-        auto flush() -> std::expected<std::vector<media::packet>, rei::error> {
+        [[nodiscard]] auto flush() -> std::expected<std::vector<media::packet>, rei::error> {
             if (auto usable = _usable(); !usable) {
                 return std::unexpected(std::move(usable).error());
             }
@@ -456,7 +462,7 @@ namespace rei::media {
             m_ready.append_range(output.subspan(dropped * channels));
         }
 
-        auto _feed(std::span<const float> input) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _feed(std::span<const float> input) -> std::expected<void, rei::error> {
             m_input += static_cast<media::ticks>(input.size() / m_track.stream().sound.channels.count);
             if (!m_resampler) {
                 _append(input);
@@ -476,7 +482,7 @@ namespace rei::media {
             m_ended = true;
         }
 
-        auto _produce() -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _produce() -> std::expected<void, rei::error> {
             const auto& from = m_track.stream().sound;
             if (m_waiting) {
                 const auto gap = m_waiting->time() - m_input;
@@ -523,7 +529,7 @@ namespace rei::media {
             return {};
         }
 
-        auto _fill(std::size_t count) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _fill(std::size_t count) -> std::expected<void, rei::error> {
             while (_available() < count && !m_ended) {
                 if (auto made = _produce(); !made) {
                     return made;
@@ -534,7 +540,7 @@ namespace rei::media {
         }
 
       public:
-        static auto open(track_type track, const media::audio_options& options = {})
+        [[nodiscard]] static auto open(track_type track, const media::audio_options& options = {})
             -> std::expected<basic_audio, rei::error> {
             const auto from = track.stream().sound;
             auto decoder = DecoderType::make(track.stream());
@@ -559,14 +565,15 @@ namespace rei::media {
             return basic_audio{std::move(track), *std::move(decoder), info, std::move(resampler)};
         }
 
-        static auto open(const DemuxerType& file, const media::audio_options& options = {})
+        [[nodiscard]] static auto open(const DemuxerType& file, const media::audio_options& options = {})
             -> std::expected<basic_audio, rei::error> {
             return file.audio().and_then([&](track_type track) -> std::expected<basic_audio, rei::error> {
                 return open(std::move(track), options);
             });
         }
 
-        static auto open(const std::filesystem::path& file, const media::audio_options& options = {})
+        [[nodiscard]] static auto open(const std::filesystem::path& file,
+                                       const media::audio_options& options = {})
             -> std::expected<basic_audio, rei::error> {
             return DemuxerType::open(file).and_then(
                 [&](const DemuxerType& opened) -> std::expected<basic_audio, rei::error> {
@@ -583,7 +590,7 @@ namespace rei::media {
             return media::time_base{.numerator = 1, .denominator = m_info.rate}.to_duration(m_output);
         }
 
-        auto read(std::span<float> into) -> std::expected<std::size_t, rei::error> {
+        [[nodiscard]] auto read(std::span<float> into) -> std::expected<std::size_t, rei::error> {
             const auto channels = std::size_t{m_info.channels.count};
             if (into.size() % channels != 0) {
                 return std::unexpected(rei::error{
@@ -603,7 +610,7 @@ namespace rei::media {
             return count;
         }
 
-        auto next() -> std::expected<std::optional<media::sound>, rei::error> {
+        [[nodiscard]] auto next() -> std::expected<std::optional<media::sound>, rei::error> {
             if (auto filled = _fill(1); !filled) {
                 return std::unexpected(std::move(filled).error());
             }
@@ -622,7 +629,7 @@ namespace rei::media {
                 .transform([](media::sound made) -> std::optional<media::sound> { return made; });
         }
 
-        auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
             const auto target = media::time_base{.numerator = 1, .denominator = m_info.rate}.to_ticks(
                 std::max(time, std::chrono::nanoseconds{}));
             auto start = media::resampler::start{.input = target, .output = target};
@@ -657,7 +664,7 @@ namespace rei::media {
         basic_audio_writer(EncoderType encoder, MuxerType muxer) noexcept
             : m_encoder(std::move(encoder)), m_muxer(std::move(muxer)) {}
 
-        auto _write(std::expected<std::vector<media::packet>, rei::error> packets)
+        [[nodiscard]] auto _write(std::expected<std::vector<media::packet>, rei::error> packets)
             -> std::expected<void, rei::error> {
             if (!packets) {
                 return std::unexpected(std::move(packets).error());
@@ -673,8 +680,8 @@ namespace rei::media {
         }
 
       public:
-        static auto create(const std::filesystem::path& file, const media::sound_info& info,
-                           const typename EncoderType::codec& settings = {})
+        [[nodiscard]] static auto create(const std::filesystem::path& file, const media::sound_info& info,
+                                         const typename EncoderType::codec& settings = {})
             -> std::expected<basic_audio_writer, rei::error> {
             auto encoder = EncoderType::make(info, settings);
             if (!encoder) {
@@ -693,7 +700,7 @@ namespace rei::media {
             return m_encoder.stream();
         }
 
-        auto write(media::const_samples sound) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto write(media::const_samples sound) -> std::expected<void, rei::error> {
             if (!m_muxer) {
                 return std::unexpected(
                     rei::error{media::error_code::invalid_argument, "the audio writer is closed"});
@@ -709,7 +716,7 @@ namespace rei::media {
             return _write(m_encoder.encode(sound));
         }
 
-        auto close() -> std::expected<void, rei::error> {
+        [[nodiscard]] auto close() -> std::expected<void, rei::error> {
             if (!m_muxer) {
                 return std::unexpected(
                     rei::error{media::error_code::invalid_argument, "the audio writer is closed"});

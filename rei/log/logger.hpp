@@ -115,7 +115,7 @@ namespace rei::log {
             return made;
         }
 
-        auto flush() const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() const -> std::expected<void, rei::error>;
 
         template <typename... Args>
         auto trace(log::format_string<std::type_identity_t<Args>...> text, Args&&... args) const noexcept

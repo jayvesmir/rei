@@ -7,5 +7,5 @@
 #include "rei/formats/toml.hpp"
 
 namespace rei::formats {
-    auto to_json(const toml::value& value) -> std::expected<json::value, rei::error>;
+    [[nodiscard]] auto to_json(const toml::value& value) -> std::expected<json::value, rei::error>;
 } // namespace rei::formats

@@ -41,10 +41,11 @@ namespace rei::ml {
         auto operator=(const model&) -> model& = delete;
         auto operator=(model&&) noexcept -> model& = default;
 
-        static auto make(std::vector<model::entry> entries) -> std::expected<ml::model, rei::error>;
+        [[nodiscard]] static auto make(std::vector<model::entry> entries)
+            -> std::expected<ml::model, rei::error>;
 
-        auto add(std::string name, ml::tensor_view tensor) -> std::expected<void, rei::error>;
-        auto add(std::string name, ml::tensor tensor) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto add(std::string name, ml::tensor_view tensor) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto add(std::string name, ml::tensor tensor) -> std::expected<void, rei::error>;
         auto keep(core::mapped_file mapping) -> void;
 
         [[nodiscard]] auto entries() const noexcept -> std::span<const model::entry>;

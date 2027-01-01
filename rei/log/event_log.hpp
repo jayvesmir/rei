@@ -23,13 +23,13 @@ namespace rei::log {
         explicit event_log(std::shared_ptr<event_log::state> state) noexcept;
 
       public:
-        static auto open(std::string source, log::event_log_options options = {})
+        [[nodiscard]] static auto open(std::string source, log::event_log_options options = {})
             -> std::expected<log::event_log, rei::error>;
 
         [[nodiscard]] auto level() const noexcept -> log::level;
         auto level(log::level level) const noexcept -> void;
 
-        auto write(const log::record& record) const -> std::expected<void, rei::error>;
-        auto flush() const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(const log::record& record) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() const -> std::expected<void, rei::error>;
     };
 } // namespace rei::log

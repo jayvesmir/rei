@@ -39,9 +39,10 @@ namespace rei::gpu::vk {
         explicit shader(std::shared_ptr<const shader::state> state) noexcept;
 
       public:
-        static auto make(std::span<const std::uint32_t> spirv, std::string_view entry_point = {})
+        [[nodiscard]] static auto make(std::span<const std::uint32_t> spirv,
+                                       std::string_view entry_point = {})
             -> std::expected<vk::shader, rei::error>;
-        static auto load(const std::filesystem::path& file, std::string_view entry_point = {})
+        [[nodiscard]] static auto load(const std::filesystem::path& file, std::string_view entry_point = {})
             -> std::expected<vk::shader, rei::error>;
 
         [[nodiscard]] auto stage() const noexcept -> vk::shader_stage;

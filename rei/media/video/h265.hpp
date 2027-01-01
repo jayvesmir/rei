@@ -89,10 +89,12 @@ namespace rei::media {
             auto operator=(decoder&& other) noexcept -> decoder&;
             ~decoder();
 
-            static auto make(const media::video_stream& stream) -> std::expected<decoder, rei::error>;
+            [[nodiscard]] static auto make(const media::video_stream& stream)
+                -> std::expected<decoder, rei::error>;
 
             [[nodiscard]] auto sequence() const noexcept -> const std::optional<h265::sequence>&;
-            auto decode(const media::packet& packet) -> std::expected<std::vector<h265::picture>, rei::error>;
+            [[nodiscard]] auto decode(const media::packet& packet)
+                -> std::expected<std::vector<h265::picture>, rei::error>;
             auto flush() -> std::vector<h265::picture>;
             auto reset() noexcept -> void;
         };
@@ -122,10 +124,10 @@ namespace rei::media {
             auto operator=(encoder&& other) noexcept -> encoder&;
             ~encoder();
 
-            static auto make(const h265& settings, std::span<const std::byte> parameter_sets,
-                             media::time_base tick,
-                             const std::optional<media::mastering_display>& mastering = std::nullopt,
-                             std::optional<media::content_light_level> light_level = std::nullopt)
+            [[nodiscard]] static auto
+            make(const h265& settings, std::span<const std::byte> parameter_sets, media::time_base tick,
+                 const std::optional<media::mastering_display>& mastering = std::nullopt,
+                 std::optional<media::content_light_level> light_level = std::nullopt)
                 -> std::expected<encoder, rei::error>;
 
             [[nodiscard]] auto stream() const noexcept -> const media::video_stream&;
@@ -133,7 +135,7 @@ namespace rei::media {
             [[nodiscard]] auto qp(std::uint32_t lowest, std::uint32_t highest) const noexcept
                 -> std::optional<std::uint32_t>;
             auto plan(bool key) -> h265::plan;
-            auto packet(std::span<const std::byte> coded, const h265::plan& planned) const
+            [[nodiscard]] auto packet(std::span<const std::byte> coded, const h265::plan& planned) const
                 -> std::expected<media::packet, rei::error>;
             auto reset() noexcept -> void;
         };

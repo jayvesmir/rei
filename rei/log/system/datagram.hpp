@@ -44,7 +44,7 @@ namespace rei::log::detail {
         [[nodiscard]] auto _send(msghdr message) const -> std::expected<void, rei::error>;
 
       public:
-        static auto open(const std::filesystem::path& path)
+        [[nodiscard]] static auto open(const std::filesystem::path& path)
             -> std::expected<detail::datagram_socket, rei::error>;
 
         [[nodiscard]] auto send(std::string_view bytes) const -> std::expected<void, rei::error>;

@@ -70,7 +70,7 @@ namespace rei::ml::vk {
         tensor(ml::dtype dtype, ml::shape shape, gpu::vk::buffer buffer) noexcept;
 
       public:
-        static auto make(const gpu::vk::device& device, const vk::tensor_options& options)
+        [[nodiscard]] static auto make(const gpu::vk::device& device, const vk::tensor_options& options)
             -> std::expected<vk::tensor, rei::error>;
 
         [[nodiscard]] auto view() const -> vk::tensor_view;

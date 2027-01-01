@@ -54,7 +54,8 @@ namespace rei::nsh {
                 std::unreachable();
             }
 
-            static auto _show(const detail::followed_speaker& followed) -> std::expected<void, rei::error> {
+            [[nodiscard]] static auto _show(const detail::followed_speaker& followed)
+                -> std::expected<void, rei::error> {
                 const auto& signals = followed.signals;
                 const auto now = followed.speaker.state();
                 return signals.state.get_untracked()
@@ -69,7 +70,7 @@ namespace rei::nsh {
                     });
             }
 
-            static auto _follow(const std::shared_ptr<detail::followed_speaker>& followed)
+            [[nodiscard]] static auto _follow(const std::shared_ptr<detail::followed_speaker>& followed)
                 -> std::expected<void, rei::error> {
                 const auto watched = std::weak_ptr{followed};
                 const auto tick = [watched] -> std::expected<void, rei::error> {
@@ -105,8 +106,8 @@ namespace rei::nsh {
             }
 
           public:
-            static auto open(media::speaker speaker, const nsh::player_signals& signals,
-                             const nsh::player_settings& settings)
+            [[nodiscard]] static auto open(media::speaker speaker, const nsh::player_signals& signals,
+                                           const nsh::player_settings& settings)
                 -> std::expected<detail::speaker_engine, rei::error> {
                 auto engine =
                     speaker_engine{std::make_shared<detail::followed_speaker>(detail::followed_speaker{
@@ -124,28 +125,28 @@ namespace rei::nsh {
                     .transform([&] -> detail::speaker_engine { return std::move(engine); });
             }
 
-            auto play() -> std::expected<void, rei::error> {
+            [[nodiscard]] auto play() -> std::expected<void, rei::error> {
                 m_followed->speaker.play();
                 return _show(*m_followed);
             }
 
-            static auto preload() -> std::expected<void, rei::error> { return {}; }
+            [[nodiscard]] static auto preload() -> std::expected<void, rei::error> { return {}; }
 
-            auto pause() -> std::expected<void, rei::error> {
+            [[nodiscard]] auto pause() -> std::expected<void, rei::error> {
                 m_followed->speaker.pause();
                 return _show(*m_followed);
             }
 
-            auto seek(std::chrono::nanoseconds position) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto seek(std::chrono::nanoseconds position) -> std::expected<void, rei::error> {
                 m_followed->speaker.seek(position);
                 return _show(*m_followed);
             }
 
-            auto volume(float volume) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto volume(float volume) -> std::expected<void, rei::error> {
                 return m_followed->speaker.volume(volume);
             }
 
-            static auto rate(float rate) -> std::expected<void, rei::error> {
+            [[nodiscard]] static auto rate(float rate) -> std::expected<void, rei::error> {
                 if (rate == 1.0F) {
                     return {};
                 }
@@ -156,7 +157,7 @@ namespace rei::nsh {
                 });
             }
 
-            auto looped(bool looped) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto looped(bool looped) -> std::expected<void, rei::error> {
                 m_followed->speaker.looped(looped);
                 return {};
             }
@@ -164,8 +165,8 @@ namespace rei::nsh {
     } // namespace detail
 
     template <> struct played_through<media::speaker> {
-        static auto open(media::speaker source, const nsh::player_signals& signals,
-                         const nsh::player_settings& settings)
+        [[nodiscard]] static auto open(media::speaker source, const nsh::player_signals& signals,
+                                       const nsh::player_settings& settings)
             -> std::expected<detail::speaker_engine, rei::error> {
             return detail::speaker_engine::open(std::move(source), signals, settings);
         }
@@ -173,8 +174,9 @@ namespace rei::nsh {
 
     template <media::file_demuxer DemuxerType, media::sound_decoder DecoderType>
     struct played_through<media::basic_audio<DemuxerType, DecoderType>> {
-        static auto open(media::basic_audio<DemuxerType, DecoderType> source,
-                         const nsh::player_signals& signals, const nsh::player_settings& settings)
+        [[nodiscard]] static auto open(media::basic_audio<DemuxerType, DecoderType> source,
+                                       const nsh::player_signals& signals,
+                                       const nsh::player_settings& settings)
             -> std::expected<detail::speaker_engine, rei::error> {
             const auto& stream = source.stream();
             const auto duration =
@@ -195,7 +197,8 @@ namespace rei::nsh {
     };
 
     template <> struct encoded_from<media::sound> {
-        static auto encode(const media::sound& source) -> std::expected<std::vector<std::byte>, rei::error> {
+        [[nodiscard]] static auto encode(const media::sound& source)
+            -> std::expected<std::vector<std::byte>, rei::error> {
             constexpr auto float_tag = std::uint64_t{3};
             constexpr auto extensible_tag = std::uint64_t{0xFFFE};
             constexpr auto guid_tail =

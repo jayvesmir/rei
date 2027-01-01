@@ -27,10 +27,11 @@ namespace rei::gpu::metal {
         explicit buffer(std::shared_ptr<buffer::state> state) noexcept;
 
       public:
-        static auto make(const metal::device& device, const metal::buffer_options& options)
+        [[nodiscard]] static auto make(const metal::device& device, const metal::buffer_options& options)
             -> std::expected<metal::buffer, rei::error>;
-        static auto adopt(const metal::device& device, std::span<std::byte> pages,
-                          std::shared_ptr<const void> owner) -> std::expected<metal::buffer, rei::error>;
+        [[nodiscard]] static auto adopt(const metal::device& device, std::span<std::byte> pages,
+                                        std::shared_ptr<const void> owner)
+            -> std::expected<metal::buffer, rei::error>;
 
         buffer(buffer&& other) noexcept = default;
         auto operator=(buffer&& other) noexcept -> buffer& = default;

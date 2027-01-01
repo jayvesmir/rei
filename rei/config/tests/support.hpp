@@ -41,19 +41,19 @@ namespace rei::config::tests {
             }));
     }
 
-    inline auto read(config::command& app, const std::vector<std::string_view>& args)
+    [[nodiscard]] inline auto read(config::command& app, const std::vector<std::string_view>& args)
         -> std::expected<config::layer, rei::error> {
         return app.read_args(args);
     }
 
-    inline auto load(config::command& app, const std::vector<std::string_view>& args)
+    [[nodiscard]] inline auto load(config::command& app, const std::vector<std::string_view>& args)
         -> std::expected<void, rei::error> {
         return app.read_args(args).and_then([&](config::layer&& layer) -> std::expected<void, rei::error> {
             return app.apply(std::array{std::move(layer)});
         });
     }
 
-    inline auto set(config::command& app, std::string_view key, std::string_view text)
+    [[nodiscard]] inline auto set(config::command& app, std::string_view key, std::string_view text)
         -> std::expected<void, rei::error> {
         return app.apply(std::array{config::layer{{.key = std::string{key}, .text = std::string{text}}}});
     }

@@ -90,7 +90,8 @@ namespace rei::ml::backend {
         [[nodiscard]] auto bind(const backend::tensor& tensor) const -> backend::binding;
         [[nodiscard]] auto bind(const backend::tensor&& tensor) const -> backend::binding = delete;
 
-        auto scratch(ml::dtype dtype, backend::extents extents) -> std::expected<backend::tensor, rei::error>;
+        [[nodiscard]] auto scratch(ml::dtype dtype, backend::extents extents)
+            -> std::expected<backend::tensor, rei::error>;
         auto ready(std::span<const backend::tensor> operands) -> void;
         auto touch(std::span<const backend::tensor> reads, std::span<const backend::tensor> writes) -> void;
         auto wait_for_writes() -> void;
@@ -126,8 +127,8 @@ namespace rei::ml::backend {
         -> std::array<std::uint32_t, ml::detail::max_rank>;
     [[nodiscard]] auto is_in_place(const backend::tensor& source, const backend::tensor& result) -> bool;
     template <typename RecordType>
-    auto in_scratch(backend::recorder& recorder, ml::dtype dtype, backend::extents extents,
-                    const RecordType& record) -> std::expected<backend::tensor, rei::error> {
+    [[nodiscard]] auto in_scratch(backend::recorder& recorder, ml::dtype dtype, backend::extents extents,
+                                  const RecordType& record) -> std::expected<backend::tensor, rei::error> {
         auto made = recorder.scratch(dtype, std::move(extents));
         if (made) {
             if (auto recorded = record(*made); !recorded) {
@@ -219,7 +220,7 @@ namespace rei::ml::backend {
     }
 
     template <typename VariantType>
-    auto word_variant_of(const backend::facts& facts, ml::dtype dtype)
+    [[nodiscard]] auto word_variant_of(const backend::facts& facts, ml::dtype dtype)
         -> std::expected<VariantType, rei::error> {
         return backend::check_words(facts, dtype).transform([&] -> VariantType {
             switch (ml::bits(dtype)) {
@@ -238,8 +239,8 @@ namespace rei::ml::backend {
     auto clear(backend::recorder& recorder, const backend::tensor& result) -> backend::recorded;
     auto copy(backend::recorder& recorder, const backend::tensor& source, const backend::tensor& result)
         -> backend::recorded;
-    auto copied(backend::recorder& recorder, const backend::tensor& source, backend::extents extents)
-        -> std::expected<backend::tensor, rei::error>;
+    [[nodiscard]] auto copied(backend::recorder& recorder, const backend::tensor& source,
+                              backend::extents extents) -> std::expected<backend::tensor, rei::error>;
     [[nodiscard]] auto pieces_of(backend::recorder& recorder, ml::dtype total, std::uint64_t count,
                                  const backend::tensor& result) -> std::expected<backend::tensor, rei::error>;
     auto add_up(backend::recorder& recorder, const backend::tensor& pieces, backend::tensor result)

@@ -26,6 +26,6 @@ namespace rei::net::websocket {
         websocket::connection_options connection{};
     };
 
-    auto connect(std::string_view url, const websocket::client_options& options = {})
+    [[nodiscard]] auto connect(std::string_view url, const websocket::client_options& options = {})
         -> std::expected<websocket::connection, rei::error>;
 } // namespace rei::net::websocket

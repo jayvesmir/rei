@@ -23,8 +23,8 @@ namespace rei::gpu::metal {
     namespace detail {
         struct outside_work;
 
-        auto submit(const metal::device& device,
-                    const std::function<auto(const detail::outside_work& work)->void>& start)
+        [[nodiscard]] auto submit(const metal::device& device,
+                                  const std::function<auto(const detail::outside_work& work)->void>& start)
             -> std::expected<metal::ticket, rei::error>;
     } // namespace detail
 
@@ -52,19 +52,21 @@ namespace rei::gpu::metal {
         explicit device(std::shared_ptr<device::state> state) noexcept;
 
       public:
-        static auto make() -> std::expected<metal::device, rei::error>;
-        static auto adopt(void* handle) -> std::expected<metal::device, rei::error>;
+        [[nodiscard]] static auto make() -> std::expected<metal::device, rei::error>;
+        [[nodiscard]] static auto adopt(void* handle) -> std::expected<metal::device, rei::error>;
 
         [[nodiscard]] auto name() const noexcept -> std::string_view;
         [[nodiscard]] auto limits() const noexcept -> const metal::limits&;
 
         [[nodiscard]] auto record(std::string_view name = {}) const -> metal::commands;
-        auto submit(metal::commands commands, std::initializer_list<metal::ticket> after = {}) const
+        [[nodiscard]] auto submit(metal::commands commands,
+                                  std::initializer_list<metal::ticket> after = {}) const
             -> std::expected<metal::ticket, rei::error>;
-        auto submit(metal::commands commands, std::span<const metal::ticket> after) const
+        [[nodiscard]] auto submit(metal::commands commands, std::span<const metal::ticket> after) const
             -> std::expected<metal::ticket, rei::error>;
 
-        auto wait(metal::ticket ticket, std::optional<std::chrono::nanoseconds> timeout = {}) const
+        [[nodiscard]] auto wait(metal::ticket ticket,
+                                std::optional<std::chrono::nanoseconds> timeout = {}) const
             -> std::expected<void, rei::error>;
         [[nodiscard]] auto done(metal::ticket ticket) const noexcept -> bool;
 

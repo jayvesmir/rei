@@ -183,8 +183,9 @@ namespace rei::log::detail {
 
         [[nodiscard]] auto _is_due() const noexcept -> bool;
         auto _tell(const rei::error& error) -> void;
-        auto _export(std::vector<detail::queued_record>& records) -> std::expected<void, rei::error>;
-        auto _send(const net::http::client_request& request, std::size_t records)
+        [[nodiscard]] auto _export(std::vector<detail::queued_record>& records)
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto _send(const net::http::client_request& request, std::size_t records)
             -> std::expected<void, rei::error>;
         auto _pause(std::chrono::nanoseconds time) -> std::optional<std::chrono::steady_clock::time_point>;
 
@@ -195,7 +196,7 @@ namespace rei::log::detail {
         auto level(log::level level) noexcept -> void;
 
         auto write(const log::record& record) -> void;
-        auto flush() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() -> std::expected<void, rei::error>;
 
         auto run() -> void;
         auto end() -> bool;

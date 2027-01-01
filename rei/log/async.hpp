@@ -47,7 +47,7 @@ namespace rei::log {
                                                      "none: give the logger the sinks themselves");
         }
 
-        auto write(const log::record& record) const -> std::expected<void, rei::error>;
-        auto flush() const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(const log::record& record) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() const -> std::expected<void, rei::error>;
     };
 } // namespace rei::log

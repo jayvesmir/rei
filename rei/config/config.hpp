@@ -116,30 +116,33 @@ namespace rei::config {
 
         auto subcommand(std::string_view name, std::string_view help = {}) -> config::command&;
 
-        auto load(int argc, const char* const* argv) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto load(int argc, const char* const* argv) -> std::expected<void, rei::error>;
 
-        auto read_args(int argc, const char* const* argv) -> std::expected<config::layer, rei::error>;
-        auto read_args(std::span<const std::string_view> args) -> std::expected<config::layer, rei::error>;
+        [[nodiscard]] auto read_args(int argc, const char* const* argv)
+            -> std::expected<config::layer, rei::error>;
+        [[nodiscard]] auto read_args(std::span<const std::string_view> args)
+            -> std::expected<config::layer, rei::error>;
         [[nodiscard]] auto read_env() const -> std::expected<config::layer, rei::error>;
         [[nodiscard]] auto read_env(std::span<const std::string_view> environment) const
             -> std::expected<config::layer, rei::error>;
-        auto apply(std::span<const config::layer> layers) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto apply(std::span<const config::layer> layers) -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto selected() const noexcept -> bool { return m_selected; }
         [[nodiscard]] auto help() const -> std::string;
         [[nodiscard]] auto report(const rei::error& error) const -> int;
     };
 
-    auto read_toml(const std::filesystem::path& path) -> std::expected<config::layer, rei::error>;
-    auto parse_toml(std::string_view text, std::string_view source = {})
+    [[nodiscard]] auto read_toml(const std::filesystem::path& path)
+        -> std::expected<config::layer, rei::error>;
+    [[nodiscard]] auto parse_toml(std::string_view text, std::string_view source = {})
         -> std::expected<config::layer, rei::error>;
 
     template <> struct parser<bool> {
-        static auto parse(std::string_view text) -> std::expected<bool, std::string>;
+        [[nodiscard]] static auto parse(std::string_view text) -> std::expected<bool, std::string>;
     };
 
     template <detail::integer T> struct parser<T> {
-        static auto parse(std::string_view text) -> std::expected<T, std::string> {
+        [[nodiscard]] static auto parse(std::string_view text) -> std::expected<T, std::string> {
             constexpr auto limits = std::numeric_limits<T>{};
 
             if constexpr (std::signed_integral<T>) {
@@ -154,27 +157,28 @@ namespace rei::config {
     };
 
     template <> struct parser<float> {
-        static auto parse(std::string_view text) -> std::expected<float, std::string>;
+        [[nodiscard]] static auto parse(std::string_view text) -> std::expected<float, std::string>;
     };
 
     template <> struct parser<double> {
-        static auto parse(std::string_view text) -> std::expected<double, std::string>;
+        [[nodiscard]] static auto parse(std::string_view text) -> std::expected<double, std::string>;
     };
 
     template <> struct parser<std::string> {
-        static auto parse(std::string_view text) -> std::expected<std::string, std::string> {
+        [[nodiscard]] static auto parse(std::string_view text) -> std::expected<std::string, std::string> {
             return std::string{text};
         }
     };
 
     template <> struct parser<std::filesystem::path> {
-        static auto parse(std::string_view text) -> std::expected<std::filesystem::path, std::string>;
+        [[nodiscard]] static auto parse(std::string_view text)
+            -> std::expected<std::filesystem::path, std::string>;
     };
 
     template <typename T>
         requires std::is_enum_v<T>
     struct parser<T> {
-        static auto parse(std::string_view text) -> std::expected<T, std::string> {
+        [[nodiscard]] static auto parse(std::string_view text) -> std::expected<T, std::string> {
             if (const auto value = magic_enum::enum_cast<T>(text)) {
                 return *value;
             }
@@ -186,7 +190,7 @@ namespace rei::config {
 
     template <detail::integer Rep, detail::unit_period Period>
     struct parser<std::chrono::duration<Rep, Period>> {
-        static auto parse(std::string_view text)
+        [[nodiscard]] static auto parse(std::string_view text)
             -> std::expected<std::chrono::duration<Rep, Period>, std::string> {
             const auto highest = static_cast<std::uintmax_t>(std::numeric_limits<Rep>::max());
 

@@ -18,15 +18,16 @@ namespace rei::media::apple {
         explicit decode_session(std::unique_ptr<decode_session::state> state) noexcept;
 
       public:
-        static auto make(const media::video_stream& stream) -> std::expected<decode_session, rei::error>;
-        static auto make(const media::video_stream& stream, const media::packet& key)
+        [[nodiscard]] static auto make(const media::video_stream& stream)
+            -> std::expected<decode_session, rei::error>;
+        [[nodiscard]] static auto make(const media::video_stream& stream, const media::packet& key)
             -> std::expected<decode_session, rei::error>;
 
         decode_session(decode_session&& other) noexcept;
         auto operator=(decode_session&& other) noexcept -> decode_session&;
         ~decode_session();
 
-        auto decode(const media::packet& packet)
+        [[nodiscard]] auto decode(const media::packet& packet)
             -> std::expected<std::optional<apple::pixel_buffer>, rei::error>;
     };
 } // namespace rei::media::apple

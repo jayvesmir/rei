@@ -96,7 +96,7 @@ namespace rei::gpu::vk {
         explicit device(std::shared_ptr<device::state> state) noexcept;
 
       public:
-        static auto make(const vk::instance& instance, const vk::device_options& options = {})
+        [[nodiscard]] static auto make(const vk::instance& instance, const vk::device_options& options = {})
             -> std::expected<vk::device, rei::error>;
 
         [[nodiscard]] auto queue() const noexcept -> vk::queue;
@@ -113,9 +113,9 @@ namespace rei::gpu::vk {
         [[nodiscard]] auto physical() const noexcept -> const vk::physical_device&;
         [[nodiscard]] auto instance() const noexcept -> const vk::instance&;
 
-        auto wait(vk::ticket ticket, std::optional<std::chrono::nanoseconds> timeout = {}) const
+        [[nodiscard]] auto wait(vk::ticket ticket, std::optional<std::chrono::nanoseconds> timeout = {}) const
             -> std::expected<void, rei::error>;
-        auto wait_idle() const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto wait_idle() const -> std::expected<void, rei::error>;
         [[nodiscard]] auto done(vk::ticket ticket) const noexcept -> bool;
         auto collect() const -> void;
 
@@ -136,9 +136,9 @@ namespace rei::gpu::vk {
 
       public:
         [[nodiscard]] auto record(std::string_view name = {}) const -> vk::commands;
-        auto submit(vk::commands commands, std::initializer_list<vk::ticket> after = {}) const
+        [[nodiscard]] auto submit(vk::commands commands, std::initializer_list<vk::ticket> after = {}) const
             -> std::expected<vk::ticket, rei::error>;
-        auto submit(vk::commands commands, std::span<const vk::ticket> after) const
+        [[nodiscard]] auto submit(vk::commands commands, std::span<const vk::ticket> after) const
             -> std::expected<vk::ticket, rei::error>;
 
         [[nodiscard]] auto family() const noexcept -> std::uint32_t;

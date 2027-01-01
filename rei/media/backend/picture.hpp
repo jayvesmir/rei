@@ -19,7 +19,7 @@ namespace rei::media::vk::detail {
         gpu::vk::image_view luma;
         gpu::vk::image_view chroma;
 
-        static auto make(gpu::vk::image image, std::string_view name)
+        [[nodiscard]] static auto make(gpu::vk::image image, std::string_view name)
             -> std::expected<input_picture, rei::error>;
     };
 
@@ -38,12 +38,15 @@ namespace rei::media::vk::detail {
                      media::frame_format format, media::matrix matrix, media::chroma_siting siting) noexcept;
 
       public:
-        static auto make(const gpu::vk::device& device, media::frame_format format, media::matrix matrix,
-                         media::chroma_siting siting) -> std::expected<picture_pass, rei::error>;
+        [[nodiscard]] static auto make(const gpu::vk::device& device, media::frame_format format,
+                                       media::matrix matrix, media::chroma_siting siting)
+            -> std::expected<picture_pass, rei::error>;
 
-        auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
-                    const detail::input_picture& picture) const -> std::expected<void, rei::error>;
-        auto copy(gpu::vk::commands& commands, const gpu::vk::image& frame, VkExtent2D extent,
-                  const detail::input_picture& picture) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto record(gpu::vk::commands& commands, const gpu::vk::image& source,
+                                  const detail::input_picture& picture) const
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto copy(gpu::vk::commands& commands, const gpu::vk::image& frame, VkExtent2D extent,
+                                const detail::input_picture& picture) const
+            -> std::expected<void, rei::error>;
     };
 } // namespace rei::media::vk::detail

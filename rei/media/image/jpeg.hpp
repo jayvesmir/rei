@@ -32,7 +32,7 @@ namespace rei::media {
             [[nodiscard]] auto metadata() const noexcept -> media::image_metadata;
             [[nodiscard]] auto accepts(media::pixel_format format, media::alpha_mode alpha) const noexcept
                 -> bool;
-            auto read(media::pixels destination) -> std::expected<void, rei::error>;
+            [[nodiscard]] auto read(media::pixels destination) -> std::expected<void, rei::error>;
         };
 
         std::uint8_t quality{90};

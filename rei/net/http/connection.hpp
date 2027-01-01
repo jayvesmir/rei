@@ -72,14 +72,14 @@ namespace rei::net::http {
         bool m_write_failed{};
 
         template <typename Head, typename Framing>
-        auto _read_head(Head& head, Framing framing) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto _read_head(Head& head, Framing framing) -> std::expected<void, rei::error>;
         template <typename Head, typename Framing>
-        auto _write_head(const Head& head, Framing framing) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto _write_head(const Head& head, Framing framing) -> std::expected<void, rei::error>;
 
         auto _take(std::span<const std::byte> data) -> std::size_t;
-        auto _end_of_input(const rei::error& error) -> std::expected<std::size_t, rei::error>;
-        auto _send(std::span<const std::byte> data) -> std::expected<void, rei::error>;
-        auto _flush() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto _end_of_input(const rei::error& error) -> std::expected<std::size_t, rei::error>;
+        [[nodiscard]] auto _send(std::span<const std::byte> data) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto _flush() -> std::expected<void, rei::error>;
 
       public:
         explicit connection(Stream stream, const h1::parse_limits& limits = {}) noexcept;
@@ -92,28 +92,29 @@ namespace rei::net::http {
         }
 
         // How long a single read or write may wait for the peer.
-        auto timeout(std::optional<std::chrono::milliseconds> timeout) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto timeout(std::optional<std::chrono::milliseconds> timeout)
+            -> std::expected<void, rei::error> {
             return m_stream.set_timeout(timeout);
         }
 
         // The views in `head` stay valid until the next read_head. A peer that closes before sending
         // anything gives net::error_code::connection_closed.
-        auto read_head(http::request_head& head) -> std::expected<void, rei::error>;
-        auto read_head(http::response_head& head, std::string_view request_method)
+        [[nodiscard]] auto read_head(http::request_head& head) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto read_head(http::response_head& head, std::string_view request_method)
             -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto body_pending() const noexcept -> bool { return m_body_pending; }
 
         // Returns 0 once the body is complete.
-        auto read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
+        [[nodiscard]] auto read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
 
         // The head is sent with the first write_body or with finish. Its own fields decide the framing,
         // which write_body and finish enforce.
-        auto write_head(const http::request_head& head) -> std::expected<void, rei::error>;
-        auto write_head(const http::response_head& head, std::string_view request_method)
+        [[nodiscard]] auto write_head(const http::request_head& head) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write_head(const http::response_head& head, std::string_view request_method)
             -> std::expected<void, rei::error>;
-        auto write_body(std::span<const std::byte> data) -> std::expected<void, rei::error>;
-        auto finish() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write_body(std::span<const std::byte> data) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto finish() -> std::expected<void, rei::error>;
 
         // The last message finished in both directions and neither side asked to close.
         [[nodiscard]] auto reusable() const noexcept -> bool {

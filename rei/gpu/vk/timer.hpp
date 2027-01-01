@@ -27,7 +27,7 @@ namespace rei::gpu::vk {
         explicit timer(std::shared_ptr<timer::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::timer_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::timer_options& options)
             -> std::expected<vk::timer, rei::error>;
 
         [[nodiscard]] auto read() -> std::expected<std::vector<std::chrono::nanoseconds>, rei::error>;

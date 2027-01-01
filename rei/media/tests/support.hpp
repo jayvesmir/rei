@@ -46,7 +46,7 @@ namespace rei::media::tests {
     }
 
     template <typename DemuxerType>
-    auto video_of(const std::filesystem::path& file)
+    [[nodiscard]] auto video_of(const std::filesystem::path& file)
         -> std::expected<typename DemuxerType::video_track, rei::error> {
         return DemuxerType::open(file).and_then(
             [](const DemuxerType& opened) -> std::expected<typename DemuxerType::video_track, rei::error> {

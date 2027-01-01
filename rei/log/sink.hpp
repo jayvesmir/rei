@@ -26,8 +26,9 @@ namespace rei::log {
             auto operator=(erased_sink&&) -> erased_sink& = delete;
             virtual ~erased_sink() = default;
 
-            virtual auto write(const log::record& record) -> std::expected<void, rei::error> = 0;
-            virtual auto flush() -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto write(const log::record& record)
+                -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto flush() -> std::expected<void, rei::error> = 0;
         };
 
         template <typename Sink> class held_sink final : public detail::erased_sink {
@@ -37,11 +38,11 @@ namespace rei::log {
           public:
             explicit held_sink(Sink sink) : m_sink(std::move(sink)) {}
 
-            auto write(const log::record& record) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto write(const log::record& record) -> std::expected<void, rei::error> override {
                 return m_sink.write(record);
             }
 
-            auto flush() -> std::expected<void, rei::error> override { return m_sink.flush(); }
+            [[nodiscard]] auto flush() -> std::expected<void, rei::error> override { return m_sink.flush(); }
         };
     } // namespace detail
 
@@ -54,10 +55,10 @@ namespace rei::log {
             requires(!std::same_as<Sink, any_sink>) && log::sink<Sink>
         any_sink(Sink sink) : m_sink(std::make_shared<detail::held_sink<Sink>>(std::move(sink))) {}
 
-        auto write(const log::record& record) const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto write(const log::record& record) const -> std::expected<void, rei::error> {
             return m_sink->write(record);
         }
 
-        auto flush() const -> std::expected<void, rei::error> { return m_sink->flush(); }
+        [[nodiscard]] auto flush() const -> std::expected<void, rei::error> { return m_sink->flush(); }
     };
 } // namespace rei::log

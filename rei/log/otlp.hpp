@@ -45,14 +45,16 @@ namespace rei::log {
         explicit otlp(std::shared_ptr<otlp::state> state) noexcept;
 
       public:
-        static auto make(log::otlp_options options = {}) -> std::expected<log::otlp, rei::error>;
+        [[nodiscard]] static auto make(log::otlp_options options = {})
+            -> std::expected<log::otlp, rei::error>;
 
-        auto write(const log::record& record) const -> std::expected<void, rei::error>;
-        auto flush() const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(const log::record& record) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() const -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto level() const noexcept -> log::level;
         auto level(log::level level) const noexcept -> void;
     };
 
-    auto otlp_environment(log::otlp_options base = {}) -> std::expected<log::otlp_options, rei::error>;
+    [[nodiscard]] auto otlp_environment(log::otlp_options base = {})
+        -> std::expected<log::otlp_options, rei::error>;
 } // namespace rei::log

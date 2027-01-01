@@ -52,7 +52,7 @@ namespace rei::ml::vk {
 
         [[nodiscard]] static auto features() -> std::vector<gpu::vk::feature>;
         [[nodiscard]] static auto device_options() -> gpu::vk::device_options;
-        static auto make(const gpu::vk::device& device, const vk::engine_options& options = {})
+        [[nodiscard]] static auto make(const gpu::vk::device& device, const vk::engine_options& options = {})
             -> std::expected<vk::engine, rei::error>;
 
         [[nodiscard]] auto evaluate(std::initializer_list<ml::array> arrays,

@@ -118,7 +118,7 @@ namespace rei::log {
         };
 
         template <typename... Args>
-        consteval auto count_arguments() -> std::expected<std::size_t, detail::text_fault> {
+        [[nodiscard]] consteval auto count_arguments() -> std::expected<std::size_t, detail::text_fault> {
             if (!(log::loggable<detail::value_t<Args>> && ...)) {
                 return std::unexpected(text_fault::no_formatter);
             }
@@ -133,8 +133,8 @@ namespace rei::log {
         }
 
         template <std::size_t Size>
-        constexpr auto parse_text(std::string_view text,
-                                  std::expected<std::size_t, detail::text_fault> arguments)
+        [[nodiscard]] constexpr auto parse_text(std::string_view text,
+                                                std::expected<std::size_t, detail::text_fault> arguments)
             -> std::expected<detail::parsed_text<Size>, detail::text_fault> {
             if (!arguments) {
                 return std::unexpected(arguments.error());

@@ -81,10 +81,12 @@ namespace rei::media {
             auto operator=(decoder&& other) noexcept -> decoder&;
             ~decoder();
 
-            static auto make(const media::video_stream& stream) -> std::expected<decoder, rei::error>;
+            [[nodiscard]] static auto make(const media::video_stream& stream)
+                -> std::expected<decoder, rei::error>;
 
             [[nodiscard]] auto sequence() const noexcept -> const std::optional<h264::sequence>&;
-            auto decode(const media::packet& packet) -> std::expected<std::vector<h264::picture>, rei::error>;
+            [[nodiscard]] auto decode(const media::packet& packet)
+                -> std::expected<std::vector<h264::picture>, rei::error>;
             auto flush() -> std::vector<h264::picture>;
             auto reset() noexcept -> void;
         };
@@ -114,8 +116,8 @@ namespace rei::media {
             auto operator=(encoder&& other) noexcept -> encoder&;
             ~encoder();
 
-            static auto make(const h264& settings, std::span<const std::byte> parameter_sets,
-                             media::time_base tick) -> std::expected<encoder, rei::error>;
+            [[nodiscard]] static auto make(const h264& settings, std::span<const std::byte> parameter_sets,
+                                           media::time_base tick) -> std::expected<encoder, rei::error>;
 
             [[nodiscard]] auto stream() const noexcept -> const media::video_stream&;
             [[nodiscard]] auto interval() const noexcept -> std::uint32_t;
@@ -123,7 +125,7 @@ namespace rei::media {
                 -> std::optional<std::uint32_t>;
             auto plan(bool key) -> std::vector<h264::plan>;
             auto flush() -> std::vector<h264::plan>;
-            auto packet(std::span<const std::byte> coded, const h264::plan& planned) const
+            [[nodiscard]] auto packet(std::span<const std::byte> coded, const h264::plan& planned) const
                 -> std::expected<media::packet, rei::error>;
             auto reset() noexcept -> void;
         };

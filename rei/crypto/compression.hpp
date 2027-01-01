@@ -57,14 +57,14 @@ namespace rei::crypto {
         explicit compressor(std::unique_ptr<compressor::state> state) noexcept;
 
       public:
-        static auto make(const crypto::compress_options& options = {})
+        [[nodiscard]] static auto make(const crypto::compress_options& options = {})
             -> std::expected<compressor, rei::error>;
         compressor(compressor&& other) noexcept;
         auto operator=(compressor&& other) noexcept -> compressor&;
         ~compressor();
 
-        auto compress_chunk(std::span<const std::byte> data, bool last, std::vector<std::byte>& out)
-            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto compress_chunk(std::span<const std::byte> data, bool last,
+                                          std::vector<std::byte>& out) -> std::expected<void, rei::error>;
         auto reset() noexcept -> void;
     };
 
@@ -77,19 +77,20 @@ namespace rei::crypto {
         explicit decompressor(std::unique_ptr<decompressor::state> state) noexcept;
 
       public:
-        static auto make(std::optional<std::uint8_t> window_bits = std::nullopt)
+        [[nodiscard]] static auto make(std::optional<std::uint8_t> window_bits = std::nullopt)
             -> std::expected<decompressor, rei::error>;
         decompressor(decompressor&& other) noexcept;
         auto operator=(decompressor&& other) noexcept -> decompressor&;
         ~decompressor();
 
-        auto decompress_chunk(std::span<const std::byte> data, std::vector<std::byte>& out,
-                              std::optional<std::size_t> max_size) -> std::expected<bool, rei::error>;
+        [[nodiscard]] auto decompress_chunk(std::span<const std::byte> data, std::vector<std::byte>& out,
+                                            std::optional<std::size_t> max_size)
+            -> std::expected<bool, rei::error>;
         auto reset() noexcept -> void;
     };
 
     template <crypto::compression_format Format>
-    auto compress(std::span<const std::byte> data, const crypto::compress_options& options = {})
+    [[nodiscard]] auto compress(std::span<const std::byte> data, const crypto::compress_options& options = {})
         -> std::expected<std::vector<std::byte>, rei::error> {
         std::vector<std::byte> out;
 
@@ -104,7 +105,7 @@ namespace rei::crypto {
     }
 
     template <crypto::compression_format Format>
-    auto decompress(std::span<const std::byte> data, std::optional<std::size_t> max_size)
+    [[nodiscard]] auto decompress(std::span<const std::byte> data, std::optional<std::size_t> max_size)
         -> std::expected<std::vector<std::byte>, rei::error> {
         std::vector<std::byte> out;
 

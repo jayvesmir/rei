@@ -174,7 +174,7 @@ namespace rei::gpu::vk {
         explicit graphics_pipeline(std::shared_ptr<const graphics_pipeline::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::graphics_pipeline_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::graphics_pipeline_options& options)
             -> std::expected<vk::graphics_pipeline, rei::error>;
         static auto adopt(const vk::device& device, VkPipeline pipeline, VkPipelineLayout layout)
             -> vk::graphics_pipeline;
@@ -202,7 +202,7 @@ namespace rei::gpu::vk {
         explicit compute_pipeline(std::shared_ptr<const compute_pipeline::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::compute_pipeline_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::compute_pipeline_options& options)
             -> std::expected<vk::compute_pipeline, rei::error>;
         static auto adopt(const vk::device& device, VkPipeline pipeline, VkPipelineLayout layout)
             -> vk::compute_pipeline;

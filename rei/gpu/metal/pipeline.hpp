@@ -44,7 +44,8 @@ namespace rei::gpu::metal {
         explicit compute_pipeline(std::shared_ptr<const compute_pipeline::state> state) noexcept;
 
       public:
-        static auto make(const metal::device& device, const metal::compute_pipeline_options& options)
+        [[nodiscard]] static auto make(const metal::device& device,
+                                       const metal::compute_pipeline_options& options)
             -> std::expected<metal::compute_pipeline, rei::error>;
 
         [[nodiscard]] auto lanes() const noexcept -> std::uint32_t;

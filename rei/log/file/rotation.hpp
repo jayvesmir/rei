@@ -58,8 +58,9 @@ namespace rei::log::detail {
         auto operator=(rotator&&) -> rotator& = default;
         ~rotator();
 
-        static auto make(const std::filesystem::path& path, log::rotation rotation,
-                         detail::error_handler on_error) -> std::expected<detail::rotator, rei::error>;
+        [[nodiscard]] static auto make(const std::filesystem::path& path, log::rotation rotation,
+                                       detail::error_handler on_error)
+            -> std::expected<detail::rotator, rei::error>;
 
         [[nodiscard]] auto due(std::size_t line, detail::record_time time) const -> bool;
         auto wrote(std::size_t line, detail::record_time time) noexcept -> void;

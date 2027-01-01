@@ -54,7 +54,7 @@ namespace rei::log {
       public:
         pattern(detail::checked_pattern text);
 
-        static auto parse(std::string_view text) -> std::expected<log::pattern, rei::error>;
+        [[nodiscard]] static auto parse(std::string_view text) -> std::expected<log::pattern, rei::error>;
 
         auto operator()(const log::record& record) const -> std::string;
     };

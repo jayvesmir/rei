@@ -23,7 +23,8 @@ namespace rei::ml::backend::neural {
         explicit unit(gpu::metal::device device) noexcept;
 
       public:
-        static auto open(const gpu::metal::device& device) -> std::expected<neural::unit, rei::error>;
+        [[nodiscard]] static auto open(const gpu::metal::device& device)
+            -> std::expected<neural::unit, rei::error>;
 
         [[nodiscard]] static auto make_surface(std::uint64_t bytes) -> neural::surface;
         [[nodiscard]] static auto bytes_of(const neural::surface& surface) -> std::span<std::byte>;

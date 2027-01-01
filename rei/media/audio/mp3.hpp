@@ -25,13 +25,14 @@ namespace rei::media {
             explicit decoder(std::unique_ptr<decoder::state> state) noexcept;
 
           public:
-            static auto make(const media::audio_stream& stream) -> std::expected<decoder, rei::error>;
+            [[nodiscard]] static auto make(const media::audio_stream& stream)
+                -> std::expected<decoder, rei::error>;
 
             decoder(decoder&& other) noexcept;
             auto operator=(decoder&& other) noexcept -> decoder&;
             ~decoder();
 
-            auto decode(std::span<const std::byte> data, std::vector<float>& into)
+            [[nodiscard]] auto decode(std::span<const std::byte> data, std::vector<float>& into)
                 -> std::expected<void, rei::error>;
             auto reset() noexcept -> void;
         };
@@ -47,7 +48,7 @@ namespace rei::media {
           public:
             static constexpr auto whole_blocks = true;
 
-            static auto make(const media::sound_info& info, const mp3& settings)
+            [[nodiscard]] static auto make(const media::sound_info& info, const mp3& settings)
                 -> std::expected<encoder, rei::error>;
 
             encoder(encoder&& other) noexcept;
@@ -56,7 +57,7 @@ namespace rei::media {
 
             [[nodiscard]] auto stream() const noexcept -> const media::audio_stream&;
             [[nodiscard]] auto block() const noexcept -> media::ticks;
-            auto encode(std::span<const float> block, std::vector<std::byte>& into)
+            [[nodiscard]] auto encode(std::span<const float> block, std::vector<std::byte>& into)
                 -> std::expected<void, rei::error>;
         };
 
@@ -78,8 +79,8 @@ namespace rei::media {
             ~reader();
 
             [[nodiscard]] static auto rounding() noexcept -> media::ticks;
-            auto read() -> std::expected<std::optional<media::packet>, rei::error>;
-            auto seek(media::ticks time) -> std::expected<void, rei::error>;
+            [[nodiscard]] auto read() -> std::expected<std::optional<media::packet>, rei::error>;
+            [[nodiscard]] auto seek(media::ticks time) -> std::expected<void, rei::error>;
         };
 
         class file {
@@ -112,8 +113,9 @@ namespace rei::media {
             auto operator=(writer&& other) noexcept -> writer&;
             ~writer();
 
-            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
-            auto close() -> std::expected<void, rei::error>;
+            [[nodiscard]] auto write(const media::packet& packet, std::size_t track)
+                -> std::expected<void, rei::error>;
+            [[nodiscard]] auto close() -> std::expected<void, rei::error>;
         };
 
         [[nodiscard]] static auto name() noexcept -> std::string_view { return "mp3"; }

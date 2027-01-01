@@ -30,8 +30,8 @@ namespace rei::media {
               std::vector<std::byte> data) noexcept;
 
       public:
-        static auto make(const media::frame_info& info, media::ticks time = {},
-                         media::orientation orientation = media::orientation::upright)
+        [[nodiscard]] static auto make(const media::frame_info& info, media::ticks time = {},
+                                       media::orientation orientation = media::orientation::upright)
             -> std::expected<media::frame, rei::error>;
 
         frame(const frame& other) = default;
@@ -51,7 +51,8 @@ namespace rei::media {
             -> std::expected<media::image, rei::error>;
     };
 
-    auto convert(const media::frame& source, media::pixels destination) -> std::expected<void, rei::error>;
+    [[nodiscard]] auto convert(const media::frame& source, media::pixels destination)
+        -> std::expected<void, rei::error>;
 
     namespace detail {
         [[nodiscard]] auto yuv_planes(const media::frame_info& info) noexcept -> yuv::planes;

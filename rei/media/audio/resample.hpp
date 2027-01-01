@@ -45,14 +45,14 @@ namespace rei::media {
             media::ticks output{};
         };
 
-        static auto make(const media::sound_info& from, const media::sound_info& into)
+        [[nodiscard]] static auto make(const media::sound_info& from, const media::sound_info& into)
             -> std::expected<media::resampler, rei::error>;
 
         [[nodiscard]] auto from() const noexcept -> const media::sound_info&;
         [[nodiscard]] auto into() const noexcept -> const media::sound_info&;
         [[nodiscard]] auto start_before(media::ticks output) const noexcept -> resampler::start;
 
-        auto convert(std::span<const float> input, std::vector<float>& into)
+        [[nodiscard]] auto convert(std::span<const float> input, std::vector<float>& into)
             -> std::expected<void, rei::error>;
         auto flush(std::vector<float>& into) -> void;
         auto reset() -> void;

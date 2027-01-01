@@ -57,15 +57,15 @@ namespace rei::gpu::vk {
         explicit swapchain(std::unique_ptr<swapchain::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::swapchain_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::swapchain_options& options)
             -> std::expected<vk::swapchain, rei::error>;
 
         swapchain(swapchain&& other) noexcept;
         auto operator=(swapchain&& other) noexcept -> swapchain&;
         ~swapchain();
 
-        auto acquire(vk::extent extent) -> std::expected<vk::frame, rei::error>;
-        auto present(vk::frame frame) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto acquire(vk::extent extent) -> std::expected<vk::frame, rei::error>;
+        [[nodiscard]] auto present(vk::frame frame) -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto present_mode() const noexcept -> vk::present_mode;
         auto present_mode(vk::present_mode mode) noexcept -> void;

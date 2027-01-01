@@ -152,7 +152,8 @@ namespace rei::media {
         file_source(std::intptr_t file, std::uint64_t size) noexcept;
 
       public:
-        static auto open(const std::filesystem::path& file) -> std::expected<media::file_source, rei::error>;
+        [[nodiscard]] static auto open(const std::filesystem::path& file)
+            -> std::expected<media::file_source, rei::error>;
 
         explicit file_source(std::vector<std::byte> bytes) noexcept;
         file_source(const file_source& other) = delete;
@@ -162,7 +163,7 @@ namespace rei::media {
         ~file_source();
 
         [[nodiscard]] auto size() const -> std::expected<std::uint64_t, rei::error>;
-        auto read(std::uint64_t offset, std::span<std::byte> into) const
+        [[nodiscard]] auto read(std::uint64_t offset, std::span<std::byte> into) const
             -> std::expected<std::size_t, rei::error>;
     };
 
@@ -189,7 +190,8 @@ namespace rei::media {
         explicit file_sink(std::intptr_t file) noexcept;
 
       public:
-        static auto create(const std::filesystem::path& file) -> std::expected<media::file_sink, rei::error>;
+        [[nodiscard]] static auto create(const std::filesystem::path& file)
+            -> std::expected<media::file_sink, rei::error>;
 
         file_sink(const file_sink& other) = delete;
         file_sink(file_sink&& other) noexcept;
@@ -197,8 +199,9 @@ namespace rei::media {
         auto operator=(file_sink&& other) noexcept -> file_sink&;
         ~file_sink();
 
-        auto write(std::uint64_t offset, std::span<const std::byte> bytes) -> std::expected<void, rei::error>;
-        auto sync() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(std::uint64_t offset, std::span<const std::byte> bytes)
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto sync() -> std::expected<void, rei::error>;
     };
 
     template <typename ReaderType>
@@ -353,7 +356,7 @@ namespace rei::media {
                   m_clock(std::visit([](const auto& kept) -> media::ticks { return kept.rounding(); },
                                      m_reader)) {}
 
-            auto _read() -> std::expected<std::optional<media::packet>, rei::error> {
+            [[nodiscard]] auto _read() -> std::expected<std::optional<media::packet>, rei::error> {
                 return std::visit(
                     [](auto& reader) -> std::expected<std::optional<media::packet>, rei::error> {
                         return reader.read();
@@ -361,7 +364,7 @@ namespace rei::media {
                     m_reader);
             }
 
-            auto _seek(media::ticks time) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto _seek(media::ticks time) -> std::expected<void, rei::error> {
                 return std::visit(
                     [&](auto& reader) -> std::expected<void, rei::error> { return reader.seek(time); },
                     m_reader);
@@ -370,7 +373,7 @@ namespace rei::media {
           public:
             [[nodiscard]] auto stream() const noexcept -> const StreamType& { return m_stream; }
 
-            auto read() -> std::expected<std::optional<media::packet>, rei::error> {
+            [[nodiscard]] auto read() -> std::expected<std::optional<media::packet>, rei::error> {
                 auto packet = _read();
                 if constexpr (std::same_as<StreamType, media::audio_stream>) {
                     if (packet && *packet) {
@@ -381,7 +384,7 @@ namespace rei::media {
                 return packet;
             }
 
-            auto seek(media::ticks time) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto seek(media::ticks time) -> std::expected<void, rei::error> {
                 if constexpr (std::same_as<StreamType, media::audio_stream>) {
                     constexpr auto earliest = std::numeric_limits<media::ticks>::min();
                     if (!m_clock.learned()) {
@@ -414,7 +417,7 @@ namespace rei::media {
         basic_demuxer(files file, std::string_view format) : m_file(std::move(file)), m_format(format) {}
 
         template <std::size_t index>
-        static auto _open(media::file_source source, std::span<const std::byte> head)
+        [[nodiscard]] static auto _open(media::file_source source, std::span<const std::byte> head)
             -> std::expected<basic_demuxer, rei::error> {
             using container_type = std::tuple_element_t<index, std::tuple<ContainerTypes...>>;
 
@@ -485,14 +488,16 @@ namespace rei::media {
         }
 
       public:
-        static auto open(media::file_source source) -> std::expected<basic_demuxer, rei::error> {
+        [[nodiscard]] static auto open(media::file_source source)
+            -> std::expected<basic_demuxer, rei::error> {
             return detail::read_head(source).and_then(
                 [&](const std::vector<std::byte>& head) -> std::expected<basic_demuxer, rei::error> {
                     return _open<0>(std::move(source), head);
                 });
         }
 
-        static auto open(const std::filesystem::path& file) -> std::expected<basic_demuxer, rei::error> {
+        [[nodiscard]] static auto open(const std::filesystem::path& file)
+            -> std::expected<basic_demuxer, rei::error> {
             auto source = media::file_source::open(file);
             if (!source) {
                 return std::unexpected(std::move(source).error());
@@ -540,7 +545,7 @@ namespace rei::media {
         basic_muxer(writer created, std::span<const media::track_info> tracks)
             : m_writer(std::move(created)), m_order(tracks), m_final(tracks.size()) {}
 
-        auto _drain() -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _drain() -> std::expected<void, rei::error> {
             while (const auto next = m_order.pop()) {
                 if (auto written = m_writer.write(next->first, next->second); !written) {
                     return written;
@@ -551,7 +556,8 @@ namespace rei::media {
         }
 
       public:
-        static auto create(const std::filesystem::path& file, std::span<const media::track_info> tracks)
+        [[nodiscard]] static auto create(const std::filesystem::path& file,
+                                         std::span<const media::track_info> tracks)
             -> std::expected<basic_muxer, rei::error> {
             const auto container = ContainerType{};
             if (const auto checked = container.create(detail::discarding_sink(), tracks); !checked) {
@@ -569,13 +575,14 @@ namespace rei::media {
                     [&](const rei::error& error) -> rei::error { return detail::in_file(error, file); });
         }
 
-        static auto create(const std::filesystem::path& file, const media::stream& stream)
+        [[nodiscard]] static auto create(const std::filesystem::path& file, const media::stream& stream)
             -> std::expected<basic_muxer, rei::error> {
             const auto track = media::track_info{.stream = stream};
             return create(file, std::span{&track, 1});
         }
 
-        auto write(const media::packet& packet, std::size_t track = 0) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto write(const media::packet& packet, std::size_t track = 0)
+            -> std::expected<void, rei::error> {
             if (m_closed) {
                 return m_writer.write(packet, track);
             }
@@ -590,21 +597,22 @@ namespace rei::media {
             return _drain();
         }
 
-        auto finish(std::size_t track) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto finish(std::size_t track) -> std::expected<void, rei::error> {
             return m_order.check(track).and_then([&] -> std::expected<void, rei::error> {
                 m_order.finish(track);
                 return _drain();
             });
         }
 
-        auto finish(std::size_t track, const media::stream& stream) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto finish(std::size_t track, const media::stream& stream)
+            -> std::expected<void, rei::error> {
             return m_order.check(track).and_then([&] -> std::expected<void, rei::error> {
                 m_final[track] = stream;
                 return finish(track);
             });
         }
 
-        auto close() -> std::expected<void, rei::error> {
+        [[nodiscard]] auto close() -> std::expected<void, rei::error> {
             if (m_closed) {
                 return m_writer.close();
             }

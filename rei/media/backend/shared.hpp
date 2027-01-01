@@ -74,10 +74,10 @@ namespace rei::media::vk::detail {
     [[nodiscard]] auto name_of(media::chroma_siting siting) noexcept -> std::string_view;
     [[nodiscard]] auto matrix_of(const vk::video_encoder_options& options) noexcept -> media::matrix;
     template <typename CodecType>
-    auto fits_options(const vk::video_encoder_options& options, const CodecType& settings)
+    [[nodiscard]] auto fits_options(const vk::video_encoder_options& options, const CodecType& settings)
         -> std::expected<void, rei::error>;
-    auto fits_picture(const vk::frame& frame) -> std::expected<void, rei::error>;
-    auto fits_stream(const media::frame_info& frames, std::uint32_t width, std::uint32_t height,
-                     const media::frame_info& info, media::orientation orientation)
+    [[nodiscard]] auto fits_picture(const vk::frame& frame) -> std::expected<void, rei::error>;
+    [[nodiscard]] auto fits_stream(const media::frame_info& frames, std::uint32_t width, std::uint32_t height,
+                                   const media::frame_info& info, media::orientation orientation)
         -> std::expected<void, rei::error>;
 } // namespace rei::media::vk::detail

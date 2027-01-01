@@ -15,11 +15,12 @@ namespace rei::formats::safetensors {
         std::size_t max_header_size{100'000'000};
     };
 
-    auto parse(std::span<const std::byte> data, const safetensors::parse_options& options = {})
+    [[nodiscard]] auto parse(std::span<const std::byte> data, const safetensors::parse_options& options = {})
         -> std::expected<ml::model, rei::error>;
-    auto open(const std::filesystem::path& file, const safetensors::parse_options& options = {})
+    [[nodiscard]] auto open(const std::filesystem::path& file, const safetensors::parse_options& options = {})
         -> std::expected<ml::model, rei::error>;
 
-    auto serialize(const ml::model& model) -> std::expected<std::vector<std::byte>, rei::error>;
-    auto save(const std::filesystem::path& file, const ml::model& model) -> std::expected<void, rei::error>;
+    [[nodiscard]] auto serialize(const ml::model& model) -> std::expected<std::vector<std::byte>, rei::error>;
+    [[nodiscard]] auto save(const std::filesystem::path& file, const ml::model& model)
+        -> std::expected<void, rei::error>;
 } // namespace rei::formats::safetensors

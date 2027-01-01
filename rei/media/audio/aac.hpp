@@ -29,9 +29,10 @@ namespace rei::media {
             auto operator=(decoder&& other) noexcept -> decoder&;
             ~decoder();
 
-            static auto make(const media::audio_stream& stream) -> std::expected<decoder, rei::error>;
+            [[nodiscard]] static auto make(const media::audio_stream& stream)
+                -> std::expected<decoder, rei::error>;
 
-            auto decode(std::span<const std::byte> data, std::vector<float>& into)
+            [[nodiscard]] auto decode(std::span<const std::byte> data, std::vector<float>& into)
                 -> std::expected<void, rei::error>;
             auto reset() noexcept -> void;
         };
@@ -51,12 +52,12 @@ namespace rei::media {
             auto operator=(encoder&& other) noexcept -> encoder&;
             ~encoder();
 
-            static auto make(const media::sound_info& info, const aac& settings)
+            [[nodiscard]] static auto make(const media::sound_info& info, const aac& settings)
                 -> std::expected<encoder, rei::error>;
 
             [[nodiscard]] auto stream() const noexcept -> const media::audio_stream&;
             [[nodiscard]] static auto block() noexcept -> media::ticks;
-            auto encode(std::span<const float> block, std::vector<std::byte>& into)
+            [[nodiscard]] auto encode(std::span<const float> block, std::vector<std::byte>& into)
                 -> std::expected<void, rei::error>;
         };
 

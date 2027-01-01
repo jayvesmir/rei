@@ -22,7 +22,7 @@ namespace rei::nsh {
     namespace detail {
         using menu_box = std::unique_ptr<rei_nsh_menu_item, detail::deleter<rei_nsh_menu_item_free>>;
 
-        inline auto taken_items(std::vector<nsh::menu_item>& items)
+        [[nodiscard]] inline auto taken_items(std::vector<nsh::menu_item>& items)
             -> std::expected<std::vector<detail::menu_box>, rei::error>;
     } // namespace detail
 

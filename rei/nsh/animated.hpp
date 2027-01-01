@@ -123,7 +123,8 @@ namespace rei::nsh {
             (std::is_void_v<std::invoke_result_t<Callback&, Arg>> ||
              std::convertible_to<std::invoke_result_t<Callback&, Arg>, std::expected<void, rei::error>>);
 
-        inline auto handle_of(const detail::node& kept) -> std::expected<rei_nsh_node, rei::error> {
+        [[nodiscard]] inline auto handle_of(const detail::node& kept)
+            -> std::expected<rei_nsh_node, rei::error> {
             if (!kept) {
                 return std::unexpected(rei::error{kept.error(), "when it was made"});
             }
@@ -135,7 +136,8 @@ namespace rei::nsh {
             return rei_nsh_floats{.data = given.data(), .size = given.size()};
         }
 
-        inline auto timing_of(const nsh::timing& how) -> std::expected<rei_nsh_timing, rei::error> {
+        [[nodiscard]] inline auto timing_of(const nsh::timing& how)
+            -> std::expected<rei_nsh_timing, rei::error> {
             if (how.duration < std::chrono::milliseconds::zero()) {
                 return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
                                                   "a timing's duration is not negative"});

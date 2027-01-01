@@ -23,13 +23,13 @@ namespace rei::net {
         explicit any_stream(net::socket socket) noexcept : m_stream(std::move(socket)) {}
         explicit any_stream(tls::stream stream) noexcept : m_stream(std::move(stream)) {}
 
-        auto send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error> {
+        [[nodiscard]] auto send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error> {
             return std::visit(
                 [&](auto& stream) -> std::expected<std::size_t, rei::error> { return stream.send(data); },
                 m_stream);
         }
 
-        auto send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+        [[nodiscard]] auto send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
             -> std::expected<std::size_t, rei::error> {
             return std::visit(
                 [&](auto& stream) -> std::expected<std::size_t, rei::error> {
@@ -38,7 +38,7 @@ namespace rei::net {
                 m_stream);
         }
 
-        auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
+        [[nodiscard]] auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
             return std::visit(
                 [&](auto& stream) -> std::expected<std::size_t, rei::error> {
                     return stream.receive(buffer);
@@ -50,7 +50,7 @@ namespace rei::net {
             return std::visit([](const auto& stream) -> bool { return stream.readable(); }, m_stream);
         }
 
-        auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+        [[nodiscard]] auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
             -> std::expected<void, rei::error> {
             return std::visit(
                 [&](const auto& stream) -> std::expected<void, rei::error> {
@@ -59,13 +59,14 @@ namespace rei::net {
                 m_stream);
         }
 
-        auto shutdown(net::shutdown_mode mode = net::shutdown_mode::both) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto shutdown(net::shutdown_mode mode = net::shutdown_mode::both)
+            -> std::expected<void, rei::error> {
             return std::visit(
                 [&](auto& stream) -> std::expected<void, rei::error> { return stream.shutdown(mode); },
                 m_stream);
         }
 
-        auto set_timeout(std::optional<std::chrono::milliseconds> timeout)
+        [[nodiscard]] auto set_timeout(std::optional<std::chrono::milliseconds> timeout)
             -> std::expected<void, rei::error> {
             return std::visit(
                 [&](auto& stream) -> std::expected<void, rei::error> { return stream.set_timeout(timeout); },

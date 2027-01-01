@@ -30,7 +30,8 @@ namespace rei::log::detail {
         [[nodiscard]] static auto active() noexcept -> bool;
     };
 
-    template <typename Call> auto guarded(Call&& call) noexcept -> std::expected<void, rei::error> {
+    template <typename Call>
+    [[nodiscard]] auto guarded(Call&& call) noexcept -> std::expected<void, rei::error> {
         const auto inside = detail::inside_sink{};
 
 #if defined(__cpp_exceptions)
@@ -52,6 +53,7 @@ namespace rei::log::detail {
     auto fail(const rei::error& error, const detail::error_handler& on_error) noexcept -> void;
     auto deliver(std::span<const log::any_sink> sinks, const log::record& record,
                  const detail::error_handler& on_error) noexcept -> void;
-    auto flush(std::span<const log::any_sink> sinks, const detail::error_handler& on_error) noexcept
+    [[nodiscard]] auto flush(std::span<const log::any_sink> sinks,
+                             const detail::error_handler& on_error) noexcept
         -> std::expected<void, rei::error>;
 } // namespace rei::log::detail
