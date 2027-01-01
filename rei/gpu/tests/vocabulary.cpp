@@ -1,3 +1,4 @@
+#include <format>
 #include <optional>
 #include <utility>
 
@@ -26,5 +27,20 @@ namespace rei::gpu::tests {
         EXPECT_EQ(vk::to_feature("mesh_shader_nv"), vk::feature::mesh_shader_nv);
         EXPECT_EQ(vk::to_feature("timeline_semaphore_khr"), vk::feature::timeline_semaphore);
         EXPECT_EQ(vk::to_feature("mesh_shader"), std::nullopt);
+    }
+
+    TEST(vulkan_vocabulary, its_values_can_be_printed) {
+        EXPECT_EQ(std::format("{} {} {}", vk::format::r8g8b8a8_srgb, vk::present_mode::fifo_relaxed,
+                              vk::feature::sampler_anisotropy),
+                  "r8g8b8a8_srgb fifo_relaxed sampler_anisotropy");
+        EXPECT_EQ(std::format("{} {} {}", vk::component_type::float32, vk::component_type::bfloat16,
+                              static_cast<vk::component_type>(1'000'000'000)),
+                  "float32 bfloat16 1000000000");
+        EXPECT_EQ(std::format("{} {} {}", vk::image_usage::storage | vk::image_usage::sampled,
+                              vk::shader_stage::all, vk::buffer_usage{}),
+                  "sampled|storage all 0");
+        EXPECT_EQ(std::format("{} {}", vk::extent{.width = 1920, .height = 1080},
+                              vk::extent{.width = 64, .height = 32, .depth = 8}),
+                  "1920x1080 64x32x8");
     }
 } // namespace rei::gpu::tests

@@ -1,13 +1,16 @@
 #pragma once
 
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 
 #include <vulkan/vulkan_core.h>
 
+#include "rei/core/detail/formatters.hpp"
 #include "rei/gpu/vk/feature.hpp"
 #include "rei/gpu/vk/format.hpp"
 
@@ -272,6 +275,39 @@ namespace rei::gpu::vk {
 
     using video_profiles = std::reference_wrapper<const VkVideoProfileListInfoKHR>;
 
+    template <typename EnumType>
+        requires vk::is_flags<EnumType>
+    [[nodiscard]] auto to_string(EnumType flags) -> std::string;
+    [[nodiscard]] auto to_string(vk::component_type type) -> std::string;
+    [[nodiscard]] auto to_string(vk::format format) noexcept -> std::string_view;
     [[nodiscard]] auto to_string(vk::feature feature) noexcept -> std::string_view;
     [[nodiscard]] auto to_feature(std::string_view name) noexcept -> std::optional<vk::feature>;
 } // namespace rei::gpu::vk
+
+template <> struct std::formatter<rei::gpu::vk::descriptor_type> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::present_mode> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::load_op> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::store_op> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::index_type> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::topology> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::polygon_mode> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::cull_mode> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::front_face> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::compare_op> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::blend_factor> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::blend_op> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::filter> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::address_mode> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::device_type> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::access> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::scope> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::host_access> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::severity> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::validation> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::buffer_usage> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::image_usage> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::shader_stage> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::component_type> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::format> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::feature> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::gpu::vk::extent> : rei::core::detail::extent_formatter {};

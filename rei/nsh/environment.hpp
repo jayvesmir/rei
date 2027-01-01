@@ -5,6 +5,7 @@
 
 #include "rei/core/error.hpp"
 #include "rei/nsh/detail/abi.hpp"
+#include "rei/nsh/detail/formatters.hpp"
 
 namespace rei::nsh {
     using color_scheme = rei_nsh_color_scheme;

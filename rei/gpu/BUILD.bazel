@@ -93,6 +93,7 @@ cc_library(
         "vk/shader_compiler.cpp",
         "vk/swapchain.cpp",
         "vk/timer.cpp",
+        "vk/vocabulary.cpp",
 
         "@rei_vk_vocabulary//:capability_table.cpp",
         "@rei_vk_vocabulary//:feature_table.cpp",
@@ -123,6 +124,7 @@ cc_library(
         ":vk_allocator",
         ":vk_error",
         "//rei/core:error",
+        "//rei/core:formatters",
         "//rei/core:path_text",
         "//rei/log",
         "@volk",
@@ -130,6 +132,8 @@ cc_library(
     ],
 
     implementation_deps = [
+        "//rei/core:enum_text",
+        "@magic_enum//:magic_enum",
         "@spirv_reflect",
         "@spirv_tools",
         "@vulkan_memory_allocator",

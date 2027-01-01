@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <limits>
 #include <optional>
 #include <string>
@@ -286,5 +287,14 @@ namespace rei::nsh::tests {
         step = load(0);
         ASSERT_TRUE(step) << step.error();
         EXPECT_EQ(front(), 0uz);
+    }
+
+    TEST(nsh_pixels, sizes_and_states_can_be_printed) {
+        EXPECT_EQ(std::format("{} {}", nsh::pixel_size{.width = 640, .height = 480},
+                              nsh::size{.width = 12.5F, .height = 7.0F}),
+                  "640x480 12.5x7");
+        EXPECT_EQ(std::format("{} {} {}", nsh::player_state::playing, nsh::close_cause::escape,
+                              nsh::blend_mode::color_dodge),
+                  "playing escape color_dodge");
     }
 } // namespace rei::nsh::tests
