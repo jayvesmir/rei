@@ -12,6 +12,22 @@ cc_library(
 )
 
 cc_library(
+    name = "excerpt",
+    include_prefix = "formats",
+
+    srcs = ["excerpt/excerpt.cpp"],
+    hdrs = ["excerpt.hpp"],
+
+    deps = [
+        "//rei/core:error",
+        "//rei/core:utf8",
+    ],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "dictionary",
     include_prefix = "formats",
 
@@ -133,6 +149,7 @@ cc_library(
         ":convert",
         ":dictionary",
         ":error",
+        ":excerpt",
         ":json",
         ":safetensors",
         ":toml",
