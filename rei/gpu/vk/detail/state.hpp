@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <map>
@@ -329,6 +330,8 @@ namespace rei::gpu::vk {
         std::optional<std::uint32_t> compute;
         std::optional<std::uint32_t> video_decode;
         std::optional<std::uint32_t> video_encode;
+        VkPipelineCache pipeline_cache{};
+        std::filesystem::path pipeline_cache_file;
 
         std::mutex mutex;
         std::uint64_t next_serial{1};
@@ -352,6 +355,8 @@ namespace rei::gpu::vk {
                           std::vector<detail::retired> items) -> void;
         auto take_pool(std::uint32_t family) -> std::expected<detail::command_pool, rei::error>;
         auto take_staging(std::uint64_t capacity) -> std::optional<detail::retired>;
+        auto open_pipeline_cache(const std::filesystem::path& file) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto save_pipeline_cache() const -> std::expected<void, rei::error>;
         [[nodiscard]] auto home_queue(vk::access home) const -> std::uint32_t;
 
         auto retire(detail::retired item) -> void;

@@ -1,11 +1,16 @@
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <ios>
 #include <limits>
 #include <map>
 #include <memory>
@@ -15,6 +20,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -22,9 +28,11 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/gpu/vk/detail/features.hpp"
 #include "rei/gpu/vk/detail/loader.hpp"
+#include "rei/gpu/vk/detail/spirv.hpp"
 #include "rei/gpu/vk/detail/state.hpp"
 #include "rei/gpu/vk/device.hpp"
 #include "rei/gpu/vk/error_code.hpp"
@@ -295,6 +303,42 @@ namespace rei::gpu::vk {
         constexpr auto most_idle_staging = std::uint64_t{256} * 1024 * 1024;
         constexpr auto longest_idle_staging = std::uint64_t{64};
 
+        struct cache_head {
+            std::array<char, 8> mark{'r', 'e', 'i', '-', 'v', 'k', 'p', '1'};
+            std::uint64_t checksum{};
+        };
+
+        auto checksum_of(std::span<const std::byte> data) noexcept -> std::uint64_t {
+            auto hash = std::uint64_t{0xcbf29ce484222325};
+            for (const auto value : data) {
+                hash = (hash ^ std::to_integer<std::uint64_t>(value)) * 0x100000001b3;
+            }
+
+            return hash;
+        }
+
+        auto cached_in(std::span<const std::byte> bytes, const VkPhysicalDeviceProperties& device)
+            -> std::expected<std::span<const std::byte>, std::string_view> {
+            auto head = cache_head{};
+            auto maker = VkPipelineCacheHeaderVersionOne{};
+            if (bytes.size() < sizeof(head) + sizeof(maker)) {
+                return std::unexpected("it is too short");
+            }
+
+            const auto data = bytes.subspan(sizeof(head));
+            std::memcpy(&head, bytes.data(), sizeof(head));
+            std::memcpy(&maker, data.data(), sizeof(maker));
+            if (head.mark != cache_head{}.mark || head.checksum != checksum_of(data)) {
+                return std::unexpected("it is damaged or something else");
+            }
+            if (maker.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+                maker.vendorID != device.vendorID || maker.deviceID != device.deviceID ||
+                !std::ranges::equal(maker.pipelineCacheUUID, device.pipelineCacheUUID)) {
+                return std::unexpected("another device or driver made it");
+            }
+
+            return data;
+        }
     } // namespace
 
     queue::state::state(vk::device::state& device, std::uint32_t index, std::uint32_t family,
@@ -310,6 +354,17 @@ namespace rei::gpu::vk {
         }
 
         table.vkDeviceWaitIdle(handle);
+        if (pipeline_cache != VK_NULL_HANDLE) {
+            if (const auto saved = save_pipeline_cache(); !saved) {
+                instance.m_state->on_message({
+                    .severity = vk::severity::warning,
+                    .id = {},
+                    .text = std::format("the pipeline cache wasn't saved: {} ({})", saved.error().detail(),
+                                        saved.error().code().message()),
+                });
+            }
+            table.vkDestroyPipelineCache(handle, pipeline_cache, nullptr);
+        }
         release(retired);
         release(idle_staging);
         for (const auto& pool : free_pools) {
@@ -397,6 +452,89 @@ namespace rei::gpu::vk {
         idle_staging.erase(closest);
 
         return taken;
+    }
+
+    auto device::state::open_pipeline_cache(const std::filesystem::path& file)
+        -> std::expected<void, rei::error> {
+        auto properties = VkPhysicalDeviceProperties{};
+        instance.raw().vkGetPhysicalDeviceProperties(physical.handle, &properties);
+
+        auto bytes = std::vector<std::byte>{};
+        auto initial = std::span<const std::byte>{};
+        if (auto status = std::error_code{}; std::filesystem::exists(file, status)) {
+            auto flaw = std::string{};
+            if (auto read = detail::read_file(file)) {
+                bytes = std::move(*read);
+                const auto cached = cached_in(bytes, properties);
+                initial = cached.value_or(initial);
+                flaw = cached ? "" : cached.error();
+            } else {
+                flaw = read.error().code().message();
+            }
+
+            if (flaw.empty()) {
+                trace("pipeline cache: {} bytes read", initial.size());
+            } else {
+                instance.m_state->on_message({
+                    .severity = vk::severity::info,
+                    .id = {},
+                    .text = std::format("the pipeline cache {} is ignored: {}", core::detail::path_text(file),
+                                        flaw),
+                });
+            }
+        }
+
+        const auto info = VkPipelineCacheCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+            .initialDataSize = initial.size(),
+            .pInitialData = initial.data(),
+        };
+        if (const auto result = table.vkCreatePipelineCache(handle, &info, nullptr, &pipeline_cache);
+            result != VK_SUCCESS) {
+            return std::unexpected(detail::vulkan_error(result, "vkCreatePipelineCache"));
+        }
+        pipeline_cache_file = file;
+
+        return {};
+    }
+
+    auto device::state::save_pipeline_cache() const -> std::expected<void, rei::error> {
+        auto size = std::size_t{};
+        auto result = table.vkGetPipelineCacheData(handle, pipeline_cache, &size, nullptr);
+        auto data = std::vector<std::byte>(size);
+        if (result == VK_SUCCESS) {
+            result = table.vkGetPipelineCacheData(handle, pipeline_cache, &size, data.data());
+        }
+        if (result != VK_SUCCESS) {
+            return std::unexpected(detail::vulkan_error(result, "vkGetPipelineCacheData"));
+        }
+        data.resize(size);
+
+        const auto head =
+            std::bit_cast<std::array<char, sizeof(cache_head)>>(cache_head{.checksum = checksum_of(data)});
+        auto partial = pipeline_cache_file;
+        partial += ".partial";
+
+        errno = 0;
+        auto output = std::ofstream{partial, std::ios::binary | std::ios::trunc};
+        output.write(head.data(), static_cast<std::streamsize>(head.size()));
+        output.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        output.close();
+
+        auto failure = std::error_code{};
+        if (output.fail()) {
+            failure = std::error_code{errno != 0 ? errno : EIO, std::generic_category()};
+        } else {
+            std::filesystem::rename(partial, pipeline_cache_file, failure);
+        }
+        if (failure) {
+            auto ignored = std::error_code{};
+            std::filesystem::remove(partial, ignored);
+            return std::unexpected(
+                rei::error{failure, "failed to write " + core::detail::path_text(pipeline_cache_file)});
+        }
+
+        return {};
     }
 
     auto device::state::home_queue(vk::access home) const -> std::uint32_t {
@@ -734,6 +872,12 @@ namespace rei::gpu::vk {
         };
         if (const auto result = vmaCreateAllocator(&allocator, &state->allocator); result != VK_SUCCESS) {
             return std::unexpected(detail::vulkan_error(result, "vmaCreateAllocator"));
+        }
+
+        if (options.pipeline_cache) {
+            if (const auto opened = state->open_pipeline_cache(*options.pipeline_cache); !opened) {
+                return std::unexpected(opened.error());
+            }
         }
 
         state->name(VK_OBJECT_TYPE_DEVICE, reinterpret_cast<std::uint64_t>(state->handle), options.name);

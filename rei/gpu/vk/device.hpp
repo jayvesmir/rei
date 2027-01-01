@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -45,6 +46,7 @@ namespace rei::gpu::vk {
         bool video_decode{false};
         bool video_encode{false};
         std::optional<vk::physical_device> physical{};
+        std::optional<std::filesystem::path> pipeline_cache{};
         std::string name{};
     };
 
