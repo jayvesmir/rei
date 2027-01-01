@@ -410,6 +410,37 @@ namespace rei::media::tests {
         EXPECT_EQ(media::detail::fast_bit_reader{{}}.bits(32), 0U);
     }
 
+    TEST(media_tracks, reads_rice_codes_of_any_length_up_to_the_last_bit) {
+        constexpr auto parameters = std::to_array<std::uint32_t>({0, 1, 5, 14, 30});
+        constexpr auto quotients = std::to_array<std::uint32_t>({0, 7, 16, 31, 32, 33, 95});
+
+        auto written = std::vector<std::byte>{};
+        auto into = media::detail::bit_writer{written};
+        for (const auto parameter : parameters) {
+            for (const auto quotient : quotients) {
+                into.zeros(quotient);
+                into.bits(1, 1);
+                into.bits(0x2aaa'aaab, parameter);
+            }
+        }
+
+        const auto end = into.position();
+        into.align();
+        auto bits = media::detail::fast_bit_reader{written};
+        for (const auto parameter : parameters) {
+            const auto rest = 0x2aaa'aaabULL & ((1ULL << parameter) - 1);
+            for (const auto quotient : quotients) {
+                EXPECT_EQ(bits.rice(parameter), (std::uint64_t{quotient} << parameter) | rest)
+                    << parameter << ", " << quotient;
+            }
+        }
+
+        EXPECT_EQ(bits.position(), end);
+        EXPECT_FALSE(bits.overran());
+        static_cast<void>(bits.rice(5));
+        EXPECT_TRUE(bits.overran());
+    }
+
     TEST(media_tracks, reads_a_file_source_at_any_offset_from_memory_and_from_disk) {
         auto kept = bytes_of({1, 2, 3, 4, 5});
         const auto path = scratch() / "source.bin";

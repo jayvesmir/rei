@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "hwy/highway.h"
+
 #include "rei/core/error.hpp"
 #include "rei/media/audio/bits.hpp"
 #include "rei/media/audio/mp3.hpp"
@@ -20,16 +22,25 @@
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
+HWY_BEFORE_NAMESPACE();
+
 namespace rei::media {
     namespace {
         namespace layer3 = detail::layer3;
+        namespace portable = hwy::HWY_NAMESPACE;
+
+        using lanes_of_slots = portable::FixedTag<float, 4>;
 
         constexpr auto lines = layer3::granule_lines;
         constexpr auto subbands = layer3::subbands;
         constexpr auto subband_lines = layer3::subband_lines;
         constexpr auto most_kept = 4'096uz;
         constexpr auto largest_value = 8'206uz;
-        constexpr auto synthesis_length = 1'024uz;
+        constexpr auto kept_slots = 15uz;
+        constexpr auto padded_slots = 20uz;
+        constexpr auto half_block = subband_lines / 2;
+
+        using slot_row = std::array<float, padded_slots>;
 
         struct lookup_entry {
             std::uint16_t value;
@@ -117,13 +128,23 @@ namespace rei::media {
             }
         };
 
+        struct synthesis_tap {
+            std::size_t even_row;
+            std::size_t odd_row;
+            std::array<float, 8> even_weights;
+            std::array<float, 8> odd_weights;
+        };
+
         struct decoding_tables {
             std::array<huffman_lookup, 32> pairs;
             std::array<huffman_lookup, 2> quads;
             std::array<float, largest_value + 1> powers;
-            std::array<std::array<float, 18>, 36> long_cosines;
+            std::array<std::array<float, half_block>, half_block> long_cosines;
+            std::array<float, half_block> long_secants;
+            std::array<std::array<float, 36>, 4> long_windows;
             std::array<std::array<float, 6>, 12> short_cosines;
-            std::array<std::array<float, subbands>, 64> synthesis_matrix;
+            std::array<float, subbands> synthesis_secants;
+            std::array<synthesis_tap, subbands> synthesis_taps;
         };
 
         auto make_tables() -> decoding_tables {
@@ -139,10 +160,25 @@ namespace rei::media {
             for (auto i = 0uz; i < made.powers.size(); i++) {
                 made.powers[i] = static_cast<float>(std::pow(static_cast<double>(i), 4.0 / 3.0));
             }
-            for (auto i = 0uz; i < 36; i++) {
-                for (auto k = 0uz; k < 18; k++) {
-                    made.long_cosines[i][k] = static_cast<float>(std::cos(
-                        std::numbers::pi / 72 * static_cast<double>(((2 * i) + 1 + 18) * ((2 * k) + 1))));
+            const auto cosine = [](std::size_t numerator, std::size_t denominator) -> double {
+                return std::cos(std::numbers::pi * static_cast<double>(numerator) /
+                                static_cast<double>(denominator));
+            };
+            for (auto i = 0uz; i < half_block; i++) {
+                made.long_secants[i] = static_cast<float>(0.5 / cosine((2 * i) + 1, 36));
+                for (auto k = 0uz; k < half_block; k++) {
+                    made.long_cosines[i][k] = static_cast<float>(cosine(k * ((2 * i) + 1), 18));
+                }
+            }
+            for (auto type = 0uz; type < made.long_windows.size(); type++) {
+                const auto& window = layer3::transforms().block_windows[type];
+                for (auto i = 0uz; i < half_block; i++) {
+                    const auto inner = 0.5 / cosine((2 * (half_block + i)) + 1, 72);
+                    const auto outer = 0.5 / cosine((2 * (half_block - 1 - i)) + 1, 72);
+                    made.long_windows[type][i] = static_cast<float>(window[i] * inner);
+                    made.long_windows[type][17 - i] = static_cast<float>(-window[17 - i] * inner);
+                    made.long_windows[type][18 + i] = static_cast<float>(-window[18 + i] * outer);
+                    made.long_windows[type][35 - i] = static_cast<float>(-window[35 - i] * outer);
                 }
             }
             for (auto i = 0uz; i < 12; i++) {
@@ -151,10 +187,23 @@ namespace rei::media {
                         std::numbers::pi / 24 * static_cast<double>(((2 * i) + 1 + 6) * ((2 * k) + 1))));
                 }
             }
-            for (auto i = 0uz; i < 64; i++) {
-                for (auto k = 0uz; k < subbands; k++) {
-                    made.synthesis_matrix[i][k] = static_cast<float>(
-                        std::cos(std::numbers::pi / 64 * static_cast<double>((16 + i) * ((2 * k) + 1))));
+            for (auto half = 1uz; half < subbands; half *= 2) {
+                for (auto i = 0uz; i < half; i++) {
+                    made.synthesis_secants[half + i] =
+                        static_cast<float>(0.5 / cosine((2 * i) + 1, 4 * half));
+                }
+            }
+            for (auto i = 0uz; i < subbands; i++) {
+                const auto& window = layer3::transforms().synthesis_window;
+                auto& tap = made.synthesis_taps[i];
+                tap.even_row = i < 16 ? 16 + i : (48 - i) % subbands;
+                tap.odd_row = i < 16 ? 16 - i : i - 16;
+                for (auto k = 0uz; k < tap.even_weights.size(); k++) {
+                    if (i != 16) {
+                        tap.even_weights[k] = i < 16 ? window[(64 * k) + i] : -window[(64 * k) + i];
+                    }
+
+                    tap.odd_weights[k] = -window[(64 * k) + 32 + i];
                 }
             }
 
@@ -181,8 +230,7 @@ namespace rei::media {
 
         struct history {
             std::array<float, lines> overlap{};
-            std::array<float, synthesis_length> synthesis{};
-            std::size_t position{};
+            std::array<std::array<float, kept_slots + padded_slots>, subbands> synthesis{};
         };
 
         using spectrum = std::array<float, lines>;
@@ -522,6 +570,52 @@ namespace rei::media {
             }
         }
 
+        auto half_transform(const decoding_tables& made, const std::array<float, half_block>& input)
+            -> std::array<float, half_block> {
+            auto output = std::array<float, half_block>{};
+            for (auto i = 0uz; i <= half_block / 2; i++) {
+                const auto& cosines = made.long_cosines[i];
+                auto even = input[0];
+                auto odd = 0.0F;
+                for (auto k = 1uz; k < half_block; k += 2) {
+                    odd += input[k] * cosines[k];
+                    even += input[k + 1] * cosines[k + 1];
+                }
+
+                output[half_block - 1 - i] = even - odd;
+                output[i] = even + odd;
+            }
+
+            return output;
+        }
+
+        auto long_transform(const decoding_tables& made, std::span<const float> input,
+                            const std::array<float, 36>& window) -> std::array<float, 36> {
+            auto even = std::array<float, half_block>{input[0]};
+            auto odd = std::array<float, half_block>{input[0] + input[1]};
+            for (auto i = 1uz; i < half_block; i++) {
+                const auto before = input[(2 * i) - 1] + input[(2 * i) - 2];
+                even[i] = input[2 * i] + input[(2 * i) - 1];
+                odd[i] = input[(2 * i) + 1] + input[2 * i] + before;
+            }
+
+            even = half_transform(made, even);
+            odd = half_transform(made, odd);
+
+            auto shaped = std::array<float, 36>{};
+            for (auto i = 0uz; i < half_block; i++) {
+                const auto turned = half_block - 1 - i;
+                const auto inner = even[turned] - (odd[turned] * made.long_secants[turned]);
+                const auto outer = even[turned] + (odd[turned] * made.long_secants[turned]);
+                shaped[i] = inner * window[i];
+                shaped[17 - i] = inner * window[17 - i];
+                shaped[18 + i] = outer * window[18 + i];
+                shaped[35 - i] = outer * window[35 - i];
+            }
+
+            return shaped;
+        }
+
         auto transform(const layer3::granule& granule, const spectrum& values, std::size_t count,
                        history& past, spectrum& into) -> void {
             const auto& made = tables();
@@ -552,15 +646,7 @@ namespace rei::media {
                     const auto type = granule.window_switching && (!granule.mixed_block || band >= 2)
                                           ? granule.block_type
                                           : 0;
-                    const auto& window = shapes.block_windows[type];
-                    for (auto i = 0uz; i < 36; i++) {
-                        auto sum = 0.0F;
-                        for (auto k = 0uz; k < 18; k++) {
-                            sum += input[k] * made.long_cosines[i][k];
-                        }
-
-                        shaped[i] = sum * window[i];
-                    }
+                    shaped = long_transform(made, input, made.long_windows[type]);
                 }
                 if (band < active) {
                     for (auto i = 0uz; i < subband_lines; i++) {
@@ -576,37 +662,76 @@ namespace rei::media {
             }
         }
 
-        auto synthesize(history& past, const spectrum& hybrid, std::span<float> into, std::size_t stride)
-            -> void {
-            const auto& matrix = tables().synthesis_matrix;
-            const auto& window = layer3::transforms().synthesis_window;
-            auto& buffer = past.synthesis;
-            for (auto slot = 0uz; slot < subband_lines; slot++) {
-                auto samples = std::array<float, subbands>{};
-                for (auto band = 0uz; band < subbands; band++) {
-                    samples[band] = hybrid[(band * subband_lines) + slot];
+        template <std::size_t size> HWY_ATTR auto cosine_transform(std::array<slot_row, size>& rows) -> void {
+            if constexpr (size > 1) {
+                constexpr auto half = size / 2;
+                const auto tag = lanes_of_slots{};
+                const auto& secants = tables().synthesis_secants;
+                auto even = std::array<slot_row, half>{};
+                auto odd = std::array<slot_row, half>{};
+                for (auto i = 0uz; i < half; i++) {
+                    const auto secant = portable::Set(tag, secants[half + i]);
+                    for (auto slot = 0uz; slot < padded_slots; slot += portable::Lanes(tag)) {
+                        const auto low = portable::LoadU(tag, rows[i].data() + slot);
+                        const auto high = portable::LoadU(tag, rows[size - 1 - i].data() + slot);
+                        portable::StoreU(portable::Add(low, high), tag, even[i].data() + slot);
+                        portable::StoreU(portable::Mul(portable::Sub(low, high), secant), tag,
+                                         odd[i].data() + slot);
+                    }
                 }
 
-                past.position = (past.position + synthesis_length - 64) % synthesis_length;
-                for (auto i = 0uz; i < 64; i++) {
-                    auto sum = 0.0F;
-                    for (auto band = 0uz; band < subbands; band++) {
-                        sum += matrix[i][band] * samples[band];
+                cosine_transform(even);
+                cosine_transform(odd);
+                for (auto i = 0uz; i < half; i++) {
+                    rows[2 * i] = even[i];
+                    rows[(2 * i) + 1] = odd[i];
+                }
+                for (auto i = 0uz; i + 1 < half; i++) {
+                    for (auto slot = 0uz; slot < padded_slots; slot += portable::Lanes(tag)) {
+                        const auto first = portable::LoadU(tag, odd[i].data() + slot);
+                        const auto second = portable::LoadU(tag, odd[i + 1].data() + slot);
+                        portable::StoreU(portable::Add(first, second), tag, rows[(2 * i) + 1].data() + slot);
+                    }
+                }
+            }
+        }
+
+        HWY_ATTR auto synthesize(history& past, const spectrum& hybrid, std::span<float> into,
+                                 std::size_t stride) -> void {
+            const auto tag = lanes_of_slots{};
+            auto rows = std::array<slot_row, subbands>{};
+            for (auto band = 0uz; band < subbands; band++) {
+                std::ranges::copy(std::span{hybrid}.subspan(band * subband_lines, subband_lines),
+                                  rows[band].begin());
+            }
+
+            cosine_transform(rows);
+            for (auto i = 0uz; i < subbands; i++) {
+                std::ranges::copy(rows[i], past.synthesis[i].begin() + kept_slots);
+            }
+            for (auto i = 0uz; i < subbands; i++) {
+                const auto& tap = tables().synthesis_taps[i];
+                const auto even = std::span{past.synthesis[tap.even_row]};
+                const auto odd = std::span{past.synthesis[tap.odd_row]};
+                auto sums = slot_row{};
+                for (auto slot = 0uz; slot < subband_lines; slot += portable::Lanes(tag)) {
+                    auto sum = portable::Zero(tag);
+                    for (auto k = 0uz; k < tap.even_weights.size(); k++) {
+                        const auto from = kept_slots + slot - (2 * k);
+                        sum = portable::MulAdd(portable::LoadU(tag, even.data() + from),
+                                               portable::Set(tag, tap.even_weights[k]), sum);
+                        sum = portable::MulAdd(portable::LoadU(tag, odd.data() + from - 1),
+                                               portable::Set(tag, tap.odd_weights[k]), sum);
                     }
 
-                    buffer[(past.position + i) % synthesis_length] = sum;
+                    portable::StoreU(sum, tag, sums.data() + slot);
                 }
-                for (auto j = 0uz; j < subbands; j++) {
-                    auto sum = 0.0F;
-                    for (auto i = 0uz; i < 8; i++) {
-                        sum +=
-                            buffer[(past.position + (128 * i) + j) % synthesis_length] * window[(64 * i) + j];
-                        sum += buffer[(past.position + (128 * i) + 96 + j) % synthesis_length] *
-                               window[(64 * i) + 32 + j];
-                    }
-
-                    into[((slot * subbands) + j) * stride] = sum;
+                for (auto slot = 0uz; slot < subband_lines; slot++) {
+                    into[((slot * subbands) + i) * stride] = sums[slot];
                 }
+            }
+            for (auto& row : past.synthesis) {
+                std::ranges::copy(std::span{row}.subspan(subband_lines, kept_slots), row.begin());
             }
         }
     } // namespace
@@ -825,3 +950,5 @@ namespace rei::media {
         state.factors = {};
     }
 } // namespace rei::media
+
+HWY_AFTER_NAMESPACE();
