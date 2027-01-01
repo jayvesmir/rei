@@ -54,6 +54,17 @@ namespace rei::gpu::vk {
                    }) |
                    std::ranges::to<std::vector>();
         }
+
+        auto face_of(const vk::stencil& stencil, const vk::stencil_face& face) -> VkStencilOpState {
+            return {
+                .failOp = static_cast<VkStencilOp>(face.fail),
+                .passOp = static_cast<VkStencilOp>(face.pass),
+                .depthFailOp = static_cast<VkStencilOp>(face.depth_fail),
+                .compareOp = static_cast<VkCompareOp>(face.compare),
+                .compareMask = stencil.read_mask,
+                .writeMask = stencil.write_mask,
+            };
+        }
     } // namespace
 
     auto set_layout::state::lay_out(detail::pipeline_state& pipeline, const vk::device::state& context,
@@ -303,6 +314,14 @@ namespace rei::gpu::vk {
                             detail::info_of(options.depth->format).name),
             });
         }
+        if (options.depth && options.depth->stencil &&
+            (detail::info_of(options.depth->format).aspects & VK_IMAGE_ASPECT_STENCIL_BIT) == 0) {
+            return std::unexpected(rei::error{
+                vk::error_code::invalid_argument,
+                std::format("{}: the depth format {} has no stencil", what,
+                            detail::info_of(options.depth->format).name),
+            });
+        }
         if (!device.has(vk::feature::independent_blend) &&
             std::ranges::any_of(options.color, [&](const vk::color_output& output) -> bool {
                 return output.write != options.color.front().write;
@@ -399,6 +418,7 @@ namespace rei::gpu::vk {
                      std::ranges::to<std::vector>(),
             .depth = options.depth.transform(
                 [](const vk::depth_output& output) -> vk::format { return output.format; }),
+            .stencil = options.depth && options.depth->stencil,
             .samples = options.samples,
         };
         state->vertex_inputs = static_cast<std::uint32_t>(bindings.size());
@@ -484,11 +504,15 @@ namespace rei::gpu::vk {
         };
         const auto depth = options.depth.value_or(
             vk::depth_output{.format = vk::format::undefined, .test = false, .write = false});
+        const auto stencil = depth.stencil.value_or(vk::stencil{});
         const auto depth_stencil = VkPipelineDepthStencilStateCreateInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
             .depthTestEnable = depth.test ? VK_TRUE : VK_FALSE,
             .depthWriteEnable = depth.write ? VK_TRUE : VK_FALSE,
             .depthCompareOp = static_cast<VkCompareOp>(depth.compare),
+            .stencilTestEnable = depth.stencil ? VK_TRUE : VK_FALSE,
+            .front = face_of(stencil, stencil.front),
+            .back = face_of(stencil, stencil.back.value_or(stencil.front)),
         };
         const auto blends =
             options.color |
@@ -515,6 +539,7 @@ namespace rei::gpu::vk {
             VK_DYNAMIC_STATE_VIEWPORT,
             VK_DYNAMIC_STATE_SCISSOR,
             VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+            VK_DYNAMIC_STATE_STENCIL_REFERENCE,
         };
         const auto dynamic = VkPipelineDynamicStateCreateInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
@@ -531,6 +556,8 @@ namespace rei::gpu::vk {
             .colorAttachmentCount = static_cast<std::uint32_t>(color_formats.size()),
             .pColorAttachmentFormats = color_formats.data(),
             .depthAttachmentFormat = static_cast<VkFormat>(depth.format),
+            .stencilAttachmentFormat =
+                depth.stencil ? static_cast<VkFormat>(depth.format) : VK_FORMAT_UNDEFINED,
         };
         const auto info = VkGraphicsPipelineCreateInfo{
             .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,

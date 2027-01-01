@@ -179,6 +179,7 @@ namespace rei::gpu::vk {
         }
 
         auto depth = VkRenderingAttachmentInfo{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        auto stencil = VkRenderingAttachmentInfo{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (options.depth) {
             const auto& target = *options.depth;
             const auto& attachment = target.target.get();
@@ -188,12 +189,24 @@ namespace rei::gpu::vk {
             }
 
             const auto needed = target.read_only ? vk::access::depth_read : vk::access::depth_attachment;
+            const auto has_stencil =
+                (detail::info_of(image->format).aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+            if (target.stencil && !has_stencil) {
+                self.fail(vk::error_code::invalid_argument,
+                          std::format("render into {} in {}: {} has no stencil", attachment.m_state->quoted(),
+                                      scope.label(), detail::info_of(image->format).name));
+                return vk::render_pass{*this};
+            }
+
+            const auto keeps_stencil =
+                has_stencil && (!target.stencil || target.stencil->load == vk::load_op::load);
             scope.formats.depth = image->format;
+            scope.formats.stencil = target.stencil.has_value();
             scope.targets.push_back({
                 .image = image,
                 .range = attachment.m_state->range,
                 .needed = needed,
-                .overwritten = !target.read_only && target.load != vk::load_op::load,
+                .overwritten = !target.read_only && target.load != vk::load_op::load && !keeps_stencil,
                 .wrote = !target.read_only,
             });
 
@@ -204,6 +217,16 @@ namespace rei::gpu::vk {
             depth.storeOp = target.read_only ? VK_ATTACHMENT_STORE_OP_NONE
                                              : static_cast<VkAttachmentStoreOp>(target.store);
             depth.clearValue = {.depthStencil = {.depth = target.clear}};
+
+            if (target.stencil) {
+                stencil.imageView = depth.imageView;
+                stencil.imageLayout = depth.imageLayout;
+                stencil.loadOp = target.read_only ? VK_ATTACHMENT_LOAD_OP_LOAD
+                                                  : static_cast<VkAttachmentLoadOp>(target.stencil->load);
+                stencil.storeOp = target.read_only ? VK_ATTACHMENT_STORE_OP_NONE
+                                                   : static_cast<VkAttachmentStoreOp>(target.stencil->store);
+                stencil.clearValue = {.depthStencil = {.stencil = target.stencil->clear}};
+            }
         }
 
         const auto& limits = self.device->limits;
@@ -258,6 +281,7 @@ namespace rei::gpu::vk {
             .colorAttachmentCount = static_cast<std::uint32_t>(colors.size()),
             .pColorAttachments = colors.data(),
             .pDepthAttachment = options.depth ? &depth : nullptr,
+            .pStencilAttachment = scope.formats.stencil ? &stencil : nullptr,
         };
         const auto viewport = VkViewport{
             .width = static_cast<float>(extent.width),
@@ -374,12 +398,13 @@ namespace rei::gpu::vk {
         if (!bound.adopted && bound.targets != scope.formats) {
             const auto describe = [](const detail::target_formats& formats) -> std::string {
                 return std::format(
-                    "color [{}], depth {}, {} samples",
+                    "color [{}], depth {}{}, {} samples",
                     formats.color | std::views::transform([](vk::format format) -> std::string_view {
                         return detail::info_of(format).name;
                     }) | std::views::join_with(std::string_view{", "}) |
                         std::ranges::to<std::string>(),
-                    formats.depth ? detail::info_of(*formats.depth).name : "none", formats.samples);
+                    formats.depth ? detail::info_of(*formats.depth).name : "none",
+                    formats.stencil ? " with stencil" : "", formats.samples);
             };
             self.fail(vk::error_code::invalid_argument,
                       std::format("bind of {} in {}: it was made for {}, and the pass has {}",
@@ -395,6 +420,10 @@ namespace rei::gpu::vk {
         self.device->table.vkCmdBindPipeline(self.pool.buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, bound.handle);
         if (bound.blends_with_constants) {
             self.device->table.vkCmdSetBlendConstants(self.pool.buffer, scope.blend_constants.data());
+        }
+        if (bound.targets.stencil) {
+            self.device->table.vkCmdSetStencilReference(self.pool.buffer, VK_STENCIL_FACE_FRONT_AND_BACK,
+                                                        scope.stencil_reference);
         }
     }
 
@@ -525,6 +554,17 @@ namespace rei::gpu::vk {
         auto& self = *m_commands.m_state;
         self.render->blend_constants = constants;
         self.device->table.vkCmdSetBlendConstants(self.pool.buffer, constants.data());
+    }
+
+    auto render_pass::stencil_reference(std::uint8_t reference) -> void {
+        if (!_open("stencil_reference")) {
+            return;
+        }
+
+        auto& self = *m_commands.m_state;
+        self.render->stencil_reference = reference;
+        self.device->table.vkCmdSetStencilReference(self.pool.buffer, VK_STENCIL_FACE_FRONT_AND_BACK,
+                                                    reference);
     }
 
     auto render_pass::draw(const vk::draw_options& options) -> void {

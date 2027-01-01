@@ -404,6 +404,120 @@ namespace rei::gpu::tests {
                               vk::error_code::invalid_argument, "lod_bias 1e+06 is outside"));
     }
 
+    TEST_F(vulkan, a_stencil_chooses_the_pixels_of_later_draws_and_outlives_a_pass_that_clears_depth) {
+        const auto queue = device().queue();
+        const auto target = vk::image::make(
+            device(), {
+                          .format = vk::format::r8g8b8a8_unorm,
+                          .extent = {.width = 16, .height = 16},
+                          .usage = vk::image_usage::color_attachment | vk::image_usage::transfer_src,
+                          .name = "target",
+                      });
+        const auto depth = vk::image::make(device(), {
+                                                         .format = vk::format::d32_sfloat_s8_uint,
+                                                         .extent = {.width = 16, .height = 16},
+                                                         .usage = vk::image_usage::depth_stencil_attachment,
+                                                         .name = "depth",
+                                                     });
+        const auto readback = vk::buffer::make(device(), {
+                                                             .size = 16 * 16 * sizeof(pixel),
+                                                             .usage = vk::buffer_usage::transfer_dst,
+                                                             .host = vk::host_access::read_write,
+                                                             .name = "readback",
+                                                         });
+        const auto vertices = green_triangle(device());
+        const auto vertex_shader = shaders::triangle::vertex();
+        const auto fragment_shader = shaders::triangle::fragment();
+        ASSERT_TRUE(target) << target.error();
+        ASSERT_TRUE(depth) << depth.error();
+        ASSERT_TRUE(readback) << readback.error();
+        ASSERT_TRUE(vertices) << vertices.error();
+        ASSERT_TRUE(vertex_shader) << vertex_shader.error();
+        ASSERT_TRUE(fragment_shader) << fragment_shader.error();
+
+        const auto drawing =
+            [&](vk::color_component written, vk::format format,
+                std::optional<vk::stencil> stencil) -> std::expected<vk::graphics_pipeline, rei::error> {
+            return vk::graphics_pipeline::make(
+                device(), {
+                              .vertex = *vertex_shader,
+                              .fragment = *fragment_shader,
+                              .vertex_input = {vk::vertex_layout(&vertex::position, &vertex::color)},
+                              .color = {{.format = target->format(), .write = written}},
+                              .depth = vk::depth_output{.format = format, .test = false, .stencil = stencil},
+                          });
+        };
+        const auto marking = drawing(vk::color_component::none, depth->format(),
+                                     vk::stencil{.front = {.pass = vk::stencil_op::replace}});
+        const auto inside =
+            drawing(vk::color_component::green, depth->format(),
+                    vk::stencil{.front = {.compare = vk::compare_op::equal, .pass = vk::stencil_op::invert}});
+        const auto low_bits = drawing(
+            vk::color_component::red, depth->format(),
+            vk::stencil{.front = {.compare = vk::compare_op::equal}, .read_mask = 0x0f, .write_mask = 0});
+        const auto plain = drawing(vk::color_component::all, depth->format(), std::nullopt);
+        ASSERT_TRUE(marking) << marking.error();
+        ASSERT_TRUE(inside) << inside.error();
+        ASSERT_TRUE(low_bits) << low_bits.error();
+        ASSERT_TRUE(plain) << plain.error();
+
+        auto commands = queue.record();
+        {
+            auto pass = commands.render({
+                .color = {{.target = *target, .clear = {1.0f, 0.0f, 0.0f, 0.0f}}},
+                .depth = vk::depth_target{.target = *depth, .stencil = vk::stencil_target{.clear = 0x38}},
+            });
+            pass.stencil_reference(7);
+            pass.bind(*marking);
+            pass.bind_vertex_buffer(0, *vertices);
+            pass.scissor({.width = 2, .height = 16});
+            pass.draw({.vertices = 3});
+        }
+        commands.render({.depth = vk::depth_target{.target = *depth, .clear = 0.5f}}).end();
+        {
+            auto pass = commands.render({
+                .color = {{.target = *target, .load = vk::load_op::load}},
+                .depth =
+                    vk::depth_target{
+                        .target = *depth,
+                        .stencil = vk::stencil_target{.load = vk::load_op::load},
+                    },
+            });
+            pass.bind_vertex_buffer(0, *vertices);
+            pass.bind(*inside);
+            pass.stencil_reference(7);
+            pass.draw({.vertices = 3});
+            pass.draw({.vertices = 3});
+            pass.stencil_reference(8);
+            pass.bind(*low_bits);
+            pass.draw({.vertices = 3});
+        }
+        commands.copy(*target, *readback);
+        const auto ticket = queue.submit(std::move(commands));
+        ASSERT_TRUE(ticket) << ticket.error();
+        ASSERT_TRUE(device().wait(*ticket));
+
+        const auto drawn = read<pixel>(*readback);
+        EXPECT_TRUE(std::ranges::equal(
+            std::span{drawn}.first(4),
+            std::vector<pixel>{{0, 255, 0, 0}, {0, 255, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}));
+        EXPECT_EQ(drawn.back(), (pixel{255, 0, 0, 0}));
+
+        EXPECT_TRUE(has_error(drawing(vk::color_component::all, vk::format::d32_sfloat, vk::stencil{}),
+                              vk::error_code::invalid_argument,
+                              "the depth format d32_sfloat has no stencil"));
+        EXPECT_TRUE(misuse(
+            [&](vk::commands& failing) -> void {
+                auto pass = failing.render({
+                    .color = {{.target = *target}},
+                    .depth = vk::depth_target{.target = *depth, .stencil = vk::stencil_target{}},
+                });
+                pass.bind(*plain);
+            },
+            "it was made for color [r8g8b8a8_unorm], depth d32_sfloat_s8_uint, 1 samples, and the pass has "
+            "color [r8g8b8a8_unorm], depth d32_sfloat_s8_uint with stencil, 1 samples"));
+    }
+
     TEST_F(vulkan, a_depth_target_with_stencil_is_sampled_by_a_later_pass_through_its_depth) {
         const auto queue = device().queue();
         const auto depth = vk::image::make(
