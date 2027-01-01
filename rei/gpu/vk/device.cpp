@@ -291,6 +291,10 @@ namespace rei::gpu::vk {
 
             return chosen;
         }
+
+        constexpr auto most_idle_staging = std::uint64_t{256} * 1024 * 1024;
+        constexpr auto longest_idle_staging = std::uint64_t{64};
+
     } // namespace
 
     queue::state::state(vk::device::state& device, std::uint32_t index, std::uint32_t family,
@@ -307,6 +311,7 @@ namespace rei::gpu::vk {
 
         table.vkDeviceWaitIdle(handle);
         release(retired);
+        release(idle_staging);
         for (const auto& pool : free_pools) {
             table.vkDestroyCommandPool(handle, pool.pool, nullptr);
         }
@@ -374,6 +379,26 @@ namespace rei::gpu::vk {
         return pool;
     }
 
+    auto device::state::take_staging(std::uint64_t capacity) -> std::optional<detail::retired> {
+        const auto lock = std::scoped_lock{mutex};
+
+        auto closest = idle_staging.end();
+        for (auto item = idle_staging.begin(); item != idle_staging.end(); item++) {
+            if (*item->staging >= capacity && *item->staging / 2 <= capacity &&
+                (closest == idle_staging.end() || *item->staging < *closest->staging)) {
+                closest = item;
+            }
+        }
+        if (closest == idle_staging.end()) {
+            return std::nullopt;
+        }
+
+        auto taken = std::move(*closest);
+        idle_staging.erase(closest);
+
+        return taken;
+    }
+
     auto device::state::home_queue(vk::access home) const -> std::uint32_t {
         const auto needed = detail::use_of(home).stages;
         const auto fitting =
@@ -430,9 +455,26 @@ namespace rei::gpu::vk {
             auto freeable = std::vector<detail::retired>{};
             auto kept = std::vector<detail::retired>{};
             for (auto& item : retired) {
-                (item.serial < oldest && done(item.ticket) ? freeable : kept).push_back(std::move(item));
+                if (item.serial >= oldest || !done(item.ticket)) {
+                    kept.push_back(std::move(item));
+                } else if (item.staging) {
+                    item.serial = next_serial;
+                    idle_staging.push_back(std::move(item));
+                } else {
+                    freeable.push_back(std::move(item));
+                }
             }
             retired = std::move(kept);
+
+            auto room = idle ? 0 : most_idle_staging;
+            auto waiting = std::vector<detail::retired>{};
+            for (auto& item : idle_staging | std::views::reverse) {
+                const auto keeps = *item.staging <= room && next_serial - item.serial <= longest_idle_staging;
+                room -= keeps ? *item.staging : 0;
+                (keeps ? waiting : freeable).push_back(std::move(item));
+            }
+            std::ranges::reverse(waiting);
+            idle_staging = std::move(waiting);
 
             if (tracing) {
                 freed = freeable | std::views::filter([](const detail::retired& item) -> bool {

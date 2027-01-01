@@ -129,7 +129,6 @@ namespace rei::gpu::tests {
                       "planes: end: barrier readback: transfer_dst → home",
                       "submit planes: first use: frame undefined → shader_read, copy undefined → "
                       "transfer_src; ticket 1",
-                      "collect: freed staging, staging",
                   }));
     }
 

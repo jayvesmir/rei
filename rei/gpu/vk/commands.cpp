@@ -495,44 +495,55 @@ namespace rei::gpu::vk {
 
     auto commands::state::stage(std::string_view call, std::string_view workflow,
                                 std::span<const std::byte> data) -> std::optional<VkBuffer> {
-        const auto info = VkBufferCreateInfo{
-            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-            .size = data.size(),
-            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        };
-        const auto allocation_info = VmaAllocationCreateInfo{
-            .flags =
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
-            .usage = VMA_MEMORY_USAGE_AUTO,
-        };
+        constexpr auto largest_doubling = std::uint64_t{1024} * 1024;
+        const auto size = std::uint64_t{data.size()};
+        const auto capacity = size <= largest_doubling
+                                  ? std::max(std::bit_ceil(size), std::uint64_t{4096})
+                                  : (size + largest_doubling - 1) / largest_doubling * largest_doubling;
 
-        auto staged = detail::retired{.label = "staging"};
+        auto staged = device->take_staging(capacity);
         auto allocated = VmaAllocationInfo{};
-        if (const auto result = vmaCreateBuffer(device->allocator, &info, &allocation_info, &staged.buffer,
-                                                &staged.allocation, &allocated);
-            result != VK_SUCCESS) {
-            const auto error =
-                detail::vulkan_error(result, "vmaCreateBuffer",
-                                     std::format("{}: no staging buffer of {} bytes", call, data.size()));
-            fail(error.code(), error.detail());
-            return std::nullopt;
+        if (staged) {
+            vmaGetAllocationInfo(device->allocator, staged->allocation, &allocated);
+        } else {
+            const auto info = VkBufferCreateInfo{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                .size = capacity,
+                .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            };
+            const auto allocation_info = VmaAllocationCreateInfo{
+                .flags =
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                .usage = VMA_MEMORY_USAGE_AUTO,
+            };
+
+            staged = detail::retired{.label = "staging", .staging = capacity};
+            if (const auto result = vmaCreateBuffer(device->allocator, &info, &allocation_info,
+                                                    &staged->buffer, &staged->allocation, &allocated);
+                result != VK_SUCCESS) {
+                const auto error =
+                    detail::vulkan_error(result, "vmaCreateBuffer",
+                                         std::format("{}: no staging buffer of {} bytes", call, capacity));
+                fail(error.code(), error.detail());
+                return std::nullopt;
+            }
         }
-        staging.push_back(staged);
+        staging.push_back(*staged);
 
         std::ranges::copy(data, static_cast<std::byte*>(allocated.pMappedData));
-        if (const auto result = vmaFlushAllocation(device->allocator, staged.allocation, 0, VK_WHOLE_SIZE);
+        if (const auto result = vmaFlushAllocation(device->allocator, staged->allocation, 0, size);
             result != VK_SUCCESS) {
             const auto error = detail::vulkan_error(result, "vmaFlushAllocation", call);
             fail(error.code(), error.detail());
             return std::nullopt;
         }
 
-        device->name(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<std::uint64_t>(staged.buffer),
+        device->name(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<std::uint64_t>(staged->buffer),
                      std::format("staging for {}", workflow));
-        trace(workflow, "staging buffer, {} bytes", data.size());
+        trace(workflow, "staging buffer, {} bytes", size);
 
-        return staged.buffer;
+        return staged->buffer;
     }
 
     commands::commands(std::unique_ptr<commands::state> state) noexcept : m_state(std::move(state)) {}
