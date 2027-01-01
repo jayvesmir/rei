@@ -18,4 +18,7 @@ namespace rei::ml {
     [[nodiscard]] auto gradients(const ml::array& loss, const ml::parameters& parameters,
                                  std::source_location location = std::source_location::current())
         -> std::vector<ml::array>;
+    [[nodiscard]] auto clip_by_norm(std::span<const ml::array> slopes, double limit,
+                                    std::source_location location = std::source_location::current())
+        -> std::vector<ml::array>;
 } // namespace rei::ml

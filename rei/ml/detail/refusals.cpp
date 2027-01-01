@@ -78,7 +78,8 @@ namespace rei::ml::detail {
         return std::nullopt;
     }
 
-    auto check_indices(const ml::array& indices, std::uint64_t count) -> detail::index_check {
+    auto check_indices(const ml::array& indices, std::uint64_t count, std::optional<std::int64_t> ignored)
+        -> detail::index_check {
         const auto lock = operation::hold_host_values();
         const auto* const host = std::any_cast<detail::given_tensor>(&operation::output_of(indices).value);
         if (host == nullptr) {
@@ -87,7 +88,8 @@ namespace rei::ml::detail {
 
         const auto first_outside = [&](const auto& values) -> std::optional<std::int64_t> {
             const auto found = std::ranges::find_if(values, [&](auto index) -> bool {
-                return std::cmp_less(index, 0) || std::cmp_greater_equal(index, count);
+                const auto is_inside = !std::cmp_less(index, 0) && std::cmp_less(index, count);
+                return !is_inside && ignored != std::int64_t{index};
             });
 
             return found == values.end() ? std::nullopt : std::optional{std::int64_t{*found}};

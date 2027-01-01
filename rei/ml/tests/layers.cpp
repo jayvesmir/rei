@@ -552,6 +552,45 @@ namespace {
         expect_near(ml::dtype::float32, read<double>(slope), {1.0 / 6, -1.0 / 6, 0, 0, 0, 0}, 0x1p-20);
     }
 
+    TEST_F(ml_layers, a_label_to_leave_out_counts_for_nothing) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto scores = numbers<double>(ml::dtype::float32, {4, 2}, {0, 0, 5, 7, 3, 1, 0, 0});
+        const auto expected = (std::numbers::ln2 + std::log1p(std::exp(2.0))) / 2;
+        const auto share = 1 / (1 + std::exp(-2.0));
+        for (const auto& [left_out, labels] : {
+                 std::pair{-100, std::vector{1, -100, 1, -100}},
+                 std::pair{0, std::vector{1, 0, 1, 0}},
+             }) {
+            SCOPED_TRACE(left_out);
+            const auto targets = ml::array::make({4}, labels);
+            const auto computed = ml::convert(ml::convert(targets, ml::dtype::float32), ml::dtype::int32);
+            for (const auto& given : {targets, computed}) {
+                const auto loss = ml::cross_entropy(scores, given, left_out);
+                const auto slope = ml::gradients(loss, {scores}).front();
+                EXPECT_EQ(loss.shape(), ml::cross_entropy(scores, computed).shape());
+                expect_near(ml::dtype::float32, read<double>(loss), {expected}, 0x1p-20);
+                expect_near(ml::dtype::float32, read<double>(slope),
+                            {0.25, -0.25, 0, 0, share / 2, -share / 2, 0, 0}, 0x1p-20);
+            }
+        }
+
+        const auto none = ml::cross_entropy(scores, ml::full({4}, -1, ml::dtype::int32), -1);
+        const auto no_slope = ml::gradients(none, {scores}).front();
+        EXPECT_EQ(read<double>(none), std::vector{0.0});
+        EXPECT_EQ(read<double>(no_slope), std::vector<double>(8));
+
+        const auto wrong = ml::array::make({4}, {1, 2, -100, 0}, ml::dtype::int32);
+        const auto refused = ml::cross_entropy(scores, wrong, -100);
+        ASSERT_TRUE(refused.error());
+        EXPECT_TRUE(refused.error()->detail().contains("the target 2 is outside the 2 classes"));
+        const auto unsigned_labels = ml::full({4}, 1, ml::dtype::uint32);
+        EXPECT_TRUE(ml::cross_entropy(scores, unsigned_labels, -100).error());
+    }
+
     TEST_F(ml_layers, large_scores_stay_finite_in_every_dtype) {
         make_narrowing_engine();
         if (!ready()) {
@@ -580,6 +619,9 @@ namespace {
             const auto chances = numbers<double>(dtype, {4}, {1, 0, 0, 1});
             const auto signs = numbers<double>(dtype, {4}, {size, -size, size, -size});
             expect(ml::binary_cross_entropy(signs, chances), signs, {size / 2}, {0, 0, 0.25, -0.25});
+
+            const auto far = numbers<double>(dtype, {2}, {256, 0});
+            expect(ml::mean_squared_error(far, ml::full({2}, 0, dtype)), far, {32768}, {256, 0});
 
             const auto values = numbers<double>(dtype, {4}, {0xEp12, -0xEp12, 256, -256});
             expect(ml::gelu(values), values, {0xEp12, 0, 256, 0}, {1, 0, 1, 0});
@@ -777,6 +819,7 @@ namespace {
         expect("binary_cross_entropy", ml::binary_cross_entropy(rows, exact), shape_mismatch);
         expect("binary_cross_entropy", ml::binary_cross_entropy(rows, ml::full({6}, 1)), shape_mismatch);
         expect("binary_cross_entropy", ml::binary_cross_entropy(whole, whole), no_kernel);
+        expect("mean_squared_error", ml::mean_squared_error(rows, ml::full({6}, 1)), shape_mismatch);
 
         const auto failed = ml::gelu(whole);
         for (const auto& result : {

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -290,6 +291,70 @@ namespace {
         auto velocities = ml::sgd_state::make(parameters);
         expect_refusal(ml::sgd(parameters, slopes, velocities),
                        "sgd: first.weight is bfloat16 and norm.scale float32");
+    }
+
+    TEST_F(ml_optimizer, slopes_are_clipped_by_the_norm_over_all_of_them) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto half = ml::array::make({2}, {0, 4}, ml::dtype::float16);
+        const auto slopes = std::vector{ml::array::make({2, 1}, {3, 0}), half, ml::full({}, 0.0F)};
+        const auto clipped = ml::clip_by_norm(slopes, 0.5);
+        ASSERT_EQ(clipped.size(), slopes.size());
+        EXPECT_EQ(clipped[0].shape(), slopes[0].shape());
+        EXPECT_EQ(clipped[1].dtype(), ml::dtype::float16);
+        EXPECT_NEAR(read<double>(clipped[0]).front(), 0.3, 1e-6);
+        EXPECT_NEAR(read<double>(clipped[1]).back(), 0.4, 1e-3);
+
+        for (const auto limit : {5.0, 1e9}) {
+            const auto kept = ml::clip_by_norm(slopes, limit);
+            EXPECT_EQ(read<double>(kept[0]), (std::vector{3.0, 0.0}));
+            EXPECT_EQ(read<double>(kept[1]), (std::vector{0.0, 4.0}));
+        }
+
+        const auto refused = ml::clip_by_norm(slopes, 0);
+        ASSERT_EQ(refused.size(), slopes.size());
+        EXPECT_EQ(refused.back().error()->code(), ml::error_code::invalid_argument);
+    }
+
+    TEST_F(ml_optimizer, a_group_chosen_by_name_decays_by_itself) {
+        make_engine();
+        if (!ready()) {
+            return;
+        }
+
+        auto network = begun().network;
+        auto entries = network.parameters().trained();
+        const auto others = std::ranges::stable_partition(
+            entries, [](const ml::parameters::entry& entry) -> bool { return entry.name != "bias"; });
+        const auto biases = ml::parameters{std::ranges::to<std::vector>(others)};
+        entries.erase(others.begin(), others.end());
+        const auto weights = ml::parameters{entries};
+        ASSERT_EQ(weights.entries().size(), 2U);
+        ASSERT_EQ(biases.entries().size(), 1U);
+
+        network.bias = ml::full({16}, 2.0F);
+        const auto before = read<double>(network.second);
+        const auto step = [&](const ml::parameters& group, double decay) -> void {
+            auto slopes = std::vector<ml::array>{};
+            for (const auto& entry : group.entries()) {
+                slopes.push_back(ml::full(entry.array.get().shape(), 0.0F));
+            }
+            auto state = ml::adamw_state::make(group);
+            const auto done =
+                engine().evaluate(ml::adamw(group, slopes, state, {.rate = 0.5, .weight_decay = decay}));
+            EXPECT_TRUE(done) << done.error();
+        };
+        step(weights, 0.5);
+        step(biases, 0);
+
+        EXPECT_EQ(read<double>(network.bias), std::vector<double>(16, 2.0));
+        const auto after = read<double>(network.second);
+        for (const auto& [old, decayed] : std::views::zip(before, after)) {
+            EXPECT_NEAR(decayed, old * 0.75, 1e-6);
+        }
     }
 
     TEST_F(ml_optimizer, a_step_gives_back_the_running_statistics) {

@@ -44,6 +44,8 @@ namespace rei::ml {
         }
     }
 
+    parameters::parameters(std::vector<parameters::entry> entries) noexcept : m_entries(std::move(entries)) {}
+
     auto parameters::entries() const noexcept -> std::span<const parameters::entry> {
         return m_entries;
     }

@@ -25,6 +25,7 @@
 #include "rei/ml/detail/graph.hpp"
 #include "rei/ml/detail/optimizer.hpp"
 #include "rei/ml/detail/places.hpp"
+#include "rei/ml/detail/refusals.hpp"
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/gradients.hpp"
@@ -34,6 +35,7 @@
 
 namespace rei::ml {
     namespace {
+        using detail::located;
         using detail::operation;
         namespace nodes = detail::nodes;
 
@@ -681,5 +683,43 @@ namespace rei::ml {
                             std::ranges::to<std::vector<ml::array>>();
 
         return ml::gradients(loss, arrays, location);
+    }
+
+    auto clip_by_norm(std::span<const ml::array> slopes, double limit, std::source_location location)
+        -> std::vector<ml::array> {
+        if (!(limit > 0)) {
+            return {
+                slopes.size(),
+                operation::failed(rei::error{
+                    ml::error_code::invalid_argument,
+                    std::format("clip_by_norm: the limit {} is not above zero", limit),
+                    location,
+                }),
+            };
+        }
+
+        const auto has_float64 = std::ranges::contains(slopes, ml::dtype::float64, &ml::array::dtype);
+        const auto dtype = has_float64 ? ml::dtype::float64 : ml::dtype::float32;
+        auto wide = std::vector<located>{};
+        auto squares = located{ml::full({}, 0, dtype, location), location};
+        for (const auto& slope : slopes) {
+            if (const auto refused = detail::refused_unless_floating("clip_by_norm", {slope}, location)) {
+                return {slopes.size(), *refused};
+            }
+
+            const auto& added = wide.emplace_back(ml::convert(slope, dtype, location), location);
+            squares = squares + ml::reshape(ml::sum(added * added, location), {}, location);
+        }
+
+        const auto norm = located{ml::sqrt(squares, location), location};
+        const auto share = ml::operand{limit, location} / norm;
+        const auto scale = ml::select(norm > limit, {share, location}, 1);
+
+        auto clipped = std::vector<ml::array>{};
+        for (const auto& [slope, given] : std::views::zip(wide, slopes)) {
+            clipped.push_back(ml::convert(slope * scale, given.dtype(), location));
+        }
+
+        return clipped;
     }
 } // namespace rei::ml
