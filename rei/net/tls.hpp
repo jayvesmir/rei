@@ -92,6 +92,8 @@ namespace rei::net::tls {
         ~stream();
 
         auto send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error>;
+        auto send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+            -> std::expected<std::size_t, rei::error>;
         auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error>;
 
         [[nodiscard]] auto readable() const noexcept -> bool;

@@ -669,6 +669,16 @@ namespace rei::net::backend {
         return detail::send_message(m_socket, data, nullptr, *wait_end, m_stop);
     }
 
+    auto socket_backend::send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+        -> std::expected<std::size_t, rei::error> {
+        if (!is_open()) {
+            return std::unexpected(rei::error{std::make_error_code(std::errc::bad_file_descriptor),
+                                              "cannot send on a closed socket"});
+        }
+
+        return detail::send_message(m_socket, data, nullptr, until, m_stop);
+    }
+
     auto socket_backend::receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error> {
         if (!is_open()) {
             return std::unexpected(rei::error{std::make_error_code(std::errc::bad_file_descriptor),

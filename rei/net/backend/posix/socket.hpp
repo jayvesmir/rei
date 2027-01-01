@@ -75,6 +75,8 @@ namespace rei::net::backend {
         auto accept() -> std::expected<backend::socket_backend, rei::error>;
 
         auto send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error>;
+        auto send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+            -> std::expected<std::size_t, rei::error>;
         auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error>;
         auto send_to(std::span<const std::byte> data, const net::ip_endpoint& remote)
             -> std::expected<std::size_t, rei::error>;

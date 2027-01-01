@@ -35,8 +35,11 @@ namespace rei::net::websocket {
 
         auto receive() -> std::expected<websocket::message, rei::error>;
 
-        auto send(std::string_view text) -> std::expected<void, rei::error>;
-        auto send(std::span<const std::byte> bytes) -> std::expected<void, rei::error>;
+        auto send(std::string_view text, std::optional<std::chrono::milliseconds> timeout = std::nullopt)
+            -> std::expected<void, rei::error>;
+        auto send(std::span<const std::byte> bytes,
+                  std::optional<std::chrono::milliseconds> timeout = std::nullopt)
+            -> std::expected<void, rei::error>;
         auto send(websocket::kind kind, const websocket::reader& reader) -> std::expected<void, rei::error>;
 
         auto receive_chunk(std::span<std::byte> out) -> std::expected<websocket::chunk, rei::error>;
