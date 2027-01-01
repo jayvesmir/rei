@@ -182,7 +182,13 @@ namespace rei::gpu::tests {
 
         EXPECT_EQ(run(), std::vector<std::string>{});
         const auto saved = contents();
-        ASSERT_GE(saved.size(), 16U + sizeof(VkPipelineCacheHeaderVersionOne));
+        if (saved.size() < 16U + sizeof(VkPipelineCacheHeaderVersionOne)) {
+            const auto told = run();
+            ASSERT_EQ(told.size(), 1U) << testing::PrintToString(told);
+            EXPECT_TRUE(told.front().contains("is ignored: it is too short")) << told.front();
+            GTEST_SKIP()
+                << "the driver gives less than the header of a cache, as lavapipe does before Mesa 26.2.7";
+        }
         EXPECT_EQ(run(),
                   std::vector<std::string>{std::format("pipeline cache: {} bytes read", saved.size() - 16)});
 
