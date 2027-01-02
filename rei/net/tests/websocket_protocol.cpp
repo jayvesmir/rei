@@ -110,7 +110,7 @@ namespace rei::net::tests {
         auto deflated(std::span<const std::byte> data) -> std::vector<std::byte> {
             auto deflater = crypto::compressor<crypto::compression_format::deflate>::make();
             std::vector<std::byte> out;
-            if (!deflater || !deflater->compress_chunk(data, false, out)) {
+            if (!deflater || !deflater->compress_chunk(data, crypto::chunk_mode::flush, out)) {
                 return {};
             }
 
@@ -689,6 +689,19 @@ namespace rei::net::tests {
         ASSERT_FALSE(pieces.error) << *pieces.error;
         EXPECT_EQ(pieces.messages.at(0).second.size(), large);
         EXPECT_GE(pieces.runs, 4u);
+    }
+
+    TEST(websocket_protocol, the_limit_of_compressed_messages_starts_again_with_each_one_L1) {
+        const auto hello = tests::encode_frame(0xC1, bytes({0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}));
+
+        for (const auto takeover : {true, false}) {
+            const auto result =
+                receive_all(websocket::role::client, join({hello, hello, hello}), hello.size() - 2,
+                            websocket::compression{.receive_context_takeover = takeover});
+            ASSERT_FALSE(result.error) << *result.error;
+            ASSERT_EQ(result.messages.size(), 3u);
+            EXPECT_EQ(result.messages[2].second, "Hello");
+        }
     }
 
     TEST(websocket_protocol, corrupt_data_and_text_invalid_after_inflating_fail_with_1007) {

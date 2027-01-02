@@ -62,7 +62,6 @@ namespace rei::net::websocket {
         std::uint64_t m_received_size{};
         core::utf8::validator m_received_text;
         bool m_receiving_compressed{};
-        std::size_t m_inflated_size{};
         std::optional<crypto::decompressor<crypto::compression_format::deflate>> m_inflater;
         std::vector<std::byte> m_inflated;
 

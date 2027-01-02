@@ -109,7 +109,12 @@ namespace rei::net::http {
             source.compressed.clear();
             source.taken = 0;
 
-            return source.compressor.compress_chunk(std::span{source.plain}.first(*read), source.ended,
+            auto mode = source.body.size() ? crypto::chunk_mode::collect : crypto::chunk_mode::flush;
+            if (source.ended) {
+                mode = crypto::chunk_mode::end;
+            }
+
+            return source.compressor.compress_chunk(std::span{source.plain}.first(*read), mode,
                                                     source.compressed);
         }
 

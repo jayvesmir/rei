@@ -442,19 +442,19 @@ namespace rei::net::http {
                 return {};
             }
 
-            const auto complete = source.decompressor.decompress_chunk(std::span{piece}.first(*read),
-                                                                       source.decompressed, std::nullopt);
-            if (!complete) {
+            const auto state =
+                source.decompressor.decompress_chunk(std::span{piece}.first(*read), source.decompressed);
+            if (!state) {
                 source.held->connection.reset();
-                return std::unexpected(complete.error());
+                return std::unexpected(state.error());
             }
 
-            source.complete = *complete;
+            source.complete = *state == crypto::stream_state::ended;
             return {};
         }
 
         auto decompressed_body(std::shared_ptr<lease> held) -> std::expected<http::body, rei::error> {
-            auto decompressor = crypto::decompressor<crypto::compression_format::gzip>::make();
+            auto decompressor = crypto::decompressor<crypto::compression_format::gzip>::make(std::nullopt);
             if (!decompressor) {
                 return std::unexpected(decompressor.error());
             }

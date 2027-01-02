@@ -100,15 +100,21 @@ namespace rei::crypto {
             return {};
         }
 
-        auto compress_chunk(std::span<const std::byte> data, bool last, std::vector<std::byte>& out)
-            -> std::expected<void, rei::error> {
+        auto compress_chunk(std::span<const std::byte> data, crypto::chunk_mode mode,
+                            std::vector<std::byte>& out) -> std::expected<void, rei::error> {
             if (!m_encoder) {
                 if (auto started = start(); !started) {
                     return started;
                 }
             }
 
-            const auto operation = last ? BROTLI_OPERATION_FINISH : BROTLI_OPERATION_FLUSH;
+            auto operation = BROTLI_OPERATION_PROCESS;
+            if (mode == chunk_mode::flush) {
+                operation = BROTLI_OPERATION_FLUSH;
+            } else if (mode == chunk_mode::end) {
+                operation = BROTLI_OPERATION_FINISH;
+            }
+
             auto available_in = data.size();
             const auto* next_in = reinterpret_cast<const std::uint8_t*>(data.data());
             while (true) {
@@ -128,12 +134,13 @@ namespace rei::crypto {
 
                 const auto flushed =
                     available_in == 0 && BrotliEncoderHasMoreOutput(m_encoder.get()) == BROTLI_FALSE;
-                if (flushed && (!last || BrotliEncoderIsFinished(m_encoder.get()) != BROTLI_FALSE)) {
+                if (flushed &&
+                    (mode != chunk_mode::end || BrotliEncoderIsFinished(m_encoder.get()) != BROTLI_FALSE)) {
                     break;
                 }
             }
 
-            if (last) {
+            if (mode == chunk_mode::end) {
                 m_encoder.reset();
             }
 
@@ -149,7 +156,7 @@ namespace rei::crypto {
             nullptr,
             BrotliDecoderDestroyInstance,
         };
-        bool m_ended{};
+        crypto::stream_state m_reached{stream_state::open};
 
       public:
         static auto make(std::optional<std::uint8_t> window_bits)
@@ -175,11 +182,12 @@ namespace rei::crypto {
         }
 
         auto decompress_chunk(std::span<const std::byte> data, std::vector<std::byte>& out,
-                              std::optional<std::size_t> max_size) -> std::expected<bool, rei::error> {
+                              std::optional<std::size_t> max_size, std::size_t& produced)
+            -> std::expected<crypto::stream_state, rei::error> {
             if (data.empty()) {
-                return m_ended;
+                return m_reached;
             }
-            if (m_ended) {
+            if (m_reached == stream_state::ended) {
                 return std::unexpected(
                     rei::error{error_code::corrupt_data, "bytes after the end of a brotli stream"});
             }
@@ -191,7 +199,6 @@ namespace rei::crypto {
 
             auto available_in = data.size();
             const auto* next_in = reinterpret_cast<const std::uint8_t*>(data.data());
-            auto produced = 0uz;
             auto room = std::max(data.size() * 4, smallest_output);
             while (true) {
                 auto offered = room;
@@ -231,11 +238,11 @@ namespace rei::crypto {
                             rei::error{error_code::corrupt_data, "bytes after the end of a brotli stream"});
                     }
 
-                    m_ended = true;
-                    return true;
+                    m_reached = stream_state::ended;
+                    return m_reached;
                 }
                 if (result == BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT) {
-                    return false;
+                    return m_reached;
                 }
 
                 room *= 2;
@@ -244,7 +251,7 @@ namespace rei::crypto {
 
         auto reset() noexcept -> void {
             m_decoder.reset();
-            m_ended = false;
+            m_reached = stream_state::open;
         }
     };
 

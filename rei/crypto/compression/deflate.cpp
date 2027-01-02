@@ -82,8 +82,8 @@ namespace rei::crypto {
 
         ~state() { deflateEnd(&m_stream); }
 
-        auto compress_chunk(std::span<const std::byte> data, bool last, std::vector<std::byte>& out)
-            -> std::expected<void, rei::error> {
+        auto compress_chunk(std::span<const std::byte> data, crypto::chunk_mode mode,
+                            std::vector<std::byte>& out) -> std::expected<void, rei::error> {
             const auto start = out.size();
 
             auto rest = data;
@@ -92,8 +92,10 @@ namespace rei::crypto {
                 rest = rest.subspan(piece.size());
 
                 auto flush = Z_NO_FLUSH;
-                if (rest.empty()) {
-                    flush = last ? Z_FINISH : Z_SYNC_FLUSH;
+                if (rest.empty() && mode == chunk_mode::flush) {
+                    flush = Z_SYNC_FLUSH;
+                } else if (rest.empty() && mode == chunk_mode::end) {
+                    flush = Z_FINISH;
                 }
 
                 m_stream.next_in = reinterpret_cast<const Bytef*>(piece.data());
@@ -121,10 +123,10 @@ namespace rei::crypto {
                 }
             } while (!rest.empty());
 
-            if (!last && out.size() == start) {
+            if (mode == chunk_mode::flush && out.size() == start) {
                 out.insert(out.end(), empty_stored_block.begin(), empty_stored_block.end());
             }
-            if (last) {
+            if (mode == chunk_mode::end) {
                 reset();
             }
 
@@ -143,7 +145,7 @@ namespace rei::crypto {
       private:
         z_stream m_stream{};
         std::uint8_t m_window_bits{};
-        bool m_ended{};
+        crypto::stream_state m_reached{stream_state::open};
 
       public:
         static auto make(std::optional<std::uint8_t> window_bits)
@@ -167,18 +169,18 @@ namespace rei::crypto {
         ~state() { inflateEnd(&m_stream); }
 
         auto decompress_chunk(std::span<const std::byte> data, std::vector<std::byte>& out,
-                              std::optional<std::size_t> max_size) -> std::expected<bool, rei::error> {
+                              std::optional<std::size_t> max_size, std::size_t& produced)
+            -> std::expected<crypto::stream_state, rei::error> {
             if (data.empty()) {
-                return m_ended;
+                return m_reached;
             }
-            if (Format == compression_format::zlib && m_ended) {
+            if (Format == compression_format::zlib && m_reached == stream_state::ended) {
                 return std::unexpected(
                     rei::error{error_code::corrupt_data, "bytes after the end of a zlib stream"});
             }
 
-            m_ended = false;
+            m_reached = stream_state::open;
             auto rest = data;
-            auto produced = 0uz;
             auto room = std::clamp(data.size() * 4, smallest_inflate_output, largest_piece);
             do {
                 const auto piece = rest.first(std::min(rest.size(), largest_piece));
@@ -238,7 +240,7 @@ namespace rei::crypto {
                             inflateSetDictionary(&m_stream, window.data(), kept);
                         }
 
-                        m_ended = !more;
+                        m_reached = more ? stream_state::open : stream_state::ended;
                         if (m_stream.avail_in == 0) {
                             break;
                         }
@@ -255,12 +257,12 @@ namespace rei::crypto {
                 }
             } while (!rest.empty());
 
-            return m_ended;
+            return m_reached;
         }
 
         auto reset() noexcept -> void {
             inflateReset(&m_stream);
-            m_ended = false;
+            m_reached = stream_state::open;
         }
     };
 
