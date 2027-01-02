@@ -1,0 +1,50 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//rei:copts.bzl", "CXXOPTS")
+
+cc_library(
+    name = "own",
+    testonly = True,
+    includes = ["own"],
+
+    hdrs = ["own/config/config.hpp"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_test(
+    name = "includes",
+    size = "small",
+
+    srcs = ["includes.cpp"],
+
+    deps = [
+        "//rei/config",
+        "//rei/core:error",
+        "//rei/crypto:hash",
+        "//rei/formats:json",
+        "//rei/gpu:vk",
+        "//rei/log",
+        "//rei/media:image",
+        "//rei/ml:arrays",
+        "//rei/net:common",
+        "//rei/nsh",
+        "@googletest//:gtest_main",
+        ":own",
+    ] + select({
+        "@platforms//os:macos": [
+            "//rei/gpu:metal",
+            "//rei/ml:metal",
+        ],
+        "//conditions:default": [],
+    }),
+
+    linkstatic = True,
+
+    target_compatible_with = select({
+        "@platforms//cpu:wasm32": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    cxxopts = CXXOPTS,
+)

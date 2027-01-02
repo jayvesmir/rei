@@ -26,6 +26,7 @@ config_setting(
 
 cc_library(
     name = "cpu",
+    include_prefix = "rei/ml/backend/cpu",
 
     srcs = [
         "blocks.cpp",
@@ -102,6 +103,7 @@ cc_library(
 
 cc_library(
     name = "device",
+    include_prefix = "rei/ml/backend/cpu",
 
     srcs = ["device.cpp"],
     hdrs = ["device.hpp"],

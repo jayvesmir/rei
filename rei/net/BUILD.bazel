@@ -3,6 +3,7 @@ load("//rei:copts.bzl", "CXXOPTS")
 
 cc_library(
     name = "common",
+    include_prefix = "rei/net",
 
     srcs = ["transport.cpp"],
 
@@ -22,6 +23,7 @@ cc_library(
 
 cc_library(
     name = "lookup",
+    include_prefix = "rei/net",
 
     hdrs = ["backend/lookup.hpp"],
 
@@ -90,7 +92,7 @@ cc_library(
 
 cc_library(
     name = "socket",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = [],
     hdrs = [
@@ -116,7 +118,7 @@ cc_library(
 
 cc_library(
     name = "tls",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = [
         "tls/detail.hpp",
@@ -156,7 +158,7 @@ cc_library(
 
 cc_library(
     name = "any_stream",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     hdrs = ["any_stream.hpp"],
 
@@ -173,7 +175,7 @@ cc_library(
 
 cc_library(
     name = "http",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = [
         "http/body.cpp",
@@ -204,7 +206,7 @@ cc_library(
 
 cc_library(
     name = "http_connection",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["http/connection.cpp"],
     hdrs = ["http/connection.hpp"],
@@ -224,7 +226,7 @@ cc_library(
 
 cc_library(
     name = "http_server",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = [
         "http/router.cpp",
@@ -251,7 +253,7 @@ cc_library(
 
 cc_library(
     name = "http_compressed",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["http/compressed.cpp"],
     hdrs = ["http/compressed.hpp"],
@@ -271,7 +273,7 @@ cc_library(
 
 cc_library(
     name = "http_folder",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["http/folder.cpp"],
     hdrs = ["http/folder.hpp"],
@@ -291,7 +293,7 @@ cc_library(
 
 cc_library(
     name = "http_dial",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["http/dial.cpp"],
     hdrs = ["http/dial.hpp"],
@@ -311,7 +313,7 @@ cc_library(
 
 cc_library(
     name = "http_client",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["http/client.cpp"],
     hdrs = ["http/client.hpp"],
@@ -336,7 +338,7 @@ cc_library(
 
 cc_library(
     name = "websocket",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = [
         "websocket/handshake.cpp",
@@ -371,7 +373,7 @@ cc_library(
 
 cc_library(
     name = "websocket_connection",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["websocket/connection.cpp"],
     hdrs = ["websocket/connection.hpp"],
@@ -391,7 +393,7 @@ cc_library(
 
 cc_library(
     name = "websocket_client",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["websocket/client.cpp"],
     hdrs = ["websocket/client.hpp"],
@@ -415,7 +417,7 @@ cc_library(
 
 cc_library(
     name = "websocket_server",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = ["websocket/server.cpp"],
     hdrs = ["websocket/server.hpp"],
@@ -437,7 +439,7 @@ cc_library(
 
 cc_library(
     name = "net",
-    include_prefix = "net",
+    include_prefix = "rei/net",
 
     srcs = [],
     hdrs = [],

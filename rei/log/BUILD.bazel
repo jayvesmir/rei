@@ -3,6 +3,7 @@ load("//rei:copts.bzl", "CXXOPTS")
 
 cc_library(
     name = "log",
+    include_prefix = "rei/log",
 
     srcs = [
         "console.cpp",
@@ -87,6 +88,7 @@ cc_library(
 
 cc_library(
     name = "compression",
+    include_prefix = "rei/log",
 
     hdrs = ["compression.hpp"],
 
@@ -103,6 +105,7 @@ cc_library(
 
 cc_library(
     name = "otlp",
+    include_prefix = "rei/log",
 
     srcs = [
         "otlp/detail.hpp",
@@ -136,6 +139,7 @@ cc_library(
 
 cc_library(
     name = "system",
+    include_prefix = "rei/log",
 
     srcs = select({
         "@platforms//os:linux": [

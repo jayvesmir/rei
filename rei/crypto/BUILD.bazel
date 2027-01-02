@@ -3,7 +3,7 @@ load("//rei:copts.bzl", "CXXOPTS")
 
 cc_library(
     name = "hash",
-    include_prefix = "crypto",
+    include_prefix = "rei/crypto",
 
     srcs = [
         "hash/hash.cpp",
@@ -29,7 +29,7 @@ cc_library(
 
 cc_library(
     name = "compression_deflate",
-    include_prefix = "crypto",
+    include_prefix = "rei/crypto",
 
     srcs = [
         "compression/deflate.cpp",
@@ -56,7 +56,7 @@ cc_library(
 
 cc_library(
     name = "compression_zstd",
-    include_prefix = "crypto",
+    include_prefix = "rei/crypto",
 
     srcs = [
         "compression/stream.hpp",
@@ -81,7 +81,7 @@ cc_library(
 
 cc_library(
     name = "compression_brotli",
-    include_prefix = "crypto",
+    include_prefix = "rei/crypto",
 
     srcs = [
         "compression/brotli.cpp",
@@ -109,7 +109,7 @@ cc_library(
 
 cc_library(
     name = "compression",
-    include_prefix = "crypto",
+    include_prefix = "rei/crypto",
 
     deps = [
         ":compression_brotli",
@@ -123,7 +123,7 @@ cc_library(
 
 cc_library(
     name = "crypto",
-    include_prefix = "crypto",
+    include_prefix = "rei/crypto",
 
     deps = [
         ":compression",
