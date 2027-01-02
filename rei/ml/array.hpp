@@ -182,6 +182,9 @@ namespace rei::ml {
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto gelu(const ml::array& value,
                             std::source_location location = std::source_location::current()) -> ml::array;
+    [[nodiscard]] auto gelu_tanh(const ml::array& value,
+                                 std::source_location location = std::source_location::current())
+        -> ml::array;
     [[nodiscard]] auto silu(const ml::array& value,
                             std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto softmax(const ml::array& value, std::int32_t axis,
