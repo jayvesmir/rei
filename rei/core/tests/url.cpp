@@ -107,7 +107,7 @@ namespace rei::core::tests {
             EXPECT_EQ(resolved->serialize(), href);
         }
 
-        auto opaque = core::url_view::make("mailto:x");
+        auto opaque = core::url_view::from_serialized("mailto:x");
         ASSERT_TRUE(opaque) << opaque.error();
 
         auto fragment = core::url::make("#f", *opaque);
@@ -223,7 +223,7 @@ namespace rei::core::tests {
         core::url_view borrowed = *owned;
         EXPECT_EQ(borrowed.path().data(), owned->path().data());
 
-        auto view = core::url_view::make(text);
+        auto view = core::url_view::from_serialized(text);
         ASSERT_TRUE(view) << view.error();
         EXPECT_EQ(view->host()->data(), text.data() + text.find("example.com"));
         EXPECT_EQ(view->path().data(), text.data() + text.find("/p"));
@@ -239,7 +239,8 @@ namespace rei::core::tests {
         // Anything the parser would have to rewrite can't be viewed.
         for (std::string_view input :
              {"HTTPS://example.com/", "https://example.com", "https://example.com:443/"}) {
-            EXPECT_TRUE(tests::has_error(core::url_view::make(input), std::errc::invalid_argument)) << input;
+            EXPECT_TRUE(tests::has_error(core::url_view::from_serialized(input), std::errc::invalid_argument))
+                << input;
             EXPECT_TRUE(core::url::make(input)) << input;
         }
     }

@@ -135,7 +135,7 @@ namespace rei::core::tests {
             }
 
             tests::expect_attributes(*parsed, entry);
-            const auto view = core::url_view::make(*href);
+            const auto view = core::url_view::from_serialized(*href);
             EXPECT_TRUE(view && *view == core::url_view{*parsed}) << *href << " reads back as another URL";
         }
 
