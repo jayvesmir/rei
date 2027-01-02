@@ -1894,6 +1894,7 @@ namespace rei::media {
                     .frames = sequence->frames,
                     .orientation = media::orientation::upright,
                     .time_base = tick,
+                    .rate = media::frame_rate{.numerator = tick.denominator, .denominator = tick.numerator},
                     .duration = std::nullopt,
                 },
             .interval = interval,

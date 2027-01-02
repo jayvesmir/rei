@@ -339,6 +339,10 @@ namespace rei::media::tests {
                    std::ranges::to<std::vector>();
         }
 
+        auto rate_text(const std::optional<media::frame_rate>& rate) -> std::string {
+            return rate ? std::format("{}/{}", rate->numerator, rate->denominator) : "none";
+        }
+
         auto adler(std::span<const std::byte> bytes) -> std::uint32_t {
             auto low = std::uint32_t{};
             auto high = std::uint32_t{};
@@ -967,6 +971,50 @@ namespace rei::media::tests {
             }
             EXPECT_EQ(landing(std::numeric_limits<media::ticks>::max()), keys.back());
         }
+    }
+
+    TEST(media_demuxer, gives_the_rate_of_frames_that_all_last_equally_long_and_none_for_the_others) {
+        const auto rate_in = [](std::string_view name, std::span<const std::byte> bytes) -> std::string {
+            const auto opened = video_of<both>(written(name, bytes));
+            EXPECT_TRUE(opened) << opened.error();
+            return rate_text(opened ? opened->stream().rate : std::nullopt);
+        };
+
+        for (const auto& [timescale, stts, ctts, rate] : std::to_array<
+                 std::tuple<std::uint32_t, std::vector<std::byte>, std::vector<std::byte>, std::string_view>>(
+                 {
+                     {12'288, words({0, 1, 4, 512}), {}, "24/1"},
+                     {30'000, words({0, 1, 4, 1001}), {}, "30000/1001"},
+                     {1000, words({0, 1, 4, 100}), words({0, 3, 1, 100, 1, 200, 2, 0}), "none"},
+                     {1000, words({0, 1, 4, 100}), words({0, 4, 1, 100, 1, 300, 1, 0, 1, 0}), "10/1"},
+                     {1000, words({0, 2, 3, 33, 1, 34}), {}, "none"},
+                     {1000, words({0, 1, 4, 0}), {}, "none"},
+                 })) {
+            EXPECT_EQ(rate_in("rated.mp4", file({
+                                               .stts = box("stts", {stts}),
+                                               .ctts = ctts.empty() ? ctts : box("ctts", {ctts}),
+                                               .timescale = timescale,
+                                           })),
+                      rate)
+                << timescale;
+        }
+
+        for (const auto& [frame, rate] : std::to_array<std::pair<std::uint64_t, std::string_view>>({
+                 {41'666'667, "24/1"},
+                 {33'333'333, "30/1"},
+                 {41'708'333, "24000/1001"},
+                 {16'683'333, "60000/1001"},
+                 {80'000'000, "25/2"},
+                 {5'000'000'000, "1/5"},
+                 {4'294'967'297, "none"},
+             })) {
+            EXPECT_EQ(
+                rate_in("rated.mkv", mkv::file({.tracks = mkv::track(
+                                                    {.extra = mkv::number(mkv::default_duration, frame)})})),
+                rate)
+                << frame;
+        }
+        EXPECT_EQ(rate_in("unrated.mkv", mkv::file({})), "none");
     }
 
     TEST(media_mp4, reads_64_bit_and_open_ended_boxes_and_every_layout_of_the_size_and_chunk_tables) {
@@ -2022,6 +2070,7 @@ namespace rei::media::tests {
                     rounded(ticks, base.numerator * std::uint64_t{1'000'000'000}, base.denominator), 1,
                     1'000'000);
             });
+            EXPECT_EQ(rate_text(video.rate), shared ? rate_text(original.rate) : "none");
             const auto end = std::ranges::max(
                 packets | std::views::transform([](const media::packet& packet) -> media::ticks {
                     return packet.time + packet.duration.value_or(0);
@@ -2035,6 +2084,27 @@ namespace rei::media::tests {
                       }) | std::ranges::to<std::vector>());
             EXPECT_EQ(copied | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>(),
                       packets | std::views::transform(&media::packet::data) | std::ranges::to<std::vector>());
+        }
+
+        for (const auto& [frame, lasting, rate] :
+             std::to_array<std::tuple<std::uint64_t, media::ticks, std::string_view>>({
+                 {33'333'333, 33, "30/1"},
+                 {33'366'667, 33, "30000/1001"},
+                 {33'333'333, 40, "25/1"},
+             })) {
+            auto source = video_of<both>(written(
+                "source.mkv",
+                mkv::file({.tracks = mkv::track({.extra = mkv::number(mkv::default_duration, frame)})})));
+            ASSERT_TRUE(source) << source.error();
+            auto packets = drained(*source);
+            ASSERT_EQ(packets.size(), 1U);
+            EXPECT_EQ(packets[0].duration, 33);
+            packets[0].duration = lasting;
+            const auto path = scratch() / "paced.mkv";
+            ASSERT_TRUE(muxed(path, source->stream(), packets).close());
+            const auto copy = video_of<both>(path);
+            ASSERT_TRUE(copy) << copy.error();
+            EXPECT_EQ(rate_text(copy->stream().rate), rate);
         }
     }
 
@@ -2287,6 +2357,13 @@ namespace rei::media::tests {
                     changed([](media::video_stream& altered) -> void { altered.time_base.denominator = 0; }),
                     media::error_code::invalid_argument,
                     "the stream's time base is 1/0",
+                },
+                {
+                    changed([](media::video_stream& altered) -> void {
+                        altered.rate = {.numerator = 0, .denominator = 1};
+                    }),
+                    media::error_code::invalid_argument,
+                    "the stream's frame rate is 0/1",
                 },
                 {
                     changed([](media::video_stream& altered) -> void {
@@ -2893,6 +2970,13 @@ namespace rei::media::tests {
                 changed([](media::video_stream& altered) -> void { altered.time_base.numerator = 0; }),
                 media::error_code::invalid_argument,
                 "the stream's time base is 0/1000",
+            },
+            {
+                changed([](media::video_stream& altered) -> void {
+                    altered.rate = {.numerator = 30, .denominator = 0};
+                }),
+                media::error_code::invalid_argument,
+                "the stream's frame rate is 30/0",
             },
             {
                 changed([](media::video_stream& altered) -> void {

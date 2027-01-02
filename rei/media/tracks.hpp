@@ -48,6 +48,11 @@ namespace rei::media {
         [[nodiscard]] auto to_ticks(std::chrono::nanoseconds time) const noexcept -> media::ticks;
     };
 
+    struct frame_rate {
+        std::uint32_t numerator{};
+        std::uint32_t denominator{};
+    };
+
     struct frame_info {
         std::uint32_t width{};
         std::uint32_t height{};
@@ -64,6 +69,7 @@ namespace rei::media {
         media::frame_info frames;
         media::orientation orientation{media::orientation::upright};
         media::time_base time_base{};
+        std::optional<media::frame_rate> rate{};
         std::optional<media::ticks> duration{};
         std::optional<media::mastering_display> mastering{};
         std::optional<media::content_light_level> light_level{};

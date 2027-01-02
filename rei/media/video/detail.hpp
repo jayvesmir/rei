@@ -169,6 +169,8 @@ namespace rei::media::detail {
         -> std::expected<avc_record, rei::error>;
     [[nodiscard]] auto frame_format_of(std::string_view codec, std::span<const std::byte> record)
         -> std::expected<media::frame_format, rei::error>;
+    [[nodiscard]] auto frame_rate_of(std::uint64_t ticks_per_second, std::uint64_t frame) noexcept
+        -> std::optional<media::frame_rate>;
     [[nodiscard]] auto nal_units(std::span<const std::byte> data, std::uint32_t length_size)
         -> std::expected<std::vector<detail::nal_unit>, rei::error>;
     [[nodiscard]] auto annex_b_units(std::span<const std::byte> data)

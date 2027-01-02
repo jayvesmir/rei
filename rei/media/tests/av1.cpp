@@ -1745,6 +1745,9 @@ namespace rei::media::tests {
             EXPECT_EQ(stream.orientation, media::orientation::upright);
             EXPECT_EQ(stream.time_base.numerator, tick.numerator);
             EXPECT_EQ(stream.time_base.denominator, tick.denominator);
+            ASSERT_TRUE(stream.rate);
+            EXPECT_EQ(stream.rate->numerator, tick.denominator);
+            EXPECT_EQ(stream.rate->denominator, tick.numerator);
             EXPECT_FALSE(stream.duration);
             described++;
         }

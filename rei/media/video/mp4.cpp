@@ -2671,6 +2671,13 @@ namespace rei::media {
                 samples[order[i]].duration = samples[order[i + 1]].time - samples[order[i]].time;
             }
 
+            const auto uneven =
+                std::ranges::adjacent_find(samples, std::ranges::not_equal_to{}, &sample::duration);
+            if (!samples.empty() && uneven == samples.end()) {
+                video.rate = detail::frame_rate_of(track.timescale,
+                                                   static_cast<std::uint64_t>(samples.front().duration));
+            }
+
             auto lowest = media::ticks{};
             auto highest = media::ticks{};
             for (const auto& item : samples) {
@@ -2997,6 +3004,13 @@ namespace rei::media {
                 return std::unexpected(rei::error{
                     media::error_code::invalid_argument,
                     std::format("the stream's time base is {}/{}", base.numerator, base.denominator),
+                });
+            }
+            if (stream.rate && (stream.rate->numerator == 0 || stream.rate->denominator == 0)) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the stream's frame rate is {}/{}", stream.rate->numerator,
+                                stream.rate->denominator),
                 });
             }
 

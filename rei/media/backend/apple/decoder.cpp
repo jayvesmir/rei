@@ -174,8 +174,8 @@ namespace rei::media::vk {
                        const auto ready =
                            out.ticket ? *out.ticket : uploaded_with.value_or(gpu::vk::ticket{});
                        return vk::frame{
-                           out.picture, pipelines,    out.info, stream.orientation,
-                           out.time,    out.duration, ready,
+                           out.picture, pipelines,        out.info,     stream.orientation,
+                           out.time,    stream.time_base, out.duration, ready,
                        };
                    }) |
                    std::ranges::to<std::vector>();

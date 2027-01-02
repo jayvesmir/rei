@@ -196,10 +196,11 @@ namespace rei::media::vk {
 
     frame::frame(std::shared_ptr<const gpu::vk::image> picture,
                  std::shared_ptr<detail::texture_pipelines> pipelines, const media::frame_info& info,
-                 media::orientation orientation, media::ticks time, std::optional<media::ticks> duration,
-                 gpu::vk::ticket ticket) noexcept
+                 media::orientation orientation, media::ticks time, media::time_base base,
+                 std::optional<media::ticks> duration, gpu::vk::ticket ticket) noexcept
         : m_picture(std::move(picture)), m_pipelines(std::move(pipelines)), m_info(info),
-          m_orientation(orientation), m_time(time), m_duration(duration), m_ticket(ticket) {}
+          m_orientation(orientation), m_time(time), m_time_base(base), m_duration(duration),
+          m_ticket(ticket) {}
 
     auto frame::info() const noexcept -> const media::frame_info& {
         return m_info;
@@ -213,6 +214,10 @@ namespace rei::media::vk {
         return m_time;
     }
 
+    auto frame::time_base() const noexcept -> media::time_base {
+        return m_time_base;
+    }
+
     auto frame::duration() const noexcept -> std::optional<media::ticks> {
         return m_duration;
     }
@@ -223,6 +228,10 @@ namespace rei::media::vk {
 
     auto frame::ticket() const noexcept -> gpu::vk::ticket {
         return m_ticket;
+    }
+
+    auto frame::time(media::ticks time) noexcept -> void {
+        m_time = time;
     }
 
     auto texture(const gpu::vk::device& device, const vk::frame& frame,
@@ -575,8 +584,8 @@ namespace rei::media::vk {
     template auto detail::fits_options(const vk::video_encoder_options&, const media::h265&)
         -> std::expected<void, rei::error>;
 
-    auto detail::stated_rate(vk::frame_rate asked, std::uint64_t repeated, bool key) noexcept
-        -> vk::frame_rate {
+    auto detail::stated_rate(media::frame_rate asked, std::uint64_t repeated, bool key) noexcept
+        -> media::frame_rate {
         static_assert(detail::buffer_milliseconds <= 1000);
 
         if (key) {
@@ -586,7 +595,7 @@ namespace rei::media::vk {
         const auto buffered = (std::uint64_t{asked.numerator} * detail::buffer_milliseconds) /
                               (std::uint64_t{asked.denominator} * 1000);
         const auto ticks = std::min(repeated + 1, std::max(buffered, std::uint64_t{1}));
-        return vk::frame_rate{
+        return media::frame_rate{
             .numerator = asked.numerator,
             .denominator = static_cast<std::uint32_t>(asked.denominator * ticks),
         };
