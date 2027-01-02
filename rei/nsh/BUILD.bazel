@@ -162,7 +162,7 @@ rust_library(
 
 cc_library(
     name = "nsh",
-    include_prefix = "nsh",
+    include_prefix = "rei/nsh",
 
     srcs = ["names.cpp"],
 
@@ -324,7 +324,7 @@ cc_library(
 
 cc_library(
     name = "vk",
-    include_prefix = "nsh",
+    include_prefix = "rei/nsh",
 
     srcs = ["vk.cpp"],
 
@@ -349,7 +349,7 @@ cc_library(
 
 cc_library(
     name = "media",
-    include_prefix = "nsh",
+    include_prefix = "rei/nsh",
 
     hdrs = ["media.hpp"],
 
@@ -371,7 +371,7 @@ cc_library(
 
 cc_library(
     name = "testing",
-    include_prefix = "nsh",
+    include_prefix = "rei/nsh",
 
     hdrs = ["testing.hpp"],
 

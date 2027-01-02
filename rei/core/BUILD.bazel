@@ -3,7 +3,7 @@ load("//rei:copts.bzl", "CXXOPTS")
 
 cc_library(
     name = "error",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     hdrs = [
         "tests.hpp",
@@ -17,7 +17,7 @@ cc_library(
 
 cc_library(
     name = "ascii",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     hdrs = ["ascii.hpp"],
 
@@ -27,7 +27,7 @@ cc_library(
 
 cc_library(
     name = "bytes",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     hdrs = ["bytes.hpp"],
 
@@ -37,7 +37,7 @@ cc_library(
 
 cc_library(
     name = "formatters",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     hdrs = ["detail/formatters.hpp"],
 
@@ -47,7 +47,7 @@ cc_library(
 
 cc_library(
     name = "enum_text",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     hdrs = ["detail/enum_text.hpp"],
 
@@ -62,7 +62,7 @@ cc_library(
 
 cc_library(
     name = "path_text",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     hdrs = ["detail/path_text.hpp"],
 
@@ -72,7 +72,7 @@ cc_library(
 
 cc_library(
     name = "utf8",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     srcs = ["utf8/utf8.cpp"],
     hdrs = ["utf8.hpp"],
@@ -83,7 +83,7 @@ cc_library(
 
 cc_library(
     name = "idna",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     srcs = [
         "url/idna.cpp",
@@ -102,7 +102,7 @@ cc_library(
 
 cc_library(
     name = "url",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     srcs = [
         "url/detail.hpp",
@@ -132,7 +132,7 @@ cc_library(
 
 cc_library(
     name = "version",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     hdrs = ["version.hpp"],
 
@@ -142,7 +142,7 @@ cc_library(
 
 cc_library(
     name = "mapped_file",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     srcs = ["mapped_file/mapped_file.cpp"],
     hdrs = ["mapped_file.hpp"],
@@ -158,7 +158,7 @@ cc_library(
 
 cc_library(
     name = "stop_signals",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     srcs = ["stop_signals/stop_signals.cpp"],
     hdrs = ["stop_signals.hpp"],
@@ -173,7 +173,7 @@ cc_library(
 
 cc_library(
     name = "core",
-    include_prefix = "core",
+    include_prefix = "rei/core",
 
     deps = [
         ":ascii",

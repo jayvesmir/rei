@@ -6,7 +6,7 @@ load("//rei/gpu:vk/vocabulary.bzl", "vk_vocabulary_headers")
 
 cc_library(
     name = "vk_error",
-    include_prefix = "gpu",
+    include_prefix = "rei/gpu",
 
     hdrs = ["vk/error_code.hpp"],
 
@@ -41,7 +41,7 @@ vk_vocabulary_headers(
 
 cc_library(
     name = "slang",
-    include_prefix = "gpu",
+    include_prefix = "rei/gpu",
 
     srcs = ["slang/compiler.cpp"],
     hdrs = ["slang/compiler.hpp"],
@@ -64,7 +64,7 @@ cc_library(
 
 cc_library(
     name = "vk",
-    include_prefix = "gpu",
+    include_prefix = "rei/gpu",
 
     srcs = [
         "vk/detail/access.hpp",
@@ -186,7 +186,7 @@ objc_library(
 
 cc_library(
     name = "metal",
-    include_prefix = "gpu",
+    include_prefix = "rei/gpu",
 
     srcs = [
         "metal/shader.cpp",
@@ -208,7 +208,7 @@ cc_library(
 
 cc_library(
     name = "gpu",
-    include_prefix = "gpu",
+    include_prefix = "rei/gpu",
 
     deps = [":vk"] + select({
         "@platforms//os:macos": [":metal"],

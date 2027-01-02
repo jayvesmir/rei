@@ -12,7 +12,7 @@ STATIC_HIGHWAY = ["HWY_DLLEXPORT="]
 
 cc_library(
     name = "error",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     hdrs = ["error_code.hpp"],
 
@@ -22,7 +22,7 @@ cc_library(
 
 cc_library(
     name = "bytes",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     hdrs = ["bytes.hpp"],
 
@@ -32,7 +32,7 @@ cc_library(
 
 cc_library(
     name = "image_core",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = [
         "image/detail.hpp",
@@ -61,7 +61,7 @@ cc_library(
 
 cc_library(
     name = "png",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["image/png.cpp"],
 
@@ -81,7 +81,7 @@ cc_library(
 
 cc_library(
     name = "jpeg",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["image/jpeg.cpp"],
 
@@ -101,6 +101,7 @@ cc_library(
 
 cc_library(
     name = "vector_targets",
+    include_prefix = "rei/media",
 
     hdrs = ["detail/targets.hpp"],
 
@@ -112,7 +113,7 @@ cc_library(
 
 cc_library(
     name = "yuv",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["image/yuv.cpp"],
 
@@ -134,7 +135,7 @@ cc_library(
 
 cc_library(
     name = "avif",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["image/avif.cpp"],
 
@@ -155,7 +156,7 @@ cc_library(
 
 cc_library(
     name = "image",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["image/builtin.cpp"],
 
@@ -175,7 +176,7 @@ cc_library(
 
 cc_library(
     name = "tracks",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = [
         "audio/bits.hpp",
@@ -204,7 +205,7 @@ cc_library(
 
 cc_library(
     name = "audio_detail",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     hdrs = [
         "audio/bits.hpp",
@@ -222,7 +223,7 @@ cc_library(
 
 cc_library(
     name = "resample",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["audio/resample.cpp"],
 
@@ -246,7 +247,7 @@ cc_library(
 
 cc_library(
     name = "audio_core",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["audio/core.cpp"],
 
@@ -266,7 +267,7 @@ cc_library(
 
 cc_library(
     name = "speaker_feed",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     hdrs = ["speaker/output.hpp"],
 
@@ -282,7 +283,7 @@ cc_library(
 
 cc_library(
     name = "speaker_core",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["speaker/core.cpp"],
 
@@ -306,7 +307,7 @@ cc_library(
 
 cc_library(
     name = "speaker_output",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = select({
         "@platforms//os:macos": ["backend/apple/speaker.cpp"],
@@ -356,7 +357,7 @@ filegroup(
 
 cc_library(
     name = "speaker",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["speaker.cpp"],
 
@@ -383,7 +384,7 @@ cc_library(
 
 cc_library(
     name = "wav",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["audio/wav.cpp"],
 
@@ -403,7 +404,7 @@ cc_library(
 
 cc_library(
     name = "pcm",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["audio/pcm.cpp"],
 
@@ -426,7 +427,7 @@ cc_library(
 
 cc_library(
     name = "aac",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = [
         "audio/aac_decoder.cpp",
@@ -452,7 +453,7 @@ cc_library(
 
 cc_library(
     name = "flac",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = [
         "audio/flac_decoder.cpp",
@@ -479,7 +480,7 @@ cc_library(
 
 cc_library(
     name = "mp3",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = [
         "audio/mp3_decoder.cpp",
@@ -511,7 +512,7 @@ cc_library(
 
 cc_library(
     name = "ogg",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["audio/ogg.cpp"],
 
@@ -531,7 +532,7 @@ cc_library(
 
 cc_library(
     name = "opus",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["audio/opus.cpp"],
 
@@ -552,7 +553,7 @@ cc_library(
 
 cc_library(
     name = "video_core",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["video/frame.cpp"],
 
@@ -572,7 +573,7 @@ cc_library(
 
 cc_library(
     name = "video_detail",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["video/detail.cpp"],
 
@@ -591,7 +592,7 @@ cc_library(
 
 cc_library(
     name = "mp4",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["video/mp4.cpp"],
 
@@ -613,7 +614,7 @@ cc_library(
 
 cc_library(
     name = "matroska",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["video/matroska.cpp"],
 
@@ -635,7 +636,7 @@ cc_library(
 
 cc_library(
     name = "av1",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["video/av1.cpp"],
 
@@ -656,7 +657,7 @@ cc_library(
 
 cc_library(
     name = "h264",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["video/h264.cpp"],
 
@@ -676,7 +677,7 @@ cc_library(
 
 cc_library(
     name = "h265",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["video/h265.cpp"],
 
@@ -696,7 +697,7 @@ cc_library(
 
 cc_library(
     name = "vk_core",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["vk/texture.cpp"],
 
@@ -715,7 +716,7 @@ cc_library(
 
 cc_library(
     name = "vk",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["vk/builtin.cpp"],
 
@@ -827,7 +828,7 @@ vk_shaders(
 
 cc_library(
     name = "vk_picture",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["backend/picture.cpp"],
 
@@ -851,7 +852,7 @@ cc_library(
 
 cc_library(
     name = "vk_session",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["backend/vk/session.cpp"],
 
@@ -877,7 +878,7 @@ cc_library(
 
 cc_library(
     name = "apple_pixels",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["backend/apple/pixel_buffer.cpp"],
 
@@ -903,7 +904,7 @@ cc_library(
 
 cc_library(
     name = "apple_decode",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["backend/apple/decode.cpp"],
 
@@ -932,7 +933,7 @@ cc_library(
 
 cc_library(
     name = "apple_encode",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["backend/apple/encode.cpp"],
 
@@ -962,7 +963,7 @@ cc_library(
 
 cc_library(
     name = "apple_picture",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["backend/apple/picture.cpp"],
 
@@ -983,7 +984,7 @@ cc_library(
 
 cc_library(
     name = "audio",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = ["audio/builtin.cpp"],
 
@@ -1011,7 +1012,7 @@ cc_library(
 
 cc_library(
     name = "vk_video",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     srcs = [
         "backend/shared.hpp",
@@ -1070,7 +1071,7 @@ cc_library(
 
 cc_library(
     name = "media",
-    include_prefix = "media",
+    include_prefix = "rei/media",
 
     deps = [
         ":audio",

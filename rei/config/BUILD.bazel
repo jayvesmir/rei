@@ -3,7 +3,7 @@ load("//rei:copts.bzl", "CXXOPTS")
 
 cc_library(
     name = "config",
-    include_prefix = "config",
+    include_prefix = "rei/config",
 
     srcs = [
         "args.cpp",

@@ -48,7 +48,7 @@ config_setting(
 
 cc_library(
     name = "error",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     hdrs = ["error_code.hpp"],
 
@@ -58,7 +58,7 @@ cc_library(
 
 cc_library(
     name = "arrays",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = [
         "adamw.cpp",
@@ -200,7 +200,7 @@ metal_shaders(
 
 cc_library(
     name = "backend_core",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = [
         "backend/awaiter.cpp",
@@ -250,7 +250,7 @@ cc_library(
 
 cc_library(
     name = "backend_gpu",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = [
         "backend/gpu/chain.cpp",
@@ -310,7 +310,7 @@ cc_library(
 
 cc_library(
     name = "vk",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = [
         "backend/vk/custom.cpp",
@@ -354,7 +354,7 @@ cc_library(
 
 cc_library(
     name = "metal_rules",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     hdrs = ["backend/metal/rules.hpp"],
 
@@ -391,7 +391,7 @@ objc_library(
 
 cc_library(
     name = "metal",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = [
         "backend/metal/custom.cpp",
@@ -404,6 +404,7 @@ cc_library(
     hdrs = [
         "backend/metal/device.hpp",
         "backend/metal/shaders.hpp",
+        "backend/neural/unit.hpp",
         "metal.hpp",
         "metal/engine.hpp",
     ],
@@ -428,7 +429,7 @@ cc_library(
 
 cc_library(
     name = "cpu",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = ["cpu/engine.cpp"],
 
@@ -503,7 +504,7 @@ cc_library(
 
 cc_library(
     name = "engine",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = ["engine.cpp"],
     hdrs = ["engine.hpp"],
@@ -531,7 +532,7 @@ cc_library(
 
 cc_library(
     name = "ml",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     deps = [
         ":arrays",
@@ -544,7 +545,7 @@ cc_library(
 
 cc_library(
     name = "tuning",
-    include_prefix = "ml",
+    include_prefix = "rei/ml",
 
     srcs = ["vk/tuning_file.cpp"],
     hdrs = ["vk/tuning_file.hpp"],
