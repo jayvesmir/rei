@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -25,6 +26,7 @@ namespace rei::gpu::vk::detail {
         VkImageAspectFlags aspects;
         std::span<const detail::format_plane> planes;
         detail::numeric numeric;
+        std::array<std::uint8_t, 4> color_bits;
         std::string_view compatibility;
     };
 

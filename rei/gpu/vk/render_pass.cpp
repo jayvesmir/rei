@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -23,6 +24,11 @@
 #include "rei/gpu/vk/error_code.hpp"
 
 namespace rei::gpu::vk {
+    namespace {
+        constexpr auto color_channels = std::array<std::string_view, 4>{"red", "green", "blue", "alpha"};
+        constexpr auto bits_of_a_clear_value = 32;
+    } // namespace
+
     auto commands::render(const vk::render_options& options) -> vk::render_pass {
         if (!m_state) {
             return vk::render_pass{*this};
@@ -128,7 +134,38 @@ namespace rei::gpu::vk {
                 return vk::render_pass{*this};
             }
 
-            const auto& clear = target.clear;
+            const auto format = detail::info_of(attachment.m_state->format);
+            const auto is_signed = format.numeric == detail::numeric::sint;
+            const auto cleared_channels = target.load == vk::load_op::clear ? color_channels.size() : 0uz;
+            auto clear = VkClearColorValue{};
+            for (auto channel = 0uz; channel < cleared_channels; channel++) {
+                const auto value = target.clear[channel];
+                if (format.numeric == detail::numeric::floating) {
+                    clear.float32[channel] = static_cast<float>(value);
+                    continue;
+                }
+                if (format.color_bits[channel] == 0) {
+                    continue;
+                }
+
+                const auto bits = std::min<std::int32_t>(format.color_bits[channel], bits_of_a_clear_value);
+                const auto most = std::ldexp(1.0, is_signed ? bits - 1 : bits) - 1.0;
+                const auto least = is_signed ? -most - 1.0 : 0.0;
+                if (!(value >= least && value <= most) || std::trunc(value) != value) {
+                    self.fail(vk::error_code::invalid_argument,
+                              std::format("render into {} in {}: it is cleared to {} in {}, where {} takes "
+                                          "whole numbers from {} to {}",
+                                          attachment.m_state->quoted(), scope.label(), value,
+                                          color_channels[channel], format.name, least, most));
+                    return vk::render_pass{*this};
+                }
+                if (is_signed) {
+                    clear.int32[channel] = static_cast<std::int32_t>(value);
+                } else {
+                    clear.uint32[channel] = static_cast<std::uint32_t>(value);
+                }
+            }
+
             scope.formats.color.push_back(attachment.m_state->format);
             scope.targets.push_back({
                 .image = image,
@@ -143,7 +180,7 @@ namespace rei::gpu::vk {
                 .imageLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
                 .loadOp = static_cast<VkAttachmentLoadOp>(target.load),
                 .storeOp = static_cast<VkAttachmentStoreOp>(target.store),
-                .clearValue = {.color = {.float32 = {clear[0], clear[1], clear[2], clear[3]}}},
+                .clearValue = {.color = clear},
             });
 
             if (!target.resolve) {

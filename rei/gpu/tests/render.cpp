@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -175,6 +176,100 @@ namespace rei::gpu::tests {
                       "home",
                       "submit halves: first use: target undefined → shader_read; ticket 1",
                   }));
+    }
+
+    TEST_F(vulkan, a_clear_value_is_the_same_number_in_an_image_of_whole_numbers) {
+        struct clearing {
+            vk::format format;
+            std::array<double, 4> value;
+            std::uint32_t texel;
+        };
+
+        const auto queue = device().queue();
+        const auto readback = vk::buffer::make(device(), {
+                                                             .size = 16 * sizeof(std::uint32_t),
+                                                             .usage = vk::buffer_usage::transfer_dst,
+                                                             .host = vk::host_access::read_write,
+                                                             .name = "readback",
+                                                         });
+        ASSERT_TRUE(readback) << readback.error();
+
+        for (const auto& [format, value, texel] : std::to_array<clearing>({
+                 {.format = vk::format::r32_uint, .value = {7.0f, 0.5, -1.0}, .texel = 7},
+                 {.format = vk::format::r32_uint, .value = {4294967295}, .texel = 4294967295},
+                 {.format = vk::format::r32_sint, .value = {-7}, .texel = 0xfffffff9},
+                 {.format = vk::format::r32_sint, .value = {-2147483648.0}, .texel = 0x80000000},
+                 {.format = vk::format::a2b10g10r10_uint_pack32,
+                  .value = {1023, 1, 2, 3},
+                  .texel = 0xc02007ff},
+             })) {
+            const auto ids = vk::image::make(
+                device(), {
+                              .format = format,
+                              .extent = {.width = 4, .height = 4},
+                              .usage = vk::image_usage::color_attachment | vk::image_usage::transfer_src,
+                              .name = "ids",
+                          });
+            ASSERT_TRUE(ids) << ids.error();
+
+            auto commands = queue.record();
+            commands.render({.color = {{.target = *ids, .clear = value}}}).end();
+            commands.render({.color = {{.target = *ids, .load = vk::load_op::load, .clear = {0.5}}}}).end();
+            commands.copy(*ids, *readback);
+            const auto ticket = queue.submit(std::move(commands));
+            ASSERT_TRUE(ticket) << ticket.error();
+            ASSERT_TRUE(device().wait(*ticket));
+            EXPECT_EQ(read<std::uint32_t>(*readback), std::vector<std::uint32_t>(16, texel))
+                << vk::to_string(format);
+        }
+    }
+
+    TEST_F(vulkan, a_clear_value_that_an_image_of_whole_numbers_cannot_hold_is_refused) {
+        struct refusal {
+            vk::format format;
+            std::array<double, 4> value;
+            std::string_view mentioned;
+        };
+
+        for (const auto& [format, value, mentioned] : std::to_array<refusal>({
+                 {
+                     .format = vk::format::r32_uint,
+                     .value = {7.5},
+                     .mentioned =
+                         "render into image 'ids' in render pass 'pick': it is cleared to 7.5 in red, "
+                         "where r32_uint takes whole numbers from 0 to 4294967295",
+                 },
+                 {.format = vk::format::r32_uint, .value = {-1}, .mentioned = "cleared to -1 in red"},
+                 {
+                     .format = vk::format::r32_uint,
+                     .value = {std::numeric_limits<double>::quiet_NaN()},
+                     .mentioned = "cleared to nan in red",
+                 },
+                 {
+                     .format = vk::format::r32_sint,
+                     .value = {2147483648},
+                     .mentioned = "r32_sint takes whole numbers from -2147483648 to 2147483647",
+                 },
+                 {
+                     .format = vk::format::a2b10g10r10_uint_pack32,
+                     .value = {1023, 0, 0, 4},
+                     .mentioned = "cleared to 4 in alpha, where a2b10g10r10_uint_pack32 takes whole numbers "
+                                  "from 0 to 3",
+                 },
+             })) {
+            const auto ids = vk::image::make(device(), {
+                                                           .format = format,
+                                                           .extent = {.width = 4, .height = 4},
+                                                           .usage = vk::image_usage::color_attachment,
+                                                           .name = "ids",
+                                                       });
+            ASSERT_TRUE(ids) << ids.error();
+            EXPECT_TRUE(misuse(
+                [&](vk::commands& commands) -> void {
+                    commands.render({.color = {{.target = *ids, .clear = value}}, .name = "pick"}).end();
+                },
+                mentioned));
+        }
     }
 
     TEST_F(vulkan, blend_constants_are_zero_until_a_pass_sets_them_and_outlive_a_bind) {

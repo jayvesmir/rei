@@ -66,7 +66,7 @@ namespace rei::gpu::vk {
         std::reference_wrapper<const vk::image_view> target;
         vk::load_op load{vk::load_op::clear};
         vk::store_op store{vk::store_op::store};
-        std::array<float, 4> clear{};
+        std::array<double, 4> clear{};
         std::optional<vk::resolve_target> resolve{};
     };
 
