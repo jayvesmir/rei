@@ -93,6 +93,17 @@ namespace rei::ml {
             return *refused;
         }
 
+        const auto wide = located{detail::widened(value, location), location};
+        const auto share = located{ml::erf(wide * (std::numbers::sqrt2 / 2), location), location} + 1;
+
+        return ml::convert(wide * (share * 0.5), value.dtype(), location);
+    }
+
+    auto gelu_tanh(const ml::array& value, std::source_location location) -> ml::array {
+        if (const auto refused = detail::refused_unless_floating("gelu_tanh", {value}, location)) {
+            return *refused;
+        }
+
         constexpr auto cubic = 0.044715;
         const auto wide = located{detail::widened(value, location), location};
         const auto bent = (wide * wide * cubic) + 1;

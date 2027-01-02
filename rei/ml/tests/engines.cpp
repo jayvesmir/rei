@@ -270,7 +270,7 @@ namespace {
             return ml::reciprocal((value * value) + 1);
         },
         [](random_graph&, const ml::array& value) -> ml::array { return ml::sigmoid(value); },
-        [](random_graph&, const ml::array& value) -> ml::array { return ml::gelu(value); },
+        [](random_graph&, const ml::array& value) -> ml::array { return ml::gelu_tanh(value); },
         [](random_graph& graph, const ml::array& value) -> ml::array {
             return ml::softmax(value, graph.axis());
         },

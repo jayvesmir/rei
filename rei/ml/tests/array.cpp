@@ -419,6 +419,7 @@ namespace rei::ml::tests {
         const auto line = std::source_location::current().line();
         const auto results = std::vector<ml::array>{
             ml::gelu(value),
+            ml::gelu_tanh(value),
             ml::silu(value),
             ml::argmax(value, 1),
             ml::argmin(value, 0),

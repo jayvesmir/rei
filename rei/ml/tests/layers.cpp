@@ -505,7 +505,7 @@ namespace {
             .name = "gelu",
             .inputs = {"value"},
             .factor = 3,
-            .layer = [](std::span<const ml::array> given) -> ml::array { return ml::gelu(given[0]); },
+            .layer = [](std::span<const ml::array> given) -> ml::array { return ml::gelu_tanh(given[0]); },
         });
         expect_reference({
             .name = "softmax",
@@ -550,6 +550,54 @@ namespace {
         const auto slope = ml::gradients(loss, {scores}).front();
         expect_near(ml::dtype::float32, read<double>(loss), {std::numbers::ln2 / 3}, 0x1p-20);
         expect_near(ml::dtype::float32, read<double>(slope), {1.0 / 6, -1.0 / 6, 0, 0, 0, 0}, 0x1p-20);
+    }
+
+    TEST_F(ml_layers, gelu_is_the_exact_form_in_every_dtype) {
+        make_narrowing_engine();
+        if (!ready()) {
+            return;
+        }
+
+        const auto values = std::vector{-13.0, -5.0, -3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 3.0, 5.0, 13.0};
+        const auto expected = std::vector{
+            -7.952313719414898e-38,
+            -1.4332578593959727e-6,
+            -0.004049694094890287,
+            -0.15865525393145707,
+            -0.15426876936299347,
+            0.0,
+            0.34573123063700656,
+            0.8413447460685429,
+            2.99595030590511,
+            4.99999856674214,
+            13.0,
+        };
+        const auto slopes = std::vector{
+            -1.0337304440113359e-36,
+            -7.146946001792295e-6,
+            -0.011945647204183927,
+            -0.08331547058768629,
+            0.13250487534383718,
+            0.5,
+            0.8674951246561629,
+            1.0833154705876864,
+            1.011945647204184,
+            1.0000071469460017,
+            1.0,
+        };
+        for (const auto dtype : ml::detail::floating_dtypes) {
+            SCOPED_TRACE(ml::to_string(dtype));
+            const auto given = numbers<double>(dtype, {values.size()}, values);
+            const auto result = ml::gelu(given);
+            const auto arrays = std::array{result, ml::gradients(ml::sum(result), {given}).front()};
+            const auto error = error_in(dtype, arrays, 0x1p-20);
+            const auto found = read_all<double>(arrays);
+            expect_near(dtype, found[0], expected, error);
+            expect_near(dtype, found[1], slopes, error);
+        }
+
+        const auto largest = numbers<double>(ml::dtype::float32, {2}, {0x1.fffffep127, -0x1.fffffep127});
+        EXPECT_EQ(read<double>(ml::gelu(largest)), (std::vector{0x1.fffffep127, 0.0}));
     }
 
     TEST_F(ml_layers, a_label_to_leave_out_counts_for_nothing) {
@@ -625,6 +673,7 @@ namespace {
 
             const auto values = numbers<double>(dtype, {4}, {0xEp12, -0xEp12, 256, -256});
             expect(ml::gelu(values), values, {0xEp12, 0, 256, 0}, {1, 0, 1, 0});
+            expect(ml::gelu_tanh(values), values, {0xEp12, 0, 256, 0}, {1, 0, 1, 0});
 
             const auto pair = ml::slice(values, 0, {.begin = 0, .end = 2});
             for (const auto& unit : {
@@ -738,6 +787,7 @@ namespace {
         const auto exact = ml::full({2, 6}, 1, ml::dtype::float64);
 
         expect("gelu", ml::gelu(whole), no_kernel);
+        expect("gelu_tanh", ml::gelu_tanh(whole), no_kernel);
         expect("softmax", ml::softmax(whole, 1), no_kernel);
         expect("softmax", ml::softmax(rows, 2), invalid_argument);
         expect("log_softmax", ml::log_softmax(whole, 1), no_kernel);
