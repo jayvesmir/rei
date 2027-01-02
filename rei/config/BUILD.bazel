@@ -25,7 +25,6 @@ cc_library(
         "//rei/core:error",
         "//rei/core:utf8",
         "//rei/formats:toml",
-        "//rei/log",
         "@magic_enum//:magic_enum",
     ],
 

@@ -151,7 +151,6 @@ cc_library(
         ":error",
         ":excerpt",
         ":json",
-        ":safetensors",
         ":toml",
     ],
 

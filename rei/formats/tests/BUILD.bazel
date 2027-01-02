@@ -35,6 +35,7 @@ cc_test(
     deps = [
         "//rei/core:error",
         "//rei/formats",
+        "//rei/formats:safetensors",
         "//rei/ml:arrays",
         "//rei/ml:error",
         "@googletest//:gtest_main",
