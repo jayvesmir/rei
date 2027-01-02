@@ -40,8 +40,9 @@ namespace rei::media::vk {
             : m_video(std::move(video)), m_audio(std::move(audio)) {}
 
       public:
-        static auto open(const gpu::vk::device& device, const DemuxerType& demuxer,
-                         const vk::file_options& options = {}) -> std::expected<basic_file, rei::error> {
+        [[nodiscard]] static auto open(const gpu::vk::device& device, const DemuxerType& demuxer,
+                                       const vk::file_options& options = {})
+            -> std::expected<basic_file, rei::error> {
             const auto has = [&]<typename StreamType>(std::type_identity<StreamType>) -> bool {
                 return std::ranges::any_of(demuxer.tracks(), [](const media::track_info& track) -> bool {
                     return std::holds_alternative<StreamType>(track.stream);
@@ -77,8 +78,9 @@ namespace rei::media::vk {
             return basic_file{std::move(video), std::move(audio)};
         }
 
-        static auto open(const gpu::vk::device& device, const std::filesystem::path& file,
-                         const vk::file_options& options = {}) -> std::expected<basic_file, rei::error> {
+        [[nodiscard]] static auto open(const gpu::vk::device& device, const std::filesystem::path& file,
+                                       const vk::file_options& options = {})
+            -> std::expected<basic_file, rei::error> {
             auto demuxer = DemuxerType::open(file);
             if (!demuxer) {
                 return std::unexpected(std::move(demuxer).error());
@@ -95,7 +97,7 @@ namespace rei::media::vk {
         [[nodiscard]] auto audio() noexcept -> std::optional<audio_type>& { return m_audio; }
         [[nodiscard]] auto audio() const noexcept -> const std::optional<audio_type>& { return m_audio; }
 
-        auto next() -> std::expected<std::optional<part>, rei::error> {
+        [[nodiscard]] auto next() -> std::expected<std::optional<part>, rei::error> {
             auto picture = std::optional<std::chrono::nanoseconds>{};
             if (m_video) {
                 const auto upcoming = m_video->upcoming();
@@ -126,7 +128,7 @@ namespace rei::media::vk {
             });
         }
 
-        auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
             if (m_video) {
                 if (auto sought = m_video->seek(time); !sought) {
                     return sought;

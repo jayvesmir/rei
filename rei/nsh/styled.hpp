@@ -363,25 +363,25 @@ namespace rei::nsh {
             };
         }
 
-        inline auto fixed_style(rei_nsh_element* into, std::string_view key, rei_nsh_style_value value)
-            -> std::expected<void, rei::error> {
+        [[nodiscard]] inline auto fixed_style(rei_nsh_element* into, std::string_view key,
+                                              rei_nsh_style_value value) -> std::expected<void, rei::error> {
             return detail::call(rei_nsh_style, into, rei_nsh_str{.data = key.data(), .size = key.size()},
                                 value);
         }
 
-        inline auto fixed_style(rei_nsh_styles* into, std::string_view key, rei_nsh_style_value value)
-            -> std::expected<void, rei::error> {
+        [[nodiscard]] inline auto fixed_style(rei_nsh_styles* into, std::string_view key,
+                                              rei_nsh_style_value value) -> std::expected<void, rei::error> {
             return detail::call(rei_nsh_styles_put, into, rei_nsh_str{.data = key.data(), .size = key.size()},
                                 value);
         }
 
-        inline auto bound_style(rei_nsh_element* into, std::string_view key, rei_nsh_fn bound)
+        [[nodiscard]] inline auto bound_style(rei_nsh_element* into, std::string_view key, rei_nsh_fn bound)
             -> std::expected<void, rei::error> {
             return detail::call(rei_nsh_style_bound, into,
                                 rei_nsh_str{.data = key.data(), .size = key.size()}, bound);
         }
 
-        inline auto bound_style(rei_nsh_styles* into, std::string_view key, rei_nsh_fn bound)
+        [[nodiscard]] inline auto bound_style(rei_nsh_styles* into, std::string_view key, rei_nsh_fn bound)
             -> std::expected<void, rei::error> {
             return detail::call(rei_nsh_styles_bound, into,
                                 rei_nsh_str{.data = key.data(), .size = key.size()}, bound);

@@ -95,7 +95,7 @@ namespace rei::nsh {
     };
 
     namespace detail {
-        inline auto file_location(const std::filesystem::path& file)
+        [[nodiscard]] inline auto file_location(const std::filesystem::path& file)
             -> std::expected<std::string, rei::error> {
 #if defined(__wasm__)
             const auto text = file.generic_u8string();
@@ -117,7 +117,8 @@ namespace rei::nsh {
             return std::string{text.begin(), text.end()};
         }
 
-        inline auto location(std::string_view source) -> std::expected<std::string, rei::error> {
+        [[nodiscard]] inline auto location(std::string_view source)
+            -> std::expected<std::string, rei::error> {
 #if !defined(__wasm__)
             const auto is_url = source.starts_with("http://") || source.starts_with("https://") ||
                                 source.starts_with("file://") || source.starts_with("data:");
@@ -130,7 +131,7 @@ namespace rei::nsh {
             return std::string{source};
         }
 
-        inline auto checked_volume(float volume) -> std::expected<void, rei::error> {
+        [[nodiscard]] inline auto checked_volume(float volume) -> std::expected<void, rei::error> {
             if (volume >= 0.0F && volume <= 1.0F) {
                 return {};
             }
@@ -139,7 +140,7 @@ namespace rei::nsh {
                 rei::error{std::make_error_code(std::errc::invalid_argument), "a volume is from 0 to 1"});
         }
 
-        inline auto checked_rate(float rate) -> std::expected<void, rei::error> {
+        [[nodiscard]] inline auto checked_rate(float rate) -> std::expected<void, rei::error> {
             if (rate >= 0.5F && rate <= 2.0F) {
                 return {};
             }
@@ -170,7 +171,8 @@ namespace rei::nsh {
                     });
             }
 
-            auto end_load(const detail::sound_length& length) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto end_load(const detail::sound_length& length)
+                -> std::expected<void, rei::error> {
                 if (!length) {
                     m_node = std::unexpected(length.error());
                 }
@@ -179,7 +181,7 @@ namespace rei::nsh {
                 return m_length.set(length);
             }
 
-            auto close() -> std::expected<void, rei::error> {
+            [[nodiscard]] auto close() -> std::expected<void, rei::error> {
                 const auto closed = rei::error{nsh::error_code::closed};
                 const auto held = std::exchange(m_node, std::unexpected(closed));
                 _answer(std::unexpected(closed));
@@ -215,7 +217,8 @@ namespace rei::nsh {
                     });
             }
 
-            auto when_loaded(nsh::answering<detail::sound_length> done) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto when_loaded(nsh::answering<detail::sound_length> done)
+                -> std::expected<void, rei::error> {
                 const auto held = node();
                 if (!held) {
                     return done(std::unexpected(held.error()));
@@ -249,7 +252,7 @@ namespace rei::nsh {
             [[nodiscard]] auto await_resume() -> detail::sound_length { return answered::await_resume(); }
         };
 
-        inline auto load_sound(const std::string& source, rei_nsh_fn loaded)
+        [[nodiscard]] inline auto load_sound(const std::string& source, rei_nsh_fn loaded)
             -> std::expected<rei_nsh_node, rei::error> {
             auto made = rei_nsh_node{};
             return detail::call(rei_nsh_sound_load, &made,
@@ -257,7 +260,7 @@ namespace rei::nsh {
                 .transform([&] -> rei_nsh_node { return made; });
         }
 
-        inline auto load_sound(std::span<const std::byte> encoded, rei_nsh_fn loaded)
+        [[nodiscard]] inline auto load_sound(std::span<const std::byte> encoded, rei_nsh_fn loaded)
             -> std::expected<rei_nsh_node, rei::error> {
             auto made = rei_nsh_node{};
             return detail::call(rei_nsh_sound_decode, &made,
@@ -350,13 +353,14 @@ namespace rei::nsh {
             auto operator=(erased_engine&&) -> erased_engine& = delete;
             virtual ~erased_engine() = default;
 
-            virtual auto play() -> std::expected<void, rei::error> = 0;
-            virtual auto preload() -> std::expected<void, rei::error> = 0;
-            virtual auto pause() -> std::expected<void, rei::error> = 0;
-            virtual auto seek(std::chrono::nanoseconds position) -> std::expected<void, rei::error> = 0;
-            virtual auto volume(float volume) -> std::expected<void, rei::error> = 0;
-            virtual auto rate(float rate) -> std::expected<void, rei::error> = 0;
-            virtual auto looped(bool looped) -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto play() -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto preload() -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto pause() -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto seek(std::chrono::nanoseconds position)
+                -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto volume(float volume) -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto rate(float rate) -> std::expected<void, rei::error> = 0;
+            [[nodiscard]] virtual auto looped(bool looped) -> std::expected<void, rei::error> = 0;
         };
 
         using opened_player = std::expected<std::unique_ptr<detail::erased_engine>, rei::error>;
@@ -368,30 +372,37 @@ namespace rei::nsh {
           public:
             explicit held_engine(Engine engine) : m_engine(std::move(engine)) {}
 
-            auto play() -> std::expected<void, rei::error> override { return m_engine.play(); }
+            [[nodiscard]] auto play() -> std::expected<void, rei::error> override { return m_engine.play(); }
 
-            auto preload() -> std::expected<void, rei::error> override { return m_engine.preload(); }
+            [[nodiscard]] auto preload() -> std::expected<void, rei::error> override {
+                return m_engine.preload();
+            }
 
-            auto pause() -> std::expected<void, rei::error> override { return m_engine.pause(); }
+            [[nodiscard]] auto pause() -> std::expected<void, rei::error> override {
+                return m_engine.pause();
+            }
 
-            auto seek(std::chrono::nanoseconds position) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto seek(std::chrono::nanoseconds position)
+                -> std::expected<void, rei::error> override {
                 return m_engine.seek(position);
             }
 
-            auto volume(float volume) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto volume(float volume) -> std::expected<void, rei::error> override {
                 return m_engine.volume(volume);
             }
 
-            auto rate(float rate) -> std::expected<void, rei::error> override { return m_engine.rate(rate); }
+            [[nodiscard]] auto rate(float rate) -> std::expected<void, rei::error> override {
+                return m_engine.rate(rate);
+            }
 
-            auto looped(bool looped) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto looped(bool looped) -> std::expected<void, rei::error> override {
                 return m_engine.looped(looped);
             }
         };
 
-        inline auto change_state(const nsh::signal<nsh::player_state>& state,
-                                 std::initializer_list<nsh::player_state> from, nsh::player_state into)
-            -> std::expected<void, rei::error> {
+        [[nodiscard]] inline auto change_state(const nsh::signal<nsh::player_state>& state,
+                                               std::initializer_list<nsh::player_state> from,
+                                               nsh::player_state into) -> std::expected<void, rei::error> {
             return state.get_untracked().and_then(
                 [&](nsh::player_state now) -> std::expected<void, rei::error> {
                     if (std::ranges::find(from, now) == from.end()) {
@@ -407,7 +418,7 @@ namespace rei::nsh {
             nsh::player_signals m_signals;
             bool m_playing = false;
 
-            auto _hear(const rei_nsh_player_event& event) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto _hear(const rei_nsh_player_event& event) -> std::expected<void, rei::error> {
                 auto duration = std::optional<std::chrono::nanoseconds>{};
                 if (event.duration.kind == rei_nsh_option_kind::given) {
                     duration = std::chrono::nanoseconds{event.duration.nanoseconds};
@@ -474,7 +485,7 @@ namespace rei::nsh {
           public:
             explicit system_listener(nsh::player_signals signals) : m_signals(std::move(signals)) {}
 
-            auto operator()(void* event) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto operator()(void* event) -> std::expected<void, rei::error> {
                 return nsh::batch([&] -> std::expected<void, rei::error> {
                     return _hear(*static_cast<const rei_nsh_player_event*>(event));
                 });
@@ -513,7 +524,7 @@ namespace rei::nsh {
                     });
             }
 
-            auto play() -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto play() -> std::expected<void, rei::error> override {
                 return detail::call(rei_nsh_player_play, m_node)
                     .and_then(
                         [&] -> std::expected<void, rei::error> { return m_signals.error.set(std::nullopt); })
@@ -539,11 +550,11 @@ namespace rei::nsh {
                     });
             }
 
-            auto preload() -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto preload() -> std::expected<void, rei::error> override {
                 return detail::call(rei_nsh_player_preload, m_node);
             }
 
-            auto pause() -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto pause() -> std::expected<void, rei::error> override {
                 return detail::call(rei_nsh_player_pause, m_node)
                     .and_then([&] -> std::expected<void, rei::error> {
                         return detail::change_state(m_signals.state,
@@ -552,7 +563,8 @@ namespace rei::nsh {
                     });
             }
 
-            auto seek(std::chrono::nanoseconds position) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto seek(std::chrono::nanoseconds position)
+                -> std::expected<void, rei::error> override {
                 return detail::call(rei_nsh_player_seek, m_node, static_cast<std::uint64_t>(position.count()))
                     .and_then(
                         [&] -> std::expected<void, rei::error> { return m_signals.position.set(position); })
@@ -562,15 +574,15 @@ namespace rei::nsh {
                     });
             }
 
-            auto volume(float volume) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto volume(float volume) -> std::expected<void, rei::error> override {
                 return detail::call(rei_nsh_player_volume, m_node, volume);
             }
 
-            auto rate(float rate) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto rate(float rate) -> std::expected<void, rei::error> override {
                 return detail::call(rei_nsh_player_rate, m_node, rate);
             }
 
-            auto looped(bool looped) -> std::expected<void, rei::error> override {
+            [[nodiscard]] auto looped(bool looped) -> std::expected<void, rei::error> override {
                 return detail::call(rei_nsh_player_looped, m_node, looped);
             }
         };

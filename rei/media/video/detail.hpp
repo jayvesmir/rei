@@ -143,8 +143,8 @@ namespace rei::media::detail {
         auto golomb(std::string_view name, std::uint32_t high) -> std::uint32_t;
         auto signed_golomb(std::string_view name, std::int32_t low, std::int32_t high) -> std::int32_t;
         auto fail(rei::error error) -> void;
-        auto finish() -> std::expected<void, rei::error>;
-        auto finish_trailing() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto finish() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto finish_trailing() -> std::expected<void, rei::error>;
     };
 
     struct nal_unit {

@@ -42,12 +42,13 @@ namespace rei::log {
         explicit syslog(std::shared_ptr<syslog::state> state) noexcept;
 
       public:
-        static auto open(log::syslog_options options = {}) -> std::expected<log::syslog, rei::error>;
+        [[nodiscard]] static auto open(log::syslog_options options = {})
+            -> std::expected<log::syslog, rei::error>;
 
         [[nodiscard]] auto level() const noexcept -> log::level;
         auto level(log::level level) const noexcept -> void;
 
-        auto write(const log::record& record) const -> std::expected<void, rei::error>;
-        auto flush() const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(const log::record& record) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() const -> std::expected<void, rei::error>;
     };
 } // namespace rei::log

@@ -47,7 +47,8 @@ namespace rei::ml::metal {
       public:
         using ticket = gpu::metal::ticket;
 
-        static auto make(const gpu::metal::device& device, const metal::engine_options& options = {})
+        [[nodiscard]] static auto make(const gpu::metal::device& device,
+                                       const metal::engine_options& options = {})
             -> std::expected<metal::engine, rei::error>;
 
         [[nodiscard]] auto evaluate(std::initializer_list<ml::array> arrays,

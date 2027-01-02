@@ -58,44 +58,49 @@ namespace rei::gpu::vk {
         explicit buffer(std::shared_ptr<buffer::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::buffer_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::buffer_options& options)
             -> std::expected<vk::buffer, rei::error>;
-        static auto adopt(const vk::device& device, VkBuffer handle, VkDeviceMemory memory,
-                          const vk::buffer_options& options) -> std::expected<vk::buffer, rei::error>;
+        [[nodiscard]] static auto adopt(const vk::device& device, VkBuffer handle, VkDeviceMemory memory,
+                                        const vk::buffer_options& options)
+            -> std::expected<vk::buffer, rei::error>;
 
         buffer(buffer&& other) noexcept = default;
         auto operator=(buffer&& other) noexcept -> buffer& = default;
 
-        auto write(std::span<const std::byte> data, std::uint64_t offset = 0)
+        [[nodiscard]] auto write(std::span<const std::byte> data, std::uint64_t offset = 0)
             -> std::expected<void, rei::error>;
-        auto read(std::span<std::byte> data, std::uint64_t offset = 0) const
+        [[nodiscard]] auto read(std::span<std::byte> data, std::uint64_t offset = 0) const
             -> std::expected<void, rei::error>;
 
         template <detail::plain_range RangeType>
-        auto write(const RangeType& values, std::uint64_t offset = 0) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto write(const RangeType& values, std::uint64_t offset = 0)
+            -> std::expected<void, rei::error> {
             return write(std::as_bytes(std::span{values}), offset);
         }
 
         template <detail::plain_value ValueType>
-        auto write(const ValueType& value, std::uint64_t offset = 0) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto write(const ValueType& value, std::uint64_t offset = 0)
+            -> std::expected<void, rei::error> {
             return write(std::as_bytes(std::span{std::addressof(value), 1}), offset);
         }
 
         template <detail::plain_range RangeType>
             requires(std::ranges::borrowed_range<RangeType> &&
                      !std::is_const_v<std::remove_reference_t<std::ranges::range_reference_t<RangeType>>>)
-        auto read(RangeType&& values, std::uint64_t offset = 0) const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto read(RangeType&& values, std::uint64_t offset = 0) const
+            -> std::expected<void, rei::error> {
             return read(std::as_writable_bytes(std::span{values}), offset);
         }
 
         template <detail::plain_value ValueType>
             requires(!std::is_const_v<ValueType>)
-        auto read(ValueType& value, std::uint64_t offset = 0) const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto read(ValueType& value, std::uint64_t offset = 0) const
+            -> std::expected<void, rei::error> {
             return read(std::as_writable_bytes(std::span{std::addressof(value), 1}), offset);
         }
 
         [[nodiscard]] auto bytes() noexcept -> std::span<std::byte>;
-        auto flush() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto size() const noexcept -> std::uint64_t;
         [[nodiscard]] auto usage() const noexcept -> vk::buffer_usage;

@@ -57,7 +57,8 @@ namespace rei::media {
 
         explicit speaker(std::unique_ptr<state_type> state) noexcept;
 
-        static auto _make(detail::speaker_source source) -> std::expected<media::speaker, rei::error>;
+        [[nodiscard]] static auto _make(detail::speaker_source source)
+            -> std::expected<media::speaker, rei::error>;
 
       public:
         template <media::sound_source SourceType>
@@ -93,7 +94,7 @@ namespace rei::media {
         auto seek(std::chrono::nanoseconds time) -> void;
 
         [[nodiscard]] auto volume() const noexcept -> float;
-        auto volume(float volume) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto volume(float volume) -> std::expected<void, rei::error>;
         [[nodiscard]] auto looped() const noexcept -> bool;
         auto looped(bool looped) -> void;
 

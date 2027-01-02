@@ -17,8 +17,8 @@ namespace rei::log {
       public:
         memory();
 
-        auto write(const log::record& record) const -> std::expected<void, rei::error>;
-        auto flush() const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(const log::record& record) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() const -> std::expected<void, rei::error>;
 
         [[nodiscard]] auto records() const -> std::vector<log::record>;
         auto clear() const -> void;

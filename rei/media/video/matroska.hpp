@@ -30,8 +30,8 @@ namespace rei::media {
             ~reader();
 
             [[nodiscard]] auto rounding() const noexcept -> media::ticks;
-            auto read() -> std::expected<std::optional<media::packet>, rei::error>;
-            auto seek(media::ticks time) -> std::expected<void, rei::error>;
+            [[nodiscard]] auto read() -> std::expected<std::optional<media::packet>, rei::error>;
+            [[nodiscard]] auto seek(media::ticks time) -> std::expected<void, rei::error>;
         };
 
         class file {
@@ -64,9 +64,10 @@ namespace rei::media {
             auto operator=(writer&& other) noexcept -> writer&;
             ~writer();
 
-            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
+            [[nodiscard]] auto write(const media::packet& packet, std::size_t track)
+                -> std::expected<void, rei::error>;
             auto describe(std::size_t track, const media::stream& stream) -> void;
-            auto close() -> std::expected<void, rei::error>;
+            [[nodiscard]] auto close() -> std::expected<void, rei::error>;
         };
 
         [[nodiscard]] static auto name() noexcept -> std::string_view;

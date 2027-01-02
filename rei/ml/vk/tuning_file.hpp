@@ -9,6 +9,6 @@
 namespace rei::ml::vk {
     [[nodiscard]] auto open_tuning(const std::filesystem::path& file)
         -> std::expected<vk::tuning, rei::error>;
-    auto save_tuning(const std::filesystem::path& file, const vk::tuning& tuning)
+    [[nodiscard]] auto save_tuning(const std::filesystem::path& file, const vk::tuning& tuning)
         -> std::expected<void, rei::error>;
 } // namespace rei::ml::vk

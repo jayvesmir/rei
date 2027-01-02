@@ -76,21 +76,22 @@ namespace rei::crypto {
     template <crypto::hash_function Hash, std::size_t Size> using digest = std::array<std::byte, Size>;
 
     namespace detail {
-        auto hash(crypto::hash_function function, std::span<const std::byte> data, std::span<std::byte> out)
-            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto hash(crypto::hash_function function, std::span<const std::byte> data,
+                                std::span<std::byte> out) -> std::expected<void, rei::error>;
     } // namespace detail
 
     template <crypto::hash_function Hash, std::size_t Size>
         requires(Size > 0) &&
                 (crypto::fixed_size_hash_function<Hash> ? Size == * crypto::digest_size(Hash) : true)
-    auto hash(std::span<const std::byte> data) -> std::expected<crypto::digest<Hash, Size>, rei::error> {
+    [[nodiscard]] auto hash(std::span<const std::byte> data)
+        -> std::expected<crypto::digest<Hash, Size>, rei::error> {
         auto out = crypto::digest<Hash, Size>{};
         return detail::hash(Hash, data, out).transform([&] -> crypto::digest<Hash, Size> { return out; });
     }
 
     template <crypto::hash_function Hash>
         requires crypto::fixed_size_hash_function<Hash>
-    auto hash(std::span<const std::byte> data)
+    [[nodiscard]] auto hash(std::span<const std::byte> data)
         -> std::expected<crypto::digest<Hash, crypto::digest_size(Hash).value()>, rei::error> {
         return crypto::hash<Hash, crypto::digest_size(Hash).value()>(data);
     }

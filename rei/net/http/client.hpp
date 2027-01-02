@@ -55,17 +55,17 @@ namespace rei::net::http {
         http::client_options m_options;
         std::shared_ptr<detail::pool> m_pool;
 
-        auto _open(http::client_request request, bool deadline_covers_body)
+        [[nodiscard]] auto _open(http::client_request request, bool deadline_covers_body)
             -> std::expected<http::response, rei::error>;
 
       public:
         explicit client(http::client_options options = {});
 
         // Reads the whole body, up to max_body_size.
-        auto send(http::client_request request) -> std::expected<http::response, rei::error>;
+        [[nodiscard]] auto send(http::client_request request) -> std::expected<http::response, rei::error>;
 
         // Returns after the head. The body streams from the connection, which goes back to the pool
         // once the body has been read to the end.
-        auto stream(http::client_request request) -> std::expected<http::response, rei::error>;
+        [[nodiscard]] auto stream(http::client_request request) -> std::expected<http::response, rei::error>;
     };
 } // namespace rei::net::http

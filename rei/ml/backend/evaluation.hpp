@@ -83,7 +83,7 @@ namespace rei::ml::backend {
             return {};
         }
 
-        auto _memory_with(const ml::detail::given_tensor& tensor, std::uint64_t size)
+        [[nodiscard]] auto _memory_with(const ml::detail::given_tensor& tensor, std::uint64_t size)
             -> std::expected<backend::memory, rei::error> {
             const auto bytes = tensor->bytes();
             if (m_device.limits().computes_at_once) {
@@ -323,7 +323,8 @@ namespace rei::ml::backend {
               m_recording(device.record("evaluate", _lender())) {}
 
         template <typename SubmitType>
-        auto record(const SubmitType& submit) -> std::expected<evaluation::recording, rei::error> {
+        [[nodiscard]] auto record(const SubmitType& submit)
+            -> std::expected<evaluation::recording, rei::error> {
             if (auto written = _write_numbers(); !written) {
                 return std::unexpected(std::move(written).error());
             }

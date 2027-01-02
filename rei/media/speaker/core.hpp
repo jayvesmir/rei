@@ -216,7 +216,7 @@ namespace rei::media::detail {
         auto seek(std::chrono::nanoseconds time, detail::speaker_time now) -> void;
 
         [[nodiscard]] auto volume() const noexcept -> float;
-        auto volume(float volume) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto volume(float volume) -> std::expected<void, rei::error>;
         [[nodiscard]] auto looped() const noexcept -> bool;
         auto looped(bool looped) -> void;
 

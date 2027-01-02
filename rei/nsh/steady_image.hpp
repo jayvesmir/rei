@@ -27,7 +27,7 @@ namespace rei::nsh {
         using shown_value = std::conditional_t<nsh::reactive<Source, nsh::pixels>, nsh::pixels, std::string>;
 
         template <typename Value, typename Source>
-        auto current(Source& source) -> std::expected<Value, rei::error> {
+        [[nodiscard]] auto current(Source& source) -> std::expected<Value, rei::error> {
             if constexpr (std::invocable<Source&>) {
                 return detail::attempt(source).transform(
                     [](const auto& read) -> Value { return Value(read); });
@@ -46,12 +46,12 @@ namespace rei::nsh {
             std::optional<Value> waiting;
             OnError on_error;
 
-            auto show(std::size_t index) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto show(std::size_t index) -> std::expected<void, rei::error> {
                 front = index;
                 return front_signal.set(index);
             }
 
-            auto arrive(const Value& wanted) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto arrive(const Value& wanted) -> std::expected<void, rei::error> {
                 auto back = 1uz - front;
                 if (loading.at(back)) {
                     waiting = wanted;
@@ -74,7 +74,7 @@ namespace rei::nsh {
                 return sources.at(back).set(wanted);
             }
 
-            auto take_waiting() -> std::expected<void, rei::error> {
+            [[nodiscard]] auto take_waiting() -> std::expected<void, rei::error> {
                 if (!waiting) {
                     return {};
                 }
@@ -84,7 +84,7 @@ namespace rei::nsh {
                 return arrive(wanted);
             }
 
-            auto load(std::size_t index) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto load(std::size_t index) -> std::expected<void, rei::error> {
                 if (!loading.at(index)) {
                     return {};
                 }
@@ -96,7 +96,8 @@ namespace rei::nsh {
                 return shown.and_then([&] -> std::expected<void, rei::error> { return taken; });
             }
 
-            auto fail(std::size_t index, std::string_view said) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto fail(std::size_t index, std::string_view said)
+                -> std::expected<void, rei::error> {
                 if (!loading.at(index)) {
                     return {};
                 }

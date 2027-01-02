@@ -128,10 +128,10 @@ namespace rei::formats::toml {
         auto operator==(const value& other) const -> bool;
     };
 
-    auto parse(std::string_view text) -> std::expected<toml::table, rei::error>;
+    [[nodiscard]] auto parse(std::string_view text) -> std::expected<toml::table, rei::error>;
 
-    auto serialize(const toml::table& document) -> std::expected<std::string, rei::error>;
-    auto serialize(const toml::value& value) -> std::expected<std::string, rei::error>;
+    [[nodiscard]] auto serialize(const toml::table& document) -> std::expected<std::string, rei::error>;
+    [[nodiscard]] auto serialize(const toml::value& value) -> std::expected<std::string, rei::error>;
 } // namespace rei::formats::toml
 
 template <> struct std::formatter<rei::formats::toml::value> : private std::formatter<std::string_view> {

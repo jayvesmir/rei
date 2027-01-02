@@ -65,7 +65,7 @@ namespace rei::nsh {
     namespace detail {
         template <typename Make> class running;
 
-        inline auto milliseconds_of(std::chrono::milliseconds time, std::string_view what)
+        [[nodiscard]] inline auto milliseconds_of(std::chrono::milliseconds time, std::string_view what)
             -> std::expected<std::uint64_t, rei::error> {
             if (time < std::chrono::milliseconds::zero()) {
                 return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
@@ -76,7 +76,8 @@ namespace rei::nsh {
         }
 
         template <typename... Args>
-        auto spawning(detail::operation<rei_nsh_node*, Args...> run, std::type_identity_t<Args>... args)
+        [[nodiscard]] auto spawning(detail::operation<rei_nsh_node*, Args...> run,
+                                    std::type_identity_t<Args>... args)
             -> std::expected<nsh::spawned, rei::error> {
             auto made = rei_nsh_node{};
             return detail::call(run, &made, args...).transform([&] -> nsh::spawned {
@@ -186,7 +187,7 @@ namespace rei::nsh {
 
         explicit task(std::coroutine_handle<promise_type> handle) : m_handle(handle) {}
 
-        auto _resume(rei_nsh_task_step& step) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _resume(rei_nsh_task_step& step) -> std::expected<void, rei::error> {
             if (step.abandoned) {
                 return std::unexpected(rei::error{
                     nsh::error_code::disposed, "the call it awaited was dropped before it answered; another "
@@ -289,7 +290,7 @@ namespace rei::nsh {
           public:
             explicit running(Make make) : m_make(std::move(make)) {}
 
-            auto operator()(void* step) -> std::expected<void, rei::error> {
+            [[nodiscard]] auto operator()(void* step) -> std::expected<void, rei::error> {
                 if (!m_task) {
                     auto made = detail::attempt(m_make);
                     if (!made) {
@@ -324,7 +325,7 @@ namespace rei::nsh {
         answering(std::shared_ptr<std::optional<stored>> answer, std::shared_ptr<rei_nsh_call> call)
             : m_answer(std::move(answer)), m_call(std::move(call)) {}
 
-        auto _answer(stored given) const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _answer(stored given) const -> std::expected<void, rei::error> {
             auto delivered = detail::call(rei_nsh_call_answer, m_call.get());
             if (!delivered && delivered.error().code() != nsh::error_code::disposed) {
                 return delivered;

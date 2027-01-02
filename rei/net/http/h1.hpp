@@ -22,11 +22,11 @@ namespace rei::net::http::h1 {
 
     // The head's size in bytes, or std::nullopt until `input` holds a complete head. On success, the
     // views in `head` point into `input`.
-    auto parse_head(std::span<const std::byte> input, http::request_head& head,
-                    const h1::parse_limits& limits = {})
+    [[nodiscard]] auto parse_head(std::span<const std::byte> input, http::request_head& head,
+                                  const h1::parse_limits& limits = {})
         -> std::expected<std::optional<std::size_t>, rei::error>;
-    auto parse_head(std::span<const std::byte> input, http::response_head& head,
-                    const h1::parse_limits& limits = {})
+    [[nodiscard]] auto parse_head(std::span<const std::byte> input, http::response_head& head,
+                                  const h1::parse_limits& limits = {})
         -> std::expected<std::optional<std::size_t>, rei::error>;
 
     enum class body_kind : std::uint8_t {
@@ -44,8 +44,9 @@ namespace rei::net::http::h1 {
     };
 
     // RFC 9112 §6.3
-    auto request_framing(const http::request_head& head) -> std::expected<h1::body_framing, rei::error>;
-    auto response_framing(const http::response_head& head, std::string_view request_method)
+    [[nodiscard]] auto request_framing(const http::request_head& head)
+        -> std::expected<h1::body_framing, rei::error>;
+    [[nodiscard]] auto response_framing(const http::response_head& head, std::string_view request_method)
         -> std::expected<h1::body_framing, rei::error>;
 
     auto keeps_alive(http::version version, std::span<const http::header> headers) noexcept -> bool;
@@ -86,14 +87,15 @@ namespace rei::net::http::h1 {
         // Returns at most one run of payload per call; call again with the unconsumed rest. Chunk
         // extensions and trailers are discarded, and more than 16 KB of them beyond the size of the
         // payload fails. Once decoding has failed, all further input is rejected.
-        auto decode(std::span<const std::byte> input) -> std::expected<h1::body_slice, rei::error>;
+        [[nodiscard]] auto decode(std::span<const std::byte> input)
+            -> std::expected<h1::body_slice, rei::error>;
 
         [[nodiscard]] auto done() const noexcept -> bool { return m_state == state::done; }
     };
 
-    auto serialize_head(const http::request_head& head, std::vector<std::byte>& out)
+    [[nodiscard]] auto serialize_head(const http::request_head& head, std::vector<std::byte>& out)
         -> std::expected<void, rei::error>;
-    auto serialize_head(const http::response_head& head, std::vector<std::byte>& out)
+    [[nodiscard]] auto serialize_head(const http::response_head& head, std::vector<std::byte>& out)
         -> std::expected<void, rei::error>;
 
     auto write_chunk(std::span<const std::byte> data, std::vector<std::byte>& out) -> void;

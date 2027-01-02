@@ -79,12 +79,13 @@ namespace rei::config {
         template <typename Period>
         concept unit_period = detail::unit_of<Period>.has_value();
 
-        auto parse_signed(std::string_view text, std::intmax_t lowest, std::intmax_t highest)
+        [[nodiscard]] auto parse_signed(std::string_view text, std::intmax_t lowest, std::intmax_t highest)
             -> std::expected<std::intmax_t, std::string>;
-        auto parse_unsigned(std::string_view text, std::uintmax_t highest)
+        [[nodiscard]] auto parse_unsigned(std::string_view text, std::uintmax_t highest)
             -> std::expected<std::uintmax_t, std::string>;
-        auto parse_duration(std::string_view text, const detail::duration_unit& target,
-                            std::uintmax_t highest) -> std::expected<std::uintmax_t, std::string>;
+        [[nodiscard]] auto parse_duration(std::string_view text, const detail::duration_unit& target,
+                                          std::uintmax_t highest)
+            -> std::expected<std::uintmax_t, std::string>;
 
         auto join(std::span<const std::string_view> items, std::string_view separator) -> std::string;
         auto did_you_mean(std::string_view name, std::span<const std::string> candidates) -> std::string;
@@ -125,7 +126,7 @@ namespace rei::config {
           public:
             virtual ~binding() = default;
 
-            virtual auto assign(std::span<const std::string_view> texts)
+            [[nodiscard]] virtual auto assign(std::span<const std::string_view> texts)
                 -> std::expected<void, detail::rejection> = 0;
             [[nodiscard]] virtual auto shown_default() const -> std::string = 0;
             [[nodiscard]] virtual auto choices() const -> std::span<const std::string_view> = 0;
@@ -142,7 +143,7 @@ namespace rei::config {
           public:
             explicit typed_binding(T& target) noexcept : m_target(target) {}
 
-            auto assign(std::span<const std::string_view> texts)
+            [[nodiscard]] auto assign(std::span<const std::string_view> texts)
                 -> std::expected<void, detail::rejection> override {
                 if constexpr (detail::specializes<T, std::vector>) {
                     T parsed;

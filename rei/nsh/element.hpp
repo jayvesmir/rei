@@ -184,7 +184,8 @@ namespace rei::nsh {
     };
 
     namespace detail {
-        inline auto hand_over(nsh::element made) -> std::expected<detail::element_box, rei::error>;
+        [[nodiscard]] inline auto hand_over(nsh::element made)
+            -> std::expected<detail::element_box, rei::error>;
 
         template <typename Result>
         concept builds = std::convertible_to<Result, nsh::element> ||
@@ -222,7 +223,7 @@ namespace rei::nsh {
         }
 
         template <std::ranges::input_range Keys>
-        auto put_keys(rei_nsh_keys* list, Keys& keys) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto put_keys(rei_nsh_keys* list, Keys& keys) -> std::expected<void, rei::error> {
             using key = std::ranges::range_value_t<Keys>;
 
             if constexpr (!std::integral<key> &&
@@ -462,7 +463,8 @@ namespace rei::nsh {
             return nsh::selection{.start = given.start, .end = given.end};
         }
 
-        inline auto text_range(const nsh::selection& range) -> std::expected<rei_nsh_text_range, rei::error> {
+        [[nodiscard]] inline auto text_range(const nsh::selection& range)
+            -> std::expected<rei_nsh_text_range, rei::error> {
             constexpr auto widest = std::numeric_limits<std::uint32_t>::max();
             if (std::cmp_greater(range.start, widest) || std::cmp_greater(range.end, widest)) {
                 return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),
@@ -483,7 +485,8 @@ namespace rei::nsh {
         friend class nsh::element;
 
         template <typename... Args>
-        auto _send(detail::operation<rei_nsh_node, Args...> command, std::type_identity_t<Args>... args) const
+        [[nodiscard]] auto _send(detail::operation<rei_nsh_node, Args...> command,
+                                 std::type_identity_t<Args>... args) const
             -> std::expected<void, rei::error> {
             return detail::handle_of(m_node).and_then(
                 [&](rei_nsh_node kept) -> std::expected<void, rei::error> {
@@ -1018,7 +1021,8 @@ namespace rei::nsh {
     namespace detail {
         using style_box = std::unique_ptr<rei_nsh_styles, detail::deleter<rei_nsh_styles_free>>;
 
-        inline auto take_styles(nsh::styles given) -> std::expected<detail::style_box, rei::error>;
+        [[nodiscard]] inline auto take_styles(nsh::styles given)
+            -> std::expected<detail::style_box, rei::error>;
     } // namespace detail
 
     class styles : public detail::typed_styles {
@@ -1286,7 +1290,7 @@ namespace rei::nsh {
 
     namespace detail {
         template <typename Built>
-        auto give(Built&& built, rei_nsh_element** out) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto give(Built&& built, rei_nsh_element** out) -> std::expected<void, rei::error> {
             return std::expected<nsh::element, rei::error>{std::forward<Built>(built)}
                 .and_then(detail::hand_over)
                 .transform([out](detail::element_box made) -> void { *out = made.release(); });

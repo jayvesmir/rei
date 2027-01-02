@@ -51,7 +51,7 @@ namespace rei::nsh {
                   }
               }) {}
 
-        auto operator()(const rei::error& failure) const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto operator()(const rei::error& failure) const -> std::expected<void, rei::error> {
             return m_handle(failure);
         }
     };
@@ -77,7 +77,7 @@ namespace rei::nsh {
             bool windows;
         };
 
-        inline auto take(nsh::root& given) -> std::expected<detail::taken_root, rei::error>;
+        [[nodiscard]] inline auto take(nsh::root& given) -> std::expected<detail::taken_root, rei::error>;
 
         inline auto text_option(const std::optional<std::string>& given) -> rei_nsh_text_option {
             if (!given) {
@@ -90,7 +90,7 @@ namespace rei::nsh {
             };
         }
 
-        inline auto options(const nsh::app_options& given, std::string& log_file)
+        [[nodiscard]] inline auto options(const nsh::app_options& given, std::string& log_file)
             -> std::expected<rei_nsh_app_options, rei::error> {
             auto crossing = rei_nsh_app_options{
                 .log_kind = rei_nsh_log_kind::temporary,
@@ -221,9 +221,9 @@ namespace rei::nsh {
         }
 
         template <typename... Args>
-        auto launch(detail::operation<rei_nsh_fn, rei_nsh_app_options, Args...> run, nsh::root& made,
-                    const nsh::app_options& options, std::type_identity_t<Args>... args)
-            -> std::expected<void, rei::error> {
+        [[nodiscard]] auto launch(detail::operation<rei_nsh_fn, rei_nsh_app_options, Args...> run,
+                                  nsh::root& made, const nsh::app_options& options,
+                                  std::type_identity_t<Args>... args) -> std::expected<void, rei::error> {
             auto log_file = std::string{};
             auto closing = std::make_shared<detail::first_failure>();
             return detail::options(options, log_file)

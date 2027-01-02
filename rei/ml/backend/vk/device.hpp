@@ -111,7 +111,7 @@ namespace rei::ml::backend::vk {
         device(const gpu::vk::device& native, const ml::vk::engine_options& options, backend::facts facts,
                std::vector<std::string> unused_tuning);
 
-        auto _shader_of(std::string_view kernel, std::uint32_t variant)
+        [[nodiscard]] auto _shader_of(std::string_view kernel, std::uint32_t variant)
             -> std::expected<gpu::vk::shader, rei::error>;
 
       public:
@@ -121,7 +121,7 @@ namespace rei::ml::backend::vk {
 
         static constexpr auto out_of_memory = gpu::vk::error_code::out_of_memory;
 
-        static auto make(const gpu::vk::device& native, const ml::vk::engine_options& options)
+        [[nodiscard]] static auto make(const gpu::vk::device& native, const ml::vk::engine_options& options)
             -> std::expected<vk::device, rei::error>;
 
         [[nodiscard]] auto native() const noexcept -> const gpu::vk::device& { return m_native; }
@@ -133,7 +133,7 @@ namespace rei::ml::backend::vk {
         }
 
         template <typename MakeType>
-        auto pipeline(const std::string& key, const MakeType& make)
+        [[nodiscard]] auto pipeline(const std::string& key, const MakeType& make)
             -> std::expected<vk::known_pipeline, rei::error> {
             if (const auto found = m_pipelines.find(key); found != m_pipelines.end()) {
                 return found->second;
@@ -148,7 +148,8 @@ namespace rei::ml::backend::vk {
                     return m_pipelines.emplace(key, std::move(made)).first->second;
                 });
         }
-        auto pipeline_of(const backend::dispatch& dispatch) -> std::expected<vk::known_pipeline, rei::error>;
+        [[nodiscard]] auto pipeline_of(const backend::dispatch& dispatch)
+            -> std::expected<vk::known_pipeline, rei::error>;
 
         [[nodiscard]] static auto memory_of(const gpu::vk::buffer& buffer) noexcept -> backend::memory;
         [[nodiscard]] static auto write(gpu::vk::buffer& buffer, std::span<const std::byte> content)

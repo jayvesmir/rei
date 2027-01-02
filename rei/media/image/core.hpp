@@ -266,8 +266,8 @@ namespace rei::media {
         }
 
         template <std::size_t index>
-        static auto _open(std::vector<std::byte> file, std::span<const std::byte> data,
-                          const media::decode_options& options)
+        [[nodiscard]] static auto _open(std::vector<std::byte> file, std::span<const std::byte> data,
+                                        const media::decode_options& options)
             -> std::expected<basic_image_decoder, rei::error> {
             using format_type = std::tuple_element_t<index, std::tuple<FormatTypes...>>;
 
@@ -295,7 +295,8 @@ namespace rei::media {
         }
 
       public:
-        static auto open(const std::filesystem::path& file, const media::decode_options& options = {})
+        [[nodiscard]] static auto open(const std::filesystem::path& file,
+                                       const media::decode_options& options = {})
             -> std::expected<basic_image_decoder, rei::error> {
             return detail::read_file(file).and_then(
                 [&](std::vector<std::byte> bytes) -> std::expected<basic_image_decoder, rei::error> {
@@ -307,12 +308,14 @@ namespace rei::media {
                 });
         }
 
-        static auto make(std::span<const std::byte> data, const media::decode_options& options = {})
+        [[nodiscard]] static auto make(std::span<const std::byte> data,
+                                       const media::decode_options& options = {})
             -> std::expected<basic_image_decoder, rei::error> {
             return _open<0>({}, data, options);
         }
 
-        static auto make(std::vector<std::byte>&& data, const media::decode_options& options = {})
+        [[nodiscard]] static auto make(std::vector<std::byte>&& data,
+                                       const media::decode_options& options = {})
             -> std::expected<basic_image_decoder, rei::error> = delete;
 
         basic_image_decoder(const basic_image_decoder& other) = delete;
@@ -329,7 +332,7 @@ namespace rei::media {
                               m_decoder);
         }
 
-        auto read(media::pixels destination) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto read(media::pixels destination) -> std::expected<void, rei::error> {
             return std::visit(
                 [&](auto& decoder) -> std::expected<void, rei::error> {
                     const auto plan = detail::plan(decoder.info(), m_orientation, destination,
@@ -348,7 +351,8 @@ namespace rei::media {
         }
     };
 
-    auto convert(media::const_pixels source, media::pixels destination) -> std::expected<void, rei::error>;
+    [[nodiscard]] auto convert(media::const_pixels source, media::pixels destination)
+        -> std::expected<void, rei::error>;
 
     template <media::image_encoding EncodingType>
     [[nodiscard]] auto encode(media::const_pixels source, const EncodingType& encoding)
@@ -365,8 +369,8 @@ namespace rei::media {
     }
 
     template <media::image_encoding EncodingType>
-    auto save(media::const_pixels source, const std::filesystem::path& file, const EncodingType& encoding)
-        -> std::expected<void, rei::error> {
+    [[nodiscard]] auto save(media::const_pixels source, const std::filesystem::path& file,
+                            const EncodingType& encoding) -> std::expected<void, rei::error> {
         const auto encoded = media::encode(source, encoding);
         if (!encoded) {
             return std::unexpected(detail::in_file(encoded.error(), file));
@@ -375,12 +379,12 @@ namespace rei::media {
         return detail::write_file(file, *encoded);
     }
 
-    auto save(media::const_pixels source, const std::filesystem::path& file)
+    [[nodiscard]] auto save(media::const_pixels source, const std::filesystem::path& file)
         -> std::expected<void, rei::error>;
 
     template <media::writable_image_format... FormatTypes>
         requires(sizeof...(FormatTypes) > 0)
-    auto save(media::const_pixels source, const std::filesystem::path& file)
+    [[nodiscard]] auto save(media::const_pixels source, const std::filesystem::path& file)
         -> std::expected<void, rei::error> {
         auto saved = std::optional<std::expected<void, rei::error>>{};
 
@@ -410,7 +414,7 @@ namespace rei::media {
         image(const media::image_info& info, std::vector<std::byte> data) noexcept;
 
         template <typename DecoderType>
-        static auto _read(DecoderType& decoder, const media::decode_options& options)
+        [[nodiscard]] static auto _read(DecoderType& decoder, const media::decode_options& options)
             -> std::expected<media::image, rei::error> {
             auto info = decoder.info();
             info.format = options.storage.value_or(info.format);
@@ -426,7 +430,8 @@ namespace rei::media {
         }
 
       public:
-        static auto make(const media::image_info& info) -> std::expected<media::image, rei::error>;
+        [[nodiscard]] static auto make(const media::image_info& info)
+            -> std::expected<media::image, rei::error>;
 
         image(const image& other) = default;
         image(image&& other) noexcept;
@@ -434,14 +439,17 @@ namespace rei::media {
         auto operator=(image&& other) noexcept -> image&;
         ~image() = default;
 
-        static auto load(const std::filesystem::path& file, const media::decode_options& options = {})
+        [[nodiscard]] static auto load(const std::filesystem::path& file,
+                                       const media::decode_options& options = {})
             -> std::expected<media::image, rei::error>;
-        static auto decode(std::span<const std::byte> data, const media::decode_options& options = {})
+        [[nodiscard]] static auto decode(std::span<const std::byte> data,
+                                         const media::decode_options& options = {})
             -> std::expected<media::image, rei::error>;
 
         template <media::readable_image_format... FormatTypes>
             requires(sizeof...(FormatTypes) > 0)
-        static auto load(const std::filesystem::path& file, const media::decode_options& options = {})
+        [[nodiscard]] static auto load(const std::filesystem::path& file,
+                                       const media::decode_options& options = {})
             -> std::expected<media::image, rei::error> {
             return detail::read_file(file).and_then(
                 [&](const std::vector<std::byte>& bytes) -> std::expected<media::image, rei::error> {
@@ -454,23 +462,24 @@ namespace rei::media {
 
         template <media::readable_image_format... FormatTypes>
             requires(sizeof...(FormatTypes) > 0)
-        static auto decode(std::span<const std::byte> data, const media::decode_options& options = {})
+        [[nodiscard]] static auto decode(std::span<const std::byte> data,
+                                         const media::decode_options& options = {})
             -> std::expected<media::image, rei::error> {
             return media::basic_image_decoder<FormatTypes...>::make(data, options)
                 .and_then([&](media::basic_image_decoder<FormatTypes...> decoder)
                               -> std::expected<media::image, rei::error> { return _read(decoder, options); });
         }
 
-        auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error>;
+        [[nodiscard]] auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error>;
 
         template <media::writable_image_format... FormatTypes>
             requires(sizeof...(FormatTypes) > 0)
-        auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error> {
+        [[nodiscard]] auto save(const std::filesystem::path& file) const -> std::expected<void, rei::error> {
             return media::save<FormatTypes...>(*this, file);
         }
 
         template <media::image_encoding EncodingType>
-        auto save(const std::filesystem::path& file, const EncodingType& encoding) const
+        [[nodiscard]] auto save(const std::filesystem::path& file, const EncodingType& encoding) const
             -> std::expected<void, rei::error> {
             return media::save(*this, file, encoding);
         }

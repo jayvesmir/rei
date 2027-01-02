@@ -38,7 +38,8 @@ namespace rei::ml::cpu {
       public:
         using ticket = std::monostate;
 
-        static auto make(const cpu::engine_options& options = {}) -> std::expected<cpu::engine, rei::error>;
+        [[nodiscard]] static auto make(const cpu::engine_options& options = {})
+            -> std::expected<cpu::engine, rei::error>;
 
         [[nodiscard]] auto evaluate(std::initializer_list<ml::array> arrays) const
             -> std::expected<engine::ticket, rei::error>;

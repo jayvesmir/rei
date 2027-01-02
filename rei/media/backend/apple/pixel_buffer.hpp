@@ -25,8 +25,8 @@ namespace rei::media::apple {
 
         static auto adopt(CVPixelBufferRef retained) noexcept -> pixel_buffer;
         static auto share(CVPixelBufferRef borrowed) noexcept -> pixel_buffer;
-        static auto make(media::frame_format format, media::range range, std::uint32_t width,
-                         std::uint32_t height) -> std::expected<pixel_buffer, rei::error>;
+        [[nodiscard]] static auto make(media::frame_format format, media::range range, std::uint32_t width,
+                                       std::uint32_t height) -> std::expected<pixel_buffer, rei::error>;
 
         pixel_buffer(const pixel_buffer& other) = delete;
         pixel_buffer(pixel_buffer&& other) noexcept;
@@ -41,7 +41,7 @@ namespace rei::media::apple {
         [[nodiscard]] auto range() const noexcept -> media::range;
 
         [[nodiscard]] auto read(const reader& packed) const -> std::expected<void, rei::error>;
-        auto write(std::span<const std::byte> luma, std::span<const std::byte> chroma)
+        [[nodiscard]] auto write(std::span<const std::byte> luma, std::span<const std::byte> chroma)
             -> std::expected<void, rei::error>;
     };
 } // namespace rei::media::apple

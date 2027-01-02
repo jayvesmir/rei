@@ -306,7 +306,7 @@ namespace rei::nsh {
             std::same_as<typename detail::result_value<std::invoke_result_t<Make&>>::type, nsh::window> ||
             std::same_as<typename detail::result_value<std::invoke_result_t<Make&>>::type, nsh::windows>;
 
-        inline auto window_size(nsh::size given) -> std::expected<nsh::size, rei::error> {
+        [[nodiscard]] inline auto window_size(nsh::size given) -> std::expected<nsh::size, rei::error> {
             if (!std::isfinite(given.width) || !std::isfinite(given.height) || given.width < 1.0F ||
                 given.height < 1.0F) {
                 return std::unexpected(rei::error{std::make_error_code(std::errc::invalid_argument),

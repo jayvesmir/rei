@@ -21,7 +21,8 @@ namespace rei::core {
         auto operator=(mapped_file&& other) noexcept -> mapped_file&;
         ~mapped_file();
 
-        static auto open(const std::filesystem::path& file) -> std::expected<core::mapped_file, rei::error>;
+        [[nodiscard]] static auto open(const std::filesystem::path& file)
+            -> std::expected<core::mapped_file, rei::error>;
 
         [[nodiscard]] auto bytes() const noexcept -> std::span<const std::byte>;
     };

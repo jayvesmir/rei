@@ -55,7 +55,8 @@ namespace rei::gpu::vk {
         explicit instance(std::shared_ptr<instance::state> state) noexcept;
 
       public:
-        static auto make(const vk::instance_options& options = {}) -> std::expected<vk::instance, rei::error>;
+        [[nodiscard]] static auto make(const vk::instance_options& options = {})
+            -> std::expected<vk::instance, rei::error>;
 
         [[nodiscard]] auto physical_devices() const -> std::vector<vk::physical_device>;
         [[nodiscard]] auto handle() const noexcept -> VkInstance;
@@ -76,7 +77,8 @@ namespace rei::gpu::vk {
       public:
         static auto adopt(const vk::instance& instance, VkSurfaceKHR handle,
                           std::shared_ptr<const void> owner = {}) -> vk::surface;
-        static auto headless(const vk::instance& instance) -> std::expected<vk::surface, rei::error>;
+        [[nodiscard]] static auto headless(const vk::instance& instance)
+            -> std::expected<vk::surface, rei::error>;
 
         [[nodiscard]] auto handle() const noexcept -> VkSurfaceKHR;
     };

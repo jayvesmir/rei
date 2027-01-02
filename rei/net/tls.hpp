@@ -37,9 +37,10 @@ namespace rei::net::tls {
         explicit roots(std::shared_ptr<const roots::certificates> certificates) noexcept;
 
       public:
-        static auto system() -> std::expected<tls::roots, rei::error>;
-        static auto load(const std::filesystem::path& file) -> std::expected<tls::roots, rei::error>;
-        static auto make(std::string_view pem) -> std::expected<tls::roots, rei::error>;
+        [[nodiscard]] static auto system() -> std::expected<tls::roots, rei::error>;
+        [[nodiscard]] static auto load(const std::filesystem::path& file)
+            -> std::expected<tls::roots, rei::error>;
+        [[nodiscard]] static auto make(std::string_view pem) -> std::expected<tls::roots, rei::error>;
 
         auto add(const tls::roots& other) -> void;
     };
@@ -55,10 +56,10 @@ namespace rei::net::tls {
         explicit identity(std::shared_ptr<const identity::chain_and_key> chain_and_key) noexcept;
 
       public:
-        static auto load(const std::filesystem::path& certificate_chain,
-                         const std::filesystem::path& private_key)
+        [[nodiscard]] static auto load(const std::filesystem::path& certificate_chain,
+                                       const std::filesystem::path& private_key)
             -> std::expected<tls::identity, rei::error>;
-        static auto make(std::string_view certificate_chain, std::string_view private_key)
+        [[nodiscard]] static auto make(std::string_view certificate_chain, std::string_view private_key)
             -> std::expected<tls::identity, rei::error>;
     };
 
@@ -91,18 +92,20 @@ namespace rei::net::tls {
         auto operator=(stream&& other) noexcept -> stream&;
         ~stream();
 
-        auto send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error>;
-        auto send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
+        [[nodiscard]] auto send(std::span<const std::byte> data) -> std::expected<std::size_t, rei::error>;
+        [[nodiscard]] auto send(std::span<const std::byte> data, std::chrono::steady_clock::time_point until)
             -> std::expected<std::size_t, rei::error>;
-        auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error>;
+        [[nodiscard]] auto receive(std::span<std::byte> buffer) -> std::expected<std::size_t, rei::error>;
 
         [[nodiscard]] auto readable() const noexcept -> bool;
-        auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
+        [[nodiscard]] auto wait_readable(std::optional<std::chrono::steady_clock::time_point> until) const
             -> std::expected<void, rei::error>;
 
-        auto shutdown(net::shutdown_mode mode = net::shutdown_mode::both) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto shutdown(net::shutdown_mode mode = net::shutdown_mode::both)
+            -> std::expected<void, rei::error>;
 
-        auto set_timeout(std::optional<std::chrono::milliseconds> timeout) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto set_timeout(std::optional<std::chrono::milliseconds> timeout)
+            -> std::expected<void, rei::error>;
         auto set_deadline(std::optional<std::chrono::steady_clock::time_point> deadline) noexcept -> void;
 
         [[nodiscard]] auto socket() noexcept -> net::socket&;
@@ -122,10 +125,11 @@ namespace rei::net::tls {
         explicit connector(std::shared_ptr<connector::state> state) noexcept;
 
       public:
-        static auto make() -> std::expected<tls::connector, rei::error>;
-        static auto make(const tls::connector_options& options) -> std::expected<tls::connector, rei::error>;
+        [[nodiscard]] static auto make() -> std::expected<tls::connector, rei::error>;
+        [[nodiscard]] static auto make(const tls::connector_options& options)
+            -> std::expected<tls::connector, rei::error>;
 
-        auto connect(net::socket socket, std::string_view server_name) const
+        [[nodiscard]] auto connect(net::socket socket, std::string_view server_name) const
             -> std::expected<tls::stream, rei::error>;
     };
 
@@ -138,9 +142,10 @@ namespace rei::net::tls {
         explicit acceptor(std::shared_ptr<acceptor::state> state) noexcept;
 
       public:
-        static auto make(const tls::acceptor_options& options) -> std::expected<tls::acceptor, rei::error>;
+        [[nodiscard]] static auto make(const tls::acceptor_options& options)
+            -> std::expected<tls::acceptor, rei::error>;
 
-        auto accept(net::socket socket) const -> std::expected<tls::stream, rei::error>;
+        [[nodiscard]] auto accept(net::socket socket) const -> std::expected<tls::stream, rei::error>;
     };
 } // namespace rei::net::tls
 

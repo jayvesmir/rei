@@ -78,7 +78,7 @@ namespace rei::ml::backend {
         std::uint64_t m_newest_user{};
         std::uint64_t m_finished{};
 
-        auto _lend(std::uint64_t size, backend::use use, bool must_be_idle = false)
+        [[nodiscard]] auto _lend(std::uint64_t size, backend::use use, bool must_be_idle = false)
             -> std::expected<std::shared_ptr<memory_pool::lease>, rei::error>;
         auto _take_back(memory_pool::lease& lease) -> void;
         [[nodiscard]] static auto _memory_of(const std::shared_ptr<memory_pool::lease>& lease)
@@ -89,10 +89,12 @@ namespace rei::ml::backend {
             : m_device(device), m_block(device.limits().allocated), m_limit(limit),
               m_working_set(device.limits().working_set) {}
 
-        auto lend(std::uint64_t size) -> std::expected<backend::memory, rei::error>;
-        auto lend_idle(std::uint64_t size) -> std::expected<backend::memory, rei::error>;
-        auto lend(std::span<const std::byte> content) -> std::expected<backend::memory, rei::error>;
-        auto workspace(std::uint64_t size) -> std::expected<std::vector<backend::memory>, rei::error>;
+        [[nodiscard]] auto lend(std::uint64_t size) -> std::expected<backend::memory, rei::error>;
+        [[nodiscard]] auto lend_idle(std::uint64_t size) -> std::expected<backend::memory, rei::error>;
+        [[nodiscard]] auto lend(std::span<const std::byte> content)
+            -> std::expected<backend::memory, rei::error>;
+        [[nodiscard]] auto workspace(std::uint64_t size)
+            -> std::expected<std::vector<backend::memory>, rei::error>;
         [[nodiscard]] auto lender() -> backend::lender;
         auto hold(const backend::memory& memory, const memory_pool::ticket& until) -> void;
         auto arrives(const backend::memory& memory, const memory_pool::ticket& ticket) -> void;

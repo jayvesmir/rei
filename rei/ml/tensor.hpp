@@ -93,7 +93,7 @@ namespace rei::ml {
         tensor_view(ml::dtype dtype, ml::shape shape, std::span<const std::byte> bytes) noexcept;
 
       public:
-        static auto make(ml::dtype dtype, ml::shape shape, std::span<const std::byte> bytes)
+        [[nodiscard]] static auto make(ml::dtype dtype, ml::shape shape, std::span<const std::byte> bytes)
             -> std::expected<ml::tensor_view, rei::error>;
 
         [[nodiscard]] auto dtype() const noexcept -> ml::dtype;
@@ -125,8 +125,9 @@ namespace rei::ml {
         tensor(ml::dtype dtype, ml::shape shape, std::vector<std::byte> bytes) noexcept;
 
       public:
-        static auto make(ml::dtype dtype, ml::shape shape) -> std::expected<ml::tensor, rei::error>;
-        static auto make(ml::dtype dtype, ml::shape shape, std::vector<std::byte> bytes)
+        [[nodiscard]] static auto make(ml::dtype dtype, ml::shape shape)
+            -> std::expected<ml::tensor, rei::error>;
+        [[nodiscard]] static auto make(ml::dtype dtype, ml::shape shape, std::vector<std::byte> bytes)
             -> std::expected<ml::tensor, rei::error>;
         explicit tensor(const ml::tensor_view& source);
 

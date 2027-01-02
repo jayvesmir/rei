@@ -13,11 +13,12 @@
 #include "rei/media/tracks.hpp"
 
 namespace rei::media::vk::detail {
-    auto planes_image(const gpu::vk::device& device, media::frame_format format, std::uint32_t width,
-                      std::uint32_t height, gpu::vk::image_usage usage, std::string_view name)
-        -> std::expected<gpu::vk::image, rei::error>;
-    auto upload(gpu::vk::commands& commands, const apple::pixel_buffer& source,
-                const gpu::vk::image& destination) -> std::expected<void, rei::error>;
-    auto download(const gpu::vk::device& device, const gpu::vk::image& source, gpu::vk::ticket after,
-                  apple::pixel_buffer& destination) -> std::expected<void, rei::error>;
+    [[nodiscard]] auto planes_image(const gpu::vk::device& device, media::frame_format format,
+                                    std::uint32_t width, std::uint32_t height, gpu::vk::image_usage usage,
+                                    std::string_view name) -> std::expected<gpu::vk::image, rei::error>;
+    [[nodiscard]] auto upload(gpu::vk::commands& commands, const apple::pixel_buffer& source,
+                              const gpu::vk::image& destination) -> std::expected<void, rei::error>;
+    [[nodiscard]] auto download(const gpu::vk::device& device, const gpu::vk::image& source,
+                                gpu::vk::ticket after, apple::pixel_buffer& destination)
+        -> std::expected<void, rei::error>;
 } // namespace rei::media::vk::detail

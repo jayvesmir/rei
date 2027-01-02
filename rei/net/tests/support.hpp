@@ -68,7 +68,8 @@ namespace rei::net::tests {
 
     // Reads until `size` bytes arrived so tests don't depend on how TCP segments the stream.
     template <net::stream Stream>
-    auto receive_exactly(Stream& stream, std::size_t size) -> std::expected<std::string, rei::error> {
+    [[nodiscard]] auto receive_exactly(Stream& stream, std::size_t size)
+        -> std::expected<std::string, rei::error> {
         std::string data(size, '\0');
         std::size_t received = 0;
 
@@ -84,7 +85,8 @@ namespace rei::net::tests {
         return data;
     }
 
-    inline auto make_tcp_pair(net::communication_domain domain = net::communication_domain::ipv4)
+    [[nodiscard]] inline auto
+    make_tcp_pair(net::communication_domain domain = net::communication_domain::ipv4)
         -> std::expected<tcp_pair, rei::error> {
         auto server = net::socket::make(domain, net::transport_protocol::tcp);
         auto client = net::socket::make(domain, net::transport_protocol::tcp);
@@ -121,7 +123,7 @@ namespace rei::net::tests {
         };
     }
 
-    inline auto connect_to(std::uint16_t port) -> std::expected<net::socket, rei::error> {
+    [[nodiscard]] inline auto connect_to(std::uint16_t port) -> std::expected<net::socket, rei::error> {
         auto socket = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
         if (!socket) {
             return socket;
@@ -134,7 +136,7 @@ namespace rei::net::tests {
             .transform([&] -> net::socket { return std::move(*socket); });
     }
 
-    inline auto listen_locally() -> std::expected<net::socket, rei::error> {
+    [[nodiscard]] inline auto listen_locally() -> std::expected<net::socket, rei::error> {
         auto listener = net::socket::make(net::communication_domain::ipv4, net::transport_protocol::tcp);
         if (!listener) {
             return listener;
@@ -181,7 +183,7 @@ namespace rei::net::tests {
     }
 
     template <net::stream Stream>
-    auto read_frame(Stream& stream) -> std::expected<tests::websocket_frame, rei::error> {
+    [[nodiscard]] auto read_frame(Stream& stream) -> std::expected<tests::websocket_frame, rei::error> {
         auto head = tests::receive_exactly(stream, 2);
         if (!head) {
             return std::unexpected(head.error());

@@ -107,13 +107,13 @@ namespace rei::media::vk {
     [[nodiscard]] auto read(const gpu::vk::device& device, const gpu::vk::image& texture,
                             const vk::read_options& options = {}) -> std::expected<media::image, rei::error>;
 
-    auto save(const gpu::vk::device& device, const gpu::vk::image& texture, const std::filesystem::path& file)
-        -> std::expected<void, rei::error>;
+    [[nodiscard]] auto save(const gpu::vk::device& device, const gpu::vk::image& texture,
+                            const std::filesystem::path& file) -> std::expected<void, rei::error>;
 
     template <media::writable_image_format... FormatTypes>
         requires(sizeof...(FormatTypes) > 0)
-    auto save(const gpu::vk::device& device, const gpu::vk::image& texture, const std::filesystem::path& file)
-        -> std::expected<void, rei::error> {
+    [[nodiscard]] auto save(const gpu::vk::device& device, const gpu::vk::image& texture,
+                            const std::filesystem::path& file) -> std::expected<void, rei::error> {
         return vk::read(device, texture)
             .and_then([&](const media::image& contents) -> std::expected<void, rei::error> {
                 return contents.save<FormatTypes...>(file);
@@ -121,8 +121,9 @@ namespace rei::media::vk {
     }
 
     template <media::image_encoding EncodingType>
-    auto save(const gpu::vk::device& device, const gpu::vk::image& texture, const std::filesystem::path& file,
-              const EncodingType& encoding) -> std::expected<void, rei::error> {
+    [[nodiscard]] auto save(const gpu::vk::device& device, const gpu::vk::image& texture,
+                            const std::filesystem::path& file, const EncodingType& encoding)
+        -> std::expected<void, rei::error> {
         return vk::read(device, texture)
             .and_then([&](const media::image& contents) -> std::expected<void, rei::error> {
                 return contents.save(file, encoding);

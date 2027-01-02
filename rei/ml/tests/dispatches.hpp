@@ -32,7 +32,7 @@ namespace rei::ml::tests {
         std::vector<tests::noted_dispatch> m_noted{};
 
       public:
-        auto lend(std::uint64_t bytes) -> std::expected<backend::lent_memory, rei::error> {
+        [[nodiscard]] auto lend(std::uint64_t bytes) -> std::expected<backend::lent_memory, rei::error> {
             m_lent++;
             return backend::lent_memory{.memory = {.handle = m_lent, .size = bytes}};
         }

@@ -240,9 +240,10 @@ namespace rei::media::vk::detail {
     };
 
     template <session_codec CodecType>
-    auto slots_after(std::span<const std::optional<VkExtent2D>> active,
-                     std::span<const detail::decode_step<CodecType>> steps, VkExtent2D minimum,
-                     VkExtent2D limit) -> std::expected<std::vector<std::optional<VkExtent2D>>, rei::error>;
+    [[nodiscard]] auto slots_after(std::span<const std::optional<VkExtent2D>> active,
+                                   std::span<const detail::decode_step<CodecType>> steps, VkExtent2D minimum,
+                                   VkExtent2D limit)
+        -> std::expected<std::vector<std::optional<VkExtent2D>>, rei::error>;
 
     template <session_codec CodecType> class video_session {
       private:
@@ -253,10 +254,12 @@ namespace rei::media::vk::detail {
         explicit video_session(std::unique_ptr<video_session::state> state) noexcept;
 
       public:
-        static auto check(const gpu::vk::device& device, const detail::session_shape<CodecType>& shape)
+        [[nodiscard]] static auto check(const gpu::vk::device& device,
+                                        const detail::session_shape<CodecType>& shape)
             -> std::expected<void, rei::error>;
-        static auto make(const gpu::vk::device& device, const detail::session_shape<CodecType>& shape,
-                         std::string_view name) -> std::expected<video_session, rei::error>;
+        [[nodiscard]] static auto make(const gpu::vk::device& device,
+                                       const detail::session_shape<CodecType>& shape, std::string_view name)
+            -> std::expected<video_session, rei::error>;
 
         video_session(video_session&& other) noexcept;
         auto operator=(video_session&& other) noexcept -> video_session&;
@@ -265,10 +268,11 @@ namespace rei::media::vk::detail {
         [[nodiscard]] auto fits(const detail::session_shape<CodecType>& shape) const noexcept -> bool;
         [[nodiscard]] auto idle() const -> bool;
 
-        auto parameters(const typename vulkan_codec<CodecType>::parameters& codec)
+        [[nodiscard]] auto parameters(const typename vulkan_codec<CodecType>::parameters& codec)
             -> std::expected<void, rei::error>;
-        auto output() -> std::expected<std::shared_ptr<gpu::vk::image>, rei::error>;
-        auto decode(std::span<const std::byte> data, std::span<const detail::decode_step<CodecType>> steps)
+        [[nodiscard]] auto output() -> std::expected<std::shared_ptr<gpu::vk::image>, rei::error>;
+        [[nodiscard]] auto decode(std::span<const std::byte> data,
+                                  std::span<const detail::decode_step<CodecType>> steps)
             -> std::expected<gpu::vk::ticket, rei::error>;
         auto restart() noexcept -> void;
     };
@@ -295,8 +299,8 @@ namespace rei::media::vk::detail {
     [[nodiscard]] auto check_feedback(const std::array<std::uint64_t, 3>& results, std::uint64_t capacity)
         -> std::expected<void, rei::error>;
 
-    auto encode_input(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
-                      media::frame_format format, VkExtent2D extent, std::string_view name)
+    [[nodiscard]] auto encode_input(const gpu::vk::device& device, const VkVideoProfileListInfoKHR& profiles,
+                                    media::frame_format format, VkExtent2D extent, std::string_view name)
         -> std::expected<detail::input_picture, rei::error>;
 
     template <typename CodecType> struct encode_codec;
@@ -451,10 +455,12 @@ namespace rei::media::vk::detail {
         explicit encode_session(std::unique_ptr<encode_session::state> state) noexcept;
 
       public:
-        static auto check(const gpu::vk::device& device, const detail::encode_shape<CodecType>& shape)
+        [[nodiscard]] static auto check(const gpu::vk::device& device,
+                                        const detail::encode_shape<CodecType>& shape)
             -> std::expected<void, rei::error>;
-        static auto make(const gpu::vk::device& device, const detail::encode_shape<CodecType>& shape,
-                         std::string_view name) -> std::expected<encode_session, rei::error>;
+        [[nodiscard]] static auto make(const gpu::vk::device& device,
+                                       const detail::encode_shape<CodecType>& shape, std::string_view name)
+            -> std::expected<encode_session, rei::error>;
 
         encode_session(encode_session&& other) noexcept;
         auto operator=(encode_session&& other) noexcept -> encode_session&;
@@ -468,12 +474,14 @@ namespace rei::media::vk::detail {
         [[nodiscard]] auto outputs() const noexcept -> std::size_t;
         [[nodiscard]] auto input(std::size_t output) const noexcept -> const detail::input_picture&;
 
-        auto parameters(const typename encode_codec<CodecType>::parameters& codec)
+        [[nodiscard]] auto parameters(const typename encode_codec<CodecType>::parameters& codec)
             -> std::expected<std::vector<std::byte>, rei::error>;
-        auto encode(const detail::encode_step<CodecType>& step, const VkVideoEncodeRateControlInfoKHR& rate,
-                    std::optional<std::reference_wrapper<const VkVideoEncodeRateControlInfoKHR>> restated)
+        [[nodiscard]] auto
+        encode(const detail::encode_step<CodecType>& step, const VkVideoEncodeRateControlInfoKHR& rate,
+               std::optional<std::reference_wrapper<const VkVideoEncodeRateControlInfoKHR>> restated)
             -> std::expected<gpu::vk::ticket, rei::error>;
-        auto read(std::size_t output) const -> std::expected<std::vector<std::byte>, rei::error>;
+        [[nodiscard]] auto read(std::size_t output) const
+            -> std::expected<std::vector<std::byte>, rei::error>;
     };
 
     extern template class encode_session<media::av1>;

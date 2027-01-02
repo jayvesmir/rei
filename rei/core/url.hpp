@@ -98,31 +98,35 @@ namespace rei::core {
         }
 
         auto default_port(std::string_view scheme) -> std::optional<std::uint16_t>;
-        auto parse_url(std::string_view input, const detail::url_record_view* base)
+        [[nodiscard]] auto parse_url(std::string_view input, const detail::url_record_view* base)
             -> std::expected<detail::url_record, rei::error>;
-        auto record_from_parts(const core::url_parts& parts) -> std::expected<detail::url_record, rei::error>;
-        auto record_from_path(const std::filesystem::path& path)
+        [[nodiscard]] auto record_from_parts(const core::url_parts& parts)
             -> std::expected<detail::url_record, rei::error>;
-        auto path_from_record(const detail::url_record_view& url)
+        [[nodiscard]] auto record_from_path(const std::filesystem::path& path)
+            -> std::expected<detail::url_record, rei::error>;
+        [[nodiscard]] auto path_from_record(const detail::url_record_view& url)
             -> std::expected<std::filesystem::path, rei::error>;
 
         auto serialize_url(const detail::url_record_view& url) -> std::string;
         auto origin_of(const detail::url_record_view& url) -> std::optional<std::string>;
-        auto view_serialized(std::string_view text, const detail::url_record& url)
+        [[nodiscard]] auto view_serialized(std::string_view text, const detail::url_record& url)
             -> std::expected<detail::url_record_view, rei::error>;
 
-        auto write_scheme(detail::url_record& url, std::string_view value) -> std::expected<void, rei::error>;
-        auto write_username(detail::url_record& url, std::string_view value)
+        [[nodiscard]] auto write_scheme(detail::url_record& url, std::string_view value)
             -> std::expected<void, rei::error>;
-        auto write_password(detail::url_record& url, std::string_view value)
+        [[nodiscard]] auto write_username(detail::url_record& url, std::string_view value)
             -> std::expected<void, rei::error>;
-        auto write_host(detail::url_record& url, std::string_view value) -> std::expected<void, rei::error>;
-        auto write_port(detail::url_record& url, std::optional<std::uint16_t> port)
+        [[nodiscard]] auto write_password(detail::url_record& url, std::string_view value)
             -> std::expected<void, rei::error>;
-        auto write_path(detail::url_record& url, std::string_view value) -> std::expected<void, rei::error>;
-        auto write_query(detail::url_record& url, std::optional<std::string_view> value)
+        [[nodiscard]] auto write_host(detail::url_record& url, std::string_view value)
             -> std::expected<void, rei::error>;
-        auto write_fragment(detail::url_record& url, std::optional<std::string_view> value)
+        [[nodiscard]] auto write_port(detail::url_record& url, std::optional<std::uint16_t> port)
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write_path(detail::url_record& url, std::string_view value)
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write_query(detail::url_record& url, std::optional<std::string_view> value)
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write_fragment(detail::url_record& url, std::optional<std::string_view> value)
             -> std::expected<void, rei::error>;
     } // namespace detail
 
@@ -142,7 +146,7 @@ namespace rei::core {
 
       public:
         // Fails when `text` isn't a valid URL
-        static auto make(std::string_view text) -> std::expected<core::url_view, rei::error> {
+        [[nodiscard]] static auto make(std::string_view text) -> std::expected<core::url_view, rei::error> {
             auto record = detail::parse_url(text, nullptr);
             if (!record) {
                 return std::unexpected(record.error());
@@ -191,7 +195,7 @@ namespace rei::core {
         }
 
         template <typename Writer, typename Value>
-        auto _write(Writer writer, const Value& value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _write(Writer writer, const Value& value) -> std::expected<void, rei::error> {
             auto updated = m_fields;
             if (auto result = writer(updated, value); !result) {
                 return result;
@@ -204,20 +208,21 @@ namespace rei::core {
       public:
         explicit url(core::url_view view) : m_fields(detail::fields_cast<std::string>(view.m_fields)) {}
 
-        static auto make(std::string_view input) -> std::expected<core::url, rei::error> {
+        [[nodiscard]] static auto make(std::string_view input) -> std::expected<core::url, rei::error> {
             return detail::parse_url(input, nullptr).transform(_from);
         }
 
-        static auto make(std::string_view input, core::url_view base)
+        [[nodiscard]] static auto make(std::string_view input, core::url_view base)
             -> std::expected<core::url, rei::error> {
             return detail::parse_url(input, &base.m_fields).transform(_from);
         }
 
-        static auto make(const core::url_parts& parts) -> std::expected<core::url, rei::error> {
+        [[nodiscard]] static auto make(const core::url_parts& parts) -> std::expected<core::url, rei::error> {
             return detail::record_from_parts(parts).transform(_from);
         }
 
-        static auto from_path(const std::filesystem::path& path) -> std::expected<core::url, rei::error> {
+        [[nodiscard]] static auto from_path(const std::filesystem::path& path)
+            -> std::expected<core::url, rei::error> {
             return detail::record_from_path(path).transform(_from);
         }
 
@@ -250,19 +255,19 @@ namespace rei::core {
             return detail::path_from_record(detail::fields_cast<std::string_view>(m_fields));
         }
 
-        auto scheme(std::string_view value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto scheme(std::string_view value) -> std::expected<void, rei::error> {
             return _write(detail::write_scheme, value);
         }
 
-        auto username(std::string_view value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto username(std::string_view value) -> std::expected<void, rei::error> {
             return _write(detail::write_username, value);
         }
 
-        auto password(std::string_view value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto password(std::string_view value) -> std::expected<void, rei::error> {
             return _write(detail::write_password, value);
         }
 
-        auto host(std::string_view value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto host(std::string_view value) -> std::expected<void, rei::error> {
             if (detail::has_opaque_path(m_fields)) {
                 return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
                                                   "URLs with an opaque path can't have a host"});
@@ -271,11 +276,11 @@ namespace rei::core {
             return _write(detail::write_host, value);
         }
 
-        auto port(std::optional<std::uint16_t> value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto port(std::optional<std::uint16_t> value) -> std::expected<void, rei::error> {
             return _write(detail::write_port, value);
         }
 
-        auto path(std::string_view value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto path(std::string_view value) -> std::expected<void, rei::error> {
             if (detail::has_opaque_path(m_fields)) {
                 return std::unexpected(rei::error{core::make_error_code(core::error_code::invalid_argument),
                                                   "opaque paths can't be changed"});
@@ -284,11 +289,12 @@ namespace rei::core {
             return _write(detail::write_path, value);
         }
 
-        auto query(std::optional<std::string_view> value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto query(std::optional<std::string_view> value) -> std::expected<void, rei::error> {
             return _write(detail::write_query, value);
         }
 
-        auto fragment(std::optional<std::string_view> value) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto fragment(std::optional<std::string_view> value)
+            -> std::expected<void, rei::error> {
             return _write(detail::write_fragment, value);
         }
 

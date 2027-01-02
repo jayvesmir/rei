@@ -27,11 +27,13 @@ namespace rei::log {
           public:
             explicit borrowed_sink(Sink& sink) noexcept : m_sink(sink) {}
 
-            auto write(const log::record& record) const -> std::expected<void, rei::error> {
+            [[nodiscard]] auto write(const log::record& record) const -> std::expected<void, rei::error> {
                 return m_sink.get().write(record);
             }
 
-            auto flush() const -> std::expected<void, rei::error> { return m_sink.get().flush(); }
+            [[nodiscard]] auto flush() const -> std::expected<void, rei::error> {
+                return m_sink.get().flush();
+            }
         };
 
         [[nodiscard]] auto console_with(log::any_format format) -> log::any_sink;

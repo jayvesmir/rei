@@ -42,8 +42,8 @@ namespace rei::media {
 
           public:
             [[nodiscard]] static auto rounding() noexcept -> media::ticks;
-            auto read() -> std::expected<std::optional<media::packet>, rei::error>;
-            auto seek(media::ticks time) -> std::expected<void, rei::error>;
+            [[nodiscard]] auto read() -> std::expected<std::optional<media::packet>, rei::error>;
+            [[nodiscard]] auto seek(media::ticks time) -> std::expected<void, rei::error>;
         };
 
         class writer {
@@ -62,8 +62,9 @@ namespace rei::media {
                    std::optional<std::uint64_t> fact) noexcept;
 
           public:
-            auto write(const media::packet& packet, std::size_t track) -> std::expected<void, rei::error>;
-            auto close() -> std::expected<void, rei::error>;
+            [[nodiscard]] auto write(const media::packet& packet, std::size_t track)
+                -> std::expected<void, rei::error>;
+            [[nodiscard]] auto close() -> std::expected<void, rei::error>;
         };
 
         [[nodiscard]] static auto name() noexcept -> std::string_view;

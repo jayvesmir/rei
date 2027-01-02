@@ -128,7 +128,7 @@ namespace rei::log::detail {
         return std::nullopt;
     }
 
-    constexpr auto parse_pattern(std::string_view text)
+    [[nodiscard]] constexpr auto parse_pattern(std::string_view text)
         -> std::expected<std::vector<detail::pattern_part>, detail::pattern_failure> {
         constexpr auto longest = std::size_t{std::numeric_limits<std::uint16_t>::max()};
         if (text.size() > longest) {

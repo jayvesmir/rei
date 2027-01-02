@@ -93,5 +93,5 @@ namespace rei::core::detail::idna {
 
     // UTS #46 ToASCII with CheckBidi and CheckJoiners set and every other flag unset, as the URL standard's
     // non-strict domain to ASCII uses it. `domain` must be valid UTF-8.
-    auto to_ascii(std::string_view domain) -> std::expected<std::string, rei::error>;
+    [[nodiscard]] auto to_ascii(std::string_view domain) -> std::expected<std::string, rei::error>;
 } // namespace rei::core::detail::idna

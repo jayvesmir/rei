@@ -26,14 +26,14 @@ namespace rei::net::http::detail {
         bool secure{};
     };
 
-    auto locate(std::string_view text, bool websocket = false)
+    [[nodiscard]] auto locate(std::string_view text, bool websocket = false)
         -> std::expected<detail::destination, rei::error>;
 
-    auto default_connector() -> std::expected<tls::connector, rei::error>;
+    [[nodiscard]] auto default_connector() -> std::expected<tls::connector, rei::error>;
 
-    auto open_stream(const detail::destination& where,
-                     std::optional<std::chrono::steady_clock::time_point> deadline,
-                     const std::stop_token& stop,
-                     const std::function<auto()->std::expected<tls::connector, rei::error>>& connector)
+    [[nodiscard]] auto
+    open_stream(const detail::destination& where,
+                std::optional<std::chrono::steady_clock::time_point> deadline, const std::stop_token& stop,
+                const std::function<auto()->std::expected<tls::connector, rei::error>>& connector)
         -> std::expected<net::any_stream, rei::error>;
 } // namespace rei::net::http::detail

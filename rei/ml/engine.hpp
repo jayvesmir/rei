@@ -59,7 +59,8 @@ namespace rei::ml {
             requires backend::is_one_of<std::shared_ptr<const EngineType>, backend::engines>
         explicit engine(EngineType native) : m_native(backend::held(std::move(native))) {}
 
-        static auto make(const ml::engine_options& options = {}) -> std::expected<ml::engine, rei::error>;
+        [[nodiscard]] static auto make(const ml::engine_options& options = {})
+            -> std::expected<ml::engine, rei::error>;
 
         [[nodiscard]] auto evaluate(std::initializer_list<ml::array> arrays) const
             -> std::expected<engine::ticket, rei::error>;

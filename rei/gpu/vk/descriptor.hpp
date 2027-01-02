@@ -49,7 +49,7 @@ namespace rei::gpu::vk {
         explicit set_layout(std::shared_ptr<const set_layout::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::set_layout_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::set_layout_options& options)
             -> std::expected<vk::set_layout, rei::error>;
 
         [[nodiscard]] auto handle() const noexcept -> VkDescriptorSetLayout;
@@ -138,17 +138,19 @@ namespace rei::gpu::vk {
         explicit descriptor_set(std::shared_ptr<descriptor_set::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::descriptor_set_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::descriptor_set_options& options)
             -> std::expected<vk::descriptor_set, rei::error>;
 
         descriptor_set(descriptor_set&& other) noexcept = default;
         auto operator=(descriptor_set&& other) noexcept -> descriptor_set& = default;
 
-        auto write(std::initializer_list<vk::descriptor> descriptors) -> std::expected<void, rei::error>;
-        auto write(std::span<const vk::descriptor> descriptors) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(std::initializer_list<vk::descriptor> descriptors)
+            -> std::expected<void, rei::error>;
+        [[nodiscard]] auto write(std::span<const vk::descriptor> descriptors)
+            -> std::expected<void, rei::error>;
 
         template <vk::descriptor_block BlockType>
-        auto write(const BlockType& block) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto write(const BlockType& block) -> std::expected<void, rei::error> {
             return write(std::span<const vk::descriptor>{block.descriptors()});
         }
 

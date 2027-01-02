@@ -56,8 +56,8 @@ namespace rei::net::tests {
         return tls::connector::make({.roots = tls::roots::make(tests::test_ca_certificate).value()}).value();
     }
 
-    inline auto make_tls_pair(const tls::connector& connector, const tls::acceptor& acceptor,
-                              std::string_view server_name = "localhost")
+    [[nodiscard]] inline auto make_tls_pair(const tls::connector& connector, const tls::acceptor& acceptor,
+                                            std::string_view server_name = "localhost")
         -> std::expected<tests::tls_pair, rei::error> {
         auto sockets = tests::make_tcp_pair();
         if (!sockets) {

@@ -37,7 +37,7 @@ namespace rei::gpu::vk {
         explicit image_view(std::shared_ptr<image_view::state> state) noexcept;
 
       public:
-        static auto make(const vk::image& image, const vk::image_view_options& options = {})
+        [[nodiscard]] static auto make(const vk::image& image, const vk::image_view_options& options = {})
             -> std::expected<vk::image_view, rei::error>;
 
         image_view(image_view&& other) noexcept = default;
@@ -76,17 +76,21 @@ namespace rei::gpu::vk {
 
         image(std::shared_ptr<image::state> state, vk::image_view view) noexcept;
 
-        static auto _view(const std::shared_ptr<image::state>& image, const VkImageSubresourceRange& range,
-                          std::optional<std::uint32_t> plane, std::optional<vk::format> chosen,
-                          std::string name, bool own) -> std::expected<vk::image_view, rei::error>;
-        static auto _complete(const vk::image_options& options, vk::access home,
-                              std::shared_ptr<image::state> state) -> std::expected<vk::image, rei::error>;
+        [[nodiscard]] static auto _view(const std::shared_ptr<image::state>& image,
+                                        const VkImageSubresourceRange& range,
+                                        std::optional<std::uint32_t> plane, std::optional<vk::format> chosen,
+                                        std::string name, bool own)
+            -> std::expected<vk::image_view, rei::error>;
+        [[nodiscard]] static auto _complete(const vk::image_options& options, vk::access home,
+                                            std::shared_ptr<image::state> state)
+            -> std::expected<vk::image, rei::error>;
 
       public:
-        static auto make(const vk::device& device, const vk::image_options& options)
+        [[nodiscard]] static auto make(const vk::device& device, const vk::image_options& options)
             -> std::expected<vk::image, rei::error>;
-        static auto adopt(const vk::device& device, VkImage handle, VkDeviceMemory memory,
-                          const vk::image_options& options) -> std::expected<vk::image, rei::error>;
+        [[nodiscard]] static auto adopt(const vk::device& device, VkImage handle, VkDeviceMemory memory,
+                                        const vk::image_options& options)
+            -> std::expected<vk::image, rei::error>;
 
         image(image&& other) noexcept = default;
         auto operator=(image&& other) noexcept -> image& = default;
@@ -129,7 +133,7 @@ namespace rei::gpu::vk {
         explicit sampler(std::shared_ptr<const sampler::state> state) noexcept;
 
       public:
-        static auto make(const vk::device& device, const vk::sampler_options& options = {})
+        [[nodiscard]] static auto make(const vk::device& device, const vk::sampler_options& options = {})
             -> std::expected<vk::sampler, rei::error>;
 
         [[nodiscard]] auto handle() const noexcept -> VkSampler;

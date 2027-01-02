@@ -56,14 +56,14 @@ namespace rei::ml::vk {
         [[nodiscard]] auto buffers() const noexcept -> std::span<const gpu::vk::buffer>;
     };
 
-    auto upload(const gpu::vk::device& device, const ml::model& source,
-                const vk::upload_options& options = {}) -> std::expected<vk::model, rei::error>;
-    auto upload(const gpu::vk::device& device, const ml::tensor_view& source, std::string name = {})
-        -> std::expected<vk::tensor, rei::error>;
+    [[nodiscard]] auto upload(const gpu::vk::device& device, const ml::model& source,
+                              const vk::upload_options& options = {}) -> std::expected<vk::model, rei::error>;
+    [[nodiscard]] auto upload(const gpu::vk::device& device, const ml::tensor_view& source,
+                              std::string name = {}) -> std::expected<vk::tensor, rei::error>;
 
-    auto read(const gpu::vk::device& device, const vk::tensor_view& source)
+    [[nodiscard]] auto read(const gpu::vk::device& device, const vk::tensor_view& source)
         -> std::expected<ml::tensor, rei::error>;
 
-    auto copy(gpu::vk::commands& commands, const vk::tensor_view& source, const vk::tensor_view& destination)
-        -> std::expected<void, rei::error>;
+    [[nodiscard]] auto copy(gpu::vk::commands& commands, const vk::tensor_view& source,
+                            const vk::tensor_view& destination) -> std::expected<void, rei::error>;
 } // namespace rei::ml::vk

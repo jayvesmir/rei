@@ -102,18 +102,20 @@ namespace rei::media::vk {
             explicit codec_decoder(std::unique_ptr<codec_decoder::state> state) noexcept;
 
           public:
-            static auto supports(const gpu::vk::device& device, const media::video_stream& stream)
+            [[nodiscard]] static auto supports(const gpu::vk::device& device,
+                                               const media::video_stream& stream)
                 -> std::expected<void, rei::error>;
-            static auto make(const gpu::vk::device& device, const media::video_stream& stream,
-                             const vk::video_decoder_options& options)
+            [[nodiscard]] static auto make(const gpu::vk::device& device, const media::video_stream& stream,
+                                           const vk::video_decoder_options& options)
                 -> std::expected<codec_decoder, rei::error>;
 
             codec_decoder(codec_decoder&& other) noexcept;
             auto operator=(codec_decoder&& other) noexcept -> codec_decoder&;
             ~codec_decoder();
 
-            auto decode(const media::packet& packet) -> std::expected<std::vector<vk::frame>, rei::error>;
-            auto flush() -> std::expected<std::vector<vk::frame>, rei::error>;
+            [[nodiscard]] auto decode(const media::packet& packet)
+                -> std::expected<std::vector<vk::frame>, rei::error>;
+            [[nodiscard]] auto flush() -> std::expected<std::vector<vk::frame>, rei::error>;
             auto reset() noexcept -> void;
         };
 
@@ -133,7 +135,7 @@ namespace rei::media::vk {
         explicit basic_video_decoder(decoders decoder) noexcept : m_decoder(std::move(decoder)) {}
 
         template <std::size_t index>
-        static auto _supports(const gpu::vk::device& device, const media::video_stream& stream)
+        [[nodiscard]] static auto _supports(const gpu::vk::device& device, const media::video_stream& stream)
             -> std::expected<void, rei::error> {
             using codec_type = std::tuple_element_t<index, std::tuple<CodecTypes...>>;
 
@@ -150,8 +152,8 @@ namespace rei::media::vk {
         }
 
         template <std::size_t index>
-        static auto _make(const gpu::vk::device& device, const media::video_stream& stream,
-                          const vk::video_decoder_options& options)
+        [[nodiscard]] static auto _make(const gpu::vk::device& device, const media::video_stream& stream,
+                                        const vk::video_decoder_options& options)
             -> std::expected<basic_video_decoder, rei::error> {
             using codec_type = std::tuple_element_t<index, std::tuple<CodecTypes...>>;
 
@@ -171,18 +173,19 @@ namespace rei::media::vk {
         }
 
       public:
-        static auto supports(const gpu::vk::device& device, const media::video_stream& stream)
+        [[nodiscard]] static auto supports(const gpu::vk::device& device, const media::video_stream& stream)
             -> std::expected<void, rei::error> {
             return _supports<0>(device, stream);
         }
 
-        static auto make(const gpu::vk::device& device, const media::video_stream& stream,
-                         const vk::video_decoder_options& options = {})
+        [[nodiscard]] static auto make(const gpu::vk::device& device, const media::video_stream& stream,
+                                       const vk::video_decoder_options& options = {})
             -> std::expected<basic_video_decoder, rei::error> {
             return _make<0>(device, stream, options);
         }
 
-        auto decode(const media::packet& packet) -> std::expected<std::vector<vk::frame>, rei::error> {
+        [[nodiscard]] auto decode(const media::packet& packet)
+            -> std::expected<std::vector<vk::frame>, rei::error> {
             return std::visit(
                 [&](auto& decoder) -> std::expected<std::vector<vk::frame>, rei::error> {
                     return decoder.decode(packet);
@@ -190,7 +193,7 @@ namespace rei::media::vk {
                 m_decoder);
         }
 
-        auto flush() -> std::expected<std::vector<vk::frame>, rei::error> {
+        [[nodiscard]] auto flush() -> std::expected<std::vector<vk::frame>, rei::error> {
             return std::visit(
                 [](auto& decoder) -> std::expected<std::vector<vk::frame>, rei::error> {
                     return decoder.flush();
@@ -236,7 +239,7 @@ namespace rei::media::vk {
         basic_video(track opened, DecoderType decoder) noexcept
             : m_track(std::move(opened)), m_decoder(std::move(decoder)) {}
 
-        auto _back_up() -> std::expected<bool, rei::error> {
+        [[nodiscard]] auto _back_up() -> std::expected<bool, rei::error> {
             if (!m_start || *m_start > *m_target || *m_start == std::numeric_limits<media::ticks>::min() ||
                 (m_backed_from && *m_start >= *m_backed_from)) {
                 return false;
@@ -254,8 +257,8 @@ namespace rei::media::vk {
         }
 
       public:
-        static auto open(const gpu::vk::device& device, track opened,
-                         const vk::video_decoder_options& options = {})
+        [[nodiscard]] static auto open(const gpu::vk::device& device, track opened,
+                                       const vk::video_decoder_options& options = {})
             -> std::expected<basic_video, rei::error> {
             auto decoder = DecoderType::make(device, opened.stream(), options);
             if (!decoder) {
@@ -265,16 +268,16 @@ namespace rei::media::vk {
             return basic_video{std::move(opened), *std::move(decoder)};
         }
 
-        static auto open(const gpu::vk::device& device, const DemuxerType& demuxer,
-                         const vk::video_decoder_options& options = {})
+        [[nodiscard]] static auto open(const gpu::vk::device& device, const DemuxerType& demuxer,
+                                       const vk::video_decoder_options& options = {})
             -> std::expected<basic_video, rei::error> {
             return demuxer.video().and_then([&](track opened) -> std::expected<basic_video, rei::error> {
                 return open(device, std::move(opened), options);
             });
         }
 
-        static auto open(const gpu::vk::device& device, const std::filesystem::path& file,
-                         const vk::video_decoder_options& options = {})
+        [[nodiscard]] static auto open(const gpu::vk::device& device, const std::filesystem::path& file,
+                                       const vk::video_decoder_options& options = {})
             -> std::expected<basic_video, rei::error> {
             auto demuxer = DemuxerType::open(file);
             if (!demuxer) {
@@ -289,7 +292,7 @@ namespace rei::media::vk {
 
         [[nodiscard]] auto stream() const noexcept -> const media::video_stream& { return m_track.stream(); }
 
-        auto next() -> std::expected<std::optional<vk::frame>, rei::error> {
+        [[nodiscard]] auto next() -> std::expected<std::optional<vk::frame>, rei::error> {
             while (true) {
                 while (!m_ready.empty()) {
                     auto frame = std::move(m_ready.front());
@@ -365,7 +368,7 @@ namespace rei::media::vk {
             }
         }
 
-        auto upcoming() -> std::expected<std::optional<media::ticks>, rei::error> {
+        [[nodiscard]] auto upcoming() -> std::expected<std::optional<media::ticks>, rei::error> {
             if (m_ready.empty() || m_target) {
                 auto frame = next();
                 if (!frame) {
@@ -381,7 +384,7 @@ namespace rei::media::vk {
             return m_ready.front().time();
         }
 
-        auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto seek(std::chrono::nanoseconds time) -> std::expected<void, rei::error> {
             const auto target = m_track.stream().time_base.to_ticks(time);
             if (auto sought = m_track.seek(target); !sought) {
                 return sought;
@@ -438,10 +441,13 @@ namespace rei::media::vk {
       public:
         using codec = CodecType;
 
-        static auto supports(const gpu::vk::device& device, const vk::video_encoder_options& options,
-                             const CodecType& settings = {}) -> std::expected<void, rei::error>;
-        static auto make(const gpu::vk::device& device, const vk::video_encoder_options& options,
-                         const CodecType& settings = {}) -> std::expected<basic_video_encoder, rei::error>;
+        [[nodiscard]] static auto supports(const gpu::vk::device& device,
+                                           const vk::video_encoder_options& options,
+                                           const CodecType& settings = {}) -> std::expected<void, rei::error>;
+        [[nodiscard]] static auto make(const gpu::vk::device& device,
+                                       const vk::video_encoder_options& options,
+                                       const CodecType& settings = {})
+            -> std::expected<basic_video_encoder, rei::error>;
 
         basic_video_encoder(basic_video_encoder&& other) noexcept;
         auto operator=(basic_video_encoder&& other) noexcept -> basic_video_encoder&;
@@ -450,15 +456,15 @@ namespace rei::media::vk {
         [[nodiscard]] auto stream() const noexcept -> const media::video_stream&;
         [[nodiscard]] auto busy() const -> bool;
 
-        auto encode(const gpu::vk::image& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto encode(const gpu::vk::image& picture, const vk::encode_options& options = {})
             -> std::expected<std::vector<media::packet>, rei::error>;
-        auto encode(const vk::frame& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto encode(const vk::frame& picture, const vk::encode_options& options = {})
             -> std::expected<std::vector<media::packet>, rei::error>;
-        auto encode(const media::image& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto encode(const media::image& picture, const vk::encode_options& options = {})
             -> std::expected<std::vector<media::packet>, rei::error>;
-        auto encode(const media::frame& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto encode(const media::frame& picture, const vk::encode_options& options = {})
             -> std::expected<std::vector<media::packet>, rei::error>;
-        auto repeat() -> std::expected<std::vector<media::packet>, rei::error>
+        [[nodiscard]] auto repeat() -> std::expected<std::vector<media::packet>, rei::error>
             requires media::repeating_codec<CodecType>;
         template <typename SameCodecType = CodecType>
             requires(!media::repeating_codec<SameCodecType>)
@@ -468,7 +474,7 @@ namespace rei::media::vk {
                 "repeat() shows the last frame again without encoding it, which of rei's codecs only "
                 "av1 can do: give encode() the picture again");
         }
-        auto flush() -> std::expected<std::vector<media::packet>, rei::error>;
+        [[nodiscard]] auto flush() -> std::expected<std::vector<media::packet>, rei::error>;
     };
 
     extern template class basic_video_encoder<media::av1>;
@@ -537,9 +543,10 @@ namespace rei::media::vk {
             : m_encoder(std::move(encoder)), m_sound(std::move(sound)), m_muxer(std::move(muxer)),
               m_frame{.numerator = rate.denominator, .denominator = rate.numerator} {}
 
-        static auto _create(const gpu::vk::device& device, const std::filesystem::path& file,
-                            const vk::video_encoder_options& options,
-                            const typename EncoderType::codec& settings, std::optional<sound_encoder> sound)
+        [[nodiscard]] static auto _create(const gpu::vk::device& device, const std::filesystem::path& file,
+                                          const vk::video_encoder_options& options,
+                                          const typename EncoderType::codec& settings,
+                                          std::optional<sound_encoder> sound)
             -> std::expected<basic_video_writer, rei::error> {
             auto encoder = EncoderType::make(device, options, settings);
             if (!encoder) {
@@ -559,7 +566,7 @@ namespace rei::media::vk {
             return basic_video_writer{*std::move(encoder), std::move(sound), *std::move(muxer), options.rate};
         }
 
-        auto _mux(const std::vector<media::packet>& packets, std::size_t track)
+        [[nodiscard]] auto _mux(const std::vector<media::packet>& packets, std::size_t track)
             -> std::expected<void, rei::error> {
             for (const auto& packet : packets) {
                 if (auto written = m_muxer->write(packet, track); !written) {
@@ -571,7 +578,8 @@ namespace rei::media::vk {
         }
 
         template <typename EncodeType>
-        auto _write(const EncodeType& encode, std::size_t track) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _write(const EncodeType& encode, std::size_t track)
+            -> std::expected<void, rei::error> {
             if (!m_muxer) {
                 return std::unexpected(
                     rei::error{media::error_code::invalid_argument, "the video writer is closed"});
@@ -598,24 +606,24 @@ namespace rei::media::vk {
         }
 
         template <typename EncodeType>
-        auto _write_picture(const EncodeType& encode) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _write_picture(const EncodeType& encode) -> std::expected<void, rei::error> {
             auto written = _write(encode, picture_track);
             m_pictures += written ? 1 : 0;
             return written;
         }
 
       public:
-        static auto create(const gpu::vk::device& device, const std::filesystem::path& file,
-                           const vk::video_encoder_options& options,
-                           const typename EncoderType::codec& settings = {})
+        [[nodiscard]] static auto create(const gpu::vk::device& device, const std::filesystem::path& file,
+                                         const vk::video_encoder_options& options,
+                                         const typename EncoderType::codec& settings = {})
             -> std::expected<basic_video_writer, rei::error> {
             return _create(device, file, options, settings, std::nullopt);
         }
 
-        static auto create(const gpu::vk::device& device, const std::filesystem::path& file,
-                           const vk::video_encoder_options& options, const media::sound_info& sound,
-                           const typename EncoderType::codec& settings = {},
-                           const SoundCodecType& sound_settings = {})
+        [[nodiscard]] static auto
+        create(const gpu::vk::device& device, const std::filesystem::path& file,
+               const vk::video_encoder_options& options, const media::sound_info& sound,
+               const typename EncoderType::codec& settings = {}, const SoundCodecType& sound_settings = {})
             -> std::expected<basic_video_writer, rei::error> {
             return sound_encoder::make(sound, sound_settings)
                 .and_then([&](sound_encoder made) -> std::expected<basic_video_writer, rei::error> {
@@ -635,27 +643,27 @@ namespace rei::media::vk {
             return sound - m_frame.to_duration(m_pictures);
         }
 
-        auto write(const gpu::vk::image& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto write(const gpu::vk::image& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
             return _write_picture([&] -> encoded { return m_encoder.encode(picture, options); });
         }
 
-        auto write(const vk::frame& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto write(const vk::frame& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
             return _write_picture([&] -> encoded { return m_encoder.encode(picture, options); });
         }
 
-        auto write(const media::image& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto write(const media::image& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
             return _write_picture([&] -> encoded { return m_encoder.encode(picture, options); });
         }
 
-        auto write(const media::frame& picture, const vk::encode_options& options = {})
+        [[nodiscard]] auto write(const media::frame& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
             return _write_picture([&] -> encoded { return m_encoder.encode(picture, options); });
         }
 
-        auto write(media::const_samples sound) -> std::expected<void, rei::error> {
+        [[nodiscard]] auto write(media::const_samples sound) -> std::expected<void, rei::error> {
             if (!m_sound) {
                 return std::unexpected(rei::error{media::error_code::invalid_argument,
                                                   "the video writer was created without sound"});
@@ -667,7 +675,7 @@ namespace rei::media::vk {
             return written;
         }
 
-        auto repeat() -> std::expected<void, rei::error>
+        [[nodiscard]] auto repeat() -> std::expected<void, rei::error>
             requires vk::repeating_encoder<EncoderType>
         {
             return _write_picture([&] -> encoded { return m_encoder.repeat(); });
@@ -682,7 +690,7 @@ namespace rei::media::vk {
                 "av1 can do: give write() the picture again");
         }
 
-        auto close() -> std::expected<void, rei::error> {
+        [[nodiscard]] auto close() -> std::expected<void, rei::error> {
             if (!m_muxer) {
                 return std::unexpected(
                     rei::error{media::error_code::invalid_argument, "the video writer is closed"});

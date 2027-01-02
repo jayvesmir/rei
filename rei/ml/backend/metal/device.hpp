@@ -103,7 +103,7 @@ namespace rei::ml::backend::metal {
         [[nodiscard]] auto _ends_in_a_request() const noexcept -> bool {
             return !m_held.empty() && std::holds_alternative<target::held_request>(m_held.back());
         }
-        auto _submit_what_is_recorded(std::span<const gpu::metal::ticket> after)
+        [[nodiscard]] auto _submit_what_is_recorded(std::span<const gpu::metal::ticket> after)
             -> std::expected<gpu::metal::ticket, rei::error>;
 
       public:
@@ -142,7 +142,8 @@ namespace rei::ml::backend::metal {
         std::unique_ptr<metal::target> m_target;
         backend::recorder m_recorder;
 
-        auto _laid_in_rows(const backend::tensor& read) -> std::expected<backend::tensor, rei::error>;
+        [[nodiscard]] auto _laid_in_rows(const backend::tensor& read)
+            -> std::expected<backend::tensor, rei::error>;
         auto _request(const backend::work& work) -> backend::recorded;
 
       public:
@@ -181,7 +182,8 @@ namespace rei::ml::backend::metal {
 
         static constexpr auto out_of_memory = gpu::metal::error_code::out_of_memory;
 
-        static auto make(const gpu::metal::device& native, const ml::metal::engine_options& options)
+        [[nodiscard]] static auto make(const gpu::metal::device& native,
+                                       const ml::metal::engine_options& options)
             -> std::expected<metal::device, rei::error>;
 
         [[nodiscard]] auto native() const noexcept -> const gpu::metal::device& { return m_native; }

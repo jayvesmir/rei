@@ -149,7 +149,8 @@ namespace rei::ml::backend {
             return newest;
         }
 
-        auto _submit_part(engine_state::recording recording, std::span<const engine_state::ticket> after)
+        [[nodiscard]] auto _submit_part(engine_state::recording recording,
+                                        std::span<const engine_state::ticket> after)
             -> std::expected<engine_state::submission, rei::error> {
             return m_device.submit(std::move(recording), after)
                 .transform([&](const engine_state::ticket& ticket) -> engine_state::submission {
@@ -173,7 +174,8 @@ namespace rei::ml::backend {
             return call();
         }
 
-        auto _copy_out(const ml::array& array) -> std::expected<engine_state::readback, rei::error> {
+        [[nodiscard]] auto _copy_out(const ml::array& array)
+            -> std::expected<engine_state::readback, rei::error> {
             if (auto evaluated = _evaluate({&array, 1}, {}); !evaluated) {
                 return std::unexpected(std::move(evaluated).error());
             }
@@ -290,7 +292,7 @@ namespace rei::ml::backend {
             return m_device.record(name, m_pool->lender());
         }
 
-        auto _catch_up() -> std::expected<void, rei::error> {
+        [[nodiscard]] auto _catch_up() -> std::expected<void, rei::error> {
             while (m_running.size() >= m_device.limits().under_way) {
                 if (auto waited = m_device.wait(m_running.front().ticket); !waited) {
                     return waited;
@@ -303,7 +305,8 @@ namespace rei::ml::backend {
             return {};
         }
 
-        auto _submit(engine_state::recording recording, std::span<const engine_state::ticket> after)
+        [[nodiscard]] auto _submit(engine_state::recording recording,
+                                   std::span<const engine_state::ticket> after)
             -> std::expected<engine_state::submission, rei::error> {
             auto submitted = _submit_part(std::move(recording), after);
             if (submitted) {
@@ -313,7 +316,8 @@ namespace rei::ml::backend {
             return submitted;
         }
 
-        auto _evaluate(std::span<const ml::array> arrays, std::span<const engine_state::ticket> after)
+        [[nodiscard]] auto _evaluate(std::span<const ml::array> arrays,
+                                     std::span<const engine_state::ticket> after)
             -> std::expected<engine_state::ticket, rei::error> {
             if (const auto failed = ml::detail::first_failed(arrays)) {
                 return std::unexpected(*failed->error());
@@ -393,7 +397,8 @@ namespace rei::ml::backend {
 
         [[nodiscard]] auto device() const noexcept -> const DeviceType& { return m_device; }
 
-        auto evaluate(std::span<const ml::array> arrays, std::span<const engine_state::ticket> after)
+        [[nodiscard]] auto evaluate(std::span<const ml::array> arrays,
+                                    std::span<const engine_state::ticket> after)
             -> std::expected<engine_state::ticket, rei::error> {
             return _exclusively(
                 [&] -> std::expected<engine_state::ticket, rei::error> { return _evaluate(arrays, after); });

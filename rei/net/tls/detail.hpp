@@ -95,7 +95,8 @@ namespace rei::net::tls {
             return true;
         }
 
-        inline auto read_file(const std::filesystem::path& file) -> std::expected<std::string, rei::error> {
+        [[nodiscard]] inline auto read_file(const std::filesystem::path& file)
+            -> std::expected<std::string, rei::error> {
             errno = 0;
             std::ifstream source{file, std::ios::binary};
 
@@ -114,7 +115,8 @@ namespace rei::net::tls {
             return text;
         }
 
-        inline auto memory_bio(std::string_view data) -> std::expected<bssl::UniquePtr<BIO>, rei::error> {
+        [[nodiscard]] inline auto memory_bio(std::string_view data)
+            -> std::expected<bssl::UniquePtr<BIO>, rei::error> {
             bssl::UniquePtr<BIO> bio{BIO_new_mem_buf(data.data(), static_cast<ossl_ssize_t>(data.size()))};
             if (!bio) {
                 return detail::failure(std::make_error_code(std::errc::not_enough_memory),
@@ -140,14 +142,16 @@ namespace rei::net::tls {
         bssl::UniquePtr<SSL> ssl;
         std::mutex mutex;
 
-        static auto handshake(net::socket socket, bssl::UniquePtr<SSL> ssl,
-                              detail::resumption resumption = {}) -> std::expected<tls::stream, rei::error>;
+        [[nodiscard]] static auto handshake(net::socket socket, bssl::UniquePtr<SSL> ssl,
+                                            detail::resumption resumption = {})
+            -> std::expected<tls::stream, rei::error>;
 
         template <typename Call>
-        auto run(const std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>& until,
-                 Call call) -> std::expected<int, rei::error>;
+        [[nodiscard]] auto
+        run(const std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>& until,
+            Call call) -> std::expected<int, rei::error>;
 
-        auto
+        [[nodiscard]] auto
         write(std::span<const std::byte> data,
               const std::expected<std::optional<std::chrono::steady_clock::time_point>, rei::error>& until)
             -> std::expected<std::size_t, rei::error>;

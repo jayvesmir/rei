@@ -82,12 +82,12 @@ namespace rei::net::http {
         [[nodiscard]] auto peer() const noexcept -> const net::ip_endpoint& { return m_peer; }
 
         // Answers `Expect: 100-continue` first. Returns 0 once the body is complete.
-        auto read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
+        [[nodiscard]] auto read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
 
         // Both read the rest of the body, and fail with http::error_code::body_too_large beyond
         // server_options::max_body_size.
-        auto body() -> std::expected<std::span<const std::byte>, rei::error>;
-        auto text() -> std::expected<std::string_view, rei::error>;
+        [[nodiscard]] auto body() -> std::expected<std::span<const std::byte>, rei::error>;
+        [[nodiscard]] auto text() -> std::expected<std::string_view, rei::error>;
 
         auto on_upgrade(http::upgrade_handler handler) -> void;
     };
@@ -120,9 +120,11 @@ namespace rei::net::http {
       public:
         // "[METHOD ]/path", where {name} matches one segment and a final {name...} the rest. Among the
         // routes that match a request, the first literal segment from the left wins.
-        auto route(std::string_view pattern, http::handler handler) -> std::expected<void, rei::error>;
+        [[nodiscard]] auto route(std::string_view pattern, http::handler handler)
+            -> std::expected<void, rei::error>;
 
-        auto operator()(http::request& request) const -> std::expected<http::response, rei::error>;
+        [[nodiscard]] auto operator()(http::request& request) const
+            -> std::expected<http::response, rei::error>;
     };
 
     struct server_options {
@@ -168,10 +170,11 @@ namespace rei::net::http {
         ~server();
 
         // Returns the bound endpoint, so port 0 works.
-        auto listen(const net::ip_endpoint& local) -> std::expected<net::ip_endpoint, rei::error>;
+        [[nodiscard]] auto listen(const net::ip_endpoint& local)
+            -> std::expected<net::ip_endpoint, rei::error>;
 
         // Serves each connection on its own thread until stop(), then waits for them to finish.
-        auto run() -> std::expected<void, rei::error>;
+        [[nodiscard]] auto run() -> std::expected<void, rei::error>;
         [[nodiscard]] auto run(std::stop_token stop) -> std::expected<void, rei::error>;
 
         // Only sets a flag, so a signal handler may call it. run() then closes the idle connections.
