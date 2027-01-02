@@ -102,7 +102,7 @@ namespace rei::formats::safetensors {
             std::ranges::count(root->get(), detail::metadata_key, &json::object::member::key);
         if (metadata_entries > 1) {
             return std::unexpected(rei::error{
-                formats::error_code::invalid_value,
+                formats::error_code::invalid_syntax,
                 std::format("the header has {} {} entries", metadata_entries, detail::metadata_key),
             });
         }
@@ -112,7 +112,7 @@ namespace rei::formats::safetensors {
             const auto members = found->get().as_object();
             if (!members) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("{} is not an object", detail::metadata_key),
                 });
             }
@@ -121,14 +121,14 @@ namespace rei::formats::safetensors {
                 const auto text = value.as_string();
                 if (!text) {
                     return std::unexpected(rei::error{
-                        formats::error_code::invalid_value,
+                        formats::error_code::invalid_syntax,
                         std::format("metadata entry {} is not a string", position),
                     });
                 }
                 if (!metadata.try_emplace(std::string{key}, *text).second) {
                     const auto first = std::ranges::find(members->get(), key, &json::object::member::key);
                     return std::unexpected(rei::error{
-                        formats::error_code::invalid_value,
+                        formats::error_code::invalid_syntax,
                         std::format("metadata entry {} has the key of metadata entry {}", position,
                                     std::ranges::distance(members->get().begin(), first)),
                     });
@@ -148,7 +148,7 @@ namespace rei::formats::safetensors {
             const auto fields = value.as_object();
             if (!fields) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {} is not an object", position),
                 });
             }
@@ -157,7 +157,7 @@ namespace rei::formats::safetensors {
                 const auto count = std::ranges::count(fields->get(), field, &json::object::member::key);
                 if (count != 1) {
                     return std::unexpected(rei::error{
-                        formats::error_code::invalid_value,
+                        formats::error_code::invalid_syntax,
                         std::format("tensor {} has {} {} fields instead of one", position, count, field),
                     });
                 }
@@ -173,7 +173,7 @@ namespace rei::formats::safetensors {
             }
             if (!dtype) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {} has a dtype the format does not define", position),
                 });
             }
@@ -181,7 +181,7 @@ namespace rei::formats::safetensors {
             const auto shape = fields->get().find("shape")->get().as_array();
             if (!shape) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {} has a shape that is not an array", position),
                 });
             }
@@ -192,7 +192,7 @@ namespace rei::formats::safetensors {
                 const auto natural = extent.as_unsigned();
                 if (!natural) {
                     return std::unexpected(rei::error{
-                        formats::error_code::invalid_value,
+                        formats::error_code::invalid_syntax,
                         std::format("tensor {}: extent {} of its shape is not an unsigned integer", position,
                                     extents.size()),
                     });
@@ -205,7 +205,7 @@ namespace rei::formats::safetensors {
             if (!offsets || offsets->size() != 2 || !offsets->front().as_unsigned() ||
                 !offsets->back().as_unsigned()) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {} has data_offsets that are not two unsigned integers", position),
                 });
             }
@@ -227,7 +227,7 @@ namespace rei::formats::safetensors {
         if (const auto repeated = std::ranges::adjacent_find(tensors, {}, &header_tensor::name);
             repeated != tensors.end()) {
             return std::unexpected(rei::error{
-                formats::error_code::invalid_value,
+                formats::error_code::invalid_syntax,
                 std::format("tensor {} has the name of tensor {}", std::next(repeated)->position,
                             repeated->position),
             });
@@ -244,7 +244,7 @@ namespace rei::formats::safetensors {
             const auto& tensor = tensors[index];
             if (tensor.begin != end) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     index == 0 ? std::format("tensor {} starts at {} and the data at 0", tensor.position,
                                              tensor.begin)
                                : std::format("tensor {} starts at {} and tensor {} ends at {}",
@@ -253,7 +253,7 @@ namespace rei::formats::safetensors {
             }
             if (tensor.end < tensor.begin) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {} ends at {}, before it starts at {}", tensor.position, tensor.end,
                                 tensor.begin),
                 });
@@ -262,20 +262,20 @@ namespace rei::formats::safetensors {
             const auto bits = detail::shape_bits(tensor.dtype, tensor.extents);
             if (!bits) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {} has a shape whose bits do not fit 64 bits", tensor.position),
                 });
             }
             if (*bits % 8 != 0) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {} takes {} bits, which is not a whole number of bytes",
                                 tensor.position, *bits),
                 });
             }
             if (tensor.end - tensor.begin != *bits / 8) {
                 return std::unexpected(rei::error{
-                    formats::error_code::invalid_value,
+                    formats::error_code::invalid_syntax,
                     std::format("tensor {}: {} bytes do not hold its shape, which takes {}", tensor.position,
                                 tensor.end - tensor.begin, *bits / 8),
                 });
@@ -286,7 +286,7 @@ namespace rei::formats::safetensors {
 
         if (end != payload.size()) {
             return std::unexpected(rei::error{
-                formats::error_code::invalid_value,
+                formats::error_code::invalid_syntax,
                 std::format("the tensors end at {} and the data at {}", end, payload.size()),
             });
         }

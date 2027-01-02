@@ -75,6 +75,17 @@ namespace rei::media::tests {
                               media::error_code::limit_exceeded));
     }
 
+    TEST(media_error, bad_data_and_exceeded_limits_equal_the_standard_conditions) {
+        for (const auto code : {
+                 media::error_code::unknown_format,
+                 media::error_code::invalid_data,
+                 media::error_code::truncated,
+             }) {
+            EXPECT_EQ(media::make_error_code(code), std::errc::bad_message);
+        }
+        EXPECT_EQ(media::make_error_code(media::error_code::limit_exceeded), std::errc::value_too_large);
+    }
+
     TEST(media_builtin, saves_by_extension_or_as_the_encoding_chosen) {
         const auto image = gradient(pixel_format::rgba8);
         const auto directory = scratch();

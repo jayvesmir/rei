@@ -49,9 +49,11 @@ namespace rei::ml {
                 case error_code::unsupported_conversion:
                 case error_code::no_kernel:
                     return std::make_error_condition(std::errc::not_supported);
-                default:
-                    return {code, *this};
+                case error_code::too_large:
+                    return std::make_error_condition(std::errc::value_too_large);
                 }
+
+                return {code, *this};
             }
         };
     } // namespace detail

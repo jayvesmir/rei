@@ -671,6 +671,7 @@ namespace rei::ml::tests {
         EXPECT_EQ(refusal(ml::broadcast(ml::full({3}, 1), {0, 3})), is_empty);
 
         const auto too_large = std::optional{make_error_code(ml::error_code::too_large)};
+        EXPECT_EQ(*too_large, std::errc::value_too_large);
         const auto one = ml::full({1}, 1);
         EXPECT_EQ(refusal(ml::reshape(one, ml::shape{std::vector<std::uint64_t>(8, 1)})), std::nullopt);
         EXPECT_EQ(refusal(ml::reshape(one, ml::shape{std::vector<std::uint64_t>(9, 1)})), too_large);

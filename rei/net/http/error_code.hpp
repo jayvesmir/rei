@@ -51,9 +51,17 @@ namespace rei::net::http {
                 return "unknown HTTP error";
             }
 
-            [[nodiscard]] auto default_error_condition(int /*code*/) const noexcept
+            [[nodiscard]] auto default_error_condition(int code) const noexcept
                 -> std::error_condition override {
-                return std::make_error_condition(std::errc::protocol_error);
+                switch (static_cast<http::error_code>(code)) {
+                case error_code::head_too_large:
+                case error_code::too_many_headers:
+                case error_code::body_too_large:
+                case error_code::too_many_redirects:
+                    return std::make_error_condition(std::errc::value_too_large);
+                default:
+                    return std::make_error_condition(std::errc::protocol_error);
+                }
             }
         };
     } // namespace detail

@@ -346,8 +346,9 @@ namespace rei::net::tests {
         websocket::protocol protocol{websocket::role::client, 10};
         auto header = bytes({0x82, 0x0B});
         std::vector<std::byte> output;
-        EXPECT_TRUE(
-            tests::has_error(protocol.read(header, output), websocket::error_code::message_too_large));
+        const auto refused = protocol.read(header, output);
+        EXPECT_TRUE(tests::has_error(refused, websocket::error_code::message_too_large));
+        EXPECT_TRUE(tests::has_error(refused, std::errc::value_too_large));
         EXPECT_EQ(close_code_in(output), 1009);
 
         const auto exact =

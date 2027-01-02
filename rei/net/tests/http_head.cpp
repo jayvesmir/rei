@@ -195,6 +195,8 @@ namespace rei::net::tests {
         EXPECT_EQ(head.headers.size(), 2uz);
         EXPECT_TRUE(tests::has_error(h1::parse_head(bytes, head, {.max_headers = 1}),
                                      http::error_code::too_many_headers));
+        EXPECT_TRUE(
+            tests::has_error(h1::parse_head(bytes, head, {.max_headers = 1}), std::errc::value_too_large));
 
         const auto unlimited =
             h1::parse_head(bytes, head, {.max_head_size = std::nullopt, .max_headers = std::nullopt});

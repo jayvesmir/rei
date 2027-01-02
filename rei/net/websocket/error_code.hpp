@@ -53,11 +53,14 @@ namespace rei::net::websocket {
 
             [[nodiscard]] auto default_error_condition(int code) const noexcept
                 -> std::error_condition override {
-                if (static_cast<websocket::error_code>(code) == error_code::closed) {
+                switch (static_cast<websocket::error_code>(code)) {
+                case error_code::closed:
                     return std::make_error_condition(std::errc::not_connected);
+                case error_code::message_too_large:
+                    return std::make_error_condition(std::errc::value_too_large);
+                default:
+                    return std::make_error_condition(std::errc::protocol_error);
                 }
-
-                return std::make_error_condition(std::errc::protocol_error);
             }
         };
     } // namespace detail

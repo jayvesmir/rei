@@ -552,14 +552,17 @@ namespace rei::net::tests {
         EXPECT_TRUE(tests::has_error(tls::identity::make(tests::localhost_certificate, tests::stranger_key),
                                      std::errc::invalid_argument));
         EXPECT_TRUE(tests::has_error(tls::identity::make(tests::localhost_key, tests::localhost_key),
-                                     std::errc::invalid_argument));
+                                     std::errc::bad_message));
 
         std::string damaged{tests::test_ca_certificate};
         damaged.erase(100, 40);
-        EXPECT_TRUE(tests::has_error(tls::roots::make(std::string{tests::stranger_certificate} + damaged),
-                                     std::errc::invalid_argument));
         EXPECT_TRUE(
-            tests::has_error(tls::roots::make("no certificate in here"), std::errc::invalid_argument));
+            tests::has_error(tls::identity::make(damaged, tests::localhost_key), std::errc::bad_message));
+        EXPECT_TRUE(tests::has_error(tls::identity::make(tests::localhost_certificate, damaged),
+                                     std::errc::bad_message));
+        EXPECT_TRUE(tests::has_error(tls::roots::make(std::string{tests::stranger_certificate} + damaged),
+                                     std::errc::bad_message));
+        EXPECT_TRUE(tests::has_error(tls::roots::make("no certificate in here"), std::errc::bad_message));
         EXPECT_TRUE(
             tests::has_error(tls::roots::load("no/such/bundle.pem"), std::errc::no_such_file_or_directory));
     }

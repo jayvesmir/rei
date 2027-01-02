@@ -48,7 +48,7 @@ namespace rei::net::tls {
                 bssl::UniquePtr<X509> parsed{certificate ? X509_parse_from_buffer(certificate.get())
                                                          : nullptr};
                 if (!parsed) {
-                    return detail::failure(std::make_error_code(std::errc::invalid_argument),
+                    return detail::failure(std::make_error_code(std::errc::bad_message),
                                            "invalid certificate: " + detail::drain_errors());
                 }
 
@@ -56,12 +56,11 @@ namespace rei::net::tls {
             }
 
             if (!detail::pem_ended()) {
-                return detail::failure(std::make_error_code(std::errc::invalid_argument),
+                return detail::failure(std::make_error_code(std::errc::bad_message),
                                        "invalid certificate chain: " + detail::drain_errors());
             }
             if (chain.empty()) {
-                return detail::failure(std::make_error_code(std::errc::invalid_argument),
-                                       "no certificate found");
+                return detail::failure(std::make_error_code(std::errc::bad_message), "no certificate found");
             }
 
             return chain;
@@ -92,7 +91,7 @@ namespace rei::net::tls {
                                            "encrypted private keys aren't supported");
                 }
 
-                return detail::failure(std::make_error_code(std::errc::invalid_argument),
+                return detail::failure(std::make_error_code(std::errc::bad_message),
                                        "invalid private key: " + errors);
             }
 
