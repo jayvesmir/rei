@@ -37,11 +37,15 @@ namespace rei::formats {
                 -> std::error_condition override {
                 switch (static_cast<formats::error_code>(code)) {
                 case error_code::invalid_syntax:
+                    return std::make_error_condition(std::errc::bad_message);
+                case error_code::depth_exceeded:
+                case error_code::size_exceeded:
+                    return std::make_error_condition(std::errc::value_too_large);
                 case error_code::invalid_value:
                     return std::make_error_condition(std::errc::invalid_argument);
-                default:
-                    return {code, *this};
                 }
+
+                return {code, *this};
             }
         };
     } // namespace detail

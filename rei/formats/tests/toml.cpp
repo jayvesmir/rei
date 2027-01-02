@@ -325,12 +325,14 @@ namespace rei::formats::tests {
     TEST(formats_error, codes_share_one_category) {
         const std::error_code syntax = formats::error_code::invalid_syntax;
         const std::error_code depth = formats::error_code::depth_exceeded;
+        const std::error_code size = formats::error_code::size_exceeded;
         const std::error_code unwritable = formats::error_code::invalid_value;
 
         EXPECT_STREQ(syntax.category().name(), "rei.formats");
-        EXPECT_EQ(syntax, std::errc::invalid_argument);
+        EXPECT_EQ(syntax, std::errc::bad_message);
+        EXPECT_EQ(depth, std::errc::value_too_large);
+        EXPECT_EQ(size, std::errc::value_too_large);
         EXPECT_EQ(unwritable, std::errc::invalid_argument);
-        EXPECT_NE(depth, std::errc::invalid_argument);
         EXPECT_EQ(rei::error{depth}.code(), formats::error_code::depth_exceeded);
     }
 } // namespace rei::formats::tests

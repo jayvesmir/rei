@@ -262,6 +262,7 @@ namespace rei::nsh::tests {
         for (const auto& refused : too_deep) {
             ASSERT_TRUE(refused);
             EXPECT_EQ(refused->code(), nsh::error_code::limit_exceeded);
+            EXPECT_EQ(refused->code(), std::errc::value_too_large);
         }
     }
 

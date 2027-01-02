@@ -83,6 +83,10 @@ namespace rei::nsh {
                     return std::make_error_condition(std::errc::not_supported);
                 case nsh::error_code::invalid_style:
                     return std::make_error_condition(std::errc::invalid_argument);
+                case nsh::error_code::decode:
+                    return std::make_error_condition(std::errc::bad_message);
+                case nsh::error_code::limit_exceeded:
+                    return std::make_error_condition(std::errc::value_too_large);
                 default:
                     return {code, *this};
                 }

@@ -74,6 +74,8 @@ namespace rei::gpu::vk {
                 switch (static_cast<vk::error_code>(code)) {
                 case vk::error_code::invalid_argument:
                     return std::make_error_condition(std::errc::invalid_argument);
+                case vk::error_code::invalid_spirv:
+                    return std::make_error_condition(std::errc::bad_message);
                 case vk::error_code::out_of_memory:
                     return std::make_error_condition(std::errc::not_enough_memory);
                 case vk::error_code::timed_out:

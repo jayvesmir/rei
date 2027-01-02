@@ -46,7 +46,7 @@ namespace rei::net::tls {
             }
 
             if (!detail::pem_ended()) {
-                return detail::failure(std::make_error_code(std::errc::invalid_argument),
+                return detail::failure(std::make_error_code(std::errc::bad_message),
                                        "invalid certificate: " + detail::drain_errors());
             }
 
@@ -212,7 +212,7 @@ namespace rei::net::tls {
         }
 
         if (list.empty()) {
-            return detail::failure(std::make_error_code(std::errc::invalid_argument), "no certificate found");
+            return detail::failure(std::make_error_code(std::errc::bad_message), "no certificate found");
         }
 
         return roots{std::make_shared<roots::certificates>(std::move(list))};

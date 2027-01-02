@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -483,6 +484,7 @@ namespace rei::gpu::tests {
     TEST_F(vulkan, a_shader_or_a_layout_that_does_not_fit_is_refused_and_the_binding_is_named) {
         EXPECT_TRUE(has_error(vk::shader::make({}), vk::error_code::invalid_spirv,
                               "the module is not valid SPIR-V: Invalid SPIR-V magic number."));
+        EXPECT_EQ(vk::shader::make({}).error(), std::errc::bad_message);
         EXPECT_TRUE(has_error(vk::shader::make(std::array<std::uint32_t, 2>{0x07230203, 0x00010600}),
                               vk::error_code::invalid_spirv,
                               "the module is not valid SPIR-V: Invalid SPIR-V header."));

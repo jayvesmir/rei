@@ -108,7 +108,7 @@ namespace rei::formats::tests {
                     .what = "a hole",
                     .file =
                         file(std::format("{{{},{}}}", first, tensor_entry("second", "U8", "[2]", 4, 6)), 6),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 1 starts at 4 and tensor 0 ends at 2",
                 },
                 {
@@ -116,38 +116,38 @@ namespace rei::formats::tests {
                     .file = file(std::format("{{{},{}}}", tensor_entry(name, "U8", "[4]", 0, 4),
                                              tensor_entry("second", "U8", "[4]", 2, 6)),
                                  6),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 1 starts at 2 and tensor 0 ends at 4",
                 },
                 {
                     .what = "a first offset of 2",
                     .file = file(std::format("{{{}}}", tensor_entry(name, "U8", "[2]", 2, 4)), 4),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 starts at 2 and the data at 0",
                 },
                 {
                     .what = "an end before the start",
                     .file =
                         file(std::format("{{{},{}}}", first, tensor_entry("second", "U8", "[0]", 2, 1)), 2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 1 ends at 1, before it starts at 2",
                 },
                 {
                     .what = "one byte after the last tensor",
                     .file = file(std::format("{{{}}}", first), 3),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "the tensors end at 2 and the data at 3",
                 },
                 {
                     .what = "one byte missing",
                     .file = file(std::format("{{{}}}", first), 1),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "the tensors end at 2 and the data at 1",
                 },
                 {
                     .what = "a range shorter than its shape",
                     .file = file(std::format("{{{}}}", tensor_entry(name, "F32", "[2]", 0, 4)), 4),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0: 4 bytes do not hold its shape, which takes 8",
                 },
             };
@@ -159,20 +159,20 @@ namespace rei::formats::tests {
                 {
                     .what = "a repeated name over one range",
                     .file = file(std::format("{{{},{}}}", first, first), 2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 1 has the name of tensor 0",
                 },
                 {
                     .what = "a repeated metadata key",
                     .file = file(
                         std::format(R"({{"__metadata__":{{"{0}":"1","{0}":"2"}},{1}}})", name, first), 2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "metadata entry 1 has the key of metadata entry 0",
                 },
                 {
                     .what = "two __metadata__ entries",
                     .file = file(std::format(R"({{"__metadata__":{{}},{},"__metadata__":{{}}}})", first), 2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "the header has 2 __metadata__ entries",
                 },
                 {
@@ -182,21 +182,21 @@ namespace rei::formats::tests {
                                  R"({{"{}":{{"dtype":"U8","dtype":"U8","shape":[2],"data_offsets":[0,2]}}}})",
                                  name),
                              2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has 2 dtype fields instead of one",
                 },
                 {
                     .what = "the shape [0, 18446744073709551615, 2]",
                     .file = file(
                         std::format("{{{}}}", tensor_entry(name, "F32", "[0,18446744073709551615,2]", 0, 0))),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has a shape whose bits do not fit 64 bits",
                 },
                 {
                     .what = "the float32 shape [0, 4611686018427387904]",
                     .file = file(
                         std::format("{{{}}}", tensor_entry(name, "F32", "[0,4611686018427387904]", 0, 0))),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has a shape whose bits do not fit 64 bits",
                 },
             };
@@ -213,13 +213,13 @@ namespace rei::formats::tests {
                 {
                     .what = "an unknown dtype",
                     .file = file(std::format("{{{}}}", tensor_entry(name, name, "[1]", 0, 1)), 1),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has a dtype the format does not define",
                 },
                 {
                     .what = "the dtype f32",
                     .file = file(std::format("{{{}}}", tensor_entry(name, "f32", "[1]", 0, 4)), 4),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has a dtype the format does not define",
                 },
                 {
@@ -228,19 +228,19 @@ namespace rei::formats::tests {
                         std::format(R"({{"{}":{{"dtype":{{"F32":null}},"shape":[1],"data_offsets":[0,4]}}}})",
                                     name),
                         4),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has a dtype the format does not define",
                 },
                 {
                     .what = "a negative extent",
                     .file = file(std::format("{{{}}}", tensor_entry(name, "U8", "[-1]", 0, 0))),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0: extent 0 of its shape is not an unsigned integer",
                 },
                 {
                     .what = "a fractional extent",
                     .file = file(std::format("{{{}}}", tensor_entry(name, "U8", "[2,1.5]", 0, 3)), 3),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0: extent 1 of its shape is not an unsigned integer",
                 },
                 {
@@ -248,25 +248,25 @@ namespace rei::formats::tests {
                     .file = file(
                         std::format(R"({{"{}":{{"dtype":"U8","shape":[2],"data_offsets":[0,2,2]}}}})", name),
                         2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has data_offsets that are not two unsigned integers",
                 },
                 {
                     .what = "no shape",
                     .file = file(std::format(R"({{"{}":{{"dtype":"U8","data_offsets":[0,2]}}}})", name), 2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 has 0 shape fields instead of one",
                 },
                 {
                     .what = "a tensor entry written as an array",
                     .file = file(std::format(R"({{"{}":["U8",[2],[0,2]]}})", name), 2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 is not an object",
                 },
                 {
                     .what = "a metadata value that is a number",
                     .file = file(std::format(R"({{"__metadata__":{{"{}":1}}}})", name)),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "metadata entry 0 is not a string",
                 },
                 {
@@ -278,7 +278,7 @@ namespace rei::formats::tests {
                 {
                     .what = "float4 with the shape [3]",
                     .file = file(std::format("{{{}}}", tensor_entry(name, "F4", "[3]", 0, 2)), 2),
-                    .code = formats::error_code::invalid_value,
+                    .code = formats::error_code::invalid_syntax,
                     .detail = "tensor 0 takes 12 bits, which is not a whole number of bytes",
                 },
                 {

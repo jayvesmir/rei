@@ -372,6 +372,7 @@ namespace rei::nsh::tests {
             EXPECT_EQ(tests::code_of(awaited[i]), failures.at(i));
             EXPECT_EQ(after.at(i), tests::codes(3, failures.at(i)));
         }
+        EXPECT_EQ(awaited[1].error(), std::errc::bad_message);
         EXPECT_NE(awaited[1].error().detail().find("not a WAV file"), std::string::npos)
             << awaited[1].error();
     }

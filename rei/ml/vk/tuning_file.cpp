@@ -18,6 +18,7 @@
 #include "rei/core/detail/path_text.hpp"
 #include "rei/core/error.hpp"
 #include "rei/core/mapped_file.hpp"
+#include "rei/formats/error_code.hpp"
 #include "rei/formats/json.hpp"
 #include "rei/ml/error_code.hpp"
 #include "rei/ml/vk/tuning.hpp"
@@ -169,7 +170,7 @@ namespace rei::ml::vk {
         }
 
         return table_from(*document).transform_error([&](const std::string& reason) -> rei::error {
-            return rei::error{ml::error_code::invalid_argument,
+            return rei::error{formats::error_code::invalid_syntax,
                               std::format("{}: {}", core::detail::path_text(file), reason)};
         });
     }

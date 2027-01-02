@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -304,6 +305,7 @@ namespace {
             const auto file = file_with(text);
             const auto opened = ml::vk::open_tuning(file);
             EXPECT_FALSE(opened) << text;
+            EXPECT_TRUE(opened || opened.error() == std::errc::bad_message) << opened.error();
             const auto detail = opened ? std::string{} : opened.error().detail();
             EXPECT_TRUE(detail.starts_with(file.string())) << detail;
             EXPECT_FALSE(detail.contains("second")) << detail;

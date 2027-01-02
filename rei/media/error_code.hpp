@@ -48,6 +48,12 @@ namespace rei::media {
             [[nodiscard]] auto default_error_condition(int code) const noexcept
                 -> std::error_condition override {
                 switch (static_cast<media::error_code>(code)) {
+                case media::error_code::unknown_format:
+                case media::error_code::invalid_data:
+                case media::error_code::truncated:
+                    return std::make_error_condition(std::errc::bad_message);
+                case media::error_code::limit_exceeded:
+                    return std::make_error_condition(std::errc::value_too_large);
                 case media::error_code::not_supported:
                     return std::make_error_condition(std::errc::not_supported);
                 case media::error_code::invalid_argument:
