@@ -40,6 +40,8 @@
 
 namespace rei::ml::tests {
     namespace {
+        namespace experimental = vk::experimental;
+
 #if defined(_WIN32)
         constexpr auto sdk_libraries = std::string_view{"Bin"};
 #else
@@ -173,7 +175,7 @@ namespace rei::ml::tests {
                 return std::unexpected(results.error());
             }
 
-            const auto block = vk::tensor_block{.offset = offset, .rank = 1, .extents = {count}};
+            const auto block = experimental::tensor_block{.offset = offset, .rank = 1, .extents = {count}};
             const auto ran = run(device, shaders::bits::compute(),
                                  shaders::bits::set_0{.words = words, .results = *results},
                                  shaders::bits::constants{
@@ -219,7 +221,7 @@ namespace rei::ml::tests {
             const auto ran =
                 run(device, make_shader(),
                     SetType{.values = *words, .words = *words, .typed = *typed, .bits = *bits},
-                    vk::tensor_block{.offset = first_word, .rank = 1, .extents = {elements.count}},
+                    experimental::tensor_block{.offset = first_word, .rank = 1, .extents = {elements.count}},
                     elements.count);
             if (!ran) {
                 return std::unexpected(ran.error());
@@ -469,7 +471,7 @@ namespace rei::ml::tests {
 
         const auto set =
             shaders::index::set_0{.indices = *listed, .positions = *positions, .counts = *counted};
-        const auto shaped = vk::tensor_block{.rank = 4, .extents = {2, 3, 4, 5}};
+        const auto shaped = experimental::tensor_block{.rank = 4, .extents = {2, 3, 4, 5}};
         const auto ran = run(device(), shaders::index::compute(), set,
                              std::bit_cast<shaders::index::constants>(shaped), count);
         ASSERT_TRUE(ran) << ran.error();
@@ -478,7 +480,7 @@ namespace rei::ml::tests {
         EXPECT_EQ(read<std::uint32_t>(*counted), std::vector<std::uint32_t>{count});
 
         const auto scalar = run(device(), shaders::index::compute(), set,
-                                std::bit_cast<shaders::index::constants>(vk::tensor_block{}), 1);
+                                std::bit_cast<shaders::index::constants>(experimental::tensor_block{}), 1);
         ASSERT_TRUE(scalar) << scalar.error();
         EXPECT_EQ(read<std::uint32_t>(*counted), std::vector<std::uint32_t>{1});
     }

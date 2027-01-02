@@ -30,11 +30,11 @@
 #include "rei/ml/vk/model.hpp"
 #include "rei/ml/vk/tensor.hpp"
 
-namespace rei::ml::vk {
+namespace rei::ml::vk::experimental {
     namespace {
         struct transfer {
             ml::tensor_view source;
-            vk::tensor_view destination;
+            experimental::tensor_view destination;
         };
 
         struct slot {
@@ -146,8 +146,8 @@ namespace rei::ml::vk {
             return result;
         }
 
-        auto placed(const gpu::vk::device& device, const ml::model& source, const vk::upload_options& options)
-            -> std::expected<placement, rei::error> {
+        auto placed(const gpu::vk::device& device, const ml::model& source,
+                    const experimental::upload_options& options) -> std::expected<placement, rei::error> {
             const auto unit = std::max<std::uint64_t>(device.limits().minStorageBufferOffsetAlignment, 8);
             const auto device_limit = backend::vk::limits_of(device).bound;
             const auto limit =
@@ -176,8 +176,8 @@ namespace rei::ml::vk {
                 auto& [slots, sizes] = made;
                 const auto end = sizes.empty() ? std::uint64_t{} : sizes.back();
                 const auto aligned = backend::rounded_up(end, unit);
-                const auto fits =
-                    !sizes.empty() && options.layout == vk::layout::packed && aligned + range <= limit;
+                const auto fits = !sizes.empty() && options.layout == experimental::layout::packed &&
+                                  aligned + range <= limit;
                 const auto offset = fits ? aligned : 0;
                 if (!fits) {
                     sizes.emplace_back();
@@ -197,8 +197,8 @@ namespace rei::ml::vk {
         }
     } // namespace
 
-    auto tensor::make(const gpu::vk::device& device, const vk::tensor_options& options)
-        -> std::expected<vk::tensor, rei::error> {
+    auto tensor::make(const gpu::vk::device& device, const experimental::tensor_options& options)
+        -> std::expected<experimental::tensor, rei::error> {
         const auto size = ml::detail::byte_size(options.dtype, options.shape);
         if (!size) {
             return std::unexpected(size.error());
@@ -220,7 +220,7 @@ namespace rei::ml::vk {
             return std::unexpected(std::move(buffer).error());
         }
 
-        return vk::tensor{options.dtype, options.shape, std::move(*buffer)};
+        return experimental::tensor{options.dtype, options.shape, std::move(*buffer)};
     }
 
     auto tensor_view::descriptor(std::uint32_t binding) const -> gpu::vk::descriptor {
@@ -231,7 +231,7 @@ namespace rei::ml::vk {
                        std::uint64_t offset, std::uint64_t size) -> void {
         m_entries.push_back(model::entry{
             .name = std::move(name),
-            .tensor = vk::tensor_view{dtype, std::move(shape), m_buffers[buffer], offset, size},
+            .tensor = experimental::tensor_view{dtype, std::move(shape), m_buffers[buffer], offset, size},
         });
     }
 
@@ -240,7 +240,7 @@ namespace rei::ml::vk {
     }
 
     auto model::find(std::string_view name) const noexcept
-        -> std::optional<std::reference_wrapper<const vk::tensor_view>> {
+        -> std::optional<std::reference_wrapper<const experimental::tensor_view>> {
         return ml::detail::find_tensor(entries(), name);
     }
 
@@ -252,8 +252,9 @@ namespace rei::ml::vk {
         return m_buffers;
     }
 
-    auto upload(const gpu::vk::device& device, const ml::model& source, const vk::upload_options& options)
-        -> std::expected<vk::model, rei::error> {
+    auto upload(const gpu::vk::device& device, const ml::model& source,
+                const experimental::upload_options& options)
+        -> std::expected<experimental::model, rei::error> {
         if (options.buffer_size == 0) {
             return std::unexpected(
                 rei::error{ml::error_code::invalid_argument, "upload with a buffer_size of 0"});
@@ -269,7 +270,7 @@ namespace rei::ml::vk {
         }
 
         const auto& [slots, sizes] = *placement;
-        auto made = vk::model{};
+        auto made = experimental::model{};
         made.m_buffers.reserve(sizes.size());
         for (auto index = 0uz; index < sizes.size(); index++) {
             auto buffer = gpu::vk::buffer::make(
@@ -302,29 +303,29 @@ namespace rei::ml::vk {
     }
 
     auto upload(const gpu::vk::device& device, const ml::tensor_view& source, std::string name)
-        -> std::expected<vk::tensor, rei::error> {
-        auto made = vk::tensor::make(
+        -> std::expected<experimental::tensor, rei::error> {
+        auto made = experimental::tensor::make(
             device, {.dtype = source.dtype(), .shape = source.shape(), .name = std::move(name)});
         if (!made) {
             return made;
         }
 
         const auto transfers = std::array{transfer{.source = source, .destination = made->view()}};
-        if (auto staged = stage(device, transfers, vk::upload_options{}.staging_size); !staged) {
+        if (auto staged = stage(device, transfers, experimental::upload_options{}.staging_size); !staged) {
             return std::unexpected(std::move(staged).error());
         }
 
         return made;
     }
 
-    auto read(const gpu::vk::device& device, const vk::tensor_view& source)
+    auto read(const gpu::vk::device& device, const experimental::tensor_view& source)
         -> std::expected<ml::tensor, rei::error> {
         auto made = ml::tensor::make(source.dtype(), source.shape());
         if (!made || source.size() == 0) {
             return made;
         }
 
-        const auto chunk = std::min(source.size(), vk::upload_options{}.staging_size);
+        const auto chunk = std::min(source.size(), experimental::upload_options{}.staging_size);
         const auto readback = gpu::vk::buffer::make(device, {
                                                                 .size = chunk,
                                                                 .usage = gpu::vk::buffer_usage::transfer_dst,
@@ -352,8 +353,8 @@ namespace rei::ml::vk {
         return made;
     }
 
-    auto copy(gpu::vk::commands& commands, const vk::tensor_view& source, const vk::tensor_view& destination)
-        -> std::expected<void, rei::error> {
+    auto copy(gpu::vk::commands& commands, const experimental::tensor_view& source,
+              const experimental::tensor_view& destination) -> std::expected<void, rei::error> {
         if (source.dtype() != destination.dtype() || source.shape() != destination.shape()) {
             return std::unexpected(rei::error{
                 ml::error_code::shape_mismatch,
@@ -371,4 +372,4 @@ namespace rei::ml::vk {
 
         return {};
     }
-} // namespace rei::ml::vk
+} // namespace rei::ml::vk::experimental

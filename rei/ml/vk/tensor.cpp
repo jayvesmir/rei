@@ -13,7 +13,7 @@
 #include "rei/ml/shape.hpp"
 #include "rei/ml/vk/tensor.hpp"
 
-namespace rei::ml::vk {
+namespace rei::ml::vk::experimental {
     tensor_view::tensor_view(ml::dtype dtype, ml::shape shape, const gpu::vk::buffer& buffer,
                              std::uint64_t offset, std::uint64_t size) noexcept
         : m_dtype(dtype), m_shape(std::move(shape)), m_buffer(buffer), m_offset(offset), m_size(size) {}
@@ -38,15 +38,15 @@ namespace rei::ml::vk {
         return m_size;
     }
 
-    auto tensor_view::block() const -> std::expected<vk::tensor_block, rei::error> {
+    auto tensor_view::block() const -> std::expected<experimental::tensor_block, rei::error> {
         constexpr auto word_limit = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
         const auto extents = m_shape.extents();
 
-        if (extents.size() > vk::max_rank) {
+        if (extents.size() > experimental::max_rank) {
             return std::unexpected(rei::error{
                 ml::error_code::too_large,
                 std::format("{} {} has {} axes and a tensor_block holds {}", m_dtype, m_shape, extents.size(),
-                            vk::max_rank),
+                            experimental::max_rank),
             });
         }
         if (const auto wide = std::ranges::find_if(
@@ -66,7 +66,7 @@ namespace rei::ml::vk {
             });
         }
 
-        auto made = vk::tensor_block{.rank = static_cast<std::uint32_t>(extents.size())};
+        auto made = experimental::tensor_block{.rank = static_cast<std::uint32_t>(extents.size())};
         std::ranges::transform(extents, made.extents.begin(), [](std::uint64_t extent) -> std::uint32_t {
             return static_cast<std::uint32_t>(extent);
         });
@@ -74,8 +74,8 @@ namespace rei::ml::vk {
         return made;
     }
 
-    auto tensor_view::packed_block() const -> std::expected<vk::tensor_block, rei::error> {
-        return block().transform([this](vk::tensor_block packed) -> vk::tensor_block {
+    auto tensor_view::packed_block() const -> std::expected<experimental::tensor_block, rei::error> {
+        return block().transform([this](experimental::tensor_block packed) -> experimental::tensor_block {
             packed.offset = static_cast<std::uint32_t>(m_offset / 4);
             return packed;
         });
@@ -84,7 +84,8 @@ namespace rei::ml::vk {
     tensor::tensor(ml::dtype dtype, ml::shape shape, gpu::vk::buffer buffer) noexcept
         : m_dtype(dtype), m_shape(std::move(shape)), m_buffer(std::move(buffer)) {}
 
-    auto tensor::view() const -> vk::tensor_view {
-        return vk::tensor_view{m_dtype, m_shape, m_buffer, 0, (*m_shape.elements() * ml::bits(m_dtype)) / 8};
+    auto tensor::view() const -> experimental::tensor_view {
+        return experimental::tensor_view{m_dtype, m_shape, m_buffer, 0,
+                                         (*m_shape.elements() * ml::bits(m_dtype)) / 8};
     }
-} // namespace rei::ml::vk
+} // namespace rei::ml::vk::experimental
