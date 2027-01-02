@@ -81,8 +81,9 @@ namespace rei::net::http {
         [[nodiscard]] auto param(std::string_view name) const noexcept -> std::string_view;
         [[nodiscard]] auto peer() const noexcept -> const net::ip_endpoint& { return m_peer; }
 
-        // Answers `Expect: 100-continue` first. Returns 0 once the body is complete.
-        [[nodiscard]] auto read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
+        // Both answer `Expect: 100-continue` first.
+        [[nodiscard]] auto read(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
+        [[nodiscard]] auto read_some(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
 
         // Both read the rest of the body, and fail with http::error_code::body_too_large beyond
         // server_options::max_body_size.

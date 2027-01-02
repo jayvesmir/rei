@@ -323,7 +323,7 @@ namespace rei::net::http {
         auto operator==(const headers&) const -> bool = default;
     };
 
-    // Fills `out`, which is never empty. A return smaller than out.size() ends the body.
+    // `out` is never empty. A return smaller than out.size() ends the body, and only 0 ends a live one.
     using body_reader = std::function<auto(std::span<std::byte> out)->std::expected<std::size_t, rei::error>>;
 
     // Either bytes in memory or a reader that produces them.
@@ -333,6 +333,8 @@ namespace rei::net::http {
         std::size_t m_read{};
         http::body_reader m_reader;
         std::optional<std::uint64_t> m_size{0};
+        bool m_live{};
+        bool m_ended{};
 
       public:
         body() = default;
@@ -349,8 +351,11 @@ namespace rei::net::http {
 
         // `size` is how many bytes the reader will produce, when that is known.
         body(http::body_reader reader, std::optional<std::uint64_t> size = std::nullopt);
+        [[nodiscard]] static auto live(http::body_reader reader,
+                                       std::optional<std::uint64_t> size = std::nullopt) -> http::body;
 
         [[nodiscard]] auto streamed() const noexcept -> bool { return static_cast<bool>(m_reader); }
+        [[nodiscard]] auto live() const noexcept -> bool { return m_live; }
         [[nodiscard]] auto size() const noexcept -> std::optional<std::uint64_t> { return m_size; }
 
         // Both are empty for a streamed body.
@@ -358,6 +363,7 @@ namespace rei::net::http {
         [[nodiscard]] auto text() const noexcept -> std::string_view { return core::as_text(m_data); }
 
         [[nodiscard]] auto read(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
+        [[nodiscard]] auto read_some(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
     };
 
     struct response {

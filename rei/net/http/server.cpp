@@ -247,18 +247,26 @@ namespace rei::net::http {
                     }
                 }
 
-                for (auto ended = !response.body.streamed(); !ended;) {
-                    const auto read = detail::guarded(
-                        [&] -> std::expected<std::size_t, rei::error> { return response.body.read(buffer); });
+                if (response.body.live() && !response.body.size()) {
+                    if (auto flushed = connection.flush(); !flushed) {
+                        return flushed;
+                    }
+                }
+
+                while (response.body.streamed()) {
+                    const auto read = detail::guarded([&] -> std::expected<std::size_t, rei::error> {
+                        return response.body.read_some(buffer);
+                    });
                     if (!read) {
                         return std::unexpected(read.error());
+                    }
+                    if (*read == 0) {
+                        break;
                     }
 
                     if (auto written = connection.write_body(std::span{buffer}.first(*read)); !written) {
                         return written;
                     }
-
-                    ended = *read < buffer.size();
                 }
             }
 
@@ -359,7 +367,24 @@ namespace rei::net::http {
         return std::unexpected(std::move(error));
     }
 
-    auto request::read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+    auto request::read(std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+        auto filled = 0uz;
+        while (filled < out.size()) {
+            const auto read = read_some(out.subspan(filled));
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+            if (*read == 0) {
+                break;
+            }
+
+            filled += *read;
+        }
+
+        return filled;
+    }
+
+    auto request::read_some(std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
         if (m_continue_pending) {
             m_continue_pending = false;
 
@@ -400,7 +425,7 @@ namespace rei::net::http {
                 m_body.resize(std::max(m_body.size() * 2, copy_size));
             }
 
-            const auto read = read_body(std::span{m_body}.subspan(filled));
+            const auto read = read_some(std::span{m_body}.subspan(filled));
             if (!read) {
                 return std::unexpected(read.error());
             }

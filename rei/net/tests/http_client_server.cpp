@@ -14,6 +14,7 @@
 #include <latch>
 #include <mutex>
 #include <optional>
+#include <semaphore>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -128,6 +129,30 @@ namespace rei::net::tests {
 
                 return size;
             };
+        }
+
+        constexpr auto events = std::to_array<std::string_view>({
+            "data: first\n\n",
+            "data: second\n\n",
+            "data: third\n\n",
+        });
+
+        auto awaited_events(std::counting_semaphore<>& turns) -> http::body {
+            return http::body::live(
+                [&turns,
+                 sent = 0uz](std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
+                    if (!turns.try_acquire_for(5s)) {
+                        return std::unexpected(
+                            rei::error{std::errc::timed_out, "the peer hasn't read what was sent"});
+                    }
+                    if (sent == events.size()) {
+                        return 0;
+                    }
+
+                    const auto event = tests::as_bytes(events[sent++]);
+                    std::ranges::copy(event, out.begin());
+                    return event.size();
+                });
         }
 
         auto patterned_text(std::size_t size) -> std::string {
@@ -363,6 +388,120 @@ namespace rei::net::tests {
         ASSERT_TRUE(uploaded) << uploaded.error();
         EXPECT_EQ(uploaded->body.text(), std::to_string(2 * copy_size));
         EXPECT_EQ(request_calls, 3);
+    }
+
+    TEST(http_client_server, a_live_answer_arrives_event_by_event_also_forwarded_and_compressed) {
+        std::counting_semaphore<> turns{0};
+        std::string forward_from;
+        http::client upstream;
+        http::router router;
+        ASSERT_TRUE(router.route("GET /events", [&](http::request&) -> http::response {
+            return {
+                .headers = {{.name = "Content-Type", .value = "text/event-stream"}},
+                .body = awaited_events(turns),
+            };
+        }));
+        ASSERT_TRUE(
+            router.route("GET /forward", [&](http::request&) -> std::expected<http::response, rei::error> {
+                return upstream.stream({.url = forward_from});
+            }));
+
+        const test_server server{http::compressed(router)};
+        forward_from = server.url("/events");
+
+        for (const auto compressed : {false, true}) {
+            http::client client{{.accept_compressed = compressed}};
+            for (const auto* const path : {"/events", "/forward"}) {
+                auto response = client.stream({.url = server.url(path)});
+                ASSERT_TRUE(response) << response.error();
+                turns.release();
+
+                std::array<std::byte, 4096> buffer{};
+                for (const auto event : events) {
+                    std::string received;
+                    while (received.size() < event.size()) {
+                        const auto read = response->body.read_some(buffer);
+                        ASSERT_TRUE(read) << read.error();
+                        ASSERT_GT(*read, 0u);
+                        received += tests::as_text(std::span{buffer}.first(*read));
+                    }
+
+                    EXPECT_EQ(received, event);
+                    turns.release();
+                }
+
+                EXPECT_EQ(response->body.read_some(buffer), 0u);
+            }
+        }
+    }
+
+    TEST(http_client_server, a_live_request_reaches_the_handler_event_by_event) {
+        std::counting_semaphore<> turns{0};
+        const test_server server{[&](http::request& request) -> std::expected<http::response, rei::error> {
+            turns.release();
+
+            std::string received;
+            std::array<std::byte, 4096> buffer{};
+            while (true) {
+                const auto read = request.read_some(buffer);
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+                if (*read == 0) {
+                    return http::response{.body = received};
+                }
+
+                received += tests::as_text(std::span{buffer}.first(*read));
+                turns.release();
+            }
+        }};
+
+        const auto response = http::client{}.send({
+            .method = "POST",
+            .url = server.url("/"),
+            .body = awaited_events(turns),
+        });
+        ASSERT_TRUE(response) << response.error();
+        EXPECT_EQ(response->body.text(), "data: first\n\ndata: second\n\ndata: third\n\n");
+    }
+
+    TEST(http_client_server, a_request_fills_the_buffer_until_its_body_ends) {
+        constexpr auto buffer_size = 64uz * 1024;
+        const test_server server{[](http::request& request) -> std::expected<http::response, rei::error> {
+            std::vector<std::byte> buffer(buffer_size);
+            std::string sizes;
+            while (true) {
+                const auto read = request.read(buffer);
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+
+                sizes += std::format("{} ", *read);
+                if (*read < buffer.size()) {
+                    return http::response{.body = sizes};
+                }
+            }
+        }};
+
+        http::client client;
+        std::atomic<std::int32_t> calls{};
+        for (const auto& [size, sizes] : std::to_array<std::pair<std::size_t, std::string_view>>({
+                 {100'000, "65536 34464 "},
+                 {2 * buffer_size, "65536 65536 0 "},
+             })) {
+            const auto sized =
+                client.send({.method = "POST", .url = server.url("/"), .body = patterned_text(size)});
+            ASSERT_TRUE(sized) << sized.error();
+            EXPECT_EQ(sized->body.text(), sizes);
+
+            const auto chunked = client.send({
+                .method = "POST",
+                .url = server.url("/"),
+                .body = http::body{text_reader(patterned_text(size), calls)},
+            });
+            ASSERT_TRUE(chunked) << chunked.error();
+            EXPECT_EQ(chunked->body.text(), sizes);
+        }
     }
 
     TEST(http_client_server, client_asks_for_gzip_and_decompresses_the_answer_when_enabled) {

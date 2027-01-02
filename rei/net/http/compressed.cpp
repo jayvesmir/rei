@@ -100,12 +100,12 @@ namespace rei::net::http {
         };
 
         auto compress_next(plain_source& source) -> std::expected<void, rei::error> {
-            const auto read = source.body.read(source.plain);
+            const auto read = source.body.read_some(source.plain);
             if (!read) {
                 return std::unexpected(read.error());
             }
 
-            source.ended = *read < source.plain.size();
+            source.ended = *read == 0;
             source.compressed.clear();
             source.taken = 0;
 
@@ -119,27 +119,18 @@ namespace rei::net::http {
 
             return [source = std::move(source)](
                        std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
-                auto filled = 0uz;
-                while (filled < out.size()) {
-                    const auto ready = std::span{source->compressed}.subspan(source->taken);
-                    if (ready.empty()) {
-                        if (source->ended) {
-                            break;
-                        }
-                        if (auto next = compress_next(*source); !next) {
-                            return std::unexpected(next.error());
-                        }
-
-                        continue;
+                while (source->taken == source->compressed.size() && !source->ended) {
+                    if (auto next = compress_next(*source); !next) {
+                        return std::unexpected(next.error());
                     }
-
-                    const auto part = ready.first(std::min(ready.size(), out.size() - filled));
-                    std::ranges::copy(part, out.subspan(filled).begin());
-                    source->taken += part.size();
-                    filled += part.size();
                 }
 
-                return filled;
+                const auto ready = std::span{source->compressed}.subspan(source->taken);
+                const auto size = std::min(ready.size(), out.size());
+                std::ranges::copy(ready.first(size), out.begin());
+                source->taken += size;
+
+                return size;
             };
         }
 
@@ -150,7 +141,16 @@ namespace rei::net::http {
             }
 
             return gzip_compressor::make().transform([&](gzip_compressor compressor) -> http::body {
-                return {compressed_reader(std::move(body), std::move(compressor))};
+                const auto live = body.live();
+                auto packed = http::body::live(compressed_reader(std::move(body), std::move(compressor)));
+                if (live) {
+                    return packed;
+                }
+
+                return {http::body_reader{
+                    [packed = std::move(packed)](std::span<std::byte> out) mutable
+                        -> std::expected<std::size_t, rei::error> { return packed.read(out); },
+                }};
             });
         }
 
