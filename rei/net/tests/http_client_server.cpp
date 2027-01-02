@@ -155,6 +155,32 @@ namespace rei::net::tests {
                 });
         }
 
+        struct hook_log {
+            std::mutex mutex;
+            std::vector<std::string> answers;
+            std::vector<std::string> errors;
+            std::vector<net::ip_endpoint> peers;
+        };
+
+        auto logging_options(hook_log& log, http::server_options options = {}) -> http::server_options {
+            options.on_error = [&log](const http::server_error& failed) -> void {
+                const auto status = failed.status.transform(
+                    [](http::status sent) -> std::string { return std::format("{}", sent); });
+
+                const std::scoped_lock lock{log.mutex};
+                log.errors.push_back(std::format("{}, {}", status.value_or("no status"), failed.error));
+                log.peers.push_back(failed.peer.value_or(net::ip_endpoint{}));
+            };
+            options.on_response = [&log](const http::server_response& answered) -> void {
+                const std::scoped_lock lock{log.mutex};
+                log.answers.push_back(std::format("{}, {} {}", answered.status, answered.method.value_or("-"),
+                                                  answered.target.value_or("-")));
+                log.peers.push_back(answered.peer.value_or(net::ip_endpoint{}));
+            };
+
+            return options;
+        }
+
         auto patterned_text(std::size_t size) -> std::string {
             std::string text(size, '\0');
             for (auto i = 0uz; i < size; i++) {
@@ -902,24 +928,24 @@ namespace rei::net::tests {
             return {.headers = {{.name = "X-Echo", .value = "a\r\nX-Injected: b"}}};
         }));
 
-        const test_server server{router,
-                                 {
-                                     .max_body_size = 8,
-                                     .on_error = [&](const rei::error& error) -> void {
-                                         const std::scoped_lock lock{mutex};
-                                         errors.push_back(error.detail());
-                                     },
-                                 }};
+        std::optional<test_server> server{std::in_place, router,
+                                          http::server_options{
+                                              .max_body_size = 8,
+                                              .on_error = [&](const http::server_error& failed) -> void {
+                                                  const std::scoped_lock lock{mutex};
+                                                  errors.push_back(failed.error.detail());
+                                              },
+                                          }};
         http::client client;
 
-        const auto echoed = client.send({.method = "POST", .url = server.url("/echo"), .body = "hello"});
+        const auto echoed = client.send({.method = "POST", .url = server->url("/echo"), .body = "hello"});
         ASSERT_TRUE(echoed) << echoed.error();
         EXPECT_EQ(echoed->body.text(), "hello");
 
         std::atomic<std::int32_t> calls{};
         const auto chunked = client.send({
             .method = "POST",
-            .url = server.url("/echo"),
+            .url = server->url("/echo"),
             .body = http::body{text_reader("ab", calls)},
         });
         ASSERT_TRUE(chunked) << chunked.error();
@@ -927,22 +953,192 @@ namespace rei::net::tests {
         EXPECT_EQ(calls, 1);
 
         const auto too_large =
-            client.send({.method = "POST", .url = server.url("/echo"), .body = "longer than eight"});
+            client.send({.method = "POST", .url = server->url("/echo"), .body = "longer than eight"});
         ASSERT_TRUE(too_large) << too_large.error();
         EXPECT_EQ(too_large->status, http::status::content_too_large);
 
-        const auto failed = client.send({.method = "POST", .url = server.url("/fail")});
+        const auto failed = client.send({.method = "POST", .url = server->url("/fail")});
         ASSERT_TRUE(failed) << failed.error();
         EXPECT_EQ(failed->status, http::status::internal_server_error);
 
         // A response that can't be written is the handler's failure as well.
-        const auto refused = client.send({.method = "POST", .url = server.url("/inject")});
+        const auto refused = client.send({.method = "POST", .url = server->url("/inject")});
         ASSERT_TRUE(refused) << refused.error();
         EXPECT_EQ(refused->status, http::status::internal_server_error);
         EXPECT_FALSE(refused->headers.find("x-injected"));
 
-        const std::scoped_lock lock{mutex};
-        EXPECT_EQ(errors, (std::vector<std::string>{"boom", "invalid header value"}));
+        server.reset();
+        EXPECT_EQ(errors, (std::vector<std::string>{
+                              "request body exceeds max_body_size",
+                              "boom",
+                              "invalid header value",
+                          }));
+    }
+
+    TEST(http_client_server, a_refused_request_reaches_both_hooks_with_its_status_and_peer) {
+        hook_log heard;
+        const test_server server{
+            [](http::request& request) -> std::expected<http::response, rei::error> {
+                return request.text().transform(
+                    [](std::string_view text) -> http::response { return {.body = text}; });
+            },
+            logging_options(heard, {.max_head_size = 256, .max_body_size = 8}),
+        };
+
+        struct refused_request {
+            std::string text;
+            std::vector<std::string> answers;
+            std::string error;
+        };
+        const auto cases = std::to_array<refused_request>({
+            {
+                .text = "GET /fine HTTP/1.1\r\nHost: a\r\n\r\nBROKEN\r\n\r\n",
+                .answers = {"200 OK, GET /fine", "400 Bad Request, - -"},
+                .error = "400 Bad Request, malformed request or status line: invalid method",
+            },
+            {
+                .text = "GET / HTTP/1.1\r\n\r\n",
+                .answers = {"400 Bad Request, GET /"},
+                .error = "400 Bad Request, malformed header: no Host header",
+            },
+            {
+                .text = "GET /a/../b HTTP/1.1\r\nHost: a\r\n\r\n",
+                .answers = {"400 Bad Request, GET /a/../b"},
+                .error = "400 Bad Request, malformed request or status line: the request target has a dot "
+                         "segment",
+            },
+            {
+                .text = "POST /two HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+                .answers = {"400 Bad Request, POST /two"},
+                .error = "400 Bad Request, ambiguous or invalid message body length: repeated "
+                         "Content-Length",
+            },
+            {
+                .text = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+                .answers = {"505 HTTP Version Not Supported, - -"},
+                .error = "505 HTTP Version Not Supported, unsupported HTTP version: only HTTP/1.0 and "
+                         "HTTP/1.1",
+            },
+            {
+                .text = std::format("GET /head HTTP/1.1\r\nHost: a\r\nX: {}\r\n\r\n", patterned_text(512)),
+                .answers = {"431 Request Header Fields Too Large, GET /head"},
+                .error = "431 Request Header Fields Too Large, message head too large: head exceeds the "
+                         "size limit",
+            },
+            {
+                .text = "POST /body HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\n123456789",
+                .answers = {"413 Content Too Large, POST /body"},
+                .error = "413 Content Too Large, message body too large: request body exceeds max_body_size",
+            },
+        });
+
+        for (const auto& [text, answers, error] : cases) {
+            auto socket = connect_to(server.port());
+            ASSERT_TRUE(socket) << socket.error();
+            const auto client = socket->local_endpoint();
+            ASSERT_TRUE(client) << client.error();
+            ASSERT_TRUE(send_text(*socket, text));
+            ASSERT_TRUE(receive_text(*socket));
+
+            const std::scoped_lock lock{heard.mutex};
+            EXPECT_EQ(std::exchange(heard.answers, {}), answers);
+            EXPECT_EQ(std::exchange(heard.errors, {}), std::vector{error});
+            EXPECT_EQ(std::exchange(heard.peers, {}), std::vector(answers.size() + 1, *client));
+        }
+    }
+
+    TEST(http_client_server, hooks_tell_an_answer_cut_short_from_one_that_never_went_out) {
+        const auto failing_after = [](std::int32_t fills) -> http::body {
+            return http::body{
+                [fills](std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
+                    if (fills-- == 0) {
+                        return std::unexpected(rei::error{core::error_code::unknown, "reader"});
+                    }
+
+                    std::ranges::fill(out, std::byte{'x'});
+                    return out.size();
+                }};
+        };
+        hook_log heard;
+
+        http::router router;
+        ASSERT_TRUE(router.route(
+            "GET /cut", [&](http::request&) -> http::response { return {.body = failing_after(1)}; }));
+        ASSERT_TRUE(router.route(
+            "GET /nothing", [&](http::request&) -> http::response { return {.body = failing_after(0)}; }));
+        ASSERT_TRUE(router.route(
+            "GET /endless", [&](http::request&) -> http::response { return {.body = failing_after(-1)}; }));
+
+        {
+            const test_server server{router, logging_options(heard)};
+
+            const auto cut = exchange_raw(server.port(), "GET /cut HTTP/1.1\r\nHost: a\r\n\r\n");
+            ASSERT_TRUE(cut) << cut.error();
+            EXPECT_TRUE(cut->starts_with("HTTP/1.1 200 OK\r\n"));
+            const auto nothing = exchange_raw(server.port(), "GET /nothing HTTP/1.1\r\nHost: a\r\n\r\n");
+            ASSERT_TRUE(nothing) << nothing.error();
+            EXPECT_EQ(*nothing, "");
+
+            auto leaving = connect_to(server.port());
+            ASSERT_TRUE(leaving) << leaving.error();
+            ASSERT_TRUE(send_text(*leaving, "GET /endless HTTP/1.1\r\nHost: a\r\n\r\n"));
+            std::array<std::byte, 16> first{};
+            ASSERT_TRUE(leaving->receive(first));
+        }
+
+        EXPECT_EQ(heard.answers, (std::vector<std::string>{"200 OK, GET /cut", "200 OK, GET /endless"}));
+        EXPECT_EQ(heard.errors, (std::vector<std::string>{
+                                    "200 OK, unknown: reader",
+                                    "no status, unknown: reader",
+                                }));
+    }
+
+    TEST(http_client_server, a_handler_that_words_errors_itself_keeps_the_status_the_server_would_send) {
+        const auto silent = listen_locally();
+        ASSERT_TRUE(silent) << silent.error();
+        const auto silent_port = silent->local_endpoint().value().port;
+
+        http::router router;
+        ASSERT_TRUE(router.route(
+            "POST /read", [](http::request& request) -> std::expected<http::response, rei::error> {
+                return request.text().transform(
+                    [](std::string_view text) -> http::response { return {.body = text}; });
+            }));
+        ASSERT_TRUE(
+            router.route("POST /upstream", [&](http::request&) -> std::expected<http::response, rei::error> {
+                http::client upstream{{.timeout = 20ms}};
+                return upstream.send({.url = std::format("http://127.0.0.1:{}/", silent_port)});
+            }));
+        const auto worded = [&](http::request& request) -> std::expected<http::response, rei::error> {
+            return router(request).or_else(
+                [&](const rei::error& error) -> std::expected<http::response, rei::error> {
+                    const auto status = request.status_of(error);
+                    if (!status) {
+                        return std::unexpected(error);
+                    }
+
+                    return http::response{.status = *status, .body = "worded"};
+                });
+        };
+
+        const test_server plain{router, {.max_body_size = 8}};
+        const test_server wrapped{worded, {.max_body_size = 8}};
+        http::client client;
+
+        for (const auto& [path, expected] : {
+                 std::pair{"/read", http::status::content_too_large},
+                 std::pair{"/upstream", http::status::internal_server_error},
+             }) {
+            const auto bare = client.send({.method = "POST", .url = plain.url(path), .body = "nine bytes"});
+            ASSERT_TRUE(bare) << bare.error();
+            EXPECT_EQ(bare->status, expected) << path;
+
+            const auto answered =
+                client.send({.method = "POST", .url = wrapped.url(path), .body = "nine bytes"});
+            ASSERT_TRUE(answered) << answered.error();
+            EXPECT_EQ(answered->status, expected) << path;
+            EXPECT_EQ(answered->body.text(), "worded");
+        }
     }
 
     TEST(http_client_server, expect_continue_is_answered_on_the_first_body_read) {
@@ -1443,15 +1639,19 @@ namespace rei::net::tests {
     TEST(http_client_server, https_server_bounds_the_handshake_and_reports_no_peer_that_left) {
         std::mutex mutex;
         std::vector<std::error_code> reported;
+        std::vector<std::optional<net::ip_endpoint>> peers;
+        std::optional<net::ip_endpoint> plain_client;
 
         {
             const test_server server{
                 [](http::request&) -> http::response { return {.body = "ok"}; },
                 {
                     .head_timeout = 200ms,
-                    .on_error = [&](const rei::error& error) -> void {
+                    .on_error = [&](const http::server_error& failed) -> void {
                         const std::scoped_lock lock{mutex};
-                        reported.push_back(error.code());
+                        reported.push_back(failed.error.code());
+                        peers.push_back(failed.peer);
+                        EXPECT_FALSE(failed.status);
                     },
                     .tls = test_acceptor(),
                 },
@@ -1477,11 +1677,16 @@ namespace rei::net::tests {
             EXPECT_GE(elapsed, 200ms);
             EXPECT_LT(elapsed, 2s);
 
-            (void)exchange_raw(server.port(), "GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+            auto plain = connect_to(server.port());
+            ASSERT_TRUE(plain) << plain.error();
+            plain_client = plain->local_endpoint().value();
+            ASSERT_TRUE(send_text(*plain, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
+            (void)receive_text(*plain);
         }
 
         const std::scoped_lock lock{mutex};
         EXPECT_EQ(reported, std::vector{tls::make_error_code(tls::error_code::handshake_failed)});
+        EXPECT_EQ(peers, std::vector{plain_client});
     }
 
     TEST(http_client_server, a_close_without_close_notify_ends_keep_alive_but_truncates_a_body) {
@@ -1607,8 +1812,8 @@ namespace rei::net::tests {
             handler,
             {
                 .io_timeout = -1ms,
-                .on_error = [&](const rei::error& error) -> void {
-                    reports += error.code() == std::errc::invalid_argument ? 1 : 0;
+                .on_error = [&](const http::server_error& failed) -> void {
+                    reports += failed.error.code() == std::errc::invalid_argument ? 1 : 0;
                 },
             },
         };
@@ -1685,7 +1890,7 @@ namespace rei::net::tests {
                     .head_timeout = 20s,
                     .io_timeout = 20s,
                     .stop_timeout = 200ms,
-                    .on_error = [&](const rei::error&) -> void { reports++; },
+                    .on_error = [&](const http::server_error&) -> void { reports++; },
                     .tls = secure ? std::optional{test_acceptor()} : std::nullopt,
                 }};
 
@@ -1778,10 +1983,13 @@ namespace rei::net::tests {
 
         const test_server server{router,
                                  {
-                                     .on_error = [&](const rei::error& error) -> void {
+                                     .on_error = [&](const http::server_error& failed) -> void {
                                          const std::scoped_lock lock{mutex};
-                                         errors.push_back(error);
+                                         errors.push_back(failed.error);
                                          throw std::runtime_error{"on_error"};
+                                     },
+                                     .on_response = [](const http::server_response&) -> void {
+                                         throw std::runtime_error{"on_response"};
                                      },
                                  }};
 
@@ -1842,9 +2050,9 @@ namespace rei::net::tests {
 
             const test_server server{router,
                                      {
-                                         .on_error = [&](const rei::error& error) -> void {
+                                         .on_error = [&](const http::server_error& failed) -> void {
                                              const std::scoped_lock lock{mutex};
-                                             errors.push_back(error.detail());
+                                             errors.push_back(failed.error.detail());
                                          },
                                      }};
             http::client client;

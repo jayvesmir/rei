@@ -43,6 +43,11 @@ namespace rei::net::http {
         friend class server;
         friend class router;
 
+        struct refusal {
+            rei::error error;
+            http::status status{};
+        };
+
         http::request_head m_head;
         std::string_view m_path;
         std::optional<std::string_view> m_query;
@@ -62,7 +67,7 @@ namespace rei::net::http {
 
         explicit request(http::connection<net::any_stream>& connection) noexcept;
 
-        auto _start() -> std::optional<http::status>;
+        auto _start() -> std::optional<request::refusal>;
         auto _fail(rei::error error) -> std::unexpected<rei::error>;
         auto _drain() -> bool;
 
@@ -89,6 +94,8 @@ namespace rei::net::http {
         // server_options::max_body_size.
         [[nodiscard]] auto body() -> std::expected<std::span<const std::byte>, rei::error>;
         [[nodiscard]] auto text() -> std::expected<std::string_view, rei::error>;
+
+        [[nodiscard]] auto status_of(const rei::error& error) const -> std::optional<http::status>;
 
         auto on_upgrade(http::upgrade_handler handler) -> void;
     };
@@ -128,6 +135,19 @@ namespace rei::net::http {
             -> std::expected<http::response, rei::error>;
     };
 
+    struct server_error {
+        rei::error error;
+        std::optional<net::ip_endpoint> peer{};
+        std::optional<http::status> status{};
+    };
+
+    struct server_response {
+        http::status status{};
+        std::optional<net::ip_endpoint> peer{};
+        std::optional<std::string_view> method{};
+        std::optional<std::string_view> target{};
+    };
+
     struct server_options {
         // std::nullopt lifts a limit.
         std::optional<std::size_t> max_head_size{128uz * 1024};
@@ -140,7 +160,8 @@ namespace rei::net::http {
         std::optional<std::size_t> max_connections{};
 
         // Called from connection threads, possibly at the same time.
-        std::function<auto(const rei::error&)->void> on_error{};
+        std::function<auto(const http::server_error&)->void> on_error{};
+        std::function<auto(const http::server_response&)->void> on_response{};
 
         std::optional<tls::acceptor> tls{};
     };
@@ -164,7 +185,7 @@ namespace rei::net::http {
         auto _register() -> std::list<server::session>::iterator;
         auto _unregister(std::list<server::session>::iterator session) -> void;
         [[nodiscard]] auto _limits() const -> h1::parse_limits;
-        auto _report(const rei::error& error) const -> void;
+        auto _report(const http::server_error& failure) const -> void;
 
       public:
         explicit server(http::handler handler, http::server_options options = {});
