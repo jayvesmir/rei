@@ -228,6 +228,13 @@ namespace {
                     .output = [=](operand input) -> ml::array { return squared(ml::sum(input, {0, 2})); },
                 },
                 {
+                    .name = "sum over the outer axes, kept",
+                    .shape = {2, 3, 4},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::sum(input, {0, 2}, ml::reduced_axes::keep)) * input;
+                    },
+                },
+                {
                     .name = "max over every axis",
                     .output = [=](operand input) -> ml::array { return squared(ml::max(input)); },
                 },
@@ -235,6 +242,13 @@ namespace {
                     .name = "max over the outer axes",
                     .shape = {2, 3, 4},
                     .output = [=](operand input) -> ml::array { return squared(ml::max(input, {0, 2})); },
+                },
+                {
+                    .name = "max over the outer axes, kept",
+                    .shape = {2, 3, 4},
+                    .output = [=](operand input) -> ml::array {
+                        return squared(ml::max(input, {0, 2}, ml::reduced_axes::keep)) * input;
+                    },
                 },
                 {
                     .name = "min over the outer axes",

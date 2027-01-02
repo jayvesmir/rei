@@ -145,9 +145,8 @@ namespace rei::ml::backend {
         auto spread_over(const nodes::reduce& node, const backend::extents& extents, backend::tensor result)
             -> backend::tensor {
             result.extents = extents;
-            for (const auto axis : node.axes) {
-                result.storage.strides[axis] = 0;
-            }
+            result.storage.strides =
+                backend::strides_over_source(node, extents.size(), result.storage.strides);
 
             return result;
         }

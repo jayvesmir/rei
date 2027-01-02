@@ -94,9 +94,14 @@ namespace {
                 SCOPED_TRACE(std::format("{} over {}", dtype, axes));
 
                 const auto results = std::vector{
-                    ml::sum(whole, axes),   ml::max(whole, axes),   ml::sum(strided, axes),
-                    ml::max(strided, axes), ml::min(strided, axes),
+                    ml::sum(whole, axes),
+                    ml::max(whole, axes),
+                    ml::sum(strided, axes, ml::reduced_axes::keep),
+                    ml::max(strided, axes, ml::reduced_axes::keep),
+                    ml::min(strided, axes),
                 };
+                EXPECT_EQ(results[0].shape().extents().size(), 3 - axes.size());
+                EXPECT_EQ(results[2].shape().extents().size(), 3U);
                 EXPECT_EQ(engine().path(results[0]), added);
                 EXPECT_EQ(engine().path(results[1]), best);
                 const auto done = engine().evaluate(results);
@@ -144,9 +149,10 @@ namespace {
                 }
 
                 SCOPED_TRACE(std::format("{} along {}", dtype, axis));
-                const auto places = ml::argmax(whole, axis);
-                EXPECT_EQ(places.shape().extents()[axis], 1U);
-                EXPECT_EQ(values_of<std::int32_t>(places), largest);
+                EXPECT_EQ(values_of<std::int32_t>(ml::argmax(whole, axis)), largest);
+                const auto kept = ml::argmax(whole, axis, ml::reduced_axes::keep);
+                EXPECT_EQ(kept.shape().extents()[axis], 1U);
+                EXPECT_EQ(values_of<std::int32_t>(kept), largest);
                 EXPECT_EQ(values_of<std::int32_t>(ml::argmin(whole, axis - 3)), smallest);
             }
         }

@@ -1,5 +1,6 @@
 #include "rei/ml/backend/memory.hpp"
 
+#include <algorithm>
 #include <any>
 #include <cstddef>
 #include <cstdint>
@@ -81,6 +82,24 @@ namespace rei::ml::backend {
 
         return backend::rounded_up(strides.front() * extents.front() * ml::bits(dtype) / 8,
                                    backend::bytes_of_a_page);
+    }
+
+    auto strides_over_source(const ml::detail::nodes::reduce& node, std::size_t source_rank,
+                             std::span<const std::uint64_t> result_strides) -> backend::extents {
+        const auto keeps_axes = result_strides.size() == source_rank;
+        auto strides = backend::extents(source_rank);
+        auto place = 0uz;
+        for (auto axis = 0uz; axis < source_rank; axis++) {
+            const auto is_folded = std::ranges::contains(node.axes, axis);
+            if (!is_folded) {
+                strides[axis] = result_strides[place];
+            }
+            if (keeps_axes || !is_folded) {
+                place++;
+            }
+        }
+
+        return strides;
     }
 
     auto merged(std::span<const backend::tensor> operands) -> backend::layout {

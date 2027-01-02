@@ -62,7 +62,7 @@ namespace rei::ml::tests {
         }
     } // namespace
 
-    TEST(ml_array, shapes_broadcast_and_reductions_keep_their_axes) {
+    TEST(ml_array, shapes_broadcast_and_reductions_drop_their_axes_unless_told_to_keep_them) {
         struct broadcast {
             ml::shape left;
             ml::shape right;
@@ -94,14 +94,30 @@ namespace rei::ml::tests {
         EXPECT_EQ(ml::select(mask, ml::full({3, 1}, 1), ml::full({4}, 0)).shape(), (ml::shape{2, 3, 4}));
 
         const auto cube = ml::full({2, 3, 4}, 1);
-        EXPECT_EQ(ml::sum(cube).shape(), (ml::shape{1, 1, 1}));
-        EXPECT_EQ(ml::max(cube).shape(), (ml::shape{1, 1, 1}));
-        EXPECT_EQ(ml::sum(cube, {1}).shape(), (ml::shape{2, 1, 4}));
+        for (const auto& [dropped, kept] : {
+                 std::pair{ml::sum(cube), ml::sum(cube, ml::reduced_axes::keep)},
+                 std::pair{ml::max(cube), ml::max(cube, ml::reduced_axes::keep)},
+                 std::pair{ml::min(cube), ml::min(cube, ml::reduced_axes::keep)},
+                 std::pair{ml::mean(cube), ml::mean(cube, ml::reduced_axes::keep)},
+             }) {
+            EXPECT_EQ(dropped.shape(), ml::shape{});
+            EXPECT_EQ(kept.shape(), (ml::shape{1, 1, 1}));
+        }
+        EXPECT_EQ(ml::sum(cube, {1}).shape(), (ml::shape{2, 4}));
+        EXPECT_EQ(ml::argmax(cube, -1, ml::reduced_axes::keep).shape(), (ml::shape{2, 3, 1}));
 
-        const auto folded = ml::max(cube, {-1, 0});
-        EXPECT_EQ(folded.shape(), (ml::shape{1, 3, 1}));
-        EXPECT_EQ(std::get<nodes::reduce>(operation::of(folded).node()).axes,
-                  (std::vector<std::uint32_t>{0, 2}));
+        const auto places = ml::argmax(ml::full({6, 3}, 1), 1);
+        EXPECT_EQ(ml::equal(places, ml::full({6}, 0, ml::dtype::int32)).shape(), (ml::shape{6}));
+
+        for (const auto& [reduced, shape] : {
+                 std::pair{ml::reduced_axes::drop, ml::shape{3}},
+                 std::pair{ml::reduced_axes::keep, ml::shape{1, 3, 1}},
+             }) {
+            const auto folded = ml::max(cube, {-1, 0}, reduced);
+            EXPECT_EQ(folded.shape(), shape);
+            EXPECT_EQ(std::get<nodes::reduce>(operation::of(folded).node()).axes,
+                      (std::vector<std::uint32_t>{0, 2}));
+        }
 
         EXPECT_EQ(ml::matmul(ml::full({2, 3}, 1), ml::full({3, 4}, 1)).shape(), (ml::shape{2, 4}));
         EXPECT_EQ(ml::transpose(cube, {2, 0, -2}).shape(), (ml::shape{4, 2, 3}));
@@ -109,8 +125,9 @@ namespace rei::ml::tests {
         EXPECT_EQ(ml::broadcast(cube, {5, 2, 3, 4}).shape(), (ml::shape{5, 2, 3, 4}));
 
         const auto line = ml::full({1, 3}, 1);
+        EXPECT_EQ(ml::sum(line, {0}).shape(), ml::shape{3});
         for (const auto& same : {
-                 ml::sum(line, {0}),
+                 ml::sum(line, {0}, ml::reduced_axes::keep),
                  ml::max(line, ml::axes{}),
                  ml::broadcast(line, {1, 3}),
                  ml::reshape(line, {1, 3}),
