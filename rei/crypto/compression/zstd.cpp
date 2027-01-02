@@ -80,23 +80,28 @@ namespace rei::crypto {
             return made;
         }
 
-        auto compress_chunk(std::span<const std::byte> data, bool last, std::vector<std::byte>& out)
-            -> std::expected<void, rei::error> {
-            ZSTD_inBuffer input{.src = data.data(), .size = data.size(), .pos = 0};
+        auto compress_chunk(std::span<const std::byte> data, crypto::chunk_mode mode,
+                            std::vector<std::byte>& out) -> std::expected<void, rei::error> {
+            auto directive = ZSTD_e_continue;
+            if (mode == chunk_mode::flush) {
+                directive = ZSTD_e_flush;
+            } else if (mode == chunk_mode::end) {
+                directive = ZSTD_e_end;
+            }
 
+            ZSTD_inBuffer input{.src = data.data(), .size = data.size(), .pos = 0};
             while (true) {
                 const auto used = out.size();
                 const auto room = std::max(ZSTD_compressBound(input.size - input.pos), smallest_output);
                 out.resize(used + room);
                 ZSTD_outBuffer output{.dst = std::span{out}.subspan(used).data(), .size = room, .pos = 0};
 
-                const auto left =
-                    ZSTD_compressStream2(m_context.get(), &output, &input, last ? ZSTD_e_end : ZSTD_e_flush);
+                const auto left = ZSTD_compressStream2(m_context.get(), &output, &input, directive);
                 out.resize(used + output.pos);
                 if (ZSTD_isError(left) != 0) {
                     return std::unexpected(zstd_failure(left, core::error_code::invalid_argument));
                 }
-                if (left == 0) {
+                if (left == 0 || (mode == chunk_mode::collect && input.pos == input.size)) {
                     return {};
                 }
             }
@@ -108,7 +113,7 @@ namespace rei::crypto {
     template <> struct decompressor<compression_format::zstd>::state {
       private:
         std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> m_context{ZSTD_createDCtx(), ZSTD_freeDCtx};
-        bool m_ended{};
+        crypto::stream_state m_reached{stream_state::open};
 
       public:
         static auto make(std::optional<std::uint8_t> window_bits)
@@ -139,14 +144,14 @@ namespace rei::crypto {
         }
 
         auto decompress_chunk(std::span<const std::byte> data, std::vector<std::byte>& out,
-                              std::optional<std::size_t> max_size) -> std::expected<bool, rei::error> {
+                              std::optional<std::size_t> max_size, std::size_t& produced)
+            -> std::expected<crypto::stream_state, rei::error> {
             if (data.empty()) {
-                return m_ended;
+                return m_reached;
             }
 
-            m_ended = false;
+            m_reached = stream_state::open;
             ZSTD_inBuffer input{.src = data.data(), .size = data.size(), .pos = 0};
-            auto produced = 0uz;
             auto room = std::max(data.size() * 4, smallest_output);
             while (true) {
                 auto offered = room;
@@ -172,16 +177,16 @@ namespace rei::crypto {
 
                 const auto consumed = input.pos == input.size;
                 if (hint == 0) {
-                    m_ended = consumed;
                     if (consumed) {
-                        return true;
+                        m_reached = stream_state::ended;
+                        return m_reached;
                     }
 
                     continue;
                 }
 
                 if (consumed && output.pos < output.size) {
-                    return false;
+                    return m_reached;
                 }
                 if (output.pos == output.size) {
                     room *= 2;
@@ -191,7 +196,7 @@ namespace rei::crypto {
 
         auto reset() noexcept -> void {
             ZSTD_DCtx_reset(m_context.get(), ZSTD_reset_session_only);
-            m_ended = false;
+            m_reached = stream_state::open;
         }
     };
 

@@ -255,8 +255,10 @@ namespace rei::net::websocket {
             m_received_size = 0;
             m_received_text = {};
             m_receiving_compressed = (std::to_integer<std::uint8_t>(header[0]) & 0x40u) != 0;
-            m_inflated_size = 0;
 
+            if (m_inflater) {
+                m_inflater->max_size(m_max_message_size);
+            }
             if (m_inflated.capacity() > kept_inflated_capacity) {
                 m_inflated.clear();
                 m_inflated.shrink_to_fit();
@@ -457,7 +459,7 @@ namespace rei::net::websocket {
 
         if (!m_inflater) {
             auto made = crypto::decompressor<crypto::compression_format::deflate>::make(
-                m_compression->receive_window_bits);
+                m_max_message_size, m_compression->receive_window_bits);
             if (!made) {
                 return _fail(made.error().code(), close_code::internal_error, made.error().detail(), output);
             }
@@ -465,13 +467,9 @@ namespace rei::net::websocket {
             m_inflater.emplace(std::move(*made));
         }
 
-        const auto left = m_max_message_size.transform(
-            [&](std::size_t limit) -> std::size_t { return limit - m_inflated_size; });
-        auto inflated = m_inflater->decompress_chunk(payload, m_inflated, left);
+        auto inflated = m_inflater->decompress_chunk(payload, m_inflated);
         if (inflated && last) {
-            const auto tail_left =
-                left.transform([&](std::size_t budget) -> std::size_t { return budget - m_inflated.size(); });
-            inflated = m_inflater->decompress_chunk(deflate_tail, m_inflated, tail_left);
+            inflated = m_inflater->decompress_chunk(deflate_tail, m_inflated);
         }
 
         if (!inflated) {
@@ -488,7 +486,6 @@ namespace rei::net::websocket {
             return _fail(code, close_code::internal_error, inflated.error().detail(), output);
         }
 
-        m_inflated_size += m_inflated.size();
         if (last && !m_compression->receive_context_takeover) {
             m_inflater->reset();
         }
@@ -510,7 +507,8 @@ namespace rei::net::websocket {
         }
 
         m_deflated.clear();
-        if (auto deflated = m_deflater->compress_chunk(bytes, false, m_deflated); !deflated) {
+        if (auto deflated = m_deflater->compress_chunk(bytes, crypto::chunk_mode::flush, m_deflated);
+            !deflated) {
             if (!m_sending) {
                 m_deflater->reset();
             }

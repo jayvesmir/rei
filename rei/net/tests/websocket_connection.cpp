@@ -997,7 +997,7 @@ namespace rei::net::tests {
         }
         ASSERT_TRUE(connection->send_chunk(websocket::kind::binary, noise, true));
 
-        auto inflater = crypto::decompressor<crypto::compression_format::deflate>::make();
+        auto inflater = crypto::decompressor<crypto::compression_format::deflate>::make(std::nullopt);
         ASSERT_TRUE(inflater) << inflater.error();
         std::vector<std::byte> inflated;
         std::vector<std::uint8_t> firsts;
@@ -1006,11 +1006,10 @@ namespace rei::net::tests {
             ASSERT_TRUE(frame) << frame.error();
             firsts.push_back(frame->first);
             EXPECT_LE(frame->payload.size(), 65uz * 1024);
-            ASSERT_TRUE(inflater->decompress_chunk(tests::as_bytes(frame->payload), inflated, std::nullopt));
+            ASSERT_TRUE(inflater->decompress_chunk(tests::as_bytes(frame->payload), inflated));
         }
         ASSERT_TRUE(inflater->decompress_chunk(
-            std::array{std::byte{0x00}, std::byte{0x00}, std::byte{0xFF}, std::byte{0xFF}}, inflated,
-            std::nullopt));
+            std::array{std::byte{0x00}, std::byte{0x00}, std::byte{0xFF}, std::byte{0xFF}}, inflated));
 
         EXPECT_EQ(firsts.size(), 4u);
         EXPECT_EQ(firsts.front(), 0x42);

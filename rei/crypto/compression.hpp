@@ -48,6 +48,41 @@ namespace rei::crypto {
         std::optional<std::uint8_t> window_bits{};
     };
 
+    enum class chunk_mode : std::uint8_t {
+        collect,
+        flush,
+        end,
+    };
+
+    [[nodiscard]] constexpr auto to_string(crypto::chunk_mode mode) noexcept -> std::string_view {
+        switch (mode) {
+        case chunk_mode::collect:
+            return "collect";
+        case chunk_mode::flush:
+            return "flush";
+        case chunk_mode::end:
+            return "end";
+        }
+
+        std::unreachable();
+    }
+
+    enum class stream_state : std::uint8_t {
+        open,
+        ended,
+    };
+
+    [[nodiscard]] constexpr auto to_string(crypto::stream_state state) noexcept -> std::string_view {
+        switch (state) {
+        case stream_state::open:
+            return "open";
+        case stream_state::ended:
+            return "ended";
+        }
+
+        std::unreachable();
+    }
+
     template <crypto::compression_format Format> class compressor {
       private:
         struct state;
@@ -63,7 +98,7 @@ namespace rei::crypto {
         auto operator=(compressor&& other) noexcept -> compressor&;
         ~compressor();
 
-        [[nodiscard]] auto compress_chunk(std::span<const std::byte> data, bool last,
+        [[nodiscard]] auto compress_chunk(std::span<const std::byte> data, crypto::chunk_mode mode,
                                           std::vector<std::byte>& out) -> std::expected<void, rei::error>;
         auto reset() noexcept -> void;
     };
@@ -73,20 +108,26 @@ namespace rei::crypto {
         struct state;
 
         std::unique_ptr<decompressor::state> m_state;
+        std::optional<std::size_t> m_max_size;
+        std::size_t m_produced{};
 
-        explicit decompressor(std::unique_ptr<decompressor::state> state) noexcept;
+        decompressor(std::unique_ptr<decompressor::state> state,
+                     std::optional<std::size_t> max_size) noexcept;
 
       public:
-        [[nodiscard]] static auto make(std::optional<std::uint8_t> window_bits = std::nullopt)
+        [[nodiscard]] static auto make(std::optional<std::size_t> max_size,
+                                       std::optional<std::uint8_t> window_bits = std::nullopt)
             -> std::expected<decompressor, rei::error>;
         decompressor(decompressor&& other) noexcept;
         auto operator=(decompressor&& other) noexcept -> decompressor&;
         ~decompressor();
 
-        [[nodiscard]] auto decompress_chunk(std::span<const std::byte> data, std::vector<std::byte>& out,
-                                            std::optional<std::size_t> max_size)
-            -> std::expected<bool, rei::error>;
+        [[nodiscard]] auto decompress_chunk(std::span<const std::byte> data, std::vector<std::byte>& out)
+            -> std::expected<crypto::stream_state, rei::error>;
         auto reset() noexcept -> void;
+
+        [[nodiscard]] auto max_size() const noexcept -> std::optional<std::size_t> { return m_max_size; }
+        auto max_size(std::optional<std::size_t> max_size) noexcept -> void;
     };
 
     template <crypto::compression_format Format>
@@ -96,7 +137,7 @@ namespace rei::crypto {
 
         return crypto::compressor<Format>::make(options)
             .and_then([&](crypto::compressor<Format> made) -> std::expected<void, rei::error> {
-                return made.compress_chunk(data, true, out);
+                return made.compress_chunk(data, crypto::chunk_mode::end, out);
             })
             .transform([&] -> std::vector<std::byte> {
                 out.shrink_to_fit();
@@ -109,12 +150,13 @@ namespace rei::crypto {
         -> std::expected<std::vector<std::byte>, rei::error> {
         std::vector<std::byte> out;
 
-        return crypto::decompressor<Format>::make()
-            .and_then([&](crypto::decompressor<Format> made) -> std::expected<bool, rei::error> {
-                return made.decompress_chunk(data, out, max_size);
-            })
-            .and_then([&](bool ended) -> std::expected<std::vector<std::byte>, rei::error> {
-                if (!ended) {
+        return crypto::decompressor<Format>::make(max_size)
+            .and_then(
+                [&](crypto::decompressor<Format> made) -> std::expected<crypto::stream_state, rei::error> {
+                    return made.decompress_chunk(data, out);
+                })
+            .and_then([&](crypto::stream_state state) -> std::expected<std::vector<std::byte>, rei::error> {
+                if (state == crypto::stream_state::open) {
                     return std::unexpected(rei::error{crypto::error_code::truncated_data});
                 }
 
@@ -124,3 +166,5 @@ namespace rei::crypto {
 } // namespace rei::crypto
 
 template <> struct std::formatter<rei::crypto::compression_format> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::crypto::chunk_mode> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::crypto::stream_state> : rei::core::detail::enum_formatter {};

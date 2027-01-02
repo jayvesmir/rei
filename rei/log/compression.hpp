@@ -61,7 +61,8 @@ namespace rei::log {
                 last = *size == 0;
 
                 packed.clear();
-                if (auto done = compressor->compress_chunk(std::span{step}.first(*size), last, packed);
+                const auto mode = last ? crypto::chunk_mode::end : crypto::chunk_mode::collect;
+                if (auto done = compressor->compress_chunk(std::span{step}.first(*size), mode, packed);
                     !done) {
                     return done;
                 }
