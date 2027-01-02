@@ -160,27 +160,29 @@ namespace rei::gpu::metal {
         return m_state->limits;
     }
 
-    auto device::record(std::string_view name) const -> metal::commands {
+    auto device::record(const metal::record_options& options) const -> metal::commands {
         auto state = std::make_unique<commands::state>();
         state->device = m_state;
-        state->name = name;
+        state->name = options.name;
         if (m_state->recordings.fetch_add(1) >= detail::most_command_buffers) {
             state->fail(std::format("record of {}: {} recordings are open, and Metal's queue takes no more "
                                     "before one of them is submitted",
-                                    detail::quoted(name, "submission"), detail::most_command_buffers));
+                                    detail::quoted(options.name, "submission"),
+                                    detail::most_command_buffers));
             return metal::commands{std::move(state)};
         }
 
+        const auto order = options.concurrent ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial;
         @autoreleasepool {
             state->buffer = [m_state->queue commandBuffer];
-            state->buffer.label = detail::utf8(name);
-            state->encoder = [state->buffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+            state->buffer.label = detail::utf8(options.name);
+            state->encoder = [state->buffer computeCommandEncoderWithDispatchType:order];
         }
         if (state->encoder == nil) {
             state->failure = rei::error{
                 metal::error_code::driver_error,
                 std::format("record of {}: Metal gave no command encoder",
-                            detail::quoted(name, "submission")),
+                            detail::quoted(options.name, "submission")),
             };
         }
 

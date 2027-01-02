@@ -192,7 +192,7 @@ namespace rei::gpu::tests {
                 value = (index * 7 % 13) - 6;
             }
 
-            auto commands = device().record("product");
+            auto commands = device().record({.name = "product"});
             commands.bind(*pipeline);
             commands.push(0, std::as_bytes(std::span{&columns, 1}));
             commands.bind(1, left);
@@ -217,26 +217,7 @@ namespace rei::gpu::tests {
         }
     }
 
-    TEST_F(metal_device, a_dispatch_sees_what_was_written_before_a_barrier) {
-        const auto stir = step("stir");
-        const auto buffers = std::array{buffer(count * 4), buffer(count * 4)};
-        const auto first = view<std::uint32_t>(buffers[0]);
-        std::ranges::copy(std::views::iota(0U, count), first.begin());
-
-        auto commands = device().record("steps");
-        commands.bind(stir);
-        for (auto round = 0U; round < 100; round++) {
-            commands.push(0, std::as_bytes(std::span{&round, 1}));
-            commands.bind(1, buffers[round % 2]);
-            commands.bind(2, buffers[(round + 1) % 2]);
-            commands.dispatch(count / group);
-            commands.barrier();
-        }
-        const auto ticket = device().submit(std::move(commands));
-        ASSERT_TRUE(ticket) << ticket.error();
-        const auto waited = device().wait(*ticket);
-        ASSERT_TRUE(waited) << waited.error();
-
+    TEST_F(metal_device, dispatches_that_depend_on_each_other_are_ordered_unless_a_recording_is_concurrent) {
         auto expected = std::views::iota(0U, count) | std::ranges::to<std::vector>();
         for (auto round = 0U; round < 100; round++) {
             expected = std::views::iota(0U, count) |
@@ -245,7 +226,30 @@ namespace rei::gpu::tests {
                        }) |
                        std::ranges::to<std::vector>();
         }
-        EXPECT_TRUE(std::ranges::equal(first, expected));
+
+        const auto stir = step("stir");
+        for (const auto concurrent : {false, true}) {
+            const auto buffers = std::array{buffer(count * 4), buffer(count * 4)};
+            const auto first = view<std::uint32_t>(buffers[0]);
+            std::ranges::copy(std::views::iota(0U, count), first.begin());
+
+            auto commands = device().record({.concurrent = concurrent, .name = "steps"});
+            commands.bind(stir);
+            for (auto round = 0U; round < 100; round++) {
+                commands.push(0, std::as_bytes(std::span{&round, 1}));
+                commands.bind(1, buffers[round % 2]);
+                commands.bind(2, buffers[(round + 1) % 2]);
+                commands.dispatch(count / group);
+                if (concurrent) {
+                    commands.barrier();
+                }
+            }
+            const auto ticket = device().submit(std::move(commands));
+            ASSERT_TRUE(ticket) << ticket.error();
+            const auto waited = device().wait(*ticket);
+            ASSERT_TRUE(waited) << waited.error();
+            EXPECT_TRUE(std::ranges::equal(first, expected)) << (concurrent ? "with barriers" : "in order");
+        }
     }
 
     TEST_F(metal_device, adopted_pages_are_shared_and_live_until_metal_is_done_with_them) {
@@ -258,8 +262,8 @@ namespace rei::gpu::tests {
         std::ranges::fill(std::span{pages.get(), size}, std::byte{});
         const auto copied = buffer(size);
 
-        auto filling = device().record("fill");
-        auto copying = device().record("copy");
+        auto filling = device().record({.name = "fill"});
+        auto copying = device().record({.name = "copy"});
         {
             const auto written = metal::buffer::adopt(device(), {pages.get(), size}, pages);
             const auto read = metal::buffer::adopt(device(), {pages.get(), size}, pages);
@@ -338,7 +342,7 @@ namespace rei::gpu::tests {
 
         EXPECT_TRUE(has_error(device().wait(last + 1), metal::error_code::invalid_argument,
                               "ticket 101, which was never issued"));
-        EXPECT_TRUE(has_error(device().submit(device().record("early"), {last + 1}),
+        EXPECT_TRUE(has_error(device().submit(device().record({.name = "early"}), {last + 1}),
                               metal::error_code::invalid_argument,
                               "submission 'early' waits for ticket 101, which was never issued"));
     }
@@ -348,7 +352,7 @@ namespace rei::gpu::tests {
         const auto changed = buffer(count * 4);
         const auto copied = buffer(count * 4);
         const auto fill = [&](const metal::buffer& values) -> metal::ticket {
-            auto commands = device().record("fill");
+            auto commands = device().record({.name = "fill"});
             commands.bind(step("fill_slowly"));
             commands.bind(0, values);
             commands.dispatch(count / group);
@@ -379,7 +383,7 @@ namespace rei::gpu::tests {
         };
         const auto increased = change([](std::uint32_t value) -> std::uint32_t { return value + 1; });
         const auto tripled = change([](std::uint32_t value) -> std::uint32_t { return value * 3; });
-        auto copying = device().record("copy");
+        auto copying = device().record({.name = "copy"});
         copying.bind(step("copy"));
         copying.bind(0, changed);
         copying.bind(1, copied);
@@ -397,7 +401,7 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(waited) << waited.error();
         EXPECT_TRUE(std::ranges::equal(view<std::uint32_t>(copied), view<std::uint32_t>(unchanged), {}, {},
                                        [](std::uint32_t value) -> std::uint32_t { return (value + 1) * 3; }));
-        EXPECT_TRUE(device().submit(device().record("after it")));
+        EXPECT_TRUE(device().submit(device().record({.name = "after it"})));
     }
 
     TEST_F(metal_device, pipelines_buffers_and_submissions_leave_nothing_behind) {
@@ -409,7 +413,7 @@ namespace rei::gpu::tests {
         const auto submit = [&](std::int32_t rounds) -> void {
             for (auto i = 1; i <= rounds; i++) {
                 const auto total = buffer(4, "total");
-                auto commands = device().record("count");
+                auto commands = device().record({.name = "count"});
                 commands.bind(step("count"));
                 commands.bind(0, total);
                 commands.dispatch(1);
@@ -444,7 +448,7 @@ namespace rei::gpu::tests {
             std::array{1.0F, 1e8F, std::numeric_limits<float>::quiet_NaN(), 1e-3F, 1000.0F, 80.0F},
             view<float>(given).begin());
 
-        auto commands = device().record("maths");
+        auto commands = device().record({.name = "maths"});
         commands.bind(*pipeline);
         commands.bind(0, given);
         commands.bind(1, result);
@@ -508,7 +512,7 @@ namespace rei::gpu::tests {
 
         const auto misuse = [&](const std::function<auto(metal::commands&)->void>& record,
                                 std::string_view mentioned) -> testing::AssertionResult {
-            auto commands = device().record("wrong");
+            auto commands = device().record({.name = "wrong"});
             commands.bind(stir);
             commands.push(0, round);
             commands.bind(1, values);
@@ -535,7 +539,7 @@ namespace rei::gpu::tests {
                            "push in submission 'wrong': 5000 bytes for buffer 0, and Metal takes 1 to 4096"));
 
         auto unbound = std::vector<metal::commands>{};
-        unbound.push_back(device().record("unbound"));
+        unbound.push_back(device().record({.name = "unbound"}));
         unbound.front().bind(stir);
         unbound.front().bind(1, values);
         unbound.front().dispatch(1);
@@ -547,7 +551,7 @@ namespace rei::gpu::tests {
                                   metal::error_code::invalid_argument, mentioned));
         }
 
-        auto bare = device().record("bare");
+        auto bare = device().record({.name = "bare"});
         bare.dispatch(1);
         EXPECT_TRUE(has_error(device().submit(std::move(bare)), metal::error_code::invalid_argument,
                               "dispatch in submission 'bare': no compute pipeline is bound"));
@@ -556,11 +560,11 @@ namespace rei::gpu::tests {
             [target = device()] -> std::pair<std::size_t, rei::error> {
                 auto open = std::vector<metal::commands>{};
                 while (true) {
-                    const auto more = target.submit(target.record("one more"));
+                    const auto more = target.submit(target.record({.name = "one more"}));
                     if (!more) {
                         return {open.size(), more.error()};
                     }
-                    open.push_back(target.record("open"));
+                    open.push_back(target.record({.name = "open"}));
                 }
             },
         };
@@ -572,7 +576,7 @@ namespace rei::gpu::tests {
         EXPECT_TRUE(refused.detail().starts_with(
             std::format("record of submission 'one more': {} recordings are open", open)))
             << refused;
-        EXPECT_TRUE(device().submit(device().record("in their place")));
+        EXPECT_TRUE(device().submit(device().record({.name = "in their place"})));
 
         constexpr auto at_once = 100;
         auto all_are_open = std::barrier{at_once};
@@ -589,7 +593,7 @@ namespace rei::gpu::tests {
         }
         EXPECT_EQ(accepted, at_once);
 
-        auto empty = device().record("empty");
+        auto empty = device().record({.name = "empty"});
         empty.bind(stir);
         empty.push(0, round);
         empty.bind(1, values);
@@ -641,15 +645,15 @@ namespace rei::gpu::tests {
             const auto device = metal::device::adopt(failing.handle());
             ASSERT_TRUE(device) << device.error();
 
-            const auto first = device->submit(device->record("first"));
-            const auto second = device->submit(device->record("second"));
+            const auto first = device->submit(device->record({.name = "first"}));
+            const auto second = device->submit(device->record({.name = "second"}));
             ASSERT_TRUE(first && second);
             EXPECT_TRUE(device->wait(*first));
             if (signal == tests::last_signal::missing && !followed) {
                 EXPECT_TRUE(has_error(device->wait(*second, 1ms), metal::error_code::timed_out,
                                       "ticket 2 is not done after 1 ms"));
             }
-            const auto last = followed ? device->submit(device->record("third")) : second;
+            const auto last = followed ? device->submit(device->record({.name = "third"})) : second;
             ASSERT_TRUE(last) << last.error();
 
             const auto later = std::jthread{[&] -> void {
@@ -662,8 +666,8 @@ namespace rei::gpu::tests {
                                   "submission 'second', ticket 2"));
             EXPECT_TRUE(device->done(*second));
             EXPECT_TRUE(device->wait(*first));
-            EXPECT_TRUE(has_error(device->submit(device->record("fourth")), metal::error_code::out_of_memory,
-                                  "submission 'second', ticket 2"));
+            EXPECT_TRUE(has_error(device->submit(device->record({.name = "fourth"})),
+                                  metal::error_code::out_of_memory, "submission 'second', ticket 2"));
         }
     }
 
@@ -684,19 +688,19 @@ namespace rei::gpu::tests {
             ASSERT_TRUE(device) << device.error();
             held.clear();
 
-            const auto first = device->submit(device->record("first"));
+            const auto first = device->submit(device->record({.name = "first"}));
             const auto second = metal::detail::submit(*device, hold);
             const auto third =
                 fails_at_once ? metal::detail::submit(*device, fail) : metal::detail::submit(*device, hold);
             ASSERT_TRUE(first && second && third);
-            const auto fourth = device->submit(device->record("fourth"));
+            const auto fourth = device->submit(device->record({.name = "fourth"}));
             if (fails_at_once) {
                 EXPECT_TRUE(is_lost(fourth));
             } else {
                 ASSERT_TRUE(fourth) << fourth.error();
                 fail(held.back());
             }
-            EXPECT_TRUE(is_lost(device->submit(device->record("fifth"))));
+            EXPECT_TRUE(is_lost(device->submit(device->record({.name = "fifth"}))));
             EXPECT_TRUE(is_lost(metal::detail::submit(*device, hold)));
             EXPECT_TRUE(device->wait(*first));
 
@@ -714,7 +718,7 @@ namespace rei::gpu::tests {
         ASSERT_TRUE(device) << device.error();
         held.clear();
         const auto slow = metal::detail::submit(*device, hold);
-        const auto behind = device->submit(device->record("behind it"));
+        const auto behind = device->submit(device->record({.name = "behind it"}));
         ASSERT_TRUE(slow && behind);
         held.front().ended({});
         EXPECT_TRUE(has_error(device->wait(*behind, 10s), metal::error_code::out_of_memory,

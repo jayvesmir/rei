@@ -187,7 +187,7 @@ namespace rei::ml::backend::metal {
 
     target::target(metal::device& device, std::string_view name, backend::lender lender)
         : m_device(device), m_name(name), m_lender(std::move(lender)),
-          m_commands(device.native().record(name)) {
+          m_commands(device.native().record({.concurrent = true, .name = m_name})) {
         m_lender.pass_ended();
     }
 
@@ -284,7 +284,7 @@ namespace rei::ml::backend::metal {
         -> std::expected<gpu::metal::ticket, rei::error> {
         const auto& native = m_device.native();
         auto submitted = native.submit(std::move(m_commands), after);
-        m_commands = native.record(m_name);
+        m_commands = native.record({.concurrent = true, .name = m_name});
         m_dispatches = 0;
 
         return submitted;

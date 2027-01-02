@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 
 #include "rei/core/error.hpp"
@@ -36,6 +37,11 @@ namespace rei::gpu::metal {
         std::optional<std::uint64_t> working_set;
     };
 
+    struct record_options {
+        bool concurrent{false};
+        std::string name{};
+    };
+
     class device {
       private:
         friend class buffer;
@@ -58,7 +64,7 @@ namespace rei::gpu::metal {
         [[nodiscard]] auto name() const noexcept -> std::string_view;
         [[nodiscard]] auto limits() const noexcept -> const metal::limits&;
 
-        [[nodiscard]] auto record(std::string_view name = {}) const -> metal::commands;
+        [[nodiscard]] auto record(const metal::record_options& options = {}) const -> metal::commands;
         [[nodiscard]] auto submit(metal::commands commands,
                                   std::initializer_list<metal::ticket> after = {}) const
             -> std::expected<metal::ticket, rei::error>;

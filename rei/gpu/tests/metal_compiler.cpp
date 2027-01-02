@@ -153,7 +153,7 @@ namespace rei::gpu::tests {
             values(1)[i] = static_cast<float>(i * i);
         }
 
-        auto commands = device->record("weigh");
+        auto commands = device->record({.name = "weigh"});
         commands.bind(*pipeline);
         commands.push(*compiled->push_constants, std::as_bytes(std::span{&count, 1}));
         for (const auto& array : compiled->arrays) {
