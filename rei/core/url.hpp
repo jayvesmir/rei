@@ -145,8 +145,8 @@ namespace rei::core {
         }
 
       public:
-        // Fails when `text` isn't a valid URL
-        [[nodiscard]] static auto make(std::string_view text) -> std::expected<core::url_view, rei::error> {
+        [[nodiscard]] static auto from_serialized(std::string_view text)
+            -> std::expected<core::url_view, rei::error> {
             auto record = detail::parse_url(text, nullptr);
             if (!record) {
                 return std::unexpected(record.error());
