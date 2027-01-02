@@ -95,7 +95,9 @@ def _format_layouts(xml, formats):
             continue
 
         body = chunk[:chunk.find("</format>")]
-        components = [_attr(" " + component, "name") for component in body.split("<component ")[1:]]
+        components = {}
+        for component in body.split("<component ")[1:]:
+            components.setdefault(_attr(" " + component, "name"), _attr(" " + component, "bits"))
         numeric = _attr(" " + body.split("<component ")[1], "numericFormat")
         aspects = []
         if "D" in components:
@@ -116,6 +118,10 @@ def _format_layouts(xml, formats):
             aspects = " | ".join(aspects) if aspects else "VK_IMAGE_ASPECT_COLOR_BIT",
             planes = planes,
             numeric = "uint" if numeric == "UINT" else "sint" if numeric == "SINT" else "floating",
+            color_bits = ", ".join([
+                components[channel] if components.get(channel, "compressed") != "compressed" else "0"
+                for channel in ["R", "G", "B", "A"]
+            ]),
             compatibility = _attr(tag, "class") or "",
         )
 
@@ -444,21 +450,22 @@ def _format_table(formats, layouts):
         layout = layouts.get(enumerator)
         lines.append("        case vk::format::%s:" % enumerator)
         if layout == None:
-            lines.append("            return {\"%s\", 0, {1, 1, 1}, 0, {}, detail::numeric::floating, \"\"};" % enumerator)
+            lines.append("            return {\"%s\", 0, {1, 1, 1}, 0, {}, detail::numeric::floating, {}, \"\"};" % enumerator)
         else:
-            lines.append("            return {\"%s\", %s, {%s}, %s, %s, detail::numeric::%s, \"%s\"};" % (
+            lines.append("            return {\"%s\", %s, {%s}, %s, %s, detail::numeric::%s, {%s}, \"%s\"};" % (
                 enumerator,
                 layout.block_size,
                 layout.block_extent,
                 layout.aspects,
                 "planes_" + enumerator if layout.planes else "{}",
                 layout.numeric,
+                layout.color_bits,
                 layout.compatibility,
             ))
     lines += [
         "        }",
         "",
-        "        return {\"unknown\", 0, {1, 1, 1}, 0, {}, detail::numeric::floating, \"\"};",
+        "        return {\"unknown\", 0, {1, 1, 1}, 0, {}, detail::numeric::floating, {}, \"\"};",
         "    }",
         "} // namespace rei::gpu::vk::detail",
         "",
