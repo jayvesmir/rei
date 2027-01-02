@@ -608,8 +608,8 @@ namespace rei::net::tests {
             };
             if (request.path() == "/streamed") {
                 response.body = http::body{text_reader(text, calls), text.size()};
-            } else if (request.path() == "/unsized") {
-                response.body = http::body{text_reader(text, calls)};
+            } else if (request.path() == "/live") {
+                response.body = http::body::live(text_reader(text, calls));
             }
 
             return response;
@@ -618,7 +618,7 @@ namespace rei::net::tests {
         http::client asking{{.accept_compressed = true}};
         http::client raw{{.headers = {{.name = "Accept-Encoding", .value = "br, gzip;q=0.5"}}}};
         std::vector<std::size_t> sizes;
-        for (const auto* const path : {"/whole", "/streamed", "/unsized"}) {
+        for (const auto* const path : {"/whole", "/streamed", "/live"}) {
             const auto plain = asking.send({.url = server.url(path)});
             ASSERT_TRUE(plain) << plain.error();
             EXPECT_EQ(plain->body.text(), text);

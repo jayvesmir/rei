@@ -109,7 +109,7 @@ namespace rei::net::http {
             source.compressed.clear();
             source.taken = 0;
 
-            auto mode = source.body.size() ? crypto::chunk_mode::collect : crypto::chunk_mode::flush;
+            auto mode = source.body.live() ? crypto::chunk_mode::flush : crypto::chunk_mode::collect;
             if (source.ended) {
                 mode = crypto::chunk_mode::end;
             }
