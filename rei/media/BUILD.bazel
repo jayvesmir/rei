@@ -7,6 +7,9 @@ NOT_ON_THE_WEB = select({
     "//conditions:default": [],
 })
 
+# Highway's Bazel target declares its functions dllimport under MSVC, although it is linked statically.
+STATIC_HIGHWAY = ["HWY_DLLEXPORT="]
+
 cc_library(
     name = "error",
     include_prefix = "media",
@@ -97,6 +100,17 @@ cc_library(
 )
 
 cc_library(
+    name = "vector_targets",
+
+    hdrs = ["detail/targets.hpp"],
+
+    deps = ["@highway//:hwy"],
+
+    cxxopts = CXXOPTS,
+    visibility = ["//rei/media:__subpackages__"],
+)
+
+cc_library(
     name = "yuv",
     include_prefix = "media",
 
@@ -108,8 +122,12 @@ cc_library(
         ":image_core",
     ],
 
-    implementation_deps = ["@highway//:hwy"],
+    implementation_deps = [
+        ":vector_targets",
+        "@highway//:hwy",
+    ],
 
+    local_defines = STATIC_HIGHWAY,
     cxxopts = CXXOPTS,
     visibility = ["//rei/media:__subpackages__"],
 )
@@ -216,8 +234,12 @@ cc_library(
         "//rei/core:error",
     ],
 
-    implementation_deps = ["@highway//:hwy"],
+    implementation_deps = [
+        ":vector_targets",
+        "@highway//:hwy",
+    ],
 
+    local_defines = STATIC_HIGHWAY,
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )
@@ -477,8 +499,12 @@ cc_library(
         "//rei/core:error",
     ],
 
-    implementation_deps = ["@highway//:hwy"],
+    implementation_deps = [
+        ":vector_targets",
+        "@highway//:hwy",
+    ],
 
+    local_defines = STATIC_HIGHWAY,
     cxxopts = CXXOPTS,
     visibility = ["//visibility:public"],
 )

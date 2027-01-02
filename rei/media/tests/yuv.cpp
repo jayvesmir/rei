@@ -12,9 +12,12 @@
 
 #include "gtest/gtest.h"
 
+#include "rei/media/detail/targets.hpp"
 #include "rei/media/image/core.hpp"
 #include "rei/media/image/yuv.hpp"
 #include "rei/media/tests/support.hpp"
+
+#include "hwy/targets.h"
 
 namespace rei::media::tests {
     namespace {
@@ -147,9 +150,14 @@ namespace rei::media::tests {
 
             return packed;
         }
+
+        class media_yuv : public testing::Test {
+          protected:
+            auto TearDown() -> void override { hwy::SetSupportedTargetsForTest(0); }
+        };
     } // namespace
 
-    TEST(media_yuv, matches_libavifs_conversion_for_every_layout_depth_matrix_and_range) {
+    TEST_F(media_yuv, matches_libavifs_conversion_for_every_layout_depth_matrix_and_range) {
         const auto layouts = std::to_array({
             AVIF_PIXEL_FORMAT_YUV444,
             AVIF_PIXEL_FORMAT_YUV422,
@@ -189,9 +197,14 @@ namespace rei::media::tests {
                             const auto info =
                                 media::image_info{.width = width, .height = height, .format = format};
                             const auto wide = detail::layout_of(format).sample_bytes == 2;
-                            EXPECT_LE(deviation(by_rei(*image, info), by_libavif(*image, info), wide), 1)
-                                << depth << " bits, layout " << layout << ", matrix " << matrix << ", range "
-                                << range << ", format " << static_cast<int>(format);
+                            const auto expected = by_libavif(*image, info);
+                            for (const auto unit : hwy::SupportedAndGeneratedTargets()) {
+                                hwy::SetSupportedTargetsForTest(unit);
+                                SCOPED_TRACE(hwy::TargetName(unit));
+                                EXPECT_LE(deviation(by_rei(*image, info), expected, wide), 1)
+                                    << depth << " bits, layout " << layout << ", matrix " << matrix
+                                    << ", range " << range << ", format " << static_cast<int>(format);
+                            }
                         }
                     }
                 }
@@ -199,7 +212,7 @@ namespace rei::media::tests {
         }
     }
 
-    TEST(media_yuv, writes_alpha_as_libavif_does_and_weighs_it_as_rei_converts) {
+    TEST_F(media_yuv, writes_alpha_as_libavif_does_and_weighs_it_as_rei_converts) {
         for (const auto depth : {8U, 10U}) {
             for (const auto layout :
                  {AVIF_PIXEL_FORMAT_YUV420, AVIF_PIXEL_FORMAT_YUV444, AVIF_PIXEL_FORMAT_YUV400}) {
@@ -217,31 +230,35 @@ namespace rei::media::tests {
 
                     const auto plain =
                         media::image_info{.width = width, .height = height, .format = stored, .alpha = own};
-                    const auto native = by_rei(*image, plain);
-                    EXPECT_LE(deviation(native, by_libavif(*image, plain), depth > 8), 1);
+                    for (const auto unit : hwy::SupportedAndGeneratedTargets()) {
+                        hwy::SetSupportedTargetsForTest(unit);
+                        SCOPED_TRACE(hwy::TargetName(unit));
+                        const auto native = by_rei(*image, plain);
+                        EXPECT_LE(deviation(native, by_libavif(*image, plain), depth > 8), 1);
 
-                    for (const auto format : every_format) {
-                        const auto target = detail::layout_of(format);
-                        if ((target.sample_bytes == 2) != (depth > 8) ||
-                            (!target.color && layout != AVIF_PIXEL_FORMAT_YUV400)) {
-                            continue;
-                        }
+                        for (const auto format : every_format) {
+                            const auto target = detail::layout_of(format);
+                            if ((target.sample_bytes == 2) != (depth > 8) ||
+                                (!target.color && layout != AVIF_PIXEL_FORMAT_YUV400)) {
+                                continue;
+                            }
 
-                        for (const auto alpha :
-                             {media::alpha_mode::straight, media::alpha_mode::premultiplied}) {
-                            const auto info = media::image_info{
-                                .width = width,
-                                .height = height,
-                                .format = format,
-                                .alpha = alpha,
-                            };
-                            auto expected = std::vector<std::byte>(info.size_bytes());
-                            ASSERT_TRUE(media::convert({.info = plain, .data = native},
-                                                       {.info = info, .data = expected}));
-                            EXPECT_EQ(by_rei(*image, info), expected)
-                                << depth << " bits, layout " << layout << ", premultiplied " << premultiplied
-                                << ", format " << static_cast<int>(format) << ", alpha "
-                                << static_cast<int>(alpha);
+                            for (const auto alpha :
+                                 {media::alpha_mode::straight, media::alpha_mode::premultiplied}) {
+                                const auto info = media::image_info{
+                                    .width = width,
+                                    .height = height,
+                                    .format = format,
+                                    .alpha = alpha,
+                                };
+                                auto expected = std::vector<std::byte>(info.size_bytes());
+                                ASSERT_TRUE(media::convert({.info = plain, .data = native},
+                                                           {.info = info, .data = expected}));
+                                EXPECT_EQ(by_rei(*image, info), expected)
+                                    << depth << " bits, layout " << layout << ", premultiplied "
+                                    << premultiplied << ", format " << static_cast<int>(format) << ", alpha "
+                                    << static_cast<int>(alpha);
+                            }
                         }
                     }
                 }

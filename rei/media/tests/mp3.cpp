@@ -24,9 +24,12 @@
 #include "rei/media/audio/core.hpp"
 #include "rei/media/audio/detail.hpp"
 #include "rei/media/audio/mp3.hpp"
+#include "rei/media/detail/targets.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tests/support.hpp"
 #include "rei/media/tracks.hpp"
+
+#include "hwy/targets.h"
 
 namespace rei::media::tests {
     namespace {
@@ -203,35 +206,44 @@ namespace rei::media::tests {
 
             return made;
         }
+
+        class media_mp3_decoder : public testing::Test {
+          protected:
+            auto TearDown() -> void override { hwy::SetSupportedTargetsForTest(0); }
+        };
     } // namespace
 
-    TEST(media_mp3, decodes_lame_streams_of_every_mpeg_version_to_the_samples_ffmpeg_gives) {
-        for (const auto* const name : {"mp3_joint", "mp3_mono", "mp3_low"}) {
-            const auto frames = frames_of(read_file(sound_fixture(std::string{name} + ".mp3")));
-            ASSERT_GT(frames.size(), 5uz) << name;
+    TEST_F(media_mp3_decoder, decodes_lame_streams_of_every_mpeg_version_to_the_samples_ffmpeg_gives) {
+        for (const auto unit : hwy::SupportedAndGeneratedTargets()) {
+            hwy::SetSupportedTargetsForTest(unit);
+            SCOPED_TRACE(hwy::TargetName(unit));
+            for (const auto* const name : {"mp3_joint", "mp3_mono", "mp3_low"}) {
+                const auto frames = frames_of(read_file(sound_fixture(std::string{name} + ".mp3")));
+                ASSERT_GT(frames.size(), 5uz) << name;
 
-            const auto stream = stream_of(frames.front());
-            auto decoder = decoder_for(stream);
-            auto decoded = std::vector<float>{};
-            auto packet = std::vector<float>{};
-            for (const auto& frame : frames) {
-                const auto result = decoder.decode(frame, packet);
-                ASSERT_TRUE(result) << name << ": " << result.error();
-                EXPECT_TRUE(std::cmp_equal(packet.size(), *detail::packet_length(stream, frame) *
-                                                              stream.sound.channels.count));
-                decoded.append_range(packet);
+                const auto stream = stream_of(frames.front());
+                auto decoder = decoder_for(stream);
+                auto decoded = std::vector<float>{};
+                auto packet = std::vector<float>{};
+                for (const auto& frame : frames) {
+                    const auto result = decoder.decode(frame, packet);
+                    ASSERT_TRUE(result) << name << ": " << result.error();
+                    EXPECT_TRUE(std::cmp_equal(packet.size(), *detail::packet_length(stream, frame) *
+                                                                  stream.sound.channels.count));
+                    decoded.append_range(packet);
+                }
+
+                const auto reference =
+                    samples<std::int16_t>(read_file(sound_fixture(std::string{name} + ".s16")));
+                ASSERT_EQ(reference.size(), decoded.size()) << name;
+                auto furthest = 0.0F;
+                for (auto i = 0uz; i < decoded.size(); i++) {
+                    const auto expected = static_cast<float>(reference[i]) / 32'768.0F;
+                    furthest = std::max(furthest, std::abs(std::clamp(decoded[i], -1.0F, 1.0F) - expected));
+                }
+
+                EXPECT_LE(furthest, 1.0F / 32'768.0F) << name;
             }
-
-            const auto reference =
-                samples<std::int16_t>(read_file(sound_fixture(std::string{name} + ".s16")));
-            ASSERT_EQ(reference.size(), decoded.size()) << name;
-            auto furthest = 0.0F;
-            for (auto i = 0uz; i < decoded.size(); i++) {
-                const auto expected = static_cast<float>(reference[i]) / 32'768.0F;
-                furthest = std::max(furthest, std::abs(std::clamp(decoded[i], -1.0F, 1.0F) - expected));
-            }
-
-            EXPECT_LE(furthest, 1.0F / 32'768.0F) << name;
         }
     }
 

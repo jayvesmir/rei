@@ -11,20 +11,63 @@
 #include <utility>
 #include <vector>
 
-#include "hwy/highway.h"
-
 #include "rei/core/error.hpp"
 #include "rei/media/audio/resample.hpp"
+#include "rei/media/detail/targets.hpp"
 #include "rei/media/error_code.hpp"
 #include "rei/media/tracks.hpp"
 
+#undef HWY_TARGET_INCLUDE
+#define HWY_TARGET_INCLUDE "rei/media/audio/resample.cpp"
+#include "hwy/foreach_target.h"
+
+#include "hwy/highway.h"
+
 HWY_BEFORE_NAMESPACE();
 
-namespace rei::media {
+namespace rei::media::HWY_NAMESPACE {
     namespace {
         namespace portable = hwy::HWY_NAMESPACE;
 
         using floats = portable::ScalableTag<float>;
+
+        HWY_ATTR auto dot(std::span<const float> weights, std::span<const float> values) -> float {
+            const auto tag = floats{};
+            const auto lanes = portable::Lanes(tag);
+            auto first = portable::Zero(tag);
+            auto second = portable::Zero(tag);
+            auto index = 0uz;
+            while (index + (2 * lanes) <= weights.size()) {
+                first = portable::MulAdd(portable::LoadU(tag, weights.data() + index),
+                                         portable::LoadU(tag, values.data() + index), first);
+                second = portable::MulAdd(portable::LoadU(tag, weights.data() + index + lanes),
+                                          portable::LoadU(tag, values.data() + index + lanes), second);
+                index += 2 * lanes;
+            }
+
+            if (index + lanes <= weights.size()) {
+                first = portable::MulAdd(portable::LoadU(tag, weights.data() + index),
+                                         portable::LoadU(tag, values.data() + index), first);
+                index += lanes;
+            }
+
+            auto sum = portable::ReduceSum(tag, portable::Add(first, second));
+            while (index < weights.size()) {
+                sum += weights[index] * values[index];
+                index++;
+            }
+
+            return sum;
+        }
+    } // namespace
+} // namespace rei::media::HWY_NAMESPACE
+
+HWY_AFTER_NAMESPACE();
+
+#if HWY_ONCE
+namespace rei::media {
+    namespace {
+        HWY_EXPORT(dot);
 
         constexpr auto lowest_rate = std::uint32_t{8'000};
         constexpr auto highest_rate = std::uint32_t{384'000};
@@ -174,29 +217,6 @@ namespace rei::media {
             return sum;
         }
 
-        HWY_ATTR auto dot(std::span<const float> weights, std::span<const float> values) noexcept -> float {
-            const auto tag = floats{};
-            const auto lanes = portable::Lanes(tag);
-            auto first = portable::Zero(tag);
-            auto second = portable::Zero(tag);
-            auto index = 0uz;
-            while (index + (2 * lanes) <= weights.size()) {
-                first = portable::MulAdd(portable::LoadU(tag, weights.data() + index),
-                                         portable::LoadU(tag, values.data() + index), first);
-                second = portable::MulAdd(portable::LoadU(tag, weights.data() + index + lanes),
-                                          portable::LoadU(tag, values.data() + index + lanes), second);
-                index += 2 * lanes;
-            }
-
-            auto sum = portable::ReduceSum(tag, portable::Add(first, second));
-            while (index < weights.size()) {
-                sum += weights[index] * values[index];
-                index++;
-            }
-
-            return sum;
-        }
-
         auto normalize(std::span<float> row) noexcept -> void {
             const auto sum = std::accumulate(row.begin(), row.end(), 0.0);
             for (auto& weight : row) {
@@ -315,8 +335,9 @@ namespace rei::media {
         for (auto i = 0uz; i < count; i++) {
             const auto sample = input.subspan(i * inputs, inputs);
             for (auto output = 0uz; output < outputs; output++) {
+                const auto weights = std::span{m_mix}.subspan(output * inputs, inputs);
                 m_mixed[(i * outputs) + output] =
-                    dot(std::span{m_mix}.subspan(output * inputs, inputs), sample);
+                    std::inner_product(weights.begin(), weights.end(), sample.begin(), 0.0f);
             }
         }
 
@@ -373,7 +394,8 @@ namespace rei::media {
             const auto row = _row(m_phase);
             const auto offset = static_cast<std::size_t>(m_index - m_reach + 1 - m_first);
             for (auto channel = 0uz; channel < channels; channel++) {
-                into.push_back(dot(row, std::span{m_history[channel]}.subspan(offset, taps)));
+                into.push_back(
+                    HWY_DYNAMIC_DISPATCH(dot)(row, std::span{m_history[channel]}.subspan(offset, taps)));
             }
 
             m_index += step;
@@ -463,5 +485,4 @@ namespace rei::media {
         m_produced = 0;
     }
 } // namespace rei::media
-
-HWY_AFTER_NAMESPACE();
+#endif
