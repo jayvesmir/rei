@@ -168,8 +168,12 @@ namespace rei::net::tests {
         ASSERT_TRUE(connection.finish());
 
         const http::response_head chunked{.headers = {{.name = "Transfer-Encoding", .value = "chunked"}}};
-        ASSERT_TRUE(connection.write_head(chunked, "GET"));
+        ASSERT_TRUE(connection.write_head(sized, "GET"));
+        EXPECT_FALSE(connection.head_sent());
+        ASSERT_TRUE(connection.write_head(chunked, "GET")) << "a head that is held back can be replaced";
         ASSERT_TRUE(connection.write_body(tests::as_bytes("ab")));
+        EXPECT_TRUE(connection.head_sent());
+        EXPECT_TRUE(tests::has_error(connection.write_head(sized, "GET"), std::errc::invalid_argument));
         ASSERT_TRUE(connection.write_body(tests::as_bytes("cd")));
         ASSERT_TRUE(connection.finish());
 

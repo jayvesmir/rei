@@ -1047,7 +1047,7 @@ namespace rei::net::tests {
         }
     }
 
-    TEST(http_client_server, hooks_tell_an_answer_cut_short_from_one_that_never_went_out) {
+    TEST(http_client_server, a_body_that_fails_cuts_the_answer_short_or_gives_500_when_nothing_went_out) {
         const auto failing_after = [](std::int32_t fills) -> http::body {
             return http::body{
                 [fills](std::span<std::byte> out) mutable -> std::expected<std::size_t, rei::error> {
@@ -1066,6 +1066,7 @@ namespace rei::net::tests {
             "GET /cut", [&](http::request&) -> http::response { return {.body = failing_after(1)}; }));
         ASSERT_TRUE(router.route(
             "GET /nothing", [&](http::request&) -> http::response { return {.body = failing_after(0)}; }));
+        ASSERT_TRUE(router.route("GET /fine", [&](http::request&) -> http::response { return {}; }));
         ASSERT_TRUE(router.route(
             "GET /endless", [&](http::request&) -> http::response { return {.body = failing_after(-1)}; }));
 
@@ -1075,9 +1076,11 @@ namespace rei::net::tests {
             const auto cut = exchange_raw(server.port(), "GET /cut HTTP/1.1\r\nHost: a\r\n\r\n");
             ASSERT_TRUE(cut) << cut.error();
             EXPECT_TRUE(cut->starts_with("HTTP/1.1 200 OK\r\n"));
-            const auto nothing = exchange_raw(server.port(), "GET /nothing HTTP/1.1\r\nHost: a\r\n\r\n");
+            const auto nothing = exchange_raw(server.port(), "GET /fine HTTP/1.1\r\nHost: a\r\n\r\n"
+                                                             "GET /nothing HTTP/1.1\r\nHost: a\r\n\r\n");
             ASSERT_TRUE(nothing) << nothing.error();
-            EXPECT_EQ(*nothing, "");
+            EXPECT_TRUE(nothing->starts_with("HTTP/1.1 200 OK\r\n"));
+            EXPECT_TRUE(nothing->contains("\r\n\r\nHTTP/1.1 500 Internal Server Error\r\n"));
 
             auto leaving = connect_to(server.port());
             ASSERT_TRUE(leaving) << leaving.error();
@@ -1086,10 +1089,15 @@ namespace rei::net::tests {
             ASSERT_TRUE(leaving->receive(first));
         }
 
-        EXPECT_EQ(heard.answers, (std::vector<std::string>{"200 OK, GET /cut", "200 OK, GET /endless"}));
+        EXPECT_EQ(heard.answers, (std::vector<std::string>{
+                                     "200 OK, GET /cut",
+                                     "200 OK, GET /fine",
+                                     "500 Internal Server Error, GET /nothing",
+                                     "200 OK, GET /endless",
+                                 }));
         EXPECT_EQ(heard.errors, (std::vector<std::string>{
                                     "200 OK, unknown: reader",
-                                    "no status, unknown: reader",
+                                    "500 Internal Server Error, unknown: reader",
                                 }));
     }
 
