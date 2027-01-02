@@ -157,7 +157,14 @@ namespace rei::ml::backend::cpu {
             };
             auto kept = outer;
             kept.append_range(inner);
-            shape.kept = layout_of(kept, std::span{&result, 1});
+            const auto strides = backend::strides_over_source(node, extents.size(), result.strides);
+            const auto over_source = cpu::writable_view{
+                .dtype = result.dtype,
+                .extents = extents,
+                .strides = strides,
+                .bytes = result.bytes,
+            };
+            shape.kept = layout_of(kept, std::span{&over_source, 1});
             outer.append_range(folded);
             outer.append_range(inner);
             shape.source = layout_of(outer, inputs);

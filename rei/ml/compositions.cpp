@@ -38,18 +38,20 @@ namespace rei::ml {
             }
 
             const auto wide = located{detail::widened(value, location), location};
-            const auto below = wide - ml::detach(ml::max(wide, {axis}, location), location);
+            const auto below =
+                wide - ml::detach(ml::max(wide, {axis}, ml::reduced_axes::keep, location), location);
             const auto powers = located{ml::exp(below, ml::precision::full, location), location};
 
             return exponentials{
                 .below = below,
                 .powers = powers,
-                .total = {ml::sum(powers, {axis}, location), location},
+                .total = {ml::sum(powers, {axis}, ml::reduced_axes::keep, location), location},
             };
         }
 
         auto first_place_of(std::string_view name, const ml::array& value, std::int32_t axis,
-                            std::source_location location, const auto& best_along) -> ml::array {
+                            ml::reduced_axes reduced, std::source_location location, const auto& best_along)
+            -> ml::array {
             const auto along = detail::ordered_axis_in(name, value, axis, location);
             if (!along) {
                 return along.error();
@@ -64,7 +66,7 @@ namespace rei::ml {
             const auto is_best = ml::equal(ml::operand{value, location}, best_along({axis}));
             const auto behind =
                 ml::operand{ml::array::make(ml::shape{extents}, places_behind, location), location};
-            const auto most_behind = ml::max(ml::select(is_best, behind, 0), {axis}, location);
+            const auto most_behind = ml::max(ml::select(is_best, behind, 0), {axis}, reduced, location);
 
             return ml::operand{count - 1, location} - most_behind;
         }
@@ -140,16 +142,20 @@ namespace rei::ml {
         return ml::convert(total, value.dtype(), location);
     }
 
-    auto argmax(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
-        return first_place_of("argmax", value, axis, location, [&](const ml::axes& along) -> ml::array {
-            return ml::max(value, along, location);
-        });
+    auto argmax(const ml::array& value, std::int32_t axis, ml::reduced_axes reduced,
+                std::source_location location) -> ml::array {
+        return first_place_of("argmax", value, axis, reduced, location,
+                              [&](const ml::axes& along) -> ml::array {
+                                  return ml::max(value, along, ml::reduced_axes::keep, location);
+                              });
     }
 
-    auto argmin(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {
-        return first_place_of("argmin", value, axis, location, [&](const ml::axes& along) -> ml::array {
-            return ml::min(value, along, location);
-        });
+    auto argmin(const ml::array& value, std::int32_t axis, ml::reduced_axes reduced,
+                std::source_location location) -> ml::array {
+        return first_place_of("argmin", value, axis, reduced, location,
+                              [&](const ml::axes& along) -> ml::array {
+                                  return ml::min(value, along, ml::reduced_axes::keep, location);
+                              });
     }
 
     auto softmax(const ml::array& value, std::int32_t axis, std::source_location location) -> ml::array {

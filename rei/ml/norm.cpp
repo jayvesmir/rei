@@ -93,13 +93,13 @@ namespace rei::ml {
 
         auto spread_of(const ml::array& value, const ml::axes& axes, std::source_location location)
             -> spread {
-            auto mean = ml::mean(value, axes, location);
+            auto mean = ml::mean(value, axes, ml::reduced_axes::keep, location);
             const auto centered = located{value, location} - mean;
 
             return {
                 .mean = std::move(mean),
                 .centered = centered,
-                .variance = {ml::mean(centered * centered, axes, location), location},
+                .variance = {ml::mean(centered * centered, axes, ml::reduced_axes::keep, location), location},
             };
         }
 
@@ -296,7 +296,8 @@ namespace rei::ml {
         return scaled("rms_norm", value, std::nullopt, weight, std::nullopt, location,
                       [&](const ml::array& wide, const ml::array& factor) -> ml::array {
                           const auto row = located{wide, location};
-                          const auto power = located{ml::mean(row * row, {-1}, location), location};
+                          const auto power =
+                              located{ml::mean(row * row, {-1}, ml::reduced_axes::keep, location), location};
 
                           return row / ml::sqrt(power + epsilon, location) * factor;
                       });

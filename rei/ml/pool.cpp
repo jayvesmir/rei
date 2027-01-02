@@ -100,15 +100,6 @@ namespace rei::ml {
 
             return result;
         }
-
-        auto without_windows(const ml::array& folded, std::source_location location) -> ml::array {
-            if (folded.error()) {
-                return folded;
-            }
-
-            const auto extents = folded.shape().extents();
-            return ml::reshape(folded, {extents[0], extents[1], extents[2], extents[4]}, location);
-        }
     } // namespace
 
     auto max_pool(const ml::array& value, const ml::pool_options& options, std::source_location location)
@@ -121,9 +112,10 @@ namespace rei::ml {
         if (std::uint64_t{options.window[0]} * options.window[1] > most_for_one_lane ||
             std::ranges::max(extents) > detail::largest_picture) {
             const auto lowest = -std::numeric_limits<double>::infinity();
-            const auto largest = ml::max(windows(value, options, lowest, location), {3, 5}, location);
+            const auto largest =
+                ml::max(windows(value, options, lowest, location), {3, 5}, ml::reduced_axes::drop, location);
 
-            return ml::convert(without_windows(largest, location), value.dtype(), location);
+            return ml::convert(largest, value.dtype(), location);
         }
 
         return detail::operation::make(
@@ -143,8 +135,9 @@ namespace rei::ml {
             return *refused;
         }
 
-        const auto averages = ml::mean(windows(value, options, 0, location), {3, 5}, location);
+        const auto averages =
+            ml::mean(windows(value, options, 0, location), {3, 5}, ml::reduced_axes::drop, location);
 
-        return ml::convert(without_windows(averages, location), value.dtype(), location);
+        return ml::convert(averages, value.dtype(), location);
     }
 } // namespace rei::ml

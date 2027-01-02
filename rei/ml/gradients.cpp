@@ -172,19 +172,27 @@ namespace rei::ml {
 
         auto pull(const nodes::reduce& node, const step& step) -> ml::array {
             const auto& input = step.inputs[0];
+            auto extents = std::ranges::to<std::vector>(input.shape().extents());
+            for (const auto axis : node.axes) {
+                extents[axis] = 1;
+            }
+            const auto kept = ml::shape{std::move(extents)};
+            const auto slope = ml::reshape(step.slope, kept, step.location);
             if (node.kind == nodes::reduction::sum) {
-                return ml::broadcast(step.slope, input.shape(), step.location);
+                return ml::broadcast(slope, input.shape(), step.location);
             }
 
-            const auto dtype = step.slope.dtype();
+            const auto dtype = slope.dtype();
             const auto wide = detail::widened(dtype);
             const auto axes = node.axes | std::views::transform([](std::uint32_t axis) -> std::int32_t {
                                   return static_cast<std::int32_t>(axis);
                               }) |
                               std::ranges::to<std::vector>();
-            const auto ties = ml::equal(step.here(input), step.result);
-            const auto count = ml::sum(ml::convert(ties, wide, step.location), axes, step.location);
-            const auto share = step.here(ml::convert(step.slope, wide, step.location)) / count;
+            const auto largest = step.here(ml::reshape(step.result, kept, step.location));
+            const auto ties = ml::equal(step.here(input), largest);
+            const auto count =
+                ml::sum(ml::convert(ties, wide, step.location), axes, ml::reduced_axes::keep, step.location);
+            const auto share = step.here(ml::convert(slope, wide, step.location)) / count;
 
             return ml::select(ties, step.here(ml::convert(share, dtype, step.location)), 0);
         }
@@ -223,8 +231,7 @@ namespace rei::ml {
 
         auto pull(nodes::convolve node, const step& step) -> ml::array {
             if (step.input == 2) {
-                return ml::reshape(ml::sum(step.slope, {0, 2, 3}, step.location), step.inputs[2].shape(),
-                                   step.location);
+                return ml::sum(step.slope, {0, 2, 3}, ml::reduced_axes::drop, step.location);
             }
 
             node.is_slope = true;
@@ -322,7 +329,8 @@ namespace rei::ml {
                 }
             }
 
-            return ml::reshape(ml::sum(step.slope, axes, step.location), shape, step.location);
+            return ml::reshape(ml::sum(step.slope, axes, ml::reduced_axes::keep, step.location), shape,
+                               step.location);
         }
 
         auto pull([[maybe_unused]] const nodes::reshape& node, const step& step) -> ml::array {
@@ -708,7 +716,7 @@ namespace rei::ml {
             }
 
             const auto& added = wide.emplace_back(ml::convert(slope, dtype, location), location);
-            squares = squares + ml::reshape(ml::sum(added * added, location), {}, location);
+            squares = squares + ml::sum(added * added, ml::reduced_axes::drop, location);
         }
 
         const auto norm = located{ml::sqrt(squares, location), location};

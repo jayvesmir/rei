@@ -91,6 +91,8 @@ namespace rei::ml::backend {
         -> backend::extents;
     [[nodiscard]] auto bytes_in_rows(ml::dtype dtype, std::span<const std::uint64_t> extents)
         -> std::uint64_t;
+    [[nodiscard]] auto strides_over_source(const ml::detail::nodes::reduce& node, std::size_t source_rank,
+                                           std::span<const std::uint64_t> result_strides) -> backend::extents;
     [[nodiscard]] auto merged(std::span<const backend::tensor> operands) -> backend::layout;
     [[nodiscard]] auto contiguous(const backend::tensor& tensor) -> bool;
     [[nodiscard]] auto turned(backend::tensor stack) -> backend::tensor;

@@ -398,7 +398,7 @@ namespace {
             {
                 .name = "read again later",
                 .made = [](const ml::array& value) -> ml::array {
-                    const auto rows = ml::max((value * 2) + 1, {1});
+                    const auto rows = ml::max((value * 2) + 1, {1}, ml::reduced_axes::keep);
                     return rows + ml::max(value * value, {0});
                 },
                 .in_place = false,

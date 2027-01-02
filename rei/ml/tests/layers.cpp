@@ -619,7 +619,8 @@ namespace {
             for (const auto& given : {targets, computed}) {
                 const auto loss = ml::cross_entropy(scores, given, left_out);
                 const auto slope = ml::gradients(loss, {scores}).front();
-                EXPECT_EQ(loss.shape(), ml::cross_entropy(scores, computed).shape());
+                EXPECT_EQ(loss.shape(), ml::shape{});
+                EXPECT_EQ(ml::cross_entropy(scores, given).shape(), ml::shape{});
                 expect_near(ml::dtype::float32, read<double>(loss), {expected}, 0x1p-20);
                 expect_near(ml::dtype::float32, read<double>(slope),
                             {0.25, -0.25, 0, 0, share / 2, -share / 2, 0, 0}, 0x1p-20);

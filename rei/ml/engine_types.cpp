@@ -38,4 +38,5 @@ namespace rei::ml {
 template auto rei::core::detail::enum_text(rei::ml::preference value) -> std::string;
 template auto rei::core::detail::enum_text(rei::ml::matrix_units value) -> std::string;
 template auto rei::core::detail::enum_text(rei::ml::precision value) -> std::string;
+template auto rei::core::detail::enum_text(rei::ml::reduced_axes value) -> std::string;
 template auto rei::core::detail::enum_text(rei::ml::shader_language value) -> std::string;

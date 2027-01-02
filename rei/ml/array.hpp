@@ -105,6 +105,7 @@ namespace rei::ml {
     using axes = std::vector<std::int32_t>;
 
     enum class precision : std::uint8_t { full, native };
+    enum class reduced_axes : std::uint8_t { drop, keep };
 
     struct range {
         std::uint64_t begin{};
@@ -193,27 +194,33 @@ namespace rei::ml {
                                    std::source_location location = std::source_location::current())
         -> ml::array;
 
-    [[nodiscard]] auto sum(const ml::array& value,
+    [[nodiscard]] auto sum(const ml::array& value, ml::reduced_axes reduced = ml::reduced_axes::drop,
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto sum(const ml::array& value, const ml::axes& axes,
+                           ml::reduced_axes reduced = ml::reduced_axes::drop,
                            std::source_location location = std::source_location::current()) -> ml::array;
-    [[nodiscard]] auto max(const ml::array& value,
+    [[nodiscard]] auto max(const ml::array& value, ml::reduced_axes reduced = ml::reduced_axes::drop,
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto max(const ml::array& value, const ml::axes& axes,
+                           ml::reduced_axes reduced = ml::reduced_axes::drop,
                            std::source_location location = std::source_location::current()) -> ml::array;
-    [[nodiscard]] auto min(const ml::array& value,
+    [[nodiscard]] auto min(const ml::array& value, ml::reduced_axes reduced = ml::reduced_axes::drop,
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto min(const ml::array& value, const ml::axes& axes,
+                           ml::reduced_axes reduced = ml::reduced_axes::drop,
                            std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto cumsum(const ml::array& value, std::int32_t axis,
                               std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto argmax(const ml::array& value, std::int32_t axis,
+                              ml::reduced_axes reduced = ml::reduced_axes::drop,
                               std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto argmin(const ml::array& value, std::int32_t axis,
+                              ml::reduced_axes reduced = ml::reduced_axes::drop,
                               std::source_location location = std::source_location::current()) -> ml::array;
-    [[nodiscard]] auto mean(const ml::array& value,
+    [[nodiscard]] auto mean(const ml::array& value, ml::reduced_axes reduced = ml::reduced_axes::drop,
                             std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto mean(const ml::array& value, const ml::axes& axes,
+                            ml::reduced_axes reduced = ml::reduced_axes::drop,
                             std::source_location location = std::source_location::current()) -> ml::array;
     [[nodiscard]] auto matmul(const ml::array& left, const ml::array& right,
                               std::source_location location = std::source_location::current()) -> ml::array;
@@ -280,3 +287,4 @@ namespace rei::ml {
 } // namespace rei::ml
 
 template <> struct std::formatter<rei::ml::precision> : rei::core::detail::enum_formatter {};
+template <> struct std::formatter<rei::ml::reduced_axes> : rei::core::detail::enum_formatter {};

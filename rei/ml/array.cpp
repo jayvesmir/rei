@@ -237,7 +237,7 @@ namespace rei::ml {
         }
 
         auto fold(std::string_view name, nodes::reduction kind, const ml::array& value, const ml::axes& axes,
-                  std::source_location location) -> ml::array {
+                  ml::reduced_axes reduced, std::source_location location) -> ml::array {
             if (value.error()) {
                 return value;
             }
@@ -258,9 +258,16 @@ namespace rei::ml {
                 extents[axis] = 1;
             }
 
+            const auto has_folded = !std::ranges::equal(extents, value.shape().extents());
+            if (reduced == ml::reduced_axes::drop) {
+                for (const auto axis : *folded | std::views::reverse) {
+                    extents.erase(std::next(extents.begin(), static_cast<std::ptrdiff_t>(axis)));
+                }
+            }
+
             auto shape = ml::shape{std::move(extents)};
-            if (shape == value.shape()) {
-                return value;
+            if (!has_folded) {
+                return ml::reshape(value, shape, location);
             }
 
             return operation::make(nodes::reduce{.kind = kind, .axes = std::move(*folded)}, {value},
@@ -484,44 +491,49 @@ namespace rei::ml {
         return apply({.function = nodes::function::erf}, value, location);
     }
 
-    auto sum(const ml::array& value, std::source_location location) -> ml::array {
-        return fold("sum", nodes::reduction::sum, value, detail::every_axis(value), location);
+    auto sum(const ml::array& value, ml::reduced_axes reduced, std::source_location location) -> ml::array {
+        return ml::sum(value, detail::every_axis(value), reduced, location);
     }
 
-    auto sum(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
-        return fold("sum", nodes::reduction::sum, value, axes, location);
+    auto sum(const ml::array& value, const ml::axes& axes, ml::reduced_axes reduced,
+             std::source_location location) -> ml::array {
+        return fold("sum", nodes::reduction::sum, value, axes, reduced, location);
     }
 
-    auto max(const ml::array& value, std::source_location location) -> ml::array {
-        return fold("max", nodes::reduction::max, value, detail::every_axis(value), location);
+    auto max(const ml::array& value, ml::reduced_axes reduced, std::source_location location) -> ml::array {
+        return ml::max(value, detail::every_axis(value), reduced, location);
     }
 
-    auto max(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
-        return fold("max", nodes::reduction::max, value, axes, location);
+    auto max(const ml::array& value, const ml::axes& axes, ml::reduced_axes reduced,
+             std::source_location location) -> ml::array {
+        return fold("max", nodes::reduction::max, value, axes, reduced, location);
     }
 
-    auto min(const ml::array& value, std::source_location location) -> ml::array {
-        return ml::min(value, detail::every_axis(value), location);
+    auto min(const ml::array& value, ml::reduced_axes reduced, std::source_location location) -> ml::array {
+        return ml::min(value, detail::every_axis(value), reduced, location);
     }
 
-    auto min(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
+    auto min(const ml::array& value, const ml::axes& axes, ml::reduced_axes reduced,
+             std::source_location location) -> ml::array {
         const auto is_ordered = !value.error() && std::ranges::contains(computed_dtypes, value.dtype());
         const auto turned = is_ordered ? in_reverse_order(value, location) : value;
-        const auto largest = fold("min", nodes::reduction::max, turned, axes, location);
+        const auto largest = fold("min", nodes::reduction::max, turned, axes, reduced, location);
 
         return largest.error() ? largest : in_reverse_order(largest, location);
     }
 
-    auto mean(const ml::array& value, std::source_location location) -> ml::array {
-        return ml::mean(value, detail::every_axis(value), location);
+    auto mean(const ml::array& value, ml::reduced_axes reduced, std::source_location location) -> ml::array {
+        return ml::mean(value, detail::every_axis(value), reduced, location);
     }
 
-    auto mean(const ml::array& value, const ml::axes& axes, std::source_location location) -> ml::array {
+    auto mean(const ml::array& value, const ml::axes& axes, ml::reduced_axes reduced,
+              std::source_location location) -> ml::array {
         if (const auto refused = detail::refused_unless_floating("mean", {value}, location)) {
             return *refused;
         }
 
-        auto total = fold("mean", nodes::reduction::sum, detail::widened(value, location), axes, location);
+        auto total =
+            fold("mean", nodes::reduction::sum, detail::widened(value, location), axes, reduced, location);
         if (total.error()) {
             return total;
         }

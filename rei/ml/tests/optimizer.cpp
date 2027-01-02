@@ -90,7 +90,7 @@ namespace {
             auto losses = std::vector<float>{};
             for (auto i = 0U; i < steps; i++) {
                 const auto inputs = fractions(run.random, {32, 2});
-                const auto targets = ml::sum(inputs * inputs, {1});
+                const auto targets = ml::sum(inputs * inputs, {1}, ml::reduced_axes::keep);
                 const auto difference = run.network(inputs) - targets;
                 const auto loss = ml::mean(difference * difference);
                 const auto slopes = ml::gradients(loss, run.network.parameters());
@@ -118,7 +118,8 @@ namespace {
             auto used = std::vector<std::uint64_t>{};
             for (auto step = 1; step <= 200; step++) {
                 const auto inputs = fractions(random, {32, 2});
-                const auto difference = network.train(inputs) - ml::sum(inputs * inputs, {1});
+                const auto targets = ml::sum(inputs * inputs, {1}, ml::reduced_axes::keep);
+                const auto difference = network.train(inputs) - targets;
                 const auto loss = ml::mean(difference * difference);
                 const auto slopes = ml::gradients(loss, network.parameters());
 

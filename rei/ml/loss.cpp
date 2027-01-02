@@ -52,9 +52,11 @@ namespace rei::ml {
                 located{ml::reshape(targets, ml::shape{std::move(extents)}, location), location};
             const auto wanted = ml::equal(rows, detail::counted(targets.dtype(), classes, location));
             const auto shares = ml::log_softmax(detail::widened(scores, location), -1, location);
-            const auto chosen = ml::sum(ml::select(wanted, {shares, location}, 0), {-1}, location);
+            const auto chosen =
+                ml::sum(ml::select(wanted, {shares, location}, 0), {-1}, ml::reduced_axes::keep, location);
             if (!ignored) {
-                return ml::convert(-located{ml::mean(chosen, location), location}, scores.dtype(), location);
+                return ml::convert(-located{ml::mean(chosen, ml::reduced_axes::drop, location), location},
+                                   scores.dtype(), location);
             }
 
             const auto is_kept = ml::not_equal(rows, {*ignored, location});
@@ -63,9 +65,11 @@ namespace rei::ml {
             }
 
             const auto total =
-                located{ml::sum(ml::select(is_kept, {chosen, location}, 0), location), location};
-            const auto count =
-                located{ml::sum(ml::convert(is_kept, shares.dtype(), location), location), location};
+                located{ml::sum(ml::select(is_kept, {chosen, location}, 0), ml::reduced_axes::drop, location),
+                        location};
+            const auto count = located{
+                ml::sum(ml::convert(is_kept, shares.dtype(), location), ml::reduced_axes::drop, location),
+                location};
             return ml::convert(-total / ml::maximum(count, 1), scores.dtype(), location);
         }
     } // namespace
@@ -98,7 +102,7 @@ namespace rei::ml {
         const auto above = top + ml::log(low + high, ml::precision::full, location);
         const auto losses = above - (wide * detail::widened(targets, location));
 
-        return ml::convert(ml::mean(losses, location), scores.dtype(), location);
+        return ml::convert(ml::mean(losses, ml::reduced_axes::drop, location), scores.dtype(), location);
     }
 
     auto mean_squared_error(const ml::array& values, const ml::array& targets, std::source_location location)
@@ -114,6 +118,7 @@ namespace rei::ml {
 
         const auto distance =
             located{detail::widened(values, location), location} - detail::widened(targets, location);
-        return ml::convert(ml::mean(distance * distance, location), values.dtype(), location);
+        return ml::convert(ml::mean(distance * distance, ml::reduced_axes::drop, location), values.dtype(),
+                           location);
     }
 } // namespace rei::ml
