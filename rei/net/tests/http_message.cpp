@@ -74,6 +74,36 @@ namespace rei::net::tests {
         EXPECT_EQ(http::body{}.size(), 0u);
     }
 
+    TEST(http_message, a_body_reads_what_has_arrived_or_fills_the_span) {
+        auto calls = 0uz;
+        const auto reader = [&calls](std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+            constexpr auto fills = std::to_array({2uz, 1uz, 3uz, 1uz, 0uz});
+            const auto size = fills.at(calls++);
+            std::ranges::fill(out.first(size), std::byte{'x'});
+            return size;
+        };
+
+        std::array<std::byte, 4> out{};
+        auto live = http::body::live(reader, 7);
+        EXPECT_TRUE(live.live());
+        EXPECT_TRUE(live.streamed());
+        EXPECT_EQ(live.size(), 7u);
+        EXPECT_EQ(live.read_some(out), 2u);
+        EXPECT_EQ(live.read(out), 4u);
+        EXPECT_EQ(live.read(out), 1u);
+        EXPECT_EQ(live.read_some(out), 0u);
+        EXPECT_EQ(calls, 5u);
+
+        calls = 0;
+        http::body ended_by_a_short_fill{reader};
+        EXPECT_FALSE(ended_by_a_short_fill.live());
+        EXPECT_EQ(ended_by_a_short_fill.read_some(out), 2u);
+        EXPECT_EQ(ended_by_a_short_fill.read_some(out), 0u);
+        EXPECT_EQ(calls, 1u);
+
+        EXPECT_TRUE(tests::has_error(live.read_some({}), std::errc::invalid_argument));
+    }
+
     TEST(http_message, what_an_exchange_holds_can_be_printed) {
         static_assert(std::formattable<std::vector<net::ip_endpoint>, char>);
 

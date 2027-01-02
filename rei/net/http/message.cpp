@@ -12,6 +12,7 @@
 
 #include "rei/core/ascii.hpp"
 #include "rei/core/error.hpp"
+#include "rei/core/error_code.hpp"
 #include "rei/net/http.hpp"
 
 namespace rei::net::http {
@@ -62,9 +63,43 @@ namespace rei::net::http {
     body::body(http::body_reader reader, std::optional<std::uint64_t> size)
         : m_reader(std::move(reader)), m_size(size) {}
 
+    auto body::live(http::body_reader reader, std::optional<std::uint64_t> size) -> http::body {
+        http::body made{std::move(reader), size};
+        made.m_live = true;
+
+        return made;
+    }
+
     auto body::read(std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+        auto filled = 0uz;
+        while (filled < out.size()) {
+            const auto read = read_some(out.subspan(filled));
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+            if (*read == 0) {
+                break;
+            }
+
+            filled += *read;
+        }
+
+        return filled;
+    }
+
+    auto body::read_some(std::span<std::byte> out) -> std::expected<std::size_t, rei::error> {
+        if (out.empty()) {
+            return std::unexpected(
+                rei::error{core::make_error_code(core::error_code::invalid_argument), "empty output buffer"});
+        }
+        if (m_ended) {
+            return 0;
+        }
         if (m_reader) {
-            return m_reader(out);
+            const auto filled = m_reader(out);
+            m_ended = filled && (m_live ? *filled == 0 : *filled < out.size());
+
+            return filled;
         }
 
         const auto unread = std::span{m_data}.subspan(m_read);

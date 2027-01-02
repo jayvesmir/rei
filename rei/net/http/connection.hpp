@@ -108,11 +108,12 @@ namespace rei::net::http {
         // Returns 0 once the body is complete.
         [[nodiscard]] auto read_body(std::span<std::byte> out) -> std::expected<std::size_t, rei::error>;
 
-        // The head is sent with the first write_body or with finish. Its own fields decide the framing,
+        // The head is sent with flush, the first write_body or finish. Its own fields decide the framing,
         // which write_body and finish enforce.
         [[nodiscard]] auto write_head(const http::request_head& head) -> std::expected<void, rei::error>;
         [[nodiscard]] auto write_head(const http::response_head& head, std::string_view request_method)
             -> std::expected<void, rei::error>;
+        [[nodiscard]] auto flush() -> std::expected<void, rei::error>;
         [[nodiscard]] auto write_body(std::span<const std::byte> data) -> std::expected<void, rei::error>;
         [[nodiscard]] auto finish() -> std::expected<void, rei::error>;
 
@@ -379,6 +380,14 @@ namespace rei::net::http {
             [request_method](const http::response_head& head) -> std::expected<h1::body_framing, rei::error> {
                 return h1::response_framing(head, request_method);
             });
+    }
+
+    template <net::stream Stream> auto connection<Stream>::flush() -> std::expected<void, rei::error> {
+        if (!m_writing) {
+            return detail::misuse("no message is being written");
+        }
+
+        return _flush();
     }
 
     template <net::stream Stream>
