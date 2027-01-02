@@ -19,9 +19,6 @@
 #include "rei/config/error_code.hpp"
 #include "rei/core/ascii.hpp"
 #include "rei/core/error.hpp"
-#include "rei/log/console.hpp"
-#include "rei/log/format.hpp"
-#include "rei/log/print.hpp"
 
 namespace rei::config {
     namespace {
@@ -272,15 +269,6 @@ namespace rei::config {
                std::ranges::any_of(m_subcommands, [&](const config::command& child) -> bool {
                    return child._derives_name_of(key);
                });
-    }
-
-    auto command::_warn(const rei::error& warning) const -> void {
-        if (m_on_warning) {
-            m_on_warning(warning);
-        } else {
-            log::warning(log::console{{.format = log::pattern{"{level}: {message}"}, .color = false}}, "{}",
-                         warning.detail());
-        }
     }
 
     auto command::_assign(const detail::entry& entry, std::span<const config::layer> layers) const

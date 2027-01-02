@@ -189,4 +189,20 @@ Options:
         EXPECT_EQ(testing::internal::GetCapturedStderr(),
                   "warning: site.toml:2: unknown key 'http.prot'; did you mean 'http.port'?\n");
     }
+
+    TEST(config_help, a_printed_warning_escapes_control_bytes) {
+        settings bound;
+        config::command app{"fileserver"};
+        declare(app, bound);
+
+        const config::layer file{
+            {.key = "root", .text = "site", .origin = {.source = "site.toml", .line = 1}},
+            {.key = "größe\x1b[2J\r\n\x7f", .text = "80", .origin = {.source = "site.toml", .line = 2}},
+        };
+
+        testing::internal::CaptureStderr();
+        EXPECT_TRUE(app.apply(std::array{file}));
+        EXPECT_EQ(testing::internal::GetCapturedStderr(),
+                  "warning: site.toml:2: unknown key 'größe\\x1b[2J\\x0d\\x0a\\x7f'\n");
+    }
 } // namespace rei::config::tests

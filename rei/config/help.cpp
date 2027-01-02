@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -290,6 +292,26 @@ namespace rei::config {
         }
 
         return text;
+    }
+
+    auto command::_warn(const rei::error& warning) const -> void {
+        if (m_on_warning) {
+            m_on_warning(warning);
+            return;
+        }
+
+        std::string line{"warning: "};
+        for (const char unit : warning.detail()) {
+            const auto byte = static_cast<std::uint8_t>(unit);
+            if (byte < 0x20 || byte == 0x7F) {
+                std::format_to(std::back_inserter(line), "\\x{:02x}", byte);
+            } else {
+                line += unit;
+            }
+        }
+
+        line += '\n';
+        print_if_writable(stderr, line);
     }
 
     auto command::report(const rei::error& error) const -> int {
