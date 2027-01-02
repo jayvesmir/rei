@@ -310,7 +310,7 @@ namespace rei::net::http {
 
     request::request(http::connection<net::any_stream>& connection) noexcept : m_connection(connection) {}
 
-    auto request::_start() -> std::optional<http::status> {
+    auto request::_start() -> std::optional<request::refusal> {
         m_params.clear();
         m_decoded.clear();
         m_body.clear();
@@ -321,22 +321,40 @@ namespace rei::net::http {
         m_upgrade = nullptr;
 
         if (m_head.method == http::to_string(http::method::connect)) {
-            return http::status::not_implemented;
+            return request::refusal{
+                .error = rei::error{core::make_error_code(core::error_code::not_supported),
+                                    "CONNECT is not supported"},
+                .status = http::status::not_implemented,
+            };
         }
 
         const auto hosts = std::ranges::count_if(m_head.headers, [](const http::header& header) -> bool {
             return core::ascii_iequals(header.name, "host");
         });
         if (hosts > 1 || (hosts == 0 && m_head.version == http::version::http_1_1)) {
-            return http::status::bad_request;
+            return request::refusal{
+                .error = rei::error{http::make_error_code(http::error_code::bad_header),
+                                    hosts == 0 ? "no Host header" : "more than one Host header"},
+                .status = http::status::bad_request,
+            };
         }
 
         const auto target = split_target(m_head.method, m_head.target);
-        if (!target ||
-            std::ranges::any_of(std::views::split(target->path, '/'), [](const auto& segment) -> bool {
+        if (!target) {
+            return request::refusal{
+                .error = rei::error{http::make_error_code(http::error_code::bad_start_line),
+                                    "the request target is neither a path nor a URL"},
+                .status = http::status::bad_request,
+            };
+        }
+        if (std::ranges::any_of(std::views::split(target->path, '/'), [](const auto& segment) -> bool {
                 return is_dot_segment(std::string_view{segment});
             })) {
-            return http::status::bad_request;
+            return request::refusal{
+                .error = rei::error{http::make_error_code(http::error_code::bad_start_line),
+                                    "the request target has a dot segment"},
+                .status = http::status::bad_request,
+            };
         }
 
         m_path = target->path;
@@ -349,7 +367,11 @@ namespace rei::net::http {
         const auto expect = header("expect");
         if (expect && m_head.version == http::version::http_1_1) {
             if (!core::ascii_iequals(*expect, "100-continue")) {
-                return http::status::expectation_failed;
+                return request::refusal{
+                    .error = rei::error{core::make_error_code(core::error_code::not_supported),
+                                        "the request expects something other than 100-continue"},
+                    .status = http::status::expectation_failed,
+                };
             }
 
             m_continue_pending = m_body_size != 0;
@@ -449,6 +471,11 @@ namespace rei::net::http {
         return body().transform(core::as_text);
     }
 
+    auto request::status_of(const rei::error& error) const -> std::optional<http::status> {
+        const auto from_this_request = m_body_error && m_body_error == error.code();
+        return from_this_request ? error_status(error) : http::status::internal_server_error;
+    }
+
     auto request::on_upgrade(http::upgrade_handler handler) -> void {
         m_upgrade = std::move(handler);
     }
@@ -491,11 +518,11 @@ namespace rei::net::http {
         };
     }
 
-    auto server::_report(const rei::error& error) const -> void {
-        const auto cut = m_cut.stop_requested() && error.code() == std::errc::operation_canceled;
+    auto server::_report(const http::server_error& failure) const -> void {
+        const auto cut = m_cut.stop_requested() && failure.error.code() == std::errc::operation_canceled;
         if (m_options.on_error && !cut) {
             (void)detail::guarded([&] -> std::expected<void, rei::error> {
-                m_options.on_error(error);
+                m_options.on_error(failure);
                 return {};
             });
         }
@@ -549,7 +576,7 @@ namespace rei::net::http {
 #if defined(__cpp_exceptions)
         } catch (const std::system_error& error) {
             _unregister(session);
-            _report(rei::error{error.code(), "failed to start a connection thread"});
+            _report({.error = rei::error{error.code(), "failed to start a connection thread"}});
         }
 #endif
     }
@@ -583,7 +610,7 @@ namespace rei::net::http {
             auto accepted = m_listener.accept();
             if (!accepted) {
                 if (accepted.error().code() != net::error_code::timed_out) {
-                    _report(accepted.error());
+                    _report({.error = accepted.error()});
                     std::this_thread::sleep_for(accept_retry_delay);
                 }
 
@@ -623,10 +650,15 @@ namespace rei::net::http {
             socket.set_stop(m_cut.get_token());
         }
 
+        std::optional<net::ip_endpoint> peer;
+        if (auto endpoint = socket.peer_endpoint()) {
+            peer = std::move(*endpoint);
+        }
+
         auto stream = open_stream(m_options, std::move(socket));
         if (!stream) {
             if (!is_peer_failure(stream.error().code())) {
-                _report(stream.error());
+                _report({.error = stream.error(), .peer = peer});
             }
 
             return;
@@ -636,15 +668,41 @@ namespace rei::net::http {
 
         http::request request{connection};
         request.m_max_body_size = m_options.max_body_size;
-        request.m_peer = connection.stream().socket().peer_endpoint().value_or(net::ip_endpoint{});
+        request.m_peer = peer.value_or(net::ip_endpoint{});
 
         http::response_head head;
         std::vector<std::byte> buffer(copy_size);
         auto head_refused = false;
 
-        const auto reject = [&](http::status status, const http::request_head& request_head) -> void {
+        const auto answer = [&](http::response& response, bool closing) -> std::expected<void, rei::error> {
+            auto written = write_response(connection, request.m_head, response, closing, head, buffer);
+            if (m_options.on_response && connection.head_sent()) {
+                const auto method = request.m_head.method;
+                const auto target = request.m_head.target;
+                (void)detail::guarded([&] -> std::expected<void, rei::error> {
+                    m_options.on_response({
+                        .status = response.status,
+                        .peer = peer,
+                        .method = method.empty() ? std::nullopt : std::optional{method},
+                        .target = target.empty() ? std::nullopt : std::optional{target},
+                    });
+                    return {};
+                });
+            }
+
+            return written;
+        };
+        const auto report_answered = [&](const rei::error& error, http::status status) -> void {
+            _report({
+                .error = error,
+                .peer = peer,
+                .status = connection.head_sent() ? std::optional{status} : std::nullopt,
+            });
+        };
+        const auto refuse = [&](const rei::error& error, http::status status) -> void {
             http::response response{.status = status};
-            (void)write_response(connection, request_head, response, true, head, buffer);
+            (void)answer(response, true);
+            report_answered(error, status);
         };
 
         while (true) {
@@ -659,6 +717,8 @@ namespace rei::net::http {
 
             connection.deadline(m_options.head_timeout.transform(http::deadline_after));
             (void)connection.timeout(std::nullopt);
+            request.m_head.method = {};
+            request.m_head.target = {};
             const auto received = connection.read_head(request.m_head);
 
             {
@@ -669,9 +729,9 @@ namespace rei::net::http {
             if (!received) {
                 if (is_http_error(received.error().code())) {
                     head_refused = true;
-                    reject(*error_status(received.error()), http::request_head{});
+                    refuse(received.error(), *error_status(received.error()));
                 } else if (!is_peer_failure(received.error().code())) {
-                    _report(received.error());
+                    _report({.error = received.error(), .peer = peer});
                 }
 
                 break;
@@ -679,12 +739,12 @@ namespace rei::net::http {
 
             connection.deadline(std::nullopt);
             if (auto limited = connection.timeout(m_options.io_timeout); !limited) {
-                _report(limited.error());
+                _report({.error = limited.error(), .peer = peer});
                 break;
             }
 
-            if (const auto rejected = request._start()) {
-                reject(*rejected, request.m_head);
+            if (const auto refused = request._start()) {
+                refuse(refused->error, refused->status);
                 break;
             }
 
@@ -703,15 +763,9 @@ namespace rei::net::http {
             if (result) {
                 response = std::move(*result);
             } else {
-                // Only the request's own failure, passed on by the handler, says something about the
-                // client. Another error is the handler's, even with a code that a body read fails with.
-                const auto own = request.m_body_error && request.m_body_error == result.error().code();
-                const auto status = own ? error_status(result.error()) : http::status::internal_server_error;
+                const auto status = request.status_of(result.error());
                 if (!status) {
                     break;
-                }
-                if (*status == http::status::internal_server_error) {
-                    _report(result.error());
                 }
 
                 // A failed body read leaves the connection in an unknown state.
@@ -722,14 +776,19 @@ namespace rei::net::http {
             // A stop() during the handler only shows now.
             closing = closing || m_stopping || !request._drain();
 
-            if (auto written = write_response(connection, request.m_head, response, closing, head, buffer);
-                !written) {
-                if (!is_peer_failure(written.error().code())) {
-                    _report(written.error());
+            const auto written = answer(response, closing);
+            if (!result && response.status != http::status::request_timeout) {
+                report_answered(result.error(), response.status);
+            }
+            if (!written) {
+                if (is_peer_failure(written.error().code())) {
+                    break;
+                }
 
-                    // A head that was refused has sent nothing, so the client can still be answered. Past
-                    // the head, the connection won't start another message and this does nothing.
-                    reject(http::status::internal_server_error, request.m_head);
+                if (connection.head_sent()) {
+                    report_answered(written.error(), response.status);
+                } else {
+                    refuse(written.error(), http::status::internal_server_error);
                 }
 
                 break;
@@ -752,7 +811,7 @@ namespace rei::net::http {
                     });
                 });
                 if (!ran && !is_peer_failure(ran.error().code())) {
-                    _report(ran.error());
+                    _report({.error = ran.error(), .peer = peer, .status = response.status});
                 }
 
                 return;

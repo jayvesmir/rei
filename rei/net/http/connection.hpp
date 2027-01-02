@@ -66,6 +66,7 @@ namespace rei::net::http {
         h1::body_framing m_output_framing;
         std::uint64_t m_written{};
         bool m_writing{};
+        bool m_head_sent{};
         bool m_output_keeps_alive{true};
 
         bool m_read_failed{};
@@ -117,6 +118,8 @@ namespace rei::net::http {
         [[nodiscard]] auto write_body(std::span<const std::byte> data) -> std::expected<void, rei::error>;
         [[nodiscard]] auto finish() -> std::expected<void, rei::error>;
 
+        [[nodiscard]] auto head_sent() const noexcept -> bool { return m_head_sent; }
+
         // The last message finished in both directions and neither side asked to close.
         [[nodiscard]] auto reusable() const noexcept -> bool {
             return !m_read_failed && !m_write_failed && !m_body_pending && !m_writing &&
@@ -143,6 +146,7 @@ namespace rei::net::http {
                 return std::unexpected(sent.error());
             }
 
+            m_head_sent = true;
             data = data.subspan(*sent);
         }
 
@@ -338,6 +342,7 @@ namespace rei::net::http {
     template <typename Head, typename Framing>
     auto connection<Stream>::_write_head(const Head& head, Framing framing)
         -> std::expected<void, rei::error> {
+        m_head_sent = false;
         if (m_write_failed) {
             return detail::misuse("the connection failed earlier");
         }

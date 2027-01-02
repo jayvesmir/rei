@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -221,8 +222,21 @@ namespace rei::net::tests {
         route("GET /listed", std::vector<std::string>{"https://example.com"});
         route("GET /any", std::nullopt);
 
-        const tests::test_server server{router};
-        const auto port = server.port();
+        std::mutex mutex;
+        std::vector<std::string> refused;
+        std::optional<tests::test_server> server{
+            std::in_place,
+            router,
+            http::server_options{
+                .on_response = [&](const http::server_response& answered) -> void {
+                    if (answered.status == http::status::forbidden) {
+                        const std::scoped_lock lock{mutex};
+                        refused.emplace_back(answered.target.value_or(""));
+                    }
+                },
+            },
+        };
+        const auto port = server->port();
         const auto origin = [&](std::string_view target, std::string_view value) -> std::uint16_t {
             return status_of(ask(port, upgrade_text(port, target, std::format("Origin: {}\r\n", value))));
         };
@@ -234,6 +248,10 @@ namespace rei::net::tests {
         EXPECT_EQ(origin("/listed", "https://example.com"), 101);
         EXPECT_EQ(origin("/listed", "https://other.example"), 403);
         EXPECT_EQ(origin("/any", "http://evil.example"), 101);
+
+        server.reset();
+        std::ranges::sort(refused);
+        EXPECT_EQ(refused, (std::vector<std::string>{"/listed", "/same", "/same"}));
     }
 
     TEST(websocket_client_server, requests_are_answered_400_426_or_a_bare_101_H9_H10_H12_H13) {
@@ -428,11 +446,12 @@ namespace rei::net::tests {
                 });
         }));
 
-        std::optional<test_server> server{std::in_place, router,
-                                          http::server_options{
-                                              .stop_timeout = 500ms,
-                                              .on_error = [&](const rei::error&) -> void { reports++; },
-                                          }};
+        std::optional<test_server> server{
+            std::in_place, router,
+            http::server_options{
+                .stop_timeout = 500ms,
+                .on_error = [&](const http::server_error&) -> void { reports++; },
+            }};
         auto silent = connect_to(server->port());
         ASSERT_TRUE(silent) << silent.error();
         ASSERT_TRUE(silent->send(tests::as_bytes(upgrade_text(server->port(), "/echo", ""))));
@@ -463,9 +482,9 @@ namespace rei::net::tests {
 
             const tests::test_server server{router,
                                             {
-                                                .on_error = [&](const rei::error& error) -> void {
+                                                .on_error = [&](const http::server_error& failed) -> void {
                                                     const std::scoped_lock lock{mutex};
-                                                    errors.push_back(error.detail());
+                                                    errors.push_back(failed.error.detail());
                                                 },
                                             }};
 
@@ -506,9 +525,9 @@ namespace rei::net::tests {
 
             const tests::test_server server{router,
                                             {
-                                                .on_error = [&](const rei::error& error) -> void {
+                                                .on_error = [&](const http::server_error& failed) -> void {
                                                     const std::scoped_lock lock{mutex};
-                                                    errors.push_back(error.detail());
+                                                    errors.push_back(failed.error.detail());
                                                 },
                                             }};
 
