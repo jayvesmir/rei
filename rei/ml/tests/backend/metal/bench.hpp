@@ -141,7 +141,6 @@ namespace rei::ml::tests {
             commands.bind(0, *number);
             for (auto i = 0U; i < length * short_dispatches; i++) {
                 commands.dispatch(1);
-                commands.barrier();
             }
         }
 
@@ -149,7 +148,7 @@ namespace rei::ml::tests {
             constexpr auto submissions = 4U;
             auto last = gpu::metal::ticket{};
             for (auto i = 0U; i < length * submissions; i++) {
-                auto commands = m_device->record("busy");
+                auto commands = m_device->record({.name = "busy"});
                 take_long(commands, 1);
                 const auto submitted = m_device->submit(std::move(commands));
                 EXPECT_TRUE(submitted) << submitted.error();

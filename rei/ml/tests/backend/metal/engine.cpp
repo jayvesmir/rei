@@ -226,7 +226,7 @@ namespace {
         const auto fill = gpu::metal::compute_pipeline::make(device(), {.text = text});
         ASSERT_TRUE(fill) << fill.error();
         const auto filled_slowly = [&](float value, std::uint32_t length) -> gpu::metal::ticket {
-            auto filling = device().record("fill");
+            auto filling = device().record({.name = "fill"});
             take_long(filling, length);
             filling.bind(*fill);
             filling.push(0, std::as_bytes(std::span{&value, 1}));
