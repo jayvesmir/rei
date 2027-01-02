@@ -580,14 +580,14 @@ namespace rei::media::tests {
     TEST(media_vk_encode,
          a_coded_frame_states_the_rate_of_the_ticks_it_stands_after_up_to_a_second_and_a_key_frame_the_rate) {
         struct row {
-            media::vk::frame_rate asked;
+            media::frame_rate asked;
             std::uint64_t repeated;
             bool key;
-            media::vk::frame_rate stated;
+            media::frame_rate stated;
         };
-        const auto thirty = media::vk::frame_rate{.numerator = 30, .denominator = 1};
-        const auto ntsc = media::vk::frame_rate{.numerator = 30000, .denominator = 1001};
-        const auto half = media::vk::frame_rate{.numerator = 1, .denominator = 2};
+        const auto thirty = media::frame_rate{.numerator = 30, .denominator = 1};
+        const auto ntsc = media::frame_rate{.numerator = 30000, .denominator = 1001};
+        const auto half = media::frame_rate{.numerator = 1, .denominator = 2};
         const auto rows = std::to_array<row>({
             {.asked = thirty, .repeated = 0, .key = false, .stated = thirty},
             {.asked = thirty, .repeated = 1, .key = false, .stated = {.numerator = 30, .denominator = 2}},
@@ -1297,6 +1297,80 @@ namespace rei::media::tests {
         EXPECT_TRUE(written.video.duration) << "close finished the file";
     }
 
+    TEST_F(media_encode,
+           a_writer_refuses_decoded_frames_off_their_step_and_a_second_run_until_its_times_go_on) {
+        auto clip = read_clip("av1_8bit.mp4");
+        if (!media::vk::video_decoder::supports(device(), clip.video)) {
+            GTEST_SKIP() << "the device doesn't decode AV1";
+        }
+
+        constexpr auto times = std::to_array<media::ticks>({4958, 5000, 5042, 5205, 5167});
+        ASSERT_GE(clip.packets.size(), times.size());
+        clip.packets.resize(times.size());
+        clip.video.time_base = {.numerator = 1, .denominator = 1000};
+        auto decoder = media::vk::video_decoder::make(device(), clip.video);
+        ASSERT_TRUE(decoder) << decoder.error();
+        auto frames = std::vector<media::vk::frame>{};
+        for (auto i = 0uz; i < times.size(); i++) {
+            clip.packets[i].time = times[i];
+            auto shown = decoder->decode(clip.packets[i]);
+            ASSERT_TRUE(shown) << shown.error();
+            frames.append_range(*std::move(shown));
+        }
+        ASSERT_EQ(frames.size(), times.size());
+        EXPECT_EQ(frames[0].time(), times[0]);
+        EXPECT_EQ(frames[0].time_base().denominator, 1000U);
+
+        const auto plan = std::make_shared<script>(script{
+            .stream = clip.video,
+            .answers =
+                {
+                    answer{std::unexpected(
+                        rei::error{gpu::vk::error_code::driver_error, "the frame at time 0 wasn't encoded"})},
+                    answer{},
+                    answer{},
+                    answer{},
+                    answer{},
+                    answer{},
+                    answer{},
+                    answer{},
+                    answer{},
+                },
+            .calls = {},
+            .busy = false,
+        });
+        auto writer = scripted_writer::create(device(), scratch() / "stepped.mkv", {.rate = {24, 1}}, plan);
+        ASSERT_TRUE(writer) << writer.error();
+        EXPECT_FALSE(writer->write(frames[0]));
+        EXPECT_TRUE(writer->write(frames[1])) << "times count from the first frame written";
+        EXPECT_TRUE(writer->write(frames[2])) << "a time rounded to milliseconds is on its step";
+        EXPECT_TRUE(has_error(writer->write(frames[3]), media::error_code::invalid_argument,
+                              "the frame is shown at 5.205 s, and picture 3 of the file is due at 5.083 s, "
+                              "at 24/1 frames a second"));
+        EXPECT_TRUE(writer->write(frames[2])) << "a frame given again takes the next step";
+        EXPECT_TRUE(writer->repeat()) << "and so does a repeat";
+        EXPECT_TRUE(writer->write(frames[4])) << "a refused frame takes no step";
+        EXPECT_TRUE(has_error(writer->write(frames[1]), media::error_code::invalid_argument,
+                              "the frame is shown at 5.000 s, and picture 6 of the file is due at 5.208 s"));
+        for (auto& again : std::span{frames}.subspan(1, 2)) {
+            again.time(again.time() + 208);
+            EXPECT_TRUE(writer->write(again)) << "a second run is taken once its times go on";
+        }
+        EXPECT_TRUE(writer->close());
+        EXPECT_EQ(plan->calls, (std::vector<std::string>{
+                                   "encode a frame",
+                                   "encode a frame",
+                                   "encode a frame",
+                                   "encode a frame",
+                                   "repeat",
+                                   "encode a frame",
+                                   "encode a frame",
+                                   "encode a frame",
+                                   "flush",
+                               }))
+            << "a refused frame never reaches the encoder";
+    }
+
     TEST_F(media_encode, a_video_writer_muxes_sound_beside_its_pictures_and_says_how_far_ahead_it_is) {
         const auto clip = read_clip("av1_8bit.mp4");
         ASSERT_GE(clip.packets.size(), 10U);
@@ -1683,6 +1757,9 @@ namespace rei::media::tests {
         EXPECT_EQ(stream.codec, "av1");
         EXPECT_EQ(stream.frames.width, extent.width);
         EXPECT_EQ(stream.frames.height, extent.height);
+        ASSERT_TRUE(stream.rate);
+        EXPECT_EQ(stream.rate->numerator, 30U);
+        EXPECT_EQ(stream.rate->denominator, 1U);
         ASSERT_EQ(packets.size(), frames);
         for (auto i = 0uz; i < packets.size(); i++) {
             const auto due = std::chrono::nanoseconds{static_cast<std::int64_t>(i) * 1'000'000'000 / 30};

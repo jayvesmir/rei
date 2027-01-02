@@ -747,7 +747,7 @@ namespace rei::media::vk {
                 };
             }
 
-            static auto level(VkExtent2D extent, const vk::frame_rate& rate,
+            static auto level(VkExtent2D extent, const media::frame_rate& rate,
                               std::optional<std::uint32_t> bitrate) noexcept
                 -> std::optional<StdVideoAV1Level> {
                 const auto picture = std::uint64_t{extent.width} * extent.height;
@@ -886,7 +886,7 @@ namespace rei::media::vk {
                 VkVideoEncodeRateControlInfoKHR info;
 
                 rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
-                           const vk::frame_rate& rate, std::uint32_t interval,
+                           const media::frame_rate& rate, std::uint32_t interval,
                            [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_AV1_RATE_CONTROL_LAYER_INFO_KHR},
                       layer{
@@ -1059,7 +1059,7 @@ namespace rei::media::vk {
                 };
             }
 
-            static auto level(VkExtent2D extent, const vk::frame_rate& rate,
+            static auto level(VkExtent2D extent, const media::frame_rate& rate,
                               std::optional<std::uint32_t> bitrate) noexcept
                 -> std::optional<StdVideoH264LevelIdc> {
                 const auto columns = (std::uint64_t{extent.width} + 15) / 16;
@@ -1231,7 +1231,7 @@ namespace rei::media::vk {
                 VkVideoEncodeRateControlInfoKHR info;
 
                 rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
-                           const vk::frame_rate& rate, std::uint32_t interval,
+                           const media::frame_rate& rate, std::uint32_t interval,
                            std::uint32_t b_frames) noexcept
                     : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_LAYER_INFO_KHR},
                       layer{
@@ -1366,7 +1366,7 @@ namespace rei::media::vk {
                 };
             }
 
-            static auto level(VkExtent2D extent, const vk::frame_rate& rate,
+            static auto level(VkExtent2D extent, const media::frame_rate& rate,
                               std::optional<std::uint32_t> bitrate) noexcept
                 -> std::optional<StdVideoH265LevelIdc> {
                 const auto picture = std::uint64_t{extent.width} * extent.height;
@@ -1549,7 +1549,7 @@ namespace rei::media::vk {
                 VkVideoEncodeRateControlInfoKHR info;
 
                 rate_chain(std::optional<std::uint32_t> bitrate, std::uint64_t most,
-                           const vk::frame_rate& rate, std::uint32_t interval,
+                           const media::frame_rate& rate, std::uint32_t interval,
                            [[maybe_unused]] std::uint32_t b_frames) noexcept
                     : codec_layer{.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_LAYER_INFO_KHR},
                       layer{
@@ -1636,6 +1636,7 @@ namespace rei::media::vk {
         std::string name;
         media::frame_info frames;
         media::orientation orientation;
+        media::time_base time_base;
         std::shared_ptr<detail::texture_pipelines> pipelines;
         typename CodecType::decoder front;
         std::optional<detail::video_session<CodecType>> session;
@@ -1685,7 +1686,8 @@ namespace rei::media::vk {
             return outputs | std::views::transform([&](const shown& out) -> vk::frame {
                        const auto decoded = out.ticket ? *out.ticket : submitted.value_or(gpu::vk::ticket{});
                        return vk::frame{
-                           out.picture, pipelines, out.info, orientation, out.time, out.duration, decoded,
+                           out.picture, pipelines, out.info,     orientation,
+                           out.time,    time_base, out.duration, decoded,
                        };
                    }) |
                    std::ranges::to<std::vector>();
@@ -1733,6 +1735,7 @@ namespace rei::media::vk {
             .name = options.name.empty() ? std::string{CodecType::name()} : options.name,
             .frames = stream.frames,
             .orientation = stream.orientation,
+            .time_base = stream.time_base,
             .pipelines = std::make_shared<detail::texture_pipelines>(device),
             .front = *std::move(front),
             .session = std::nullopt,
@@ -1934,7 +1937,7 @@ namespace rei::media::vk {
         detail::encode_session<CodecType> session;
         detail::picture_pass pass;
         std::unique_ptr<typename chains::rate_chain> rate;
-        vk::frame_rate tick_rate;
+        media::frame_rate tick_rate;
         std::optional<std::uint32_t> quantizer;
         std::string name;
         std::array<setup_type, 3> slots{};

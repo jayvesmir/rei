@@ -71,21 +71,25 @@ namespace rei::media::vk {
         media::frame_info m_info;
         media::orientation m_orientation{media::orientation::upright};
         media::ticks m_time{};
+        media::time_base m_time_base{};
         std::optional<media::ticks> m_duration;
         gpu::vk::ticket m_ticket{};
 
         frame(std::shared_ptr<const gpu::vk::image> picture,
               std::shared_ptr<detail::texture_pipelines> pipelines, const media::frame_info& info,
-              media::orientation orientation, media::ticks time, std::optional<media::ticks> duration,
-              gpu::vk::ticket ticket) noexcept;
+              media::orientation orientation, media::ticks time, media::time_base base,
+              std::optional<media::ticks> duration, gpu::vk::ticket ticket) noexcept;
 
       public:
         [[nodiscard]] auto info() const noexcept -> const media::frame_info&;
         [[nodiscard]] auto orientation() const noexcept -> media::orientation;
         [[nodiscard]] auto time() const noexcept -> media::ticks;
+        [[nodiscard]] auto time_base() const noexcept -> media::time_base;
         [[nodiscard]] auto duration() const noexcept -> std::optional<media::ticks>;
         [[nodiscard]] auto image() const noexcept -> const gpu::vk::image&;
         [[nodiscard]] auto ticket() const noexcept -> gpu::vk::ticket;
+
+        auto time(media::ticks time) noexcept -> void;
     };
 
     struct video_decoder_options {
@@ -402,15 +406,10 @@ namespace rei::media::vk {
 
     using video = vk::basic_video<media::demuxer, vk::video_decoder>;
 
-    struct frame_rate {
-        std::uint32_t numerator{};
-        std::uint32_t denominator{};
-    };
-
     struct video_encoder_options {
         std::uint32_t width{};
         std::uint32_t height{};
-        vk::frame_rate rate{};
+        media::frame_rate rate{};
         media::frame_format format{media::frame_format::nv12};
         media::color_space color{.primaries = media::primaries::bt709, .transfer = media::transfer::bt709};
         std::optional<media::matrix> matrix{};
@@ -426,8 +425,8 @@ namespace rei::media::vk {
     };
 
     namespace detail {
-        [[nodiscard]] auto stated_rate(vk::frame_rate asked, std::uint64_t repeated, bool key) noexcept
-            -> vk::frame_rate;
+        [[nodiscard]] auto stated_rate(media::frame_rate asked, std::uint64_t repeated, bool key) noexcept
+            -> media::frame_rate;
     } // namespace detail
 
     template <media::video_codec CodecType> class basic_video_encoder {
@@ -537,9 +536,11 @@ namespace rei::media::vk {
         media::time_base m_frame;
         media::ticks m_pictures{};
         media::ticks m_samples{};
+        std::optional<std::chrono::duration<double, std::nano>> m_origin;
+        std::optional<std::chrono::nanoseconds> m_shown;
 
         basic_video_writer(EncoderType encoder, std::optional<sound_encoder> sound, MuxerType muxer,
-                           vk::frame_rate rate) noexcept
+                           media::frame_rate rate) noexcept
             : m_encoder(std::move(encoder)), m_sound(std::move(sound)), m_muxer(std::move(muxer)),
               m_frame{.numerator = rate.denominator, .denominator = rate.numerator} {}
 
@@ -612,6 +613,29 @@ namespace rei::media::vk {
             return written;
         }
 
+        [[nodiscard]] auto _check_step(std::chrono::nanoseconds shown) const
+            -> std::expected<void, rei::error> {
+            if (!m_origin || shown == m_shown) {
+                return {};
+            }
+
+            const auto due = *m_origin + m_frame.to_duration(m_pictures);
+            if (2 * std::chrono::abs(shown - due) <= m_frame.to_duration(1)) {
+                return {};
+            }
+
+            return std::unexpected(rei::error{
+                media::error_code::invalid_argument,
+                std::format(
+                    "the frame is shown at {:.3f} s, and picture {} of the file is due at {:.3f} s, at "
+                    "{}/{} frames a second: the writer's rate is constant, so create it with the rate of "
+                    "the frames, or give it for each step the frame nearest to it, and where other frames "
+                    "join on, move their times on with time()",
+                    std::chrono::duration<double>{shown}.count(), m_pictures + 1,
+                    std::chrono::duration<double>{due}.count(), m_frame.denominator, m_frame.numerator),
+            });
+        }
+
       public:
         [[nodiscard]] static auto create(const gpu::vk::device& device, const std::filesystem::path& file,
                                          const vk::video_encoder_options& options,
@@ -650,7 +674,18 @@ namespace rei::media::vk {
 
         [[nodiscard]] auto write(const vk::frame& picture, const vk::encode_options& options = {})
             -> std::expected<void, rei::error> {
-            return _write_picture([&] -> encoded { return m_encoder.encode(picture, options); });
+            const auto shown = picture.time_base().to_duration(picture.time());
+            auto written = _write_picture([&] -> encoded {
+                return _check_step(shown).and_then(
+                    [&] -> encoded { return m_encoder.encode(picture, options); });
+            });
+            if (written) {
+                m_origin = m_origin.value_or(std::chrono::duration<double, std::nano>{shown} -
+                                             m_frame.to_duration(m_pictures - 1));
+                m_shown = shown;
+            }
+
+            return written;
         }
 
         [[nodiscard]] auto write(const media::image& picture, const vk::encode_options& options = {})

@@ -7,6 +7,7 @@
 #include <format>
 #include <initializer_list>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -494,6 +495,21 @@ namespace rei::media::detail {
         }
 
         return payload;
+    }
+
+    auto frame_rate_of(std::uint64_t ticks_per_second, std::uint64_t frame) noexcept
+        -> std::optional<media::frame_rate> {
+        constexpr auto most = std::uint64_t{std::numeric_limits<std::uint32_t>::max()};
+        const auto common = std::gcd(ticks_per_second, frame);
+        if (ticks_per_second == 0 || frame == 0 || ticks_per_second / common > most ||
+            frame / common > most) {
+            return std::nullopt;
+        }
+
+        return media::frame_rate{
+            .numerator = static_cast<std::uint32_t>(ticks_per_second / common),
+            .denominator = static_cast<std::uint32_t>(frame / common),
+        };
     }
 
     auto mdat_front(std::optional<std::uint64_t> payload) -> std::vector<std::byte> {

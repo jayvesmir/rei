@@ -1363,6 +1363,20 @@ namespace rei::media {
             return described;
         }
 
+        auto rate_of(std::uint64_t frame) noexcept -> std::optional<media::frame_rate> {
+            for (const auto seconds : {std::uint64_t{1'000}, std::uint64_t{1'001}}) {
+                const auto span = seconds * nanoseconds_per_second;
+                const auto thousands = ((span / 1'000) + (frame / 2)) / frame;
+                const auto count = thousands * 1'000;
+                const auto covered = count * frame;
+                if (std::max(covered, span) - std::min(covered, span) < count) {
+                    return detail::frame_rate_of(count, seconds);
+                }
+            }
+
+            return detail::frame_rate_of(nanoseconds_per_second, frame);
+        }
+
         auto describe_track(const entry_fields& fields, std::expected<void, rei::error> walked,
                             const media::time_base& base, std::uint64_t scale)
             -> std::pair<media::track_info, track_clock> {
@@ -1485,6 +1499,7 @@ namespace rei::media {
             } else {
                 clock.delay = *delay;
                 clock.frame = *frame;
+                described->rate = fields.default_duration.and_then(rate_of);
             }
 
             described->time_base = base;
@@ -2206,6 +2221,7 @@ namespace rei::media {
         struct muxed_track {
             std::optional<media::audio_stream> sound;
             media::time_base base;
+            std::optional<media::frame_rate> rate;
             std::uint64_t default_duration_room;
             std::optional<std::uint64_t> streaminfo_at;
             std::optional<media::stream> described;
@@ -2443,6 +2459,13 @@ namespace rei::media {
                     media::error_code::invalid_argument,
                     std::format("the stream's time base is {}/{}", stream.time_base.numerator,
                                 stream.time_base.denominator),
+                });
+            }
+            if (stream.rate && (stream.rate->numerator == 0 || stream.rate->denominator == 0)) {
+                return std::unexpected(rei::error{
+                    media::error_code::invalid_argument,
+                    std::format("the stream's frame rate is {}/{}", stream.rate->numerator,
+                                stream.rate->denominator),
                 });
             }
 
@@ -3281,9 +3304,18 @@ namespace rei::media {
         if (stated != written.stated) {
             auto room = void_like(number(element_id::default_duration, 0, long_size_length));
             if (stated) {
+                const auto follows_rate =
+                    written.rate &&
+                    *stated == detail::scale(written.rate->denominator, written.base.denominator,
+                                             std::uint64_t{written.rate->numerator} * written.base.numerator,
+                                             detail::rounding::nearest);
                 const auto frame =
-                    detail::scale(*stated, std::uint64_t{written.base.numerator} * nanoseconds_per_second,
-                                  written.base.denominator, detail::rounding::nearest);
+                    follows_rate
+                        ? detail::scale(written.rate->denominator, nanoseconds_per_second,
+                                        written.rate->numerator, detail::rounding::nearest)
+                        : detail::scale(*stated,
+                                        std::uint64_t{written.base.numerator} * nanoseconds_per_second,
+                                        written.base.denominator, detail::rounding::nearest);
                 room =
                     number(element_id::default_duration, static_cast<std::uint64_t>(frame), long_size_length);
             }
@@ -3474,6 +3506,7 @@ namespace rei::media {
             written.push_back({
                 .sound = sound != nullptr ? std::optional{*sound} : std::nullopt,
                 .base = sound != nullptr ? sound->time_base : std::get<media::video_stream>(stream).time_base,
+                .rate = sound != nullptr ? std::nullopt : std::get<media::video_stream>(stream).rate,
                 .default_duration_room = entries.size() + entry.size() - room.size(),
                 .streaminfo_at = streaminfo.transform(
                     [&](std::size_t offset) -> std::uint64_t { return entries.size() + head + offset; }),
