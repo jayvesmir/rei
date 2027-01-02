@@ -18,13 +18,13 @@
 #include "rei/ml/tensor.hpp"
 #include "rei/ml/vk/tensor.hpp"
 
-namespace rei::ml::vk {
+namespace rei::ml::vk::experimental {
     enum class layout : std::uint8_t { packed, per_tensor };
 
     struct upload_options {
         std::string prefix{};
         std::function<bool(std::string_view)> select{};
-        vk::layout layout{vk::layout::packed};
+        experimental::layout layout{experimental::layout::packed};
         std::optional<std::uint64_t> buffer_size{};
         std::uint64_t staging_size{64ULL * 1024 * 1024};
         bool narrow_float64{false};
@@ -35,12 +35,13 @@ namespace rei::ml::vk {
       public:
         struct entry {
             std::string name;
-            vk::tensor_view tensor;
+            experimental::tensor_view tensor;
         };
 
       private:
         friend auto upload(const gpu::vk::device& device, const ml::model& source,
-                           const vk::upload_options& options) -> std::expected<vk::model, rei::error>;
+                           const experimental::upload_options& options)
+            -> std::expected<experimental::model, rei::error>;
 
         std::vector<gpu::vk::buffer> m_buffers{};
         std::vector<model::entry> m_entries{};
@@ -51,19 +52,20 @@ namespace rei::ml::vk {
       public:
         [[nodiscard]] auto entries() const noexcept -> std::span<const model::entry>;
         [[nodiscard]] auto find(std::string_view name) const noexcept
-            -> std::optional<std::reference_wrapper<const vk::tensor_view>>;
+            -> std::optional<std::reference_wrapper<const experimental::tensor_view>>;
         [[nodiscard]] auto group(std::string_view prefix) const noexcept -> std::span<const model::entry>;
         [[nodiscard]] auto buffers() const noexcept -> std::span<const gpu::vk::buffer>;
     };
 
     [[nodiscard]] auto upload(const gpu::vk::device& device, const ml::model& source,
-                              const vk::upload_options& options = {}) -> std::expected<vk::model, rei::error>;
+                              const experimental::upload_options& options = {})
+        -> std::expected<experimental::model, rei::error>;
     [[nodiscard]] auto upload(const gpu::vk::device& device, const ml::tensor_view& source,
-                              std::string name = {}) -> std::expected<vk::tensor, rei::error>;
+                              std::string name = {}) -> std::expected<experimental::tensor, rei::error>;
 
-    [[nodiscard]] auto read(const gpu::vk::device& device, const vk::tensor_view& source)
+    [[nodiscard]] auto read(const gpu::vk::device& device, const experimental::tensor_view& source)
         -> std::expected<ml::tensor, rei::error>;
 
-    [[nodiscard]] auto copy(gpu::vk::commands& commands, const vk::tensor_view& source,
-                            const vk::tensor_view& destination) -> std::expected<void, rei::error>;
-} // namespace rei::ml::vk
+    [[nodiscard]] auto copy(gpu::vk::commands& commands, const experimental::tensor_view& source,
+                            const experimental::tensor_view& destination) -> std::expected<void, rei::error>;
+} // namespace rei::ml::vk::experimental

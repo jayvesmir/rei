@@ -28,6 +28,7 @@
 
 namespace rei::ml::tests {
     namespace {
+        namespace experimental = vk::experimental;
         using ml_vk = vulkan;
         using gpu::vk::feature;
 
@@ -42,18 +43,18 @@ namespace rei::ml::tests {
             return made;
         }
 
-        auto range_of(const vk::tensor_view& tensor) -> std::uint64_t {
+        auto range_of(const experimental::tensor_view& tensor) -> std::uint64_t {
             return std::max<std::uint64_t>(4, ((tensor.size() + 3) / 4) * 4);
         }
 
-        auto names_of(const vk::model& model) -> std::vector<std::string> {
-            return model.entries() | std::views::transform(&vk::model::entry::name) |
+        auto names_of(const experimental::model& model) -> std::vector<std::string> {
+            return model.entries() | std::views::transform(&experimental::model::entry::name) |
                    std::ranges::to<std::vector<std::string>>();
         }
 
-        auto reads_back(const gpu::vk::device& device, const vk::tensor_view& tensor,
+        auto reads_back(const gpu::vk::device& device, const experimental::tensor_view& tensor,
                         const ml::tensor_view& expected) -> testing::AssertionResult {
-            const auto read = vk::read(device, tensor);
+            const auto read = experimental::read(device, tensor);
             if (!read) {
                 return testing::AssertionFailure() << read.error();
             }
@@ -86,7 +87,7 @@ namespace rei::ml::tests {
         }
         ASSERT_TRUE(source.add("empty", filled(ml::dtype::float32, {0, 5}, 0)));
 
-        const auto uploaded = vk::upload(device(), source);
+        const auto uploaded = experimental::upload(device(), source);
         ASSERT_TRUE(uploaded) << uploaded.error();
         ASSERT_EQ(uploaded->entries().size(), source.entries().size());
 
@@ -110,7 +111,7 @@ namespace rei::ml::tests {
         }
 
         constexpr auto limit = std::uint64_t{256};
-        const auto uploaded = vk::upload(device(), source, {.buffer_size = limit});
+        const auto uploaded = experimental::upload(device(), source, {.buffer_size = limit});
         ASSERT_TRUE(uploaded) << uploaded.error();
 
         const auto unit = std::max<std::uint64_t>(device().limits().minStorageBufferOffsetAlignment, 8);
@@ -168,8 +169,8 @@ namespace rei::ml::tests {
         const auto written = set->write(descriptors);
         EXPECT_TRUE(written) << written.error();
 
-        EXPECT_TRUE(
-            has_error(vk::upload(device(), source, {.buffer_size = 0}), ml::error_code::invalid_argument));
+        EXPECT_TRUE(has_error(experimental::upload(device(), source, {.buffer_size = 0}),
+                              ml::error_code::invalid_argument));
     }
 
     TEST_F(ml_vk, a_tensor_above_the_limit_fails_and_says_which) {
@@ -183,7 +184,7 @@ namespace rei::ml::tests {
         ASSERT_TRUE(source.add(name, filled(ml::dtype::uint8, {100}, 1)));
         ASSERT_TRUE(source.add("fits", filled(ml::dtype::uint8, {64}, 2)));
 
-        const auto refused = vk::upload(device(), source, {.buffer_size = 64});
+        const auto refused = experimental::upload(device(), source, {.buffer_size = 64});
         ASSERT_TRUE(has_error(refused, ml::error_code::too_large));
         const auto& detail = refused.error().detail();
         EXPECT_TRUE(
@@ -191,13 +192,13 @@ namespace rei::ml::tests {
             << detail;
         EXPECT_FALSE(detail.contains('\n')) << detail;
 
-        const auto exact = vk::upload(device(), source, {.prefix = "fits", .buffer_size = 64});
+        const auto exact = experimental::upload(device(), source, {.prefix = "fits", .buffer_size = 64});
         ASSERT_TRUE(exact) << exact.error();
         EXPECT_EQ(exact->buffers().size(), 1U);
 
-        EXPECT_TRUE(
-            has_error(vk::tensor::make(device(), {.dtype = ml::dtype::float32, .shape = {1ULL << 30}}),
-                      ml::error_code::too_large));
+        EXPECT_TRUE(has_error(
+            experimental::tensor::make(device(), {.dtype = ml::dtype::float32, .shape = {1ULL << 30}}),
+            ml::error_code::too_large));
     }
 
     TEST_F(ml_vk, stages_in_chunks_smaller_than_a_tensor) {
@@ -222,7 +223,7 @@ namespace rei::ml::tests {
         const auto queue = device().queue();
         const auto before = queue.submit(queue.record("before"));
         ASSERT_TRUE(before) << before.error();
-        const auto uploaded = vk::upload(device(), source, {.staging_size = staging_size});
+        const auto uploaded = experimental::upload(device(), source, {.staging_size = staging_size});
         ASSERT_TRUE(uploaded) << uploaded.error();
         const auto after = queue.submit(queue.record("after"));
         ASSERT_TRUE(after) << after.error();
@@ -236,11 +237,11 @@ namespace rei::ml::tests {
             EXPECT_TRUE(reads_back(device(), *found, entry.tensor)) << entry.name;
         }
 
-        EXPECT_TRUE(has_error(vk::upload(device(), ml::model{}, {.staging_size = 0}),
+        EXPECT_TRUE(has_error(experimental::upload(device(), ml::model{}, {.staging_size = 0}),
                               ml::error_code::invalid_argument));
 
-        const auto longer = filled(ml::dtype::uint8, {vk::upload_options{}.staging_size + 3}, 6);
-        const auto single = vk::upload(device(), longer.view(), "longer");
+        const auto longer = filled(ml::dtype::uint8, {experimental::upload_options{}.staging_size + 3}, 6);
+        const auto single = experimental::upload(device(), longer.view(), "longer");
         ASSERT_TRUE(single) << single.error();
         EXPECT_TRUE(reads_back(device(), single->view(), longer.view()));
     }
@@ -257,7 +258,8 @@ namespace rei::ml::tests {
         ASSERT_TRUE(source.add("mask", filled(ml::dtype::boolean, {3, 3}, 3)));
         ASSERT_TRUE(source.add("weight", filled(ml::dtype::bfloat16, {3, 5}, 4)));
 
-        const auto uploaded = vk::upload(device(), source, {.layout = vk::layout::per_tensor});
+        const auto uploaded =
+            experimental::upload(device(), source, {.layout = experimental::layout::per_tensor});
         ASSERT_TRUE(uploaded) << uploaded.error();
 
         const auto entries = uploaded->entries();
@@ -292,12 +294,12 @@ namespace rei::ml::tests {
         }
         const auto weights = [](std::string_view name) -> bool { return name.ends_with(".weight"); };
 
-        const auto prefixed = vk::upload(device(), source, {.prefix = "encoder."});
+        const auto prefixed = experimental::upload(device(), source, {.prefix = "encoder."});
         ASSERT_TRUE(prefixed) << prefixed.error();
         EXPECT_EQ(names_of(*prefixed),
                   (std::vector<std::string>{"encoder.0.bias", "encoder.0.weight", "encoder.1.weight"}));
 
-        const auto selected = vk::upload(device(), source, {.select = weights});
+        const auto selected = experimental::upload(device(), source, {.select = weights});
         ASSERT_TRUE(selected) << selected.error();
         const auto every_weight = std::vector<std::string>{
             "decoder.0.weight",
@@ -307,7 +309,7 @@ namespace rei::ml::tests {
         };
         EXPECT_EQ(names_of(*selected), every_weight);
 
-        const auto both = vk::upload(device(), source, {.prefix = "encoder.", .select = weights});
+        const auto both = experimental::upload(device(), source, {.prefix = "encoder.", .select = weights});
         ASSERT_TRUE(both) << both.error();
         EXPECT_EQ(names_of(*both), (std::vector<std::string>{"encoder.0.weight", "encoder.1.weight"}));
 
@@ -324,7 +326,7 @@ namespace rei::ml::tests {
         EXPECT_EQ(both->group("encoder.").size(), 2U);
         EXPECT_TRUE(both->group("head.").empty());
 
-        const auto nothing = vk::upload(device(), source, {.prefix = "missing."});
+        const auto nothing = experimental::upload(device(), source, {.prefix = "missing."});
         ASSERT_TRUE(nothing) << nothing.error();
         EXPECT_TRUE(nothing->entries().empty());
         EXPECT_TRUE(nothing->buffers().empty());
@@ -339,34 +341,37 @@ namespace rei::ml::tests {
         auto source = ml::model{};
         ASSERT_TRUE(source.add("values", filled(ml::dtype::float32, {2, 3}, 7)));
         ASSERT_TRUE(source.add("deep", filled(ml::dtype::uint8, {1, 2, 1, 2, 1, 2, 1, 2, 3}, 9)));
-        const auto uploaded = vk::upload(device(), source);
+        const auto uploaded = experimental::upload(device(), source);
         ASSERT_TRUE(uploaded) << uploaded.error();
 
         const auto values = uploaded->find("values");
         const auto deep = uploaded->find("deep");
         ASSERT_TRUE(values && deep);
 
-        const auto output =
-            vk::tensor::make(device(), {.dtype = ml::dtype::float32, .shape = {2, 3}, .name = "output"});
-        const auto transposed = vk::tensor::make(device(), {.dtype = ml::dtype::float32, .shape = {3, 2}});
-        const auto integers = vk::tensor::make(device(), {.dtype = ml::dtype::int32, .shape = {2, 3}});
+        const auto output = experimental::tensor::make(
+            device(), {.dtype = ml::dtype::float32, .shape = {2, 3}, .name = "output"});
+        const auto transposed =
+            experimental::tensor::make(device(), {.dtype = ml::dtype::float32, .shape = {3, 2}});
+        const auto integers =
+            experimental::tensor::make(device(), {.dtype = ml::dtype::int32, .shape = {2, 3}});
         ASSERT_TRUE(output) << output.error();
         ASSERT_TRUE(transposed) << transposed.error();
         ASSERT_TRUE(integers) << integers.error();
 
         const auto queue = device().queue();
         auto commands = queue.record("copy");
-        EXPECT_TRUE(vk::copy(commands, *values, output->view()));
-        EXPECT_TRUE(
-            has_error(vk::copy(commands, *values, transposed->view()), ml::error_code::shape_mismatch));
-        EXPECT_TRUE(has_error(vk::copy(commands, *values, integers->view()), ml::error_code::shape_mismatch));
+        EXPECT_TRUE(experimental::copy(commands, *values, output->view()));
+        EXPECT_TRUE(has_error(experimental::copy(commands, *values, transposed->view()),
+                              ml::error_code::shape_mismatch));
+        EXPECT_TRUE(has_error(experimental::copy(commands, *values, integers->view()),
+                              ml::error_code::shape_mismatch));
 
         const auto ticket = queue.submit(std::move(commands));
         ASSERT_TRUE(ticket) << ticket.error();
         ASSERT_TRUE(device().wait(*ticket));
         EXPECT_TRUE(reads_back(device(), output->view(), source.find("values")->get()));
 
-        const auto single = vk::upload(device(), source.find("values")->get(), "single");
+        const auto single = experimental::upload(device(), source.find("values")->get(), "single");
         ASSERT_TRUE(single) << single.error();
         EXPECT_TRUE(reads_back(device(), single->view(), source.find("values")->get()));
 
@@ -374,11 +379,13 @@ namespace rei::ml::tests {
         EXPECT_TRUE(has_error(deep->get().block(), ml::error_code::too_large));
         EXPECT_TRUE(has_error(deep->get().packed_block(), ml::error_code::too_large));
 
-        const auto wide = vk::tensor::make(device(), {.dtype = ml::dtype::uint8, .shape = {0, 1ULL << 32}});
+        const auto wide =
+            experimental::tensor::make(device(), {.dtype = ml::dtype::uint8, .shape = {0, 1ULL << 32}});
         ASSERT_TRUE(wide) << wide.error();
         EXPECT_TRUE(has_error(wide->view().block(), ml::error_code::too_large));
-        EXPECT_TRUE(has_error(vk::tensor::make(device(), {.dtype = ml::dtype::float4, .shape = {3}}),
-                              ml::error_code::shape_mismatch));
+        EXPECT_TRUE(
+            has_error(experimental::tensor::make(device(), {.dtype = ml::dtype::float4, .shape = {3}}),
+                      ml::error_code::shape_mismatch));
     }
 
     TEST_F(ml_vk, support_follows_the_features_the_device_enabled) {
@@ -456,11 +463,12 @@ namespace rei::ml::tests {
         ASSERT_TRUE(source.add("longs", filled(ml::dtype::int64, {3}, 4)));
         const auto& original = source.find("doubles")->get();
 
-        const auto kept = vk::upload(device(), source);
+        const auto kept = experimental::upload(device(), source);
         ASSERT_TRUE(kept) << kept.error();
         EXPECT_TRUE(reads_back(device(), kept->find("doubles")->get(), original));
 
-        const auto narrowed = vk::upload(device(), source, {.staging_size = 1002, .narrow_float64 = true});
+        const auto narrowed =
+            experimental::upload(device(), source, {.staging_size = 1002, .narrow_float64 = true});
         ASSERT_TRUE(narrowed) << narrowed.error();
         const auto converted = ml::convert(original, ml::dtype::float32);
         ASSERT_TRUE(converted) << converted.error();

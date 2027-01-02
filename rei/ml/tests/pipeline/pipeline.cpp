@@ -30,6 +30,7 @@
 
 namespace rei::ml::tests {
     namespace {
+        namespace experimental = vk::experimental;
         namespace safetensors = formats::safetensors;
 
         using ml_pipeline = vulkan;
@@ -102,10 +103,10 @@ namespace rei::ml::tests {
         }
 
         auto decode(const gpu::vk::device& device, const gpu::vk::compute_pipeline& pipeline,
-                    const vk::tensor_view& source, const gpu::vk::descriptor& words,
-                    const vk::tensor_block& block) -> std::expected<ml::tensor, rei::error> {
+                    const experimental::tensor_view& source, const gpu::vk::descriptor& words,
+                    const experimental::tensor_block& block) -> std::expected<ml::tensor, rei::error> {
             const auto decoded =
-                vk::tensor::make(device, {.dtype = ml::dtype::float32, .shape = source.shape()});
+                experimental::tensor::make(device, {.dtype = ml::dtype::float32, .shape = source.shape()});
             if (!decoded) {
                 return std::unexpected(decoded.error());
             }
@@ -119,7 +120,9 @@ namespace rei::ml::tests {
             const auto groups = static_cast<std::uint32_t>((*source.shape().elements() + width - 1) / width);
 
             return run(device, pipeline, std::array{words, output.descriptor(1)}, constants, groups)
-                .and_then([&] -> std::expected<ml::tensor, rei::error> { return vk::read(device, output); });
+                .and_then([&] -> std::expected<ml::tensor, rei::error> {
+                    return experimental::read(device, output);
+                });
         }
     } // namespace
 
@@ -193,12 +196,13 @@ namespace rei::ml::tests {
             opened->entries() | std::views::transform([](const ml::model::entry& entry) -> std::uint64_t {
                 return entry.tensor.bytes().size();
             }));
-        const auto uploaded = vk::upload(device(), *opened, {.buffer_size = largest});
+        const auto uploaded = experimental::upload(device(), *opened, {.buffer_size = largest});
         ASSERT_TRUE(uploaded) << uploaded.error();
         EXPECT_GT(uploaded->buffers().size(), 1U);
-        EXPECT_TRUE(std::ranges::any_of(uploaded->entries(), [](const vk::model::entry& entry) -> bool {
-            return entry.tensor.offset() != 0;
-        }));
+        EXPECT_TRUE(
+            std::ranges::any_of(uploaded->entries(), [](const experimental::model::entry& entry) -> bool {
+                return entry.tensor.offset() != 0;
+            }));
 
         const auto pipeline =
             make_pipeline(device(), shaders::decode::compute(), shaders::decode::set_0::bindings(),
@@ -249,7 +253,7 @@ namespace rei::ml::tests {
             ASSERT_TRUE(made) << tensor.name << ": " << made.error();
             ASSERT_TRUE(source.add(tensor.name, *std::move(made)));
         }
-        const auto uploaded = vk::upload(device(), source);
+        const auto uploaded = experimental::upload(device(), source);
         ASSERT_TRUE(uploaded) << uploaded.error();
 
         const auto found = uploaded->find("second");
@@ -260,8 +264,10 @@ namespace rei::ml::tests {
         EXPECT_NE(halves.offset(), 0U);
 
         const auto count = *halves.shape().elements();
-        const auto typed = vk::tensor::make(device(), {.dtype = ml::dtype::uint32, .shape = {count, 2}});
-        const auto bits = vk::tensor::make(device(), {.dtype = ml::dtype::uint32, .shape = {count, 2}});
+        const auto typed =
+            experimental::tensor::make(device(), {.dtype = ml::dtype::uint32, .shape = {count, 2}});
+        const auto bits =
+            experimental::tensor::make(device(), {.dtype = ml::dtype::uint32, .shape = {count, 2}});
         ASSERT_TRUE(typed) << typed.error();
         ASSERT_TRUE(bits) << bits.error();
 
@@ -289,8 +295,8 @@ namespace rei::ml::tests {
             expected.push_back(std::bit_cast<std::uint32_t>(value));
             expected.push_back(0);
         }
-        const auto typed_words = vk::read(device(), typed_view);
-        const auto bits_words = vk::read(device(), bits_view);
+        const auto typed_words = experimental::read(device(), typed_view);
+        const auto bits_words = experimental::read(device(), bits_view);
         ASSERT_TRUE(typed_words) << typed_words.error();
         ASSERT_TRUE(bits_words) << bits_words.error();
         EXPECT_EQ(values_in<std::uint32_t>(*typed_words), expected);

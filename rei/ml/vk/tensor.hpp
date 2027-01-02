@@ -14,16 +14,16 @@
 #include "rei/ml/dtype.hpp"
 #include "rei/ml/shape.hpp"
 
-namespace rei::ml::vk {
+namespace rei::ml::vk::experimental {
     constexpr auto max_rank = 8uz;
 
     struct tensor_block {
         std::uint32_t offset{};
         std::uint32_t rank{};
-        std::array<std::uint32_t, vk::max_rank> extents{};
+        std::array<std::uint32_t, experimental::max_rank> extents{};
     };
 
-    static_assert(sizeof(vk::tensor_block) == 40);
+    static_assert(sizeof(experimental::tensor_block) == 40);
 
     struct tensor_options {
         ml::dtype dtype;
@@ -37,8 +37,8 @@ namespace rei::ml::vk {
 
     class tensor_view {
       private:
-        friend class vk::model;
-        friend class vk::tensor;
+        friend class experimental::model;
+        friend class experimental::tensor;
 
         ml::dtype m_dtype;
         ml::shape m_shape;
@@ -57,8 +57,8 @@ namespace rei::ml::vk {
         [[nodiscard]] auto size() const noexcept -> std::uint64_t;
 
         [[nodiscard]] auto descriptor(std::uint32_t binding) const -> gpu::vk::descriptor;
-        [[nodiscard]] auto block() const -> std::expected<vk::tensor_block, rei::error>;
-        [[nodiscard]] auto packed_block() const -> std::expected<vk::tensor_block, rei::error>;
+        [[nodiscard]] auto block() const -> std::expected<experimental::tensor_block, rei::error>;
+        [[nodiscard]] auto packed_block() const -> std::expected<experimental::tensor_block, rei::error>;
     };
 
     class tensor {
@@ -70,9 +70,10 @@ namespace rei::ml::vk {
         tensor(ml::dtype dtype, ml::shape shape, gpu::vk::buffer buffer) noexcept;
 
       public:
-        [[nodiscard]] static auto make(const gpu::vk::device& device, const vk::tensor_options& options)
-            -> std::expected<vk::tensor, rei::error>;
+        [[nodiscard]] static auto make(const gpu::vk::device& device,
+                                       const experimental::tensor_options& options)
+            -> std::expected<experimental::tensor, rei::error>;
 
-        [[nodiscard]] auto view() const -> vk::tensor_view;
+        [[nodiscard]] auto view() const -> experimental::tensor_view;
     };
-} // namespace rei::ml::vk
+} // namespace rei::ml::vk::experimental
